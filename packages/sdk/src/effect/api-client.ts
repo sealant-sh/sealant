@@ -15,6 +15,7 @@ import { HttpApiClient } from "effect/http-api";
 
 import { resolveRequestPriority, type SealantInternalConfig } from "../internal/config.js";
 import type { RequestPriority } from "../types.js";
+import { withHttpRetryMiddleware } from "./retry-middleware.js";
 import { CallerTraceState, DirectTraceparent, endpointRoutes, instrumentClient } from "./trace.js";
 
 /** A per-operation priority; providing it never changes concurrent requests. */
@@ -31,25 +32,27 @@ const buildControlPlaneClient = (config: SealantInternalConfig) => {
     HttpApiClient.make(ControlPlaneAPI, {
       baseUrl: config.baseUrl,
       transformClient: (client: HttpClient.HttpClient) =>
-        HttpClient.mapRequestEffect(client, (request) =>
-          Effect.gen(function* () {
-            const priority = yield* CurrentRequestPriority;
-            const traceparent = yield* DirectTraceparent;
-            const tracestate = yield* CallerTraceState;
-            const prioritized = HttpClientRequest.setHeaders(request, {
-              "x-sealant-request-priority": resolveRequestPriority(
-                config.requestPriority,
-                priority,
-              ),
-              // Effect's own propagation is off whenever `DirectTraceparent` is set, so this
-              // header is the one that reaches the server.
-              ...(traceparent === undefined ? {} : { traceparent }),
-              ...(tracestate === undefined ? {} : { tracestate }),
-            });
-            return config.apiKey === undefined
-              ? prioritized
-              : HttpClientRequest.bearerToken(prioritized, config.apiKey);
-          }),
+        withHttpRetryMiddleware(
+          HttpClient.mapRequestEffect(client, (request) =>
+            Effect.gen(function* () {
+              const priority = yield* CurrentRequestPriority;
+              const traceparent = yield* DirectTraceparent;
+              const tracestate = yield* CallerTraceState;
+              const prioritized = HttpClientRequest.setHeaders(request, {
+                "x-sealant-request-priority": resolveRequestPriority(
+                  config.requestPriority,
+                  priority,
+                ),
+                // Effect's own propagation is off whenever `DirectTraceparent` is set, so this
+                // header is the one that reaches the server.
+                ...(traceparent === undefined ? {} : { traceparent }),
+                ...(tracestate === undefined ? {} : { tracestate }),
+              });
+              return config.apiKey === undefined
+                ? prioritized
+                : HttpClientRequest.bearerToken(prioritized, config.apiKey);
+            }),
+          ),
         ),
     }),
     (client) => instrumentClient(client, CONTROL_PLANE_ROUTES),

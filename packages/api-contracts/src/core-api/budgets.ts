@@ -27,7 +27,11 @@ export class BudgetExceededError extends Schema.TaggedError<BudgetExceededError>
   "BudgetExceededError",
   budgetExceededFields,
   { httpApiStatus: 429 },
-) {}
+) {
+  get retryable(): "rate-limited" {
+    return "rate-limited";
+  }
+}
 
 /** Declares request admission failures on every control-plane endpoint. */
 export class RequestBudget extends HttpApiMiddleware.Service<RequestBudget>()(

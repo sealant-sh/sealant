@@ -22,6 +22,17 @@
 export { SealantApiClient, sealantApiClientLayer } from "./api-client.js";
 export type { ControlPlaneClient } from "./api-client.js";
 
+// HTTP retry/timeout middleware policy and Effect-level transient retry combinator.
+export {
+  CurrentRetryPolicy,
+  DEFAULT_HTTP_RETRY_POLICY,
+  NO_HTTP_RETRY_POLICY,
+  isTransientSdkError,
+  retryTransientEffect,
+  withHttpRetryMiddleware,
+} from "./retry-middleware.js";
+export type { HttpRetryPolicy, RetryTransientEffectOptions } from "./retry-middleware.js";
+
 // One operation effect per contract endpoint (wire types in, wire types out).
 export * from "./operations.js";
 
@@ -41,6 +52,9 @@ export type { SealantHostLocalConfig, SealantInternalConfig } from "../internal/
 // inference — the groups the operations above call). Re-exported so Effect consumers don't need to
 // depend on the contracts package directly to `Effect.catchTag` a failure.
 export {
+  isRateLimitedContractError,
+  isRetryableContractError,
+  isTransientContractError,
   ConnectedAccountBadRequestError,
   ConnectedAccountConflictError,
   ConnectedAccountInternalServerError,

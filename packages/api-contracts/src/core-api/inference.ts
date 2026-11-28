@@ -168,7 +168,11 @@ export class InferenceBudgetExceededError extends Schema.TaggedError<InferenceBu
   "BudgetExceededError",
   { ...budgetExceededFields, receipt: errorReceipt },
   { httpApiStatus: 429 },
-) {}
+) {
+  get retryable(): "rate-limited" {
+    return "rate-limited";
+  }
+}
 
 export class InferenceBadRequestError extends Schema.TaggedError<InferenceBadRequestError>()(
   "InferenceBadRequestError",
@@ -217,13 +221,21 @@ export class InferenceUnavailableError extends Schema.TaggedError<InferenceUnava
   "InferenceUnavailableError",
   { message: Schema.String },
   { httpApiStatus: 503 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export class InferenceInternalServerError extends Schema.TaggedError<InferenceInternalServerError>()(
   "InferenceInternalServerError",
   { message: Schema.String, receipt: errorReceipt },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Group

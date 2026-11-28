@@ -148,7 +148,11 @@ export class GitHubServiceUnavailableError extends Schema.TaggedError<GitHubServ
     message: Schema.String,
   },
   { httpApiStatus: 503 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export class GitHubInternalServerError extends Schema.TaggedError<GitHubInternalServerError>()(
   "GitHubInternalServerError",
@@ -156,7 +160,11 @@ export class GitHubInternalServerError extends Schema.TaggedError<GitHubInternal
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 const installationIdParams = Schema.Struct({ installationId: NonEmptyString });
 

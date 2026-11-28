@@ -101,7 +101,11 @@ export class SshKeyServiceUnavailableError extends Schema.TaggedError<SshKeyServ
     message: Schema.String,
   },
   { httpApiStatus: 503 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export class SshKeyInternalServerError extends Schema.TaggedError<SshKeyInternalServerError>()(
   "SshKeyInternalServerError",
@@ -109,7 +113,11 @@ export class SshKeyInternalServerError extends Schema.TaggedError<SshKeyInternal
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 const sshKeyIdParams = Schema.Struct({ sshKeyId: NonEmptyString });
 

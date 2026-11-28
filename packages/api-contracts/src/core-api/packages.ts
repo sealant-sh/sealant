@@ -63,7 +63,11 @@ export class PackagesBadGatewayError extends Schema.TaggedError<PackagesBadGatew
     message: Schema.String,
   },
   { httpApiStatus: 502 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export class PackagesInternalServerError extends Schema.TaggedError<PackagesInternalServerError>()(
   "PackagesInternalServerError",
@@ -71,7 +75,11 @@ export class PackagesInternalServerError extends Schema.TaggedError<PackagesInte
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export const PackagesGroup = HttpApiGroup.make("packages")
   .add(

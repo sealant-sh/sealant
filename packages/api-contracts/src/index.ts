@@ -7,6 +7,7 @@ export * from "./core-api/packages.js";
 export * from "./core-api/person-id.js";
 export * from "./core-api/profiles.js";
 export * from "./core-api/record-events.js";
+export * from "./core-api/retryable.js";
 export * from "./core-api/budgets.js";
 export * from "./core-api/oci-names.js";
 export * from "./core-api/registries.js";

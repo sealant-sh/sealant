@@ -1999,7 +1999,11 @@ export class WorkspaceBadGatewayError extends Schema.TaggedError<WorkspaceBadGat
     message: Schema.String,
   },
   { httpApiStatus: 502 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export class WorkspaceServiceUnavailableError extends Schema.TaggedError<WorkspaceServiceUnavailableError>()(
   "WorkspaceServiceUnavailableError",
@@ -2008,7 +2012,12 @@ export class WorkspaceServiceUnavailableError extends Schema.TaggedError<Workspa
     code: Schema.optional(NonEmptyString),
   },
   { httpApiStatus: 503 },
-) {}
+) {
+  /** Permanent capability refusals (e.g. `unsupported-runtime`, `gateway-unavailable`) carry a `code`. */
+  get retryable(): boolean {
+    return this.code === undefined;
+  }
+}
 
 export class WorkspaceInternalServerError extends Schema.TaggedError<WorkspaceInternalServerError>()(
   "WorkspaceInternalServerError",
@@ -2016,7 +2025,11 @@ export class WorkspaceInternalServerError extends Schema.TaggedError<WorkspaceIn
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 const workspaceIdParams = Schema.Struct({ workspaceId: NonEmptyString });
 const idempotencyKeyParams = Schema.Struct({ idempotencyKey: NonEmptyString });

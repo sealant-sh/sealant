@@ -121,7 +121,11 @@ export class SystemInternalServerError extends Schema.TaggedError<SystemInternal
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get retryable(): true {
+    return true;
+  }
+}
 
 export const SystemGroup = HttpApiGroup.make("system")
   .add(HttpApiEndpoint.get("getIndex", "/", { success: systemIndexResponseSchema }))
