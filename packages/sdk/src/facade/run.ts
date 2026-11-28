@@ -13,7 +13,7 @@ import { getRunChangesOp, getRunOp } from "../effect/operations.js";
 import { SealantError, SealantNotImplementedError } from "../errors.js";
 import { elapsed } from "../internal/clock.js";
 import type { Run, RunArtifacts, RunChanges, RunFileChange, RunResult } from "../types.js";
-import { bindRun, type SdkContext } from "./context.js";
+import { bindPolling, type SdkContext } from "./context.js";
 import { makeRunRecord } from "./record.js";
 
 export interface RunChangesData {
@@ -83,8 +83,9 @@ export const makeRun = (ctx: SdkContext, init: RunInit): Run => {
     record: makeRunRecord(ctx, runId),
 
     wait: async () => {
-      // Each poll continues the trace wait() was called in.
-      const run = bindRun(ctx);
+      // The polls are their own short traces; what wait() reads once the run is terminal joins
+      // the trace it was called in.
+      const { run, poll } = bindPolling(ctx);
       let current = init.wire;
       const deadline = elapsed() + WAIT_TIMEOUT_MS;
       while (!TERMINAL_STATUSES.has(current.status)) {
@@ -94,7 +95,7 @@ export const makeRun = (ctx: SdkContext, init: RunInit): Run => {
           });
         }
         await delay(WAIT_POLL_INTERVAL_MS);
-        current = await run(getRunOp(runId, ctx.config.hostLocal.ownerUserId));
+        current = await poll(getRunOp(runId, ctx.config.hostLocal.ownerUserId));
       }
       // Settle the changes: a handle from `harness.start()` or `runs.get()` has none captured yet,
       // so read the server-side capture now that the run is terminal.

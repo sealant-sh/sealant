@@ -29,7 +29,7 @@ import type {
   RunSummary,
   TimelineEntry,
 } from "../types.js";
-import { bindRun, type SdkContext } from "./context.js";
+import { bindPolling, type SdkContext } from "./context.js";
 
 // Live `stream()` is poll-backed for now: it tails the timeline endpoint until the run is terminal.
 // The transport swaps to SSE over Postgres LISTEN/NOTIFY in Stage 5 behind this same signature.
@@ -239,12 +239,14 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
 
     stream: (options) => {
       // Captured when stream() is called: the generator's body first runs on the first next().
-      const traced = bindRun(ctx);
+      // The first read and the final drain join the caller's trace; the polls between are their own.
+      const polling = bindPolling(ctx);
       async function* iterate(): AsyncGenerator<TimelineEntry> {
         let from = options?.from;
         const deadline = elapsed() + STREAM_TIMEOUT_MS;
+        let call = polling.run;
         for (;;) {
-          const wire = await traced(
+          const wire = await call(
             getRunTimelineOp(runId, {
               ownerUserId: ctx.config.hostLocal.ownerUserId,
               ...(from === undefined ? {} : { fromSequence: from.toString() }),
@@ -257,9 +259,10 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
           }
           // Stop once the run is terminal — with one final drain to catch entries written between the
           // last timeline fetch and the status check.
-          const run = await traced(getRunOp(runId, ctx.config.hostLocal.ownerUserId));
+          const run = await call(getRunOp(runId, ctx.config.hostLocal.ownerUserId));
+          call = polling.poll;
           if (TERMINAL_RUN_STATUSES.has(run.status)) {
-            const tail = await traced(
+            const tail = await polling.run(
               getRunTimelineOp(runId, {
                 ownerUserId: ctx.config.hostLocal.ownerUserId,
                 ...(from === undefined ? {} : { fromSequence: from.toString() }),

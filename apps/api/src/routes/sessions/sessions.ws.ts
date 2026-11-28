@@ -28,6 +28,7 @@ import {
   SessionNotFoundError,
   SessionUnauthorizedError,
 } from "@sealant/api-contracts";
+import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime } from "@sealant/workspaces";
 import { Effect, Fiber, FiberSet, Predicate } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -123,62 +124,67 @@ export const SessionAttachRoute = HttpRouter.add(
           const daemon = yield* runtime.connect(target);
           const channel = yield* daemon.attachSession(daemonSessionId, { fromSequence: from });
           const { write } = yield* socket.writer;
-
-          // Daemon → client: drain the reliable channel into binary WS frames.
-          // On channel end (session settled or daemon gone) send the terminal
-          // text frame and close the socket, which ends the read loop below.
-          const iterator = channel[Symbol.asyncIterator]();
-          const pumpOutput = Effect.gen(function* () {
-            for (;;) {
-              const next = yield* Effect.promise(() => iterator.next());
-              if (next.done === true) {
-                break;
+          // The attach is set up: the request's span ends here, with the upgrade, the connect and
+          // the attach beneath it. The socket's life is not the request's: each input frame's
+          // daemon call is a short trace of its own, linked to the attach.
+          const opened = yield* requestOpened(101);
+          yield* Effect.gen(function* () {
+            // Daemon → client: drain the reliable channel into binary WS frames.
+            // On channel end (session settled or daemon gone) send the terminal
+            // text frame and close the socket, which ends the read loop below.
+            const iterator = channel[Symbol.asyncIterator]();
+            const pumpOutput = Effect.gen(function* () {
+              for (;;) {
+                const next = yield* Effect.promise(() => iterator.next());
+                if (next.done === true) {
+                  break;
+                }
+                yield* write(next.value);
               }
-              yield* write(next.value);
-            }
-            yield* write(JSON.stringify({ t: "end" }));
-            yield* write(new Socket.CloseEvent(1000, "session settled"));
-          }).pipe(Effect.ignore);
-          const outputFiber = yield* Effect.forkScoped(pumpOutput);
+              yield* write(JSON.stringify({ t: "end" }));
+              yield* write(new Socket.CloseEvent(1000, "session settled"));
+            }).pipe(Effect.ignore);
+            const outputFiber = yield* Effect.forkScoped(pumpOutput);
 
-          // Client → server: binary = PTY input on the HELD connection; text =
-          // control JSON. Completes when either side closes the socket.
-          const { pull } = yield* socket.reader;
-          const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
-            if (typeof data !== "string") {
-              return daemon.writeSessionInput(daemonSessionId, data).pipe(Effect.ignore);
-            }
-            let frame: unknown;
-            try {
-              frame = JSON.parse(data);
-            } catch {
+            // Client → server: binary = PTY input on the HELD connection; text =
+            // control JSON. Completes when either side closes the socket.
+            const { pull } = yield* socket.reader;
+            const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
+              if (typeof data !== "string") {
+                return daemon.writeSessionInput(daemonSessionId, data).pipe(Effect.ignore);
+              }
+              let frame: unknown;
+              try {
+                frame = JSON.parse(data);
+              } catch {
+                return Effect.void;
+              }
+              if (
+                Predicate.isObject(frame) &&
+                frame["t"] === "resize" &&
+                typeof frame["cols"] === "number" &&
+                typeof frame["rows"] === "number"
+              ) {
+                return daemon
+                  .resizePty(daemonSessionId, frame["cols"], frame["rows"])
+                  .pipe(Effect.ignore);
+              }
               return Effect.void;
-            }
-            if (
-              Predicate.isObject(frame) &&
-              frame["t"] === "resize" &&
-              typeof frame["cols"] === "number" &&
-              typeof frame["rows"] === "number"
-            ) {
-              return daemon
-                .resizePty(daemonSessionId, frame["cols"], frame["rows"])
-                .pipe(Effect.ignore);
-            }
-            return Effect.void;
-          };
-          // A frame's daemon call runs on its own fiber, started in frame order, so a slow
-          // round trip never holds back the frames behind it. Every close, clean or not, fails
-          // the pull, which ends the loop.
-          const inFlight = yield* FiberSet.make();
-          const runFrame = FiberSet.run(inFlight, { startImmediately: true });
-          yield* pull.pipe(
-            Effect.flatMap((frames) =>
-              Effect.forEach(frames, (data) => runFrame(onFrame(data)), { discard: true }),
-            ),
-            Effect.forever,
-            Effect.ignore,
-          );
-          yield* Fiber.interrupt(outputFiber);
+            };
+            // A frame's daemon call runs on its own fiber, started in frame order, so a slow
+            // round trip never holds back the frames behind it. Every close, clean or not, fails
+            // the pull, which ends the loop.
+            const inFlight = yield* FiberSet.make();
+            const runFrame = FiberSet.run(inFlight, { startImmediately: true });
+            yield* pull.pipe(
+              Effect.flatMap((frames) =>
+                Effect.forEach(frames, (data) => runFrame(onFrame(data)), { discard: true }),
+              ),
+              Effect.forever,
+              Effect.ignore,
+            );
+            yield* Fiber.interrupt(outputFiber);
+          }).pipe(linkedToRequest(opened));
         }),
       );
 

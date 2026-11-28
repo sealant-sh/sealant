@@ -60,6 +60,8 @@ afterEach(async () => {
 const serve = async (config: Partial<SealantConfig> = {}, readyAfter = 0) => {
   const received: Received[] = [];
   let workspaceReads = 0;
+  let outputReads = 0;
+  let runReads = 0;
   const server = createServer((request, response) => {
     const path = new URL(request.url ?? "/", "http://localhost").pathname;
     received.push({ path, headers: request.headers });
@@ -96,6 +98,30 @@ const serve = async (config: Partial<SealantConfig> = {}, readyAfter = 0) => {
         return json(response, workspace(workspaceReads > readyAfter ? "ready" : "queued"));
       }
       if (path === "/v1/sessions/ses_1") return json(response, sessionWire);
+      // A session whose output has no SSE stream: read by paging, the session exits on page 3.
+      if (path === "/v1/sessions/ses_poll")
+        return json(response, { ...sessionWire, sessionId: "ses_poll" });
+      if (path === "/v1/sessions/ses_poll/output/stream")
+        return json(response, { _tag: "Unavailable", message: "no stream here" }, 503);
+      if (path === "/v1/sessions/ses_poll/output") {
+        outputReads += 1;
+        return json(response, {
+          sessionId: "ses_poll",
+          chunks: outputReads === 1 ? [{ sequence: "1", dataBase64: "aGk=" }] : [],
+          nextFrom: "2",
+          status: outputReads >= 3 ? "exited" : "running",
+        });
+      }
+      // A run that is running until its third read.
+      if (path === "/v1/runs/run_wait") {
+        runReads += 1;
+        return json(response, {
+          ...execRun,
+          runId: "run_wait",
+          status: runReads >= 3 ? "completed" : "running",
+        });
+      }
+      if (path === "/v1/runs/run_wait/changes") return json(response, { files: [], diff: "" });
       if (path === "/v1/sessions/ses_1/output/stream") {
         response.writeHead(200, { "content-type": "text/event-stream" });
         response.end("event: output\nid: 1\ndata: aGk=\n\nevent: end\ndata: {}\n\n");
@@ -329,6 +355,40 @@ describe("SDK calls continue the caller's trace", () => {
     });
     const stream = s.received.find((request) => request.path.endsWith("/output/stream"));
     expect(traceparentOf(stream)).toEqual({ traceId: span.traceId, spanId: span.spanId });
+  });
+
+  it("reads output by paging, without SSE, in the caller's trace for the first page only", async () => {
+    const s = await serve();
+    const session = await (await s.client.workspaces.get("ws_1")).sessions.get("ses_poll");
+    const { span, value } = await inSpan(async () => {
+      const chunks = [];
+      for await (const chunk of session.output()) chunks.push(chunk);
+      return chunks;
+    });
+    expect(value.map((chunk) => chunk.sequence)).toEqual([1n]);
+    const pages = s.received.filter((request) => request.path === "/v1/sessions/ses_poll/output");
+    // Each later page is a poll of its own: a session read this way for an hour never grows the
+    // caller's trace by a page every 250 ms.
+    expect(pages.map((page) => traceparentOf(page)?.traceId)).toEqual([
+      span.traceId,
+      undefined,
+      undefined,
+    ]);
+  });
+
+  it("waits on a run with its polls outside the caller's trace, and its end inside it", async () => {
+    const s = await serve();
+    const run = await s.client.runs.get("run_wait");
+    const { span } = await inSpan(() => run.wait());
+    const traced = s.received
+      .filter((request) => request.path.startsWith("/v1/runs/run_wait"))
+      .map((request) => [request.path, traceparentOf(request)?.traceId]);
+    expect(traced).toEqual([
+      ["/v1/runs/run_wait", undefined],
+      ["/v1/runs/run_wait", undefined],
+      ["/v1/runs/run_wait", undefined],
+      ["/v1/runs/run_wait/changes", span.traceId],
+    ]);
   });
 
   it("sends the caller's trace on resource exec and backup", async () => {

@@ -25,6 +25,36 @@ export const bindRun = (
   return (effect) => ctx.runtime.run(effect, trace);
 };
 
+/** A trace that continues nothing: the call makes no spans and its request carries no trace header. */
+const NO_TRACE: CallerTrace = { parent: undefined, tracer: undefined, tracestate: undefined };
+
+/**
+ * The calls of a loop that polls until something ends (a run, a session's output), which may last
+ * as long as an agent does. Only the calls the loop makes in the caller's name join the caller's
+ * trace (a first read, a final drain, what is read once it ended); the polls between join none.
+ */
+export interface Polling {
+  /** The caller's trace, for a request the loop makes outside the runtime (its SSE stream). */
+  readonly trace: CallerTrace | undefined;
+  /** A call in the caller's trace: a read the caller is waiting on, not a poll. */
+  readonly run: <A, E>(effect: Effect.Effect<A, E, SdkServices>) => Promise<A>;
+  /**
+   * A poll, in no trace: its request starts a short trace of its own on the server, rather than
+   * growing the caller's trace by a few spans every half second for as long as the loop runs.
+   */
+  readonly poll: <A, E>(effect: Effect.Effect<A, E, SdkServices>) => Promise<A>;
+}
+
+/** {@link Polling} bound to the caller's trace captured now. */
+export const bindPolling = (ctx: SdkContext): Polling => {
+  const trace = captureTrace(ctx);
+  return {
+    trace,
+    run: (effect) => ctx.runtime.run(effect, trace),
+    poll: (effect) => ctx.runtime.run(effect, NO_TRACE),
+  };
+};
+
 /** An AsyncIterable whose iteration rejects — for surface that is typed now but not yet implemented. */
 export const notImplementedAsyncIterable = <A>(
   operation: string,
