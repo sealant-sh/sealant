@@ -41,6 +41,7 @@ import {
   releaseWorkspaceCredentialsOp,
   stopWorkspaceOp,
 } from "../effect/operations.js";
+import { READ_RETRY_BUDGET_MS, retryWorkspaceRead } from "../effect/read-retry.js";
 import { withCallerTrace } from "../effect/trace.js";
 import {
   SealantApiError,
@@ -745,9 +746,24 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
         );
       };
 
+      const readDeadline = (): number => {
+        const now = elapsed();
+        if (building) {
+          const buildRoom =
+            imageBuildTimeoutMs === undefined
+              ? READ_RETRY_BUDGET_MS
+              : Math.max(0, imageBuildTimeoutMs - (buildMs + (now - lastPollAt)));
+          return now + buildRoom;
+        }
+        return now + Math.max(0, readyTimeoutMs - (now - startedAt - buildMs));
+      };
+
       for (;;) {
         const details: WorkspaceDetails = await ctx.runtime.run(
-          getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId),
+          retryWorkspaceRead(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId), {
+            workspaceId: init.id,
+            deadline: readDeadline(),
+          }),
           trace,
         );
         const now = elapsed();
@@ -1010,7 +1026,13 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
       const deadline = elapsed() + STOP_TIMEOUT_MS;
       for (;;) {
         const details: WorkspaceDetails = await ctx.runtime
-          .run(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId), trace)
+          .run(
+            retryWorkspaceRead(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId), {
+              workspaceId: init.id,
+              deadline,
+            }),
+            trace,
+          )
           .catch((error: unknown) => {
             if (error instanceof SealantBudgetExceededError) {
               throw new SealantError(

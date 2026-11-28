@@ -5,11 +5,19 @@
  * control plane observed. Driven against a stub contract client (no live API).
  */
 import type { WorkspaceCaptureStatus, WorkspaceDetails } from "@sealant/api-contracts";
+import {
+  BudgetExceededError,
+  WorkspaceInternalServerError,
+  WorkspaceNotFoundError,
+} from "@sealant/api-contracts";
 import { Effect } from "effect";
+import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
+import { READ_RETRY_BUDGET_MS } from "./effect/read-retry.js";
 import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
+import { SealantApiError } from "./errors.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace, type WorkspaceInit } from "./facade/workspace.js";
 import { resolveInternalConfig } from "./internal/config.js";
@@ -65,6 +73,15 @@ const makeStub = (
   return { client: { workspaces } as unknown as ControlPlaneClient, stops, recovers };
 };
 
+const makeReadStub = (read: () => Effect.Effect<WorkspaceDetails, unknown>) => {
+  const workspaces = {
+    getWorkspace: read,
+    stopWorkspace: () => Effect.succeed({ workspaceId: "ws_1", status: "stopped" }),
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- stubs only the client methods this test calls; HttpApiClient methods are generic over a response mode a stub cannot answer.
+  return { workspaces } as unknown as ControlPlaneClient;
+};
+
 const makeCtx = (client: ControlPlaneClient): SdkContext => ({
   runtime: {
     run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
@@ -103,6 +120,10 @@ describe("workspace.runtimeDeadline()", () => {
 });
 
 describe("workspace.ready() polling", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("looks again soon, so a workspace ready a moment later is answered a moment later", async () => {
     let reads = 0;
     const stub = makeStub(() =>
@@ -113,6 +134,148 @@ describe("workspace.ready() polling", () => {
     expect(reads).toBe(3);
     // Waits of 100 and 200 ms, where two fixed waits of 2 s used to pass.
     expect(Date.now() - startedAt).toBeLessThan(1_000);
+  });
+
+  it("retries transient transport and 5xx read failures until the workspace is ready", async () => {
+    vi.useFakeTimers();
+    const request = HttpClientRequest.get("http://stub.invalid/v1/workspaces/ws_1");
+    const outcomes: Effect.Effect<WorkspaceDetails, unknown>[] = [
+      Effect.succeed(details({ status: "running" })),
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.TransportError({ request, description: "socket hang up" }),
+        }),
+      ),
+      Effect.fail(
+        new HttpClientError.HttpClientError({
+          reason: new HttpClientError.DecodeError({
+            request,
+            response: HttpClientResponse.fromWeb(
+              request,
+              new Response("bad gateway", { status: 502, headers: { "retry-after": "1" } }),
+            ),
+          }),
+        }),
+      ),
+      Effect.fail(
+        new WorkspaceInternalServerError({ message: "Database momentarily unavailable." }),
+      ),
+      Effect.succeed(details({ status: "ready" })),
+    ];
+    let reads = 0;
+    const client = makeReadStub(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        return outcomes.shift() ?? Effect.succeed(details({ status: "ready" }));
+      }),
+    );
+
+    const pending = workspaceFor(client).ready();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await expect(pending).resolves.toMatchObject({ id: "ws_1" });
+    expect(reads).toBe(5);
+  });
+
+  it("fails immediately on non-retryable 404 and 429 budget refusals without retrying", async () => {
+    vi.useFakeTimers();
+    for (const failure of [
+      new WorkspaceNotFoundError({ message: "Workspace not found: ws_1" }),
+      new BudgetExceededError({
+        message: "Rate limit exceeded",
+        budget: "owner",
+        limit: 100,
+        retryAfterSeconds: 30,
+      }),
+    ]) {
+      let reads = 0;
+      const client = makeReadStub(() =>
+        Effect.suspend(() => {
+          reads += 1;
+          return Effect.fail(failure);
+        }),
+      );
+      const outcome = workspaceFor(client)
+        .ready()
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await outcome).toBeDefined();
+      expect(reads).toBe(1);
+    }
+  });
+
+  it("gives up after the retry budget on sustained 5xx errors and names the workspace", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const client = makeReadStub(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        return Effect.fail(new WorkspaceInternalServerError({ message: "Still down." }));
+      }),
+    );
+    const outcome = workspaceFor(client)
+      .ready()
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(READ_RETRY_BUDGET_MS + 5_000);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(SealantApiError);
+    if (error instanceof SealantApiError) {
+      expect(error.status).toBe(500);
+      expect(error.message).toMatch(
+        /^Reading workspace ws_1 failed \(read \d+ times\): Still down\.$/,
+      );
+    }
+    expect(reads).toBe(6 + Math.floor((READ_RETRY_BUDGET_MS - 3_100) / 2_000));
+  });
+
+  it("bounds transient retries by readyTimeoutMs when shorter than the retry budget", async () => {
+    vi.useFakeTimers();
+    let reads = 0;
+    const client = makeReadStub(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        return Effect.fail(new WorkspaceInternalServerError({ message: "Down." }));
+      }),
+    );
+    const outcome = workspaceFor(client)
+      .ready({ readyTimeoutMs: 1_000 })
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    await vi.advanceTimersByTimeAsync(2_000);
+    const error = await outcome;
+    expect(error).toBeInstanceOf(SealantApiError);
+    // 100 + 200 + 400 = 700 ms; next backoff (800 ms) exceeds remaining 300 ms -> 4 reads total.
+    expect(reads).toBe(4);
+  });
+
+  it("retries a transient transport failure while observing workspace.stop()", async () => {
+    vi.useFakeTimers();
+    const request = HttpClientRequest.get("http://stub.invalid/v1/workspaces/ws_1");
+    let reads = 0;
+    const client = makeReadStub(() =>
+      Effect.suspend(() => {
+        reads += 1;
+        if (reads === 1) {
+          return Effect.fail(
+            new HttpClientError.HttpClientError({
+              reason: new HttpClientError.TransportError({ request, description: "reset" }),
+            }),
+          );
+        }
+        return Effect.succeed(details({ status: "stopped" }));
+      }),
+    );
+    const pending = workspaceFor(client).stop();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await expect(pending).resolves.toMatchObject({ state: "stopped" });
+    expect(reads).toBe(2);
   });
 });
 
