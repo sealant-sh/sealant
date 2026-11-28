@@ -16,6 +16,7 @@ export {
   CLAUDE_API_KEY_FILE_NAME,
   CLAUDE_CONFIG_DIR_ENV_KEY,
   CLAUDE_CREDENTIALS_FILE_NAME,
+  claudeCodeExecutableSpecifiers,
   isNewerClaudeCredentials,
   isPlausibleClaudeExpiry,
   MAX_PLAUSIBLE_CLAUDE_EXPIRY_AHEAD_MS,
@@ -25,6 +26,7 @@ export {
   readClaudeConfigDirCredentials,
   readStoredClaudeExpiresAt,
   removeClaudeConfigDir,
+  resolveClaudeCodeExecutable,
   type ProvisionedClaudeConfigDir,
   type ProvisionedClaudeKeyDir,
 } from "./claude-session.js";

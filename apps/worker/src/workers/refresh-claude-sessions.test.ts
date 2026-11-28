@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+
+import { resolveClaudeCodeExecutable } from "@sealant/credentials";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   CLAUDE_SESSION_REFRESH_HORIZON_MS,
@@ -30,5 +33,20 @@ describe("needsClaudeSessionRefresh", () => {
 
   it("sweeps more often than the horizon so no expiry can slip between ticks", () => {
     expect(CLAUDE_SESSION_REFRESH_INTERVAL_MS).toBeLessThan(CLAUDE_SESSION_REFRESH_HORIZON_MS);
+  });
+});
+
+describe("worker Claude CLI resolution", () => {
+  it("resolves the vendored Claude binary without calling process.report.getReport()", () => {
+    const getReportSpy = vi.spyOn(process.report, "getReport").mockImplementation(() => {
+      throw new Error("process.report.getReport must never run during session refresh");
+    });
+    try {
+      const bin = resolveClaudeCodeExecutable(import.meta.url);
+      expect(existsSync(bin)).toBe(true);
+      expect(getReportSpy).not.toHaveBeenCalled();
+    } finally {
+      getReportSpy.mockRestore();
+    }
   });
 });

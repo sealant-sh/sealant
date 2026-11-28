@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { EndpointUrl } from "@sealant/api-contracts";
 import { provisionClaudeKeyDir, removeClaudeConfigDir } from "@sealant/credentials";
 import { Effect, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   claudeEngineLayer,
@@ -200,4 +200,32 @@ describe("claude engine environment", () => {
       expect(env).not.toHaveProperty(name);
     }
   });
+
+  it("passes an explicit resolved Claude CLI binary path and never calls process.report.getReport()", async () => {
+    const getReportSpy = vi.spyOn(process.report, "getReport").mockImplementation(() => {
+      throw new Error("process.report.getReport must never run on an inference request");
+    });
+    try {
+      let capturedPath: string | undefined;
+      const capturing: NonNullable<ClaudeEngineOptions["query"]> = (params) => {
+        capturedPath = params.options?.pathToClaudeCodeExecutable;
+        throw new Error("captured");
+      };
+      await expect(
+        start(keyStart(), { query: capturing, anthropicBaseUrl: "http://fake.invalid" }),
+      ).rejects.toMatchObject({ reason: "engine" });
+
+      expect(capturedPath).toBeTypeOf("string");
+      expect(capturedPath !== undefined && existsSync(capturedPath)).toBe(true);
+
+      // Run against the real @anthropic-ai/claude-agent-sdk query() with getReport() poisoned:
+      // confirms the SDK skips its internal musl/glibc getReport() probe when the path is provided.
+      fake.reply({ type: "text", text: "answered without getReport" });
+      const turn = await start(keyStart());
+      expect(turn.turn).toMatchObject({ type: "done", text: "answered without getReport" });
+      expect(getReportSpy).not.toHaveBeenCalled();
+    } finally {
+      getReportSpy.mockRestore();
+    }
+  }, 60_000);
 });

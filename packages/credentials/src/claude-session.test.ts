@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { describe, expect, it } from "@effect/vitest";
 
 import {
+  claudeCodeExecutableSpecifiers,
   isNewerClaudeCredentials,
   isPlausibleClaudeExpiry,
   MAX_PLAUSIBLE_CLAUDE_EXPIRY_AHEAD_MS,
@@ -13,6 +14,7 @@ import {
   readClaudeConfigDirCredentials,
   readStoredClaudeExpiresAt,
   removeClaudeConfigDir,
+  resolveClaudeCodeExecutable,
 } from "./claude-session.js";
 
 describe("isNewerClaudeCredentials", () => {
@@ -113,5 +115,40 @@ describe("provisionClaudeTokenDir", () => {
     expect(readdirSync(configDir)).toEqual([]);
     removeClaudeConfigDir(configDir);
     expect(existsSync(configDir)).toBe(false);
+  });
+});
+
+describe("claudeCodeExecutableSpecifiers", () => {
+  it("orders glibc before musl on glibc linux and musl first on musl linux", () => {
+    expect(
+      claudeCodeExecutableSpecifiers({ platform: "linux", arch: "arm64", musl: false }),
+    ).toEqual([
+      "@anthropic-ai/claude-agent-sdk-linux-arm64/claude",
+      "@anthropic-ai/claude-agent-sdk-linux-arm64-musl/claude",
+    ]);
+    expect(claudeCodeExecutableSpecifiers({ platform: "linux", arch: "x64", musl: true })).toEqual([
+      "@anthropic-ai/claude-agent-sdk-linux-x64-musl/claude",
+      "@anthropic-ai/claude-agent-sdk-linux-x64/claude",
+    ]);
+  });
+
+  it("matches darwin, win32 and android binary paths", () => {
+    expect(claudeCodeExecutableSpecifiers({ platform: "darwin", arch: "arm64" })).toEqual([
+      "@anthropic-ai/claude-agent-sdk-darwin-arm64/claude",
+    ]);
+    expect(claudeCodeExecutableSpecifiers({ platform: "win32", arch: "x64" })).toEqual([
+      "@anthropic-ai/claude-agent-sdk-win32-x64/claude.exe",
+    ]);
+    expect(claudeCodeExecutableSpecifiers({ platform: "android", arch: "arm64" })).toEqual([
+      "@anthropic-ai/claude-agent-sdk-linux-arm64-android/claude",
+    ]);
+  });
+});
+
+describe("resolveClaudeCodeExecutable", () => {
+  it("throws a descriptive error when no binary exists for the target platform", () => {
+    expect(() =>
+      resolveClaudeCodeExecutable(import.meta.url, { platform: "freebsd", arch: "mips" }),
+    ).toThrow(/Native Claude Code CLI binary for freebsd-mips not found/);
   });
 });
