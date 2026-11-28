@@ -33,6 +33,7 @@ import {
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { EndpointUrl } from "@sealant/api-contracts";
+import { resolveClaudeCodeExecutable } from "@sealant/credentials";
 import { Context, Effect, Layer, Predicate } from "effect";
 
 import type { Exchange } from "./exchange.js";
@@ -353,9 +354,11 @@ const makeClaudeEngine = (options: ClaudeEngineOptions = {}): InferenceEngineSer
 
     let messages: ReturnType<typeof query>;
     try {
+      const pathToClaudeCodeExecutable = resolveClaudeCodeExecutable(import.meta.url);
       messages = runQuery({
         prompt: input.prompt,
         options: {
+          pathToClaudeCodeExecutable,
           spawnClaudeCodeProcess,
           env: buildEnv(input.auth, options.anthropicBaseUrl),
           ...authSettings(input.auth),

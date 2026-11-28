@@ -1,4 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  accessSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -143,3 +152,137 @@ export const provisionClaudeKeyDir = (input: {
     writeFileSync(keyPath, input.apiKey, { mode: 0o600 });
     return { configDir, keyPath };
   });
+
+// ---------------------------------------------------------------------------
+// Vendored Claude Code CLI resolution (without process.report.getReport())
+// ---------------------------------------------------------------------------
+
+const CLAUDE_AGENT_SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
+
+let cachedIsMuslLinux: boolean | undefined;
+
+/**
+ * Detect musl Linux without calling `process.report.getReport()`. Node's `getReport()` walks every
+ * open libuv socket and runs synchronous reverse-DNS `getnameinfo()` lookups on the main thread,
+ * freezing an HTTP server for 16s+ per open keep-alive socket when PTR lookups time out.
+ */
+const isMuslLinux = (): boolean => {
+  if (cachedIsMuslLinux !== undefined) {
+    return cachedIsMuslLinux;
+  }
+  if (process.platform !== "linux") {
+    cachedIsMuslLinux = false;
+    return false;
+  }
+  try {
+    if (existsSync("/etc/alpine-release")) {
+      cachedIsMuslLinux = true;
+      return true;
+    }
+    cachedIsMuslLinux = readdirSync("/lib").some((entry) => entry.startsWith("ld-musl-"));
+    return cachedIsMuslLinux;
+  } catch {
+    cachedIsMuslLinux = false;
+    return false;
+  }
+};
+
+/**
+ * Candidate vendored binary specifiers matching `@anthropic-ai/claude-agent-sdk`'s platform layout,
+ * ordered by preference for the target platform, arch and libc.
+ */
+export const claudeCodeExecutableSpecifiers = (input?: {
+  readonly platform?: NodeJS.Platform;
+  readonly arch?: string;
+  readonly musl?: boolean;
+}): readonly string[] => {
+  const platform = input?.platform ?? process.platform;
+  const arch = input?.arch ?? process.arch;
+  const ext = platform === "win32" ? ".exe" : "";
+  const packages =
+    platform === "android"
+      ? [`${CLAUDE_AGENT_SDK_PACKAGE}-linux-${arch}-android`]
+      : platform === "linux"
+        ? (input?.musl ?? isMuslLinux())
+          ? [
+              `${CLAUDE_AGENT_SDK_PACKAGE}-linux-${arch}-musl`,
+              `${CLAUDE_AGENT_SDK_PACKAGE}-linux-${arch}`,
+            ]
+          : [
+              `${CLAUDE_AGENT_SDK_PACKAGE}-linux-${arch}`,
+              `${CLAUDE_AGENT_SDK_PACKAGE}-linux-${arch}-musl`,
+            ]
+        : [`${CLAUDE_AGENT_SDK_PACKAGE}-${platform}-${arch}`];
+  return packages.map((pkg) => `${pkg}/claude${ext}`);
+};
+
+const resolvedClaudeExecutables = new Map<string, string>();
+
+const tryResolveFrom = (
+  resolver: NodeJS.Require,
+  specifiers: readonly string[],
+): string | undefined => {
+  for (const specifier of specifiers) {
+    try {
+      const candidate = resolver.resolve(specifier);
+      accessSync(candidate);
+      return candidate;
+    } catch {
+      // Try next candidate or fallback resolver.
+    }
+  }
+  return undefined;
+};
+
+/**
+ * Resolve the vendored Claude Code native binary once per caller module URL and cache it, avoiding
+ * `@anthropic-ai/claude-agent-sdk`'s per-call discovery (which invokes `process.report.getReport()`
+ * on Linux and blocks the event loop on open sockets).
+ *
+ * Checks `fromUrl` directly first (production esbuild bundles where `stage-agent-cli.mjs` places
+ * the platform package beside `dist/index.js`), then falls back to resolving through the installed
+ * `@anthropic-ai/claude-agent-sdk` package (pnpm workspaces and tests).
+ */
+export const resolveClaudeCodeExecutable = (
+  fromUrl: string,
+  options?: {
+    readonly platform?: NodeJS.Platform;
+    readonly arch?: string;
+    readonly musl?: boolean;
+  },
+): string => {
+  const isDefault =
+    options?.platform === undefined && options?.arch === undefined && options?.musl === undefined;
+  if (isDefault) {
+    const cached = resolvedClaudeExecutables.get(fromUrl);
+    if (cached !== undefined) {
+      return cached;
+    }
+  }
+  const platform = options?.platform ?? process.platform;
+  const arch = options?.arch ?? process.arch;
+  const specifiers = claudeCodeExecutableSpecifiers({
+    platform,
+    arch,
+    ...(options?.musl === undefined ? {} : { musl: options.musl }),
+  });
+  const fromRequire = createRequire(fromUrl);
+  const direct = tryResolveFrom(fromRequire, specifiers);
+  if (direct !== undefined) {
+    if (isDefault) resolvedClaudeExecutables.set(fromUrl, direct);
+    return direct;
+  }
+  try {
+    const sdkEntry = fromRequire.resolve(CLAUDE_AGENT_SDK_PACKAGE);
+    const viaSdk = tryResolveFrom(createRequire(sdkEntry), specifiers);
+    if (viaSdk !== undefined) {
+      if (isDefault) resolvedClaudeExecutables.set(fromUrl, viaSdk);
+      return viaSdk;
+    }
+  } catch {
+    // Fall through to unified error below.
+  }
+  throw new Error(
+    `Native Claude Code CLI binary for ${platform}-${arch} not found (tried ${specifiers.join(", ")}).`,
+  );
+};

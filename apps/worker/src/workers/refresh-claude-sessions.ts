@@ -25,6 +25,7 @@ import {
   readClaudeConfigDirCredentials,
   readStoredClaudeExpiresAt,
   removeClaudeConfigDir,
+  resolveClaudeCodeExecutable,
   type CredentialCipherService,
 } from "@sealant/credentials";
 import {
@@ -106,6 +107,7 @@ const runRefreshPing = async (configDir: string): Promise<void> => {
     const exchange = query({
       prompt: REFRESH_PING_PROMPT,
       options: {
+        pathToClaudeCodeExecutable: resolveClaudeCodeExecutable(import.meta.url),
         env: buildPingEnv(configDir),
         cwd: tmpdir(),
         tools: [],
