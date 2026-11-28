@@ -28,7 +28,8 @@ export const requestOpened = (
     const span = yield* Effect.serviceOption(Tracer.ParentSpan);
     if (Option.isNone(span)) return undefined;
     const request = span.value;
-    if (request._tag !== "Span" || request.kind !== "server" || request.status._tag === "Ended") {
+    // An external span (a caller's, from its headers) has no status: this process never ends it.
+    if (!("status" in request) || request.kind !== "server" || "endTime" in request.status) {
       return undefined;
     }
     const incoming = yield* HttpServerRequest.HttpServerRequest;

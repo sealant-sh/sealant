@@ -30,12 +30,13 @@ const NO_TRACE: CallerTrace = { parent: undefined, tracer: undefined, tracestate
 
 /**
  * The calls of a loop that polls until something ends (a run, a session's output), which may last
- * as long as an agent does. Only the calls that open and close the loop join the caller's trace.
+ * as long as an agent does. Only the calls the loop makes in the caller's name join the caller's
+ * trace (a first read, a final drain, what is read once it ended); the polls between join none.
  */
 export interface Polling {
   /** The caller's trace, for a request the loop makes outside the runtime (its SSE stream). */
   readonly trace: CallerTrace | undefined;
-  /** A call in the caller's trace: one that opens or closes the loop. */
+  /** A call in the caller's trace: a read the caller is waiting on, not a poll. */
   readonly run: <A, E>(effect: Effect.Effect<A, E, SdkServices>) => Promise<A>;
   /**
    * A poll, in no trace: its request starts a short trace of its own on the server, rather than

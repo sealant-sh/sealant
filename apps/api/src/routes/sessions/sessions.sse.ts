@@ -186,10 +186,11 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       // session reads beneath it, not when the client goes away. `paginate` emits each frame in
       // the step's array as one stream element. A step runs every 250 ms for as long as the
       // session lives, so its reads make no spans; what the stream did is told once, when it
-      // ends, by a short trace of its own linked to the request.
+      // ends, by a short trace of its own linked to the request (frames sent count pings and the
+      // end event too).
       const opened = yield* requestOpened(200);
       const openedAt = Date.now();
-      let eventsSent = 0;
+      let framesSent = 0;
       const endOutput = (exit: Exit.Exit<unknown, unknown>) =>
         Effect.withSpan(Effect.void, "sealant.session.end_output", {
           attributes: {
@@ -199,7 +200,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
               : Cause.hasInterruptsOnly(exit.cause)
                 ? "client_closed"
                 : "failed",
-            "sealant.output.events_sent": eventsSent,
+            "sealant.output.frames_sent": framesSent,
             "sealant.output.open_ms": Date.now() - openedAt,
           },
           captureStackTrace: false,
@@ -212,7 +213,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       ).pipe(
         Stream.tap(() =>
           Effect.sync(() => {
-            eventsSent += 1;
+            framesSent += 1;
           }),
         ),
         Stream.onExit(endOutput),

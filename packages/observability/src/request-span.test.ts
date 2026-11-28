@@ -1,6 +1,7 @@
+import { NodeHttpServer } from "@effect/platform-node";
 import { Effect, Layer, Option, Stream, Tracer } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
-import { afterEach, describe, expect, it } from "vitest";
+import { HttpClient, HttpRouter, HttpServerResponse } from "effect/http";
+import { describe, expect, it } from "vitest";
 
 import { linkedToRequest, requestOpened } from "./request-span.js";
 import { sentryShapedTracer } from "./sentry-span.js";
@@ -41,11 +42,6 @@ const exportingTracer = () => {
   return { exported, tracer: sentryShapedTracer(recording) };
 };
 
-const disposers: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const dispose of disposers.splice(0)) await dispose();
-});
-
 /**
  * An event stream that stays open after its headers: its request opens it, sends three events,
  * and ends with a span of its own (holding one beneath it) as the stream finishes.
@@ -74,14 +70,20 @@ const streamRoute = HttpRouter.use((router) =>
 describe("a request that stays open as a stream", () => {
   it("ends its span once, when the stream is set up, and links the stream's own trace to it", async () => {
     const { exported, tracer } = exportingTracer();
-    const { handler, dispose } = HttpRouter.toWebHandler(
-      Layer.mergeAll(streamRoute, Layer.succeed(Tracer.Tracer, tracer)),
-      { disableLogger: true },
+    // A real Node server: Effect's request tracer ends a request's span only once its body has
+    // been written to the socket, so without `requestOpened` the span outlives the stream.
+    const server = HttpRouter.serve(streamRoute, { disableLogger: true }).pipe(
+      Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
+      Layer.provideMerge(NodeHttpServer.layerTest),
     );
-    disposers.push(dispose);
-
-    const response = await handler(new Request("http://localhost/v1/streams/str_1?token=secret"));
-    expect(await response.text()).toBe("data: one\n\ndata: two\n\ndata: three\n\n");
+    const text = await Effect.runPromise(
+      Effect.gen(function* () {
+        const client = yield* HttpClient.HttpClient;
+        const response = yield* client.get("/v1/streams/str_1?token=secret");
+        return yield* response.text;
+      }).pipe(Effect.provide(server)),
+    );
+    expect(text).toBe("data: one\n\ndata: two\n\ndata: three\n\n");
 
     // The request's span went out before anything the stream did, and only once: Effect's tracer
     // ending it again when the body finished exported nothing.
