@@ -329,13 +329,21 @@ export class SessionBadGatewayError extends Schema.TaggedError<SessionBadGateway
   "SessionBadGatewayError",
   { message: Schema.String },
   { httpApiStatus: 502 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 export class SessionInternalServerError extends Schema.TaggedError<SessionInternalServerError>()(
   "SessionInternalServerError",
   { message: Schema.String },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const sessionIdParams = Schema.Struct({ sessionId: NonEmptyString });
 

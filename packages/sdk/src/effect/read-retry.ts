@@ -5,17 +5,14 @@
  * backoff, within a bounded total wait. Anything else (a 404, a 400, a body that does not decode)
  * fails at once. Either way the failure names the run, so a caller can still read its result.
  */
-import {
-  BudgetExceededError,
-  RunInternalServerError,
-  WorkspaceInternalServerError,
-} from "@sealant/api-contracts";
+import { isRateLimitedContractError, isTransientContractError } from "@sealant/api-contracts";
 import { Duration, Effect, Result } from "effect";
 import { HttpClientError } from "effect/http";
 
 import { SealantApiError } from "../errors.js";
 import { elapsed } from "../internal/clock.js";
 import { toSealantError } from "../internal/map-error.js";
+import { CurrentRetryPolicy, NO_HTTP_RETRY_POLICY, parseRetryAfterMs } from "./retry-middleware.js";
 
 /** The first backoff when the answer names no `Retry-After`; it doubles up to the cap. */
 const READ_RETRY_FIRST_MS = 100;
@@ -23,18 +20,12 @@ const READ_RETRY_MAX_BACKOFF_MS = 2_000;
 /** The most one read waits across all its retries: a whole budget window, and no more. */
 export const READ_RETRY_BUDGET_MS = 60_000;
 
-/** `Retry-After` in milliseconds: delay-seconds or an HTTP date. */
-const retryAfterMs = (value: string | undefined, now: number): number | undefined => {
-  if (value === undefined || value.trim().length === 0) return undefined;
-  const seconds = Number(value);
-  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1_000);
-  const at = Date.parse(value);
-  return Number.isNaN(at) ? undefined : Math.max(0, at - now);
-};
-
 const statusOf = (error: unknown): number | undefined => {
-  if (error instanceof BudgetExceededError) return 429;
-  if (error instanceof RunInternalServerError || error instanceof WorkspaceInternalServerError) {
+  if (isRateLimitedContractError(error)) return 429;
+  if (isTransientContractError(error)) {
+    const tag = error["_tag"];
+    if (tag.endsWith("BadGatewayError")) return 502;
+    if (tag.endsWith("UnavailableError")) return 503;
     return 500;
   }
   if (HttpClientError.isHttpClientError(error) && "response" in error.reason) {
@@ -55,10 +46,10 @@ export const readRetryDelayMs = (
 ): number | undefined => {
   const retryBudget = options?.retryBudgetExceeded ?? true;
   const backoff = Math.min(READ_RETRY_FIRST_MS * 2 ** attempt, READ_RETRY_MAX_BACKOFF_MS);
-  if (error instanceof BudgetExceededError) {
+  if (isRateLimitedContractError(error)) {
     return retryBudget ? Math.max(error.retryAfterSeconds * 1_000, backoff) : undefined;
   }
-  if (error instanceof RunInternalServerError || error instanceof WorkspaceInternalServerError) {
+  if (isTransientContractError(error)) {
     return backoff;
   }
   if (!HttpClientError.isHttpClientError(error)) return undefined;
@@ -68,7 +59,7 @@ export const readRetryDelayMs = (
   const status = reason.response.status;
   if (status === 429 && !retryBudget) return undefined;
   if (status !== 429 && status < 500) return undefined;
-  const after = retryAfterMs(reason.response.headers["retry-after"], now);
+  const after = parseRetryAfterMs(reason.response.headers["retry-after"], now);
   return after === undefined ? backoff : Math.max(after, backoff);
 };
 
@@ -82,8 +73,11 @@ export const retryRead = <A, E, R>(
 ): Effect.Effect<A, SealantApiError, R> =>
   Effect.gen(function* () {
     let waited = 0;
+    // Own the retry schedule here (up to 60 s / deadline) without nesting middleware retries,
+    // while keeping the middleware's per-attempt HTTP read timeout active.
+    const singleAttempt = Effect.provideService(read, CurrentRetryPolicy, NO_HTTP_RETRY_POLICY);
     for (let attempt = 0; ; attempt += 1) {
-      const result = yield* Effect.result(read);
+      const result = yield* Effect.result(singleAttempt);
       if (Result.isSuccess(result)) return result.success;
       const error = result.failure;
       // The Retry-After date is read on the wall clock; the deadline is on elapsed().
@@ -117,8 +111,9 @@ export const retryWorkspaceRead = <A, E, R>(
 ): Effect.Effect<A, E | SealantApiError, R> =>
   Effect.gen(function* () {
     let waited = 0;
+    const singleAttempt = Effect.provideService(read, CurrentRetryPolicy, NO_HTTP_RETRY_POLICY);
     for (let attempt = 0; ; attempt += 1) {
-      const result = yield* Effect.result(read);
+      const result = yield* Effect.result(singleAttempt);
       if (Result.isSuccess(result)) return result.success;
       const error = result.failure;
       const delay = readRetryDelayMs(error, attempt, Date.now(), { retryBudgetExceeded: false });

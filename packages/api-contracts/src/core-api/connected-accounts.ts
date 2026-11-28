@@ -216,7 +216,11 @@ export class ConnectedAccountServiceUnavailableError extends Schema.TaggedError<
     message: Schema.String,
   },
   { httpApiStatus: 503 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 export class ConnectedAccountInternalServerError extends Schema.TaggedError<ConnectedAccountInternalServerError>()(
   "ConnectedAccountInternalServerError",
@@ -224,7 +228,11 @@ export class ConnectedAccountInternalServerError extends Schema.TaggedError<Conn
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const connectedAccountIdParams = Schema.Struct({ connectedAccountId: NonEmptyString });
 const connectedAccountProviderParams = Schema.Struct({ provider: connectedAccountProviderSchema });

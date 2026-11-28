@@ -100,7 +100,11 @@ export class ProfileInternalServerError extends Schema.TaggedError<ProfileIntern
     message: Schema.String,
   },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const profileIdParams = Schema.Struct({ profileId: NonEmptyString });
 

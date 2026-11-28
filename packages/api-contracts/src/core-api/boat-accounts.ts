@@ -380,13 +380,21 @@ export class BoatAccountServiceUnavailableError extends Schema.TaggedError<BoatA
   "BoatAccountServiceUnavailableError",
   { message: Schema.String },
   { httpApiStatus: 503 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 export class BoatAccountInternalServerError extends Schema.TaggedError<BoatAccountInternalServerError>()(
   "BoatAccountInternalServerError",
   { message: Schema.String },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const boatAccountIdParams = Schema.Struct({ boatAccountId: BoatAccountId });
 /** Rotation and removal also take `default`, to refuse it by name (`boat-account-environment`). */

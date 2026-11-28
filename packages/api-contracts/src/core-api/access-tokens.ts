@@ -77,7 +77,11 @@ export class AccessTokenInternalServerError extends Schema.TaggedError<AccessTok
   "AccessTokenInternalServerError",
   { message: Schema.String },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const tokenIdParams = Schema.Struct({ tokenId: NonEmptyString });
 

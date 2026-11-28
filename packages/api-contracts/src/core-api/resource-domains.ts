@@ -258,7 +258,11 @@ export class ResourceDomainInternalServerError extends Schema.TaggedError<Resour
   "ResourceDomainInternalServerError",
   { message: Schema.String },
   { httpApiStatus: 500 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const memberParams = Schema.Struct({ resourceDomainId: ResourceDomainId, userId: PersonId });
 const memberErrors = [

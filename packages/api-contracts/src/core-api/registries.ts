@@ -97,7 +97,11 @@ export class RegistriesBadGatewayError extends Schema.TaggedError<RegistriesBadG
     message: Schema.String,
   },
   { httpApiStatus: 502 },
-) {}
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
 
 const registryIdParams = Schema.Struct({ registryId: NonEmptyString });
 
