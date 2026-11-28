@@ -68,7 +68,7 @@ import { redactStrings } from "./support.js";
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new InferenceInternalServerError({ message }),
 );
 

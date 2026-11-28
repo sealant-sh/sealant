@@ -18,10 +18,7 @@ import { Effect } from "effect";
 
 import { internalErrors } from "../internal-error.js";
 
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new AccessTokenInternalServerError({ message }),
 );
 

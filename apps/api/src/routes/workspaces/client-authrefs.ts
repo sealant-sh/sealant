@@ -13,14 +13,7 @@ import { env } from "../../runtime-env.js";
 import { internalErrors } from "../internal-error.js";
 import { gitHubWebHostOf, urlIsInstallationRepository } from "./credential-destinations.js";
 
-const toErrorMessage = (error: unknown, fallback: string) => {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message;
-  }
-  return fallback;
-};
-
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new WorkspaceInternalServerError({ message }),
 );
 

@@ -24,12 +24,7 @@ import { Effect } from "effect";
 import { env } from "../../runtime-env.js";
 import { internalErrors } from "../internal-error.js";
 
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
-const { withInternalError, failInternal } = internalErrors(
-  (message) => new UserInternalServerError({ message }),
-);
+const { withInternalError } = internalErrors((message) => new UserInternalServerError({ message }));
 
 const mapUser = (user: UserRecord): UserWire => ({
   userId: user.id,

@@ -28,11 +28,7 @@ type ProfileRecord = NonNullable<
   Effect.Success<ReturnType<ProfileRepoServiceShape["getProfileById"]>>
 >;
 
-const toErrorMessage = (error: unknown, fallback: string): string => {
-  return error instanceof Error ? error.message : fallback;
-};
-
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new ProfileInternalServerError({ message }),
 );
 

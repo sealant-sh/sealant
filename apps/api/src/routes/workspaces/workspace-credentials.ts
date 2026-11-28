@@ -141,9 +141,6 @@ export const withRunPermit = <A, E, R>(
 /** The home a launch wrote its own logins into when it named none (`$HOME`, root's home). */
 const LAUNCH_HOME = "/root";
 
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
 const { withInternalError, failInternal } = internalErrors(
   (message) => new WorkspaceInternalServerError({ message }),
 );

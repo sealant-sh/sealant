@@ -102,7 +102,7 @@ const EXIT_WAIT_INTERVAL_MS = 250;
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new SessionInternalServerError({ message }),
 );
 

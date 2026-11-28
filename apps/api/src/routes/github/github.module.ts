@@ -113,7 +113,7 @@ const toInstallationStatusFromRemote = (
   return installation.suspendedAt === undefined ? "active" : "suspended";
 };
 
-const { withInternalError, failInternal } = internalErrors(
+const { withInternalError } = internalErrors(
   (message) => new GitHubInternalServerError({ message }),
 );
 
