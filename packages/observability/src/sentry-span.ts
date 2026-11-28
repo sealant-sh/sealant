@@ -459,6 +459,9 @@ export const sentryShapedTracer = (
       });
       const end = span.end.bind(span);
       span.end = (endTime, exit) => {
+        // A request that stays open as a stream ends its span early (`requestOpened`); Effect's
+        // request tracer ends it again when the response finishes, which must not export it twice.
+        if (span.status._tag === "Ended") return;
         try {
           const shaped = shapeSpan(span.name, span.kind, span.attributes);
           for (const [key, value] of Object.entries({ ...common, ...shaped.attributes })) {

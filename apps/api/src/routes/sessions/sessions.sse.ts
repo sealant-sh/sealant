@@ -26,8 +26,9 @@ import {
   WorkspaceSessionRepo,
   type WorkspaceSession,
 } from "@sealant/db";
+import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { TelemetryQuery } from "@sealant/telemetry";
-import { Effect, Option, Stream, Tracer } from "effect";
+import { Cause, Effect, Exit, Option, Stream, Tracer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { admitRawRequest } from "../../services/service-principals.js";
@@ -181,15 +182,40 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         | WorkspaceRuntimeInstanceRepo
         | WorkspaceSessionRepo
       >();
-      // `paginate` emits each frame in the step's array as one stream element. A step runs every
-      // 250 ms for as long as the session lives, so its reads make no spans: the request's trace
-      // ends with the request, and the tail never hangs hours of polls beneath it.
+      // The request's trace ends once the stream is set up: its span ends here, with the auth and
+      // session reads beneath it, not when the client goes away. `paginate` emits each frame in
+      // the step's array as one stream element. A step runs every 250 ms for as long as the
+      // session lives, so its reads make no spans; what the stream did is told once, when it
+      // ends, by a short trace of its own linked to the request.
+      const opened = yield* requestOpened(200);
+      const openedAt = Date.now();
+      let eventsSent = 0;
+      const endOutput = (exit: Exit.Exit<unknown, unknown>) =>
+        Effect.withSpan(Effect.void, "sealant.session.end_output", {
+          attributes: {
+            "sealant.session_id": sessionId,
+            "sealant.output.outcome": Exit.isSuccess(exit)
+              ? "settled"
+              : Cause.hasInterruptsOnly(exit.cause)
+                ? "client_closed"
+                : "failed",
+            "sealant.output.events_sent": eventsSent,
+            "sealant.output.open_ms": Date.now() - openedAt,
+          },
+          captureStackTrace: false,
+        }).pipe(linkedToRequest(opened));
       const body = Stream.paginate(initial, (state) =>
         step(state).pipe(
           Effect.withTracerEnabled(false),
           Effect.provideService(Tracer.DisablePropagation, true),
         ),
       ).pipe(
+        Stream.tap(() =>
+          Effect.sync(() => {
+            eventsSent += 1;
+          }),
+        ),
+        Stream.onExit(endOutput),
         Stream.provideContext(context),
         Stream.catchCause(() => Stream.empty),
       );

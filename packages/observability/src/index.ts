@@ -1,6 +1,7 @@
 export * from "./config.js";
 export * from "./layer.js";
 export * from "./redaction.js";
+export * from "./request-span.js";
 export {
   routeIdAttributes,
   shapeSpan,

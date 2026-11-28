@@ -7,6 +7,7 @@ import {
   SessionNotFoundError,
 } from "@sealant/api-contracts";
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
+import { linkedToRequest, requestOpened } from "@sealant/observability";
 import {
   FORWARD_BINDING_REFUSALS,
   FORWARD_CONNECT_REASONS,
@@ -283,10 +284,16 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
               ),
               Effect.matchEffect({
                 onFailure: (refusal) => refuseForward(socket, refusal),
-                onSuccess: ({ channel, binding }) => {
-                  socket.off("message", refuseDataBeforeReady);
-                  return relayBoundedForward(socket, binding, channel);
-                },
+                onSuccess: ({ channel, binding }) =>
+                  Effect.gen(function* () {
+                    socket.off("message", refuseDataBeforeReady);
+                    // The forward is open: the request's span ends here, with the checks and the
+                    // open beneath it, not when the socket closes. The relay is not the request's.
+                    const opened = yield* requestOpened(101);
+                    yield* relayBoundedForward(socket, binding, channel).pipe(
+                      linkedToRequest(opened),
+                    );
+                  }),
               }),
             ),
             socketClosed(socket),

@@ -29,6 +29,7 @@
  * in-container SSRF primitive reaching anything the workspace can route to.
  * Registered as a RAW route (HttpApi cannot express an upgrade).
  */
+import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime } from "@sealant/workspaces";
 import { Effect, Fiber, Predicate } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -121,53 +122,58 @@ export const WorkspaceForwardRoute = HttpRouter.add(
 
           const socket = yield* request.upgrade;
           const { write } = yield* socket.writer;
-
-          // Workspace → client: drain the channel into binary WS frames.
-          // Drain-before-close is load-bearing: `channel.closed` can resolve
-          // before the inbound tail is consumed; only iterator completion
-          // proves the remote's last bytes were delivered.
-          const iterator = forward.channel[Symbol.asyncIterator]();
-          const pumpOutput = Effect.gen(function* () {
-            for (;;) {
-              const next = yield* Effect.promise(() => iterator.next());
-              if (next.done === true) {
-                break;
+          // The forward is set up: the request's span ends here, with the connect, the open and
+          // the upgrade beneath it. What the socket does afterwards (closing the forward) is a short
+          // trace of its own, linked to the request.
+          const opened = yield* requestOpened(101);
+          yield* Effect.gen(function* () {
+            // Workspace → client: drain the channel into binary WS frames.
+            // Drain-before-close is load-bearing: `channel.closed` can resolve
+            // before the inbound tail is consumed; only iterator completion
+            // proves the remote's last bytes were delivered.
+            const iterator = forward.channel[Symbol.asyncIterator]();
+            const pumpOutput = Effect.gen(function* () {
+              for (;;) {
+                const next = yield* Effect.promise(() => iterator.next());
+                if (next.done === true) {
+                  break;
+                }
+                yield* write(next.value);
               }
-              yield* write(next.value);
-            }
-            yield* write(JSON.stringify({ t: "end" }));
-            yield* write(new Socket.CloseEvent(1000, "remote closed"));
-          }).pipe(Effect.ignore);
-          const outputFiber = yield* Effect.forkScoped(pumpOutput);
+              yield* write(JSON.stringify({ t: "end" }));
+              yield* write(new Socket.CloseEvent(1000, "remote closed"));
+            }).pipe(Effect.ignore);
+            const outputFiber = yield* Effect.forkScoped(pumpOutput);
 
-          // Client → workspace: binary = bytes to the port; text = control
-          // JSON ({"t":"eof"} half-closes outbound, inbound keeps flowing).
-          const { pull } = yield* socket.reader;
-          const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
-            if (typeof data !== "string") {
-              forward.channel.write(data);
+            // Client → workspace: binary = bytes to the port; text = control
+            // JSON ({"t":"eof"} half-closes outbound, inbound keeps flowing).
+            const { pull } = yield* socket.reader;
+            const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
+              if (typeof data !== "string") {
+                forward.channel.write(data);
+                return Effect.void;
+              }
+              try {
+                const frame: unknown = JSON.parse(data);
+                if (Predicate.isObject(frame) && frame["t"] === "eof") {
+                  forward.channel.end();
+                }
+              } catch {
+                // Unknown text frame — ignored, not fatal.
+              }
               return Effect.void;
-            }
-            try {
-              const frame: unknown = JSON.parse(data);
-              if (Predicate.isObject(frame) && frame["t"] === "eof") {
-                forward.channel.end();
-              }
-            } catch {
-              // Unknown text frame — ignored, not fatal.
-            }
-            return Effect.void;
-          };
-          // Every close, clean or not, fails the pull, which ends the loop.
-          yield* pull.pipe(
-            Effect.flatMap((frames) => Effect.forEach(frames, onFrame, { discard: true })),
-            Effect.forever,
-            Effect.ignore,
-          );
-          yield* Fiber.interrupt(outputFiber);
-          // Clean client close: reap the forward now instead of waiting for
-          // the connection teardown to do it.
-          yield* daemon.closeForward(forward.channelId).pipe(Effect.ignore);
+            };
+            // Every close, clean or not, fails the pull, which ends the loop.
+            yield* pull.pipe(
+              Effect.flatMap((frames) => Effect.forEach(frames, onFrame, { discard: true })),
+              Effect.forever,
+              Effect.ignore,
+            );
+            yield* Fiber.interrupt(outputFiber);
+            // Clean client close: reap the forward now instead of waiting for
+            // the connection teardown to do it.
+            yield* daemon.closeForward(forward.channelId).pipe(Effect.ignore);
+          }).pipe(linkedToRequest(opened));
           return HttpServerResponse.empty();
         }),
       );

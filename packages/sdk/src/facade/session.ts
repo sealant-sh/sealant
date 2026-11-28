@@ -31,7 +31,7 @@ import type {
   SessionAttachOptions,
   SessionOutputChunk,
 } from "../types.js";
-import { captureTrace, type SdkContext } from "./context.js";
+import { bindPolling, type Polling, type SdkContext } from "./context.js";
 
 /**
  * Open the held-WebSocket terminal attachment (the data plane). One socket:
@@ -247,20 +247,23 @@ async function* streamByPolling(
   sessionId: string,
   from: bigint,
   signal: AbortSignal | undefined,
-  trace: CallerTrace | undefined,
+  polling: Polling,
 ): AsyncGenerator<SessionOutputChunk> {
   let cursor = from;
+  // The first page continues the caller's trace; every later one is a poll of its own, so a
+  // session's output read this way never holds one trace open for the agent's whole life.
+  let call = polling.run;
   for (;;) {
     if (signal?.aborted === true) {
       return;
     }
-    const page = await ctx.runtime.run(
+    const page = await call(
       getSessionOutputOp(sessionId, {
         ownerUserId: ctx.config.hostLocal.ownerUserId,
         from: cursor.toString(),
       }),
-      trace,
     );
+    call = polling.poll;
     for (const chunk of page.chunks) {
       yield { sequence: BigInt(chunk.sequence), data: decodeBase64(chunk.dataBase64) };
     }
@@ -297,7 +300,8 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
       const from = options?.from ?? 0n;
       const signal = options?.signal;
       // Captured when output() is called: the generator's body first runs on the first next().
-      const trace = captureTrace(ctx);
+      const polling = bindPolling(ctx);
+      const trace = polling.trace;
       async function* iterate(): AsyncGenerator<SessionOutputChunk> {
         let cursor = from;
         const priority = resolveRequestPriority(ctx.config.requestPriority);
@@ -323,7 +327,7 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
           // from the cursor; the sequence keying makes the switch seamless.
           void error;
         }
-        yield* streamByPolling(ctx, sessionId, cursor, signal, trace);
+        yield* streamByPolling(ctx, sessionId, cursor, signal, polling);
       }
       return iterate();
     },
