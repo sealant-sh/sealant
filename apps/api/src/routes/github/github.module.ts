@@ -33,6 +33,8 @@ import {
 } from "@sealant/source-integrations";
 import { Clock, Effect, Predicate } from "effect";
 
+import { internalErrors } from "../internal-error.js";
+
 const gitHubUnavailableMessage = "GitHub integration is not configured.";
 
 const toErrorMessage = (error: unknown, fallback: string): string => {
@@ -111,16 +113,9 @@ const toInstallationStatusFromRemote = (
   return installation.suspendedAt === undefined ? "active" : "suspended";
 };
 
-const withInternalError = <A>(effect: Effect.Effect<A, unknown>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new GitHubInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new GitHubInternalServerError({ message }),
+);
 
 const upsertInstallationRecord = (input: {
   readonly externalInstallationId: string;

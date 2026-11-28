@@ -372,6 +372,15 @@ describe.skipIf(DATABASE_URL === undefined)(
           const timelineBefore = yield* Stream.runCollect(query.getTimeline(runId));
           yield* projector.rebuild(runId);
           const timelineAfter = yield* Stream.runCollect(query.getTimeline(runId));
+          // (h) Pages: at most `limit` entries, lowest sequences first, the next page from after
+          // the last one read.
+          const firstPage = yield* Stream.runCollect(query.getTimeline(runId, { limit: 3 }));
+          const nextPage = yield* Stream.runCollect(
+            query.getTimeline(runId, {
+              fromSequence: (firstPage.at(-1)?.sequence ?? 0n) + 1n,
+              limit: 3,
+            }),
+          );
 
           // (e) bigint fidelity.
           const exitedEvent = yield* query.getEvent(runId, 4n);
@@ -403,6 +412,8 @@ describe.skipIf(DATABASE_URL === undefined)(
             scrollback,
             timelineBefore,
             timelineAfter,
+            firstPage,
+            nextPage,
             tablesScanned: tables.length,
             tablesHoldingSecret,
             started: started.payload,
@@ -427,6 +438,10 @@ describe.skipIf(DATABASE_URL === undefined)(
       // (d) rebuild reproduces the timeline byte-identically.
       expect(result.timelineAfter).toEqual(result.timelineBefore);
       expect(result.timelineBefore).toHaveLength(7);
+
+      // (h) Two pages of three are the timeline's first six entries, in order.
+      expect(result.firstPage).toEqual(result.timelineBefore.slice(0, 3));
+      expect(result.nextPage).toEqual(result.timelineBefore.slice(3, 6));
 
       // (g) The process's arguments are withheld everywhere: only their count and lengths stay.
       expect(result.tablesScanned).toBeGreaterThan(10);

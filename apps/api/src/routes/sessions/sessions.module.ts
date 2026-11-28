@@ -48,6 +48,7 @@ import { Effect, Stream } from "effect";
 
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { authPosture, servicePrincipals } from "../../services/service-principals.js";
+import { internalErrors } from "../internal-error.js";
 import {
   checkProcessUser,
   processUserNameRefusal,
@@ -101,12 +102,9 @@ const EXIT_WAIT_INTERVAL_MS = 250;
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new SessionInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new SessionInternalServerError({ message }),
+);
 
 const delay = (ms: number) => Effect.promise(() => new Promise((r) => setTimeout(r, ms)));
 

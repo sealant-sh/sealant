@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
   CredentialCipher,
   CredentialCipherError,
+  CredentialCipherUnconfigured,
   credentialCipherLayer,
   sha256Hex,
   type CredentialCipherOptions,
@@ -127,6 +128,36 @@ describe("CredentialCipher", () => {
         cipher.encrypt("payload"),
       ),
     ).rejects.toThrow(/32 bytes/);
+  });
+
+  it("fails layer construction when the key is 32 zero bytes", async () => {
+    await expect(
+      withCipher({ key: Buffer.alloc(32).toString("base64") }, (cipher) =>
+        cipher.encrypt("payload"),
+      ),
+    ).rejects.toThrow(/not all zero/);
+  });
+});
+
+describe("CredentialCipherUnconfigured", () => {
+  it("refuses to seal or open anything, as a configuration failure", async () => {
+    const [encrypted, decrypted] = await Effect.runPromise(
+      Effect.gen(function* () {
+        const cipher = yield* CredentialCipher;
+        return yield* Effect.all([
+          Effect.flip(cipher.encrypt("payload")),
+          Effect.flip(cipher.decrypt("v1.k1.a.b.c")),
+        ]);
+      }).pipe(Effect.provide(CredentialCipherUnconfigured)),
+    );
+
+    for (const error of [encrypted, decrypted]) {
+      expect(error).toBeInstanceOf(CredentialCipherError);
+      expect(error).toMatchObject({
+        operation: "configure",
+        message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+      });
+    }
   });
 });
 

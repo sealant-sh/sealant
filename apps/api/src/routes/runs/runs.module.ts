@@ -42,6 +42,7 @@ import { RunExecPublisherService } from "../../services/control-plane-capabiliti
 import { requireActiveRunRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { OWNER_REQUIRED_HINT, resolveOwnerScope, scopeAdmits } from "../../services/owner-scope.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
+import { internalErrors } from "../internal-error.js";
 
 // StreamKind numerics from @sealant/runtime-protocol (avoid a runtime dep for constants).
 const STREAM_KIND_STDOUT = 2;
@@ -52,9 +53,6 @@ const MAX_SEQUENCE = 9_223_372_036_854_775_807n;
 
 type RunRepoService = Context.Service.Shape<typeof RunRepo>;
 type RunRecord = NonNullable<Effect.Success<ReturnType<RunRepoService["getRunById"]>>>;
-
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
 
 // A FK violation surfaces as pg code 23503 (or "foreign key" text) on the underlying SqlError, which
 // the repo wraps as the tagged error's `cause` — NOT its static top-level message. Walk the chain.
@@ -76,12 +74,9 @@ const isForeignKeyViolation = (error: unknown): boolean => {
   return false;
 };
 
-const withRunInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new RunInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError: withRunInternalError, failInternal } = internalErrors(
+  (message) => new RunInternalServerError({ message }),
+);
 
 /** Maps a runs-table record to the wire run resource (shared with the workspaces exec endpoint). */
 export const mapRun = (run: RunRecord): Run => ({
@@ -253,16 +248,16 @@ export const createRun = Effect.fn("sealant.run.create")(function* (payload: Cre
       ...(payload.metadata === undefined ? {} : { metadata: { ...payload.metadata } }),
     })
     .pipe(
-      Effect.mapError((error) => {
-        if (isForeignKeyViolation(error)) {
-          return new RunBadRequestError({
-            message: `Unknown workspace or owner for run (workspace=${payload.workspaceId}).`,
-          });
-        }
-        return new RunInternalServerError({
-          message: toErrorMessage(error, "Failed to create run."),
-        });
-      }),
+      Effect.catch(
+        (error): Effect.Effect<never, RunBadRequestError | RunInternalServerError> =>
+          isForeignKeyViolation(error)
+            ? Effect.fail(
+                new RunBadRequestError({
+                  message: `Unknown workspace or owner for run (workspace=${payload.workspaceId}).`,
+                }),
+              )
+            : failInternal("Failed to create run.", error),
+      ),
     );
 
   // With a resolved command (explicit or server-constructed), EXECUTE the run server-side:
@@ -272,18 +267,16 @@ export const createRun = Effect.fn("sealant.run.create")(function* (payload: Cre
   if (resolvedCommand !== undefined && payload.mode !== "interactive") {
     const publisher = yield* RunExecPublisherService;
     const requestTrace = yield* currentTraceCarrier;
-    yield* Effect.tryPromise({
-      try: () =>
+    yield* withRunInternalError(
+      Effect.tryPromise(() =>
         publisher.publishRequested({
           runId: run.id,
           command: resolvedCommand,
           trace: requestTrace,
         }),
-      catch: (error) =>
-        new RunInternalServerError({
-          message: toErrorMessage(error, "Failed to enqueue run execution."),
-        }),
-    });
+      ),
+      "Failed to enqueue run execution.",
+    );
   }
   return mapRun(run);
 });
@@ -427,29 +420,28 @@ export const getRunTimeline = Effect.fn("sealant.run.get_timeline")(function* (i
         ...(fromSequence === undefined ? {} : { fromSequence }),
         ...(toSequence === undefined ? {} : { toSequence }),
         ...(kinds === undefined ? {} : { cases: kinds }),
+        limit,
       }),
     ),
     "Failed to read run timeline.",
   );
 
-  const items = Array.from(chunk)
-    .slice(0, limit)
-    .map(
-      (entry): TimelineEntry => ({
-        eventId: entry.eventId,
-        sequence: entry.sequence.toString(),
-        kind: entry.kind,
-        occurredAt: entry.occurredAt.toString(),
-        summary: entry.summary,
-        ...(entry.ref === null || entry.ref === undefined ? {} : { ref: entry.ref }),
-        ...(entry.processId === null ? {} : { processId: entry.processId }),
-        ...(entry.executionId === null || entry.executionId === ""
-          ? {}
-          : { executionId: entry.executionId }),
-        captureMethod: entry.captureMethod,
-        confidence: entry.confidence,
-      }),
-    );
+  const items = Array.from(chunk).map(
+    (entry): TimelineEntry => ({
+      eventId: entry.eventId,
+      sequence: entry.sequence.toString(),
+      kind: entry.kind,
+      occurredAt: entry.occurredAt.toString(),
+      summary: entry.summary,
+      ...(entry.ref === null || entry.ref === undefined ? {} : { ref: entry.ref }),
+      ...(entry.processId === null ? {} : { processId: entry.processId }),
+      ...(entry.executionId === null || entry.executionId === ""
+        ? {}
+        : { executionId: entry.executionId }),
+      captureMethod: entry.captureMethod,
+      confidence: entry.confidence,
+    }),
+  );
 
   return { items } satisfies RunTimelineResponse;
 });
@@ -468,14 +460,15 @@ export const getRunEvent = Effect.fn("sealant.run.get_event")(function* (input: 
   const query = yield* TelemetryQuery;
   // A missing sequence is an InvariantError from TelemetryQuery — surface it as a 404, not a 500.
   const row = yield* query.getEvent(input.runId, sequence).pipe(
-    Effect.mapError((error) =>
-      error instanceof TelemetryQueryInvariantError
-        ? new RunNotFoundError({
-            message: `No event at sequence ${input.sequence} for run ${input.runId}.`,
-          })
-        : new RunInternalServerError({
-            message: toErrorMessage(error, "Failed to read run event."),
-          }),
+    Effect.catch(
+      (error): Effect.Effect<never, RunNotFoundError | RunInternalServerError> =>
+        error instanceof TelemetryQueryInvariantError
+          ? Effect.fail(
+              new RunNotFoundError({
+                message: `No event at sequence ${input.sequence} for run ${input.runId}.`,
+              }),
+            )
+          : failInternal("Failed to read run event.", error),
     ),
   );
 

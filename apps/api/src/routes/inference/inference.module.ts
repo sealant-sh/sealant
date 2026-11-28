@@ -55,6 +55,7 @@ import {
   missingAccountMessage,
 } from "../../services/connected-account-lookup.js";
 import { spendOwnerLaunch } from "../../services/owner-budgets.js";
+import { internalErrors } from "../internal-error.js";
 import {
   InferenceEngine,
   InferenceEngineError,
@@ -67,12 +68,9 @@ import { redactStrings } from "./support.js";
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new InferenceInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new InferenceInternalServerError({ message }),
+);
 
 /** Same gate as connected-accounts: without the cipher key there are no credentials to resolve. */
 const requireCredentialsKey = Effect.gen(function* () {

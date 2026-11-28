@@ -76,6 +76,7 @@ import { Duration, Effect, Option, Result, Semaphore } from "effect";
 import { env } from "../../runtime-env.js";
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
+import { internalErrors } from "../internal-error.js";
 import { resolveSelectedConnectedAccount } from "./connected-account-selection.js";
 /**
  * A person's logins in one home of a running workspace (docs/connected-accounts-design.md §6c).
@@ -143,12 +144,9 @@ const LAUNCH_HOME = "/root";
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new WorkspaceInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new WorkspaceInternalServerError({ message }),
+);
 
 /**
  * Who may write logins into a workspace's homes: only a caller that may act for every person
@@ -712,7 +710,7 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
       ),
       Effect.catchTag(
         ["WorkspaceCredentialHomeRepoError", "CredentialPlacementRepoError"],
-        (error) => Effect.fail(new WorkspaceInternalServerError({ message: error.message })),
+        (error) => failInternal("Failed to write the workspace's credentials.", error),
       ),
     );
 
@@ -831,7 +829,7 @@ export const releaseWorkspaceCredentials = Effect.fn("sealant.credential.release
       Effect.catchTag("WorkspaceCredentialHomeBusyError", () => Effect.fail(homeBusy(home))),
       Effect.catchTag(
         ["WorkspaceCredentialHomeRepoError", "CredentialPlacementRepoError"],
-        (error) => Effect.fail(new WorkspaceInternalServerError({ message: error.message })),
+        (error) => failInternal("Failed to release the workspace's credentials.", error),
       ),
     );
 
@@ -932,7 +930,7 @@ export const pruneWorkspaceCredentials = Effect.fn("sealant.credential.prune_wor
       Effect.catchTag("WorkspaceCredentialHomeBusyError", () => Effect.fail(homeBusy(home))),
       Effect.catchTag(
         ["WorkspaceCredentialHomeRepoError", "CredentialPlacementRepoError"],
-        (error) => Effect.fail(new WorkspaceInternalServerError({ message: error.message })),
+        (error) => failInternal("Failed to prune the workspace's credentials.", error),
       ),
     );
     return {

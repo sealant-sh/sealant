@@ -22,6 +22,7 @@ import {
 import { Effect } from "effect";
 
 import { env } from "../../runtime-env.js";
+import { internalErrors } from "../internal-error.js";
 
 /*
 User SSH public keys. Registration/list/archive serve the web tRPC proxy (owner injected by the
@@ -33,16 +34,9 @@ const toErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;
 };
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new SshKeyInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new SshKeyInternalServerError({ message }),
+);
 
 /** Constant-time shared-token comparison; length mismatch still returns false. */
 const gatewayTokenMatches = (provided: string | undefined, expected: string): boolean => {
@@ -164,24 +158,33 @@ export const createSshKey = Effect.fn("sealant.ssh_key.create")(function* (input
       fingerprint: parsed.fingerprint,
     })
     .pipe(
-      Effect.mapError((error) => {
-        // Owner FK failure means the user id does not exist.
-        if (error.message.includes("violates foreign key constraint")) {
-          return new SshKeyNotFoundError({
-            message: `Owner user not found: ${input.payload.ownerUserId}`,
-          });
-        }
+      Effect.catch(
+        (
+          error,
+        ): Effect.Effect<
+          never,
+          SshKeyNotFoundError | SshKeyConflictError | SshKeyInternalServerError
+        > => {
+          // Owner FK failure means the user id does not exist.
+          if (error.message.includes("violates foreign key constraint")) {
+            return Effect.fail(
+              new SshKeyNotFoundError({
+                message: `Owner user not found: ${input.payload.ownerUserId}`,
+              }),
+            );
+          }
 
-        if (error.message.includes("duplicate key value")) {
-          return new SshKeyConflictError({
-            message: "This SSH key is already registered.",
-          });
-        }
+          if (error.message.includes("duplicate key value")) {
+            return Effect.fail(
+              new SshKeyConflictError({
+                message: "This SSH key is already registered.",
+              }),
+            );
+          }
 
-        return new SshKeyInternalServerError({
-          message: toErrorMessage(error, "Failed to create SSH key."),
-        });
-      }),
+          return failInternal("Failed to create SSH key.", error);
+        },
+      ),
     );
 
   return toSshKeySummary(created);

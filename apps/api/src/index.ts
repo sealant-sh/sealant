@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipherUnconfigured, credentialCipherLayer } from "@sealant/credentials";
 import { ControlPlaneDataAccessLive, SealantDBLive, workspaceEgressRepoLayer } from "@sealant/db";
 import {
   bundledRelease,
@@ -167,15 +167,15 @@ const telemetrySinkLayer = PostgresTelemetrySinkLive.pipe(
 /**
  * Credential cipher layer:
  *
- * Seals connected-account payloads at rest (AES-256-GCM, key from
- * `SEALANT_CREDENTIALS_KEY`). When the key is unset the connected-accounts module
- * fails fast with 503 before ever touching the cipher, so the zero-key fallback
- * below is never exercised — it only keeps the layer graph total so startup does
- * not depend on optional configuration.
+ * Seals connected-account payloads, secretEnv and other secrets at rest (AES-256-GCM, key from
+ * `SEALANT_CREDENTIALS_KEY`). The key is optional: without it the cipher refuses every call, so a
+ * route that forgets to check for the key fails closed instead of sealing under a key anyone knows.
+ * A configured key that is not 32 random bytes stops startup.
  */
-const credentialCipher = credentialCipherLayer({
-  key: env.SEALANT_CREDENTIALS_KEY ?? Buffer.alloc(32).toString("base64"),
-});
+const credentialCipher =
+  env.SEALANT_CREDENTIALS_KEY === undefined
+    ? CredentialCipherUnconfigured
+    : credentialCipherLayer({ key: env.SEALANT_CREDENTIALS_KEY });
 
 /**
  * Boat control layer:
