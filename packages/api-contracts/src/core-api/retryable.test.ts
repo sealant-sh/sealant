@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Duration, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -68,11 +68,12 @@ describe("contract error retryability markers", () => {
     ];
 
     for (const error of transient) {
+      expect(error.isRetryable).toBe(true);
       expect(isTransientContractError(error)).toBe(true);
       expect(isRetryableContractError(error)).toBe(true);
       expect(isRateLimitedContractError(error)).toBe(false);
       // Prototype getter must not leak into wire keys.
-      expect(Object.keys(error)).not.toContain("retryable");
+      expect(Object.keys(error)).not.toContain("isRetryable");
     }
 
     const encoded = Schema.encodeSync(WorkspaceInternalServerError)(
@@ -116,10 +117,13 @@ describe("contract error retryability markers", () => {
     });
 
     for (const error of [budget, inferenceBudget]) {
+      expect(error.isRetryable).toBe(true);
+      expect(Duration.toSeconds(error.retryAfter)).toBe(error.retryAfterSeconds);
       expect(isTransientContractError(error)).toBe(false);
       expect(isRateLimitedContractError(error)).toBe(true);
       expect(isRetryableContractError(error)).toBe(true);
-      expect(Object.keys(error)).not.toContain("retryable");
+      expect(Object.keys(error)).not.toContain("isRetryable");
+      expect(Object.keys(error)).not.toContain("retryAfter");
     }
   });
 });

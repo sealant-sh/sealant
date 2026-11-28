@@ -122,7 +122,7 @@ export class SystemInternalServerError extends Schema.TaggedError<SystemInternal
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

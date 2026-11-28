@@ -88,7 +88,7 @@ export class UserInternalServerError extends Schema.TaggedError<UserInternalServ
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

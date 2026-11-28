@@ -259,7 +259,7 @@ export class ResourceDomainInternalServerError extends Schema.TaggedError<Resour
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

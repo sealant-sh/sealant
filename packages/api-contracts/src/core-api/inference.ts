@@ -19,7 +19,7 @@
  * the exchange over. Caller-defined tools are claude-only today: a codex exchange settles in one
  * turn, and sending `tools` with a codex account is a 400.
  */
-import { Schema } from "effect";
+import { Duration, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
 
 import { budgetExceededFields } from "./budgets.js";
@@ -169,8 +169,12 @@ export class InferenceBudgetExceededError extends Schema.TaggedError<InferenceBu
   { ...budgetExceededFields, receipt: errorReceipt },
   { httpApiStatus: 429 },
 ) {
-  get retryable(): "rate-limited" {
-    return "rate-limited";
+  get isRetryable(): true {
+    return true;
+  }
+
+  get retryAfter(): Duration.Duration {
+    return Duration.seconds(this.retryAfterSeconds);
   }
 }
 
@@ -222,7 +226,7 @@ export class InferenceUnavailableError extends Schema.TaggedError<InferenceUnava
   { message: Schema.String },
   { httpApiStatus: 503 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -232,7 +236,7 @@ export class InferenceInternalServerError extends Schema.TaggedError<InferenceIn
   { message: Schema.String, receipt: errorReceipt },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

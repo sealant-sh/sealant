@@ -78,7 +78,7 @@ export class AccessTokenInternalServerError extends Schema.TaggedError<AccessTok
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

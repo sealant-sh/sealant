@@ -98,7 +98,7 @@ export class RegistriesBadGatewayError extends Schema.TaggedError<RegistriesBadG
   },
   { httpApiStatus: 502 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

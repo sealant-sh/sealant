@@ -2000,7 +2000,7 @@ export class WorkspaceBadGatewayError extends Schema.TaggedError<WorkspaceBadGat
   },
   { httpApiStatus: 502 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -2014,7 +2014,7 @@ export class WorkspaceServiceUnavailableError extends Schema.TaggedError<Workspa
   { httpApiStatus: 503 },
 ) {
   /** Permanent capability refusals (e.g. `unsupported-runtime`, `gateway-unavailable`) carry a `code`. */
-  get retryable(): boolean {
+  get isRetryable(): boolean {
     return this.code === undefined;
   }
 }
@@ -2026,7 +2026,7 @@ export class WorkspaceInternalServerError extends Schema.TaggedError<WorkspaceIn
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

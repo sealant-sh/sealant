@@ -64,7 +64,7 @@ export class PackagesBadGatewayError extends Schema.TaggedError<PackagesBadGatew
   },
   { httpApiStatus: 502 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -76,7 +76,7 @@ export class PackagesInternalServerError extends Schema.TaggedError<PackagesInte
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

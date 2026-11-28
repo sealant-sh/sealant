@@ -101,7 +101,7 @@ export class ProfileInternalServerError extends Schema.TaggedError<ProfileIntern
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

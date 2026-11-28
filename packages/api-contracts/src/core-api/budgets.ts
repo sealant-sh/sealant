@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Duration, Schema } from "effect";
 import { HttpApiMiddleware } from "effect/http-api";
 
 /** Admission refused only this HTTP request before its handler did work. */
@@ -28,8 +28,12 @@ export class BudgetExceededError extends Schema.TaggedError<BudgetExceededError>
   budgetExceededFields,
   { httpApiStatus: 429 },
 ) {
-  get retryable(): "rate-limited" {
-    return "rate-limited";
+  get isRetryable(): true {
+    return true;
+  }
+
+  get retryAfter(): Duration.Duration {
+    return Duration.seconds(this.retryAfterSeconds);
   }
 }
 

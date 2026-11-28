@@ -102,7 +102,7 @@ export class SshKeyServiceUnavailableError extends Schema.TaggedError<SshKeyServ
   },
   { httpApiStatus: 503 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -114,7 +114,7 @@ export class SshKeyInternalServerError extends Schema.TaggedError<SshKeyInternal
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

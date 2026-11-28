@@ -149,7 +149,7 @@ export class GitHubServiceUnavailableError extends Schema.TaggedError<GitHubServ
   },
   { httpApiStatus: 503 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -161,7 +161,7 @@ export class GitHubInternalServerError extends Schema.TaggedError<GitHubInternal
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

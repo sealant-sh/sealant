@@ -381,7 +381,7 @@ export class BoatAccountServiceUnavailableError extends Schema.TaggedError<BoatA
   { message: Schema.String },
   { httpApiStatus: 503 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -391,7 +391,7 @@ export class BoatAccountInternalServerError extends Schema.TaggedError<BoatAccou
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

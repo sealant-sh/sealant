@@ -3,8 +3,8 @@
  *
  * Every control-plane request goes through `withHttpRetryMiddleware` in `api-client.ts`:
  *   - Safe reads (`GET`, `HEAD`) get a bounded per-attempt timeout (default 15 s, preventing a dead
- *     socket from sitting for undici's 300 s default) and automatic exponential-backoff retries on
- *     transport errors, timeouts, and transient 5xx/408 responses (honoring `Retry-After`).
+ *     socket from sitting for undici's 300 s default) and automatic jittered exponential-backoff
+ *     retries on transport errors, timeouts, and transient 5xx/408 responses (honoring `Retry-After`).
  *   - Writes carrying an `idempotency-key` (`POST`, `PUT`) retry `TransportError` only — never HTTP
  *     status responses (e.g. a 503 capability refusal like `unsupported-runtime` is never retried).
  *   - HTTP 429 (`BudgetExceededError`) is NOT retried by default so admission refusals surface
@@ -12,8 +12,8 @@
  *   - Unkeyed writes (`POST`, `PATCH`, `DELETE`) are never retried.
  *
  * For Effect-native callers above the HTTP layer, `retryTransientEffect` composes `Effect.retry`
- * with the contract's `retryable` markers (`isTransientContractError` / `isRateLimitedContractError`)
- * and `HttpClientError` transport failures.
+ * with Effect v4's canonical `Schedule.min([Schedule.exponential, Schedule.spaced])` +
+ * `Schedule.jittered` schedule and the contract's `isRetryable` / `retryAfter` getters.
  */
 import { isRateLimitedContractError, isTransientContractError } from "@sealant/api-contracts";
 import { Context, Data, Duration, Effect, Option, Schedule } from "effect";
@@ -26,6 +26,8 @@ export interface HttpRetryPolicy {
   readonly initialBackoffMs: number;
   /** Cap on exponential backoff delay in milliseconds. */
   readonly maxBackoffMs: number;
+  /** Apply Effect's `Schedule.jittered` to backoff delays (default `true`). */
+  readonly jitter: boolean;
   /** Per-attempt timeout in milliseconds for safe reads (`GET`/`HEAD`); `undefined` disables it. */
   readonly requestTimeoutMs: number | undefined;
   /** Also retry HTTP 429 responses (default `false` so callers observe `BudgetExceededError`). */
@@ -38,6 +40,7 @@ export const DEFAULT_HTTP_RETRY_POLICY: HttpRetryPolicy = {
   maxRetries: 3,
   initialBackoffMs: 100,
   maxBackoffMs: 2_000,
+  jitter: true,
   requestTimeoutMs: 15_000,
   retryBudgetExceeded: false,
   retryIdempotentWrites: true,
@@ -83,29 +86,38 @@ class RetryableResponseError extends Data.TaggedError("RetryableResponseError")<
   readonly response: HttpClientResponse.HttpClientResponse;
 }> {}
 
-const retryAfterFromAttemptError = (error: unknown): number | undefined => {
+const retryAfterFromAttemptError = (error: unknown, now: number): Duration.Duration | undefined => {
   if (error instanceof RetryableResponseError) {
-    return parseRetryAfterMs(error.response.headers["retry-after"]);
+    const ms = parseRetryAfterMs(error.response.headers["retry-after"], now);
+    return ms === undefined ? undefined : Duration.millis(ms);
   }
   if (HttpClientError.isHttpClientError(error) && "response" in error.reason) {
-    return parseRetryAfterMs(error.reason.response.headers["retry-after"]);
+    const ms = parseRetryAfterMs(error.reason.response.headers["retry-after"], now);
+    return ms === undefined ? undefined : Duration.millis(ms);
   }
   if (isRateLimitedContractError(error)) {
-    return Math.max(0, error.retryAfterSeconds * 1_000);
+    return error.retryAfter;
   }
   return undefined;
 };
 
-const makeBackoffSchedule = (policy: Pick<HttpRetryPolicy, "initialBackoffMs" | "maxBackoffMs">) =>
-  Schedule.exponential(Duration.millis(policy.initialBackoffMs)).pipe(
-    Schedule.modifyDelay(({ duration, input }) => {
-      const capped = Duration.min(duration, Duration.millis(policy.maxBackoffMs));
-      const retryAfterMs = retryAfterFromAttemptError(input);
+const makeBackoffSchedule = (
+  policy: Pick<HttpRetryPolicy, "initialBackoffMs" | "maxBackoffMs" | "jitter">,
+) => {
+  const capped = Schedule.min([
+    Schedule.exponential(Duration.millis(policy.initialBackoffMs)),
+    Schedule.spaced(Duration.millis(policy.maxBackoffMs)),
+  ]);
+  const base = policy.jitter ? Schedule.jittered(capped) : capped;
+  return base.pipe(
+    Schedule.modifyDelay(({ duration, input, now }) => {
+      const retryAfter = retryAfterFromAttemptError(input, now);
       return Effect.succeed(
-        retryAfterMs === undefined ? capped : Duration.max(capped, Duration.millis(retryAfterMs)),
+        retryAfter === undefined ? duration : Duration.max(duration, retryAfter),
       );
     }),
   );
+};
 
 /**
  * Wraps an Effect `HttpClient` with default per-attempt timeouts for safe reads (`GET`/`HEAD`)
@@ -188,8 +200,8 @@ export const withHttpRetryMiddleware = (client: HttpClient.HttpClient): HttpClie
   );
 
 /**
- * True when `error` is a transient failure according to either the API contract's `retryable`
- * tags (`isTransientContractError` / optional `isRateLimitedContractError`) or Effect's
+ * True when `error` is a transient failure according to either the API contract's `isRetryable`
+ * getters (`isTransientContractError` / optional `isRateLimitedContractError`) or Effect's
  * `HttpClientError` (`TransportError` or transient HTTP status).
  */
 export const isTransientSdkError = (
@@ -211,13 +223,14 @@ export interface RetryTransientEffectOptions {
   readonly maxRetries?: number;
   readonly initialBackoffMs?: number;
   readonly maxBackoffMs?: number;
+  readonly jitter?: boolean;
   readonly retryBudgetExceeded?: boolean;
 }
 
 /**
- * Retries an Effect on contract-tagged transient errors (`retryable === true`), `TransportError`s,
- * and transient HTTP responses using Effect's `Schedule.exponential` (honoring `Retry-After` and
- * `retryAfterSeconds`).
+ * Retries an Effect on contract-tagged transient errors (`isRetryable === true`), `TransportError`s,
+ * and transient HTTP responses using Effect's capped, jittered exponential `Schedule` (honoring
+ * `Retry-After` and `error.retryAfter`).
  */
 export const retryTransientEffect =
   (options: RetryTransientEffectOptions = {}) =>
@@ -230,6 +243,7 @@ export const retryTransientEffect =
         schedule: makeBackoffSchedule({
           initialBackoffMs: options.initialBackoffMs ?? DEFAULT_HTTP_RETRY_POLICY.initialBackoffMs,
           maxBackoffMs: options.maxBackoffMs ?? DEFAULT_HTTP_RETRY_POLICY.maxBackoffMs,
+          jitter: options.jitter ?? DEFAULT_HTTP_RETRY_POLICY.jitter,
         }),
         times: maxRetries,
         while: (error) => isTransientSdkError(error, { retryBudgetExceeded }),

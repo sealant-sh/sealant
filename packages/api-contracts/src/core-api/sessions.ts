@@ -330,7 +330,7 @@ export class SessionBadGatewayError extends Schema.TaggedError<SessionBadGateway
   { message: Schema.String },
   { httpApiStatus: 502 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -340,7 +340,7 @@ export class SessionInternalServerError extends Schema.TaggedError<SessionIntern
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

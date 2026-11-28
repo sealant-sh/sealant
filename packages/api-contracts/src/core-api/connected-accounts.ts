@@ -217,7 +217,7 @@ export class ConnectedAccountServiceUnavailableError extends Schema.TaggedError<
   },
   { httpApiStatus: 503 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
@@ -229,7 +229,7 @@ export class ConnectedAccountInternalServerError extends Schema.TaggedError<Conn
   },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }

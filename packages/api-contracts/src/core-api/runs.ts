@@ -313,7 +313,7 @@ export class RunInternalServerError extends Schema.TaggedError<RunInternalServer
   { message: Schema.String },
   { httpApiStatus: 500 },
 ) {
-  get retryable(): true {
+  get isRetryable(): true {
     return true;
   }
 }
