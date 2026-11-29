@@ -208,7 +208,9 @@ export const installProcessObservability = async (
   );
   const process: ProcessObservability = {
     setting,
-    context,
+    // The build's own memo map stays behind: provided to a process's graph (`processObservedLive`),
+    // it would replace the graph's, and every layer built beneath it would be built again.
+    context: Context.omit(Layer.CurrentMemoMap)(context),
     captureError: sentry?.captureError ?? (() => undefined),
     shutdown: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   };

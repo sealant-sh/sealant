@@ -247,3 +247,18 @@ describe("an Effect-launched process with telemetry on", () => {
     for (const item of collector.received) expect(item.body).not.toContain(CANARY);
   });
 });
+
+describe("the observers a process installs", () => {
+  it("leave the graph they are provided to its own memo map: a layer built again inside it is reused", async () => {
+    let builds = 0;
+    const counted = Layer.effectDiscard(Effect.sync(() => (builds += 1)));
+    // A build from inside the graph (as `HttpRouter.provideRequest` does) reads through the
+    // graph's memo map and finds `counted` already built beneath it.
+    const graph = Layer.effectDiscard(Effect.scoped(Layer.build(counted))).pipe(
+      Layer.provide(counted),
+      Layer.provide(processObservedLive({ kind: "off" })),
+    );
+    await Effect.runPromise(Effect.scoped(Layer.build(graph)));
+    expect(builds).toBe(1);
+  });
+});
