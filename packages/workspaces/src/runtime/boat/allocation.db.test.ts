@@ -131,6 +131,7 @@ import {
   selectRuntimeAdapter,
   type RuntimeAdapterLifecycle,
 } from "../runtime-adapter.js";
+import { boatAccountControlMaterialLayer } from "./account-control.js";
 import {
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
   BOAT_INSPECT_READ_MS,
@@ -2063,6 +2064,69 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         expect(s.provider.creates).toHaveLength(1);
       } finally {
         await f.runtime.dispose();
+      }
+    }));
+
+  it("opens a run through the API's control over every account, built once per account in the layer's scope", () =>
+    test(async (s) => {
+      const target = await launched(s);
+      await execute(
+        s.runtimes.upsertRuntimeInstance({
+          runId: target.runId,
+          adapter: "boat",
+          status: "ready",
+          resourceId: target.sandboxId,
+        }),
+      );
+      /** The API's layer, built in a scope of the test's, the way the API's root builds it once. */
+      const build = async () => {
+        const scope = await execute(Scope.make());
+        const built = await execute(
+          Layer.buildWithScope(
+            boatAccountControlMaterialLayer({
+              defaultAccount: {
+                deploymentId: "test",
+                credential: secret("test-provider-key-local-only"),
+              },
+              clientFor: () => ({ ok: true, value: s.api }),
+            }).pipe(Layer.provide(Layer.mergeAll(Layer.succeed(SealantDB, s.db), cipherLayer))),
+            scope,
+          ),
+        );
+        return {
+          control: Context.get(built, BoatControlMaterial),
+          close: () => execute(Scope.close(scope, Exit.void)),
+        };
+      };
+      const first = await build();
+      try {
+        const connect = () =>
+          execute(first.control.connectMaterial(target.runId, target.sandboxId));
+        expect((await connect()).url).toBe("wss://fixture-8080.on.boat.dev/sealant/control");
+        // The account's control is built once and kept: the second connection reuses the hosted
+        // cookie its first one got, and asks Boat nothing.
+        await connect();
+        expect(s.provider.hostCalls).toBe(1);
+        // A run no account of the install has is refused, and asks Boat nothing either.
+        expect(
+          await execute(
+            first.control.connectMaterial(randomUUID(), target.sandboxId).pipe(
+              Effect.flip,
+              Effect.map((error) => error.reason),
+            ),
+          ),
+        ).toBe("refused");
+        expect(s.provider.hostCalls).toBe(1);
+      } finally {
+        await first.close();
+      }
+      // The controls belong to the layer that built them: a new build asks Boat afresh.
+      const second = await build();
+      try {
+        await execute(second.control.connectMaterial(target.runId, target.sandboxId));
+        expect(s.provider.hostCalls).toBe(2);
+      } finally {
+        await second.close();
       }
     }));
 

@@ -12,6 +12,7 @@
  */
 import dgram from "node:dgram";
 
+import { runObservedPromise } from "@sealant/observability";
 import { Context, Effect, Layer, Redacted } from "effect";
 import { WebSocket } from "ws";
 
@@ -120,7 +121,7 @@ const startCarrier = (
     if (done) return;
     let material: BoatTunnelConnection;
     try {
-      material = Redacted.value(await Effect.runPromise(input.connection));
+      material = Redacted.value(await runObservedPromise(input.connection));
     } catch {
       // The run's record no longer offers a carrier (held, gone) or could not be read now.
       settle();

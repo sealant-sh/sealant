@@ -54,16 +54,18 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
           const channel = new TransformStream<Uint8Array, Uint8Array>();
           const copy = repo.withLock(
             `${domain}:${key}`,
-            Effect.promise(async () => {
-              const current = await Effect.runPromise(repo.get(domain, key));
+            Effect.gen(function* () {
+              const current = yield* repo.get(domain, key).pipe(Effect.orDie);
               if (
                 current === undefined ||
                 current.desired !== "stopped" ||
                 runtime.backup === undefined
               )
-                throw new Error("The instance is no longer stopped.");
-              const backup = await runtime.backup(current, volume);
-              await backup.pipeTo(channel.writable);
+                return yield* Effect.die(new Error("The instance is no longer stopped."));
+              yield* Effect.promise(async () => {
+                const backup = await runtime.backup?.(current, volume);
+                await backup?.pipeTo(channel.writable);
+              });
             }),
           );
           yield* Effect.forkScoped(

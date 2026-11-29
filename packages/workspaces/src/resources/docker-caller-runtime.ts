@@ -9,7 +9,8 @@ import {
 } from "@sealant/api-contracts";
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { ResourceInstanceRecord } from "@sealant/db";
-import { Effect, Schema } from "effect";
+import { runObservedPromise } from "@sealant/observability";
+import { Schema } from "effect";
 
 import {
   createDockerCommandRunner,
@@ -445,7 +446,7 @@ export class DockerCallerRuntime {
           if (this.options.cipher === undefined)
             throw new Error("The credential cipher is required to start this instance.");
           secretEnv = decodeSecrets(
-            await Effect.runPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
+            await runObservedPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
           );
         }
         await engineCreate(this.socket, workload, {

@@ -40,9 +40,17 @@ Boat on its layer graph with the same statements in the same order; no model cha
 read without a model change"). Read again at `eea3c55c` (2026-11-29):
 `process-workspace-build-job.ts` reads the launch's attempt and workspace for Kubernetes labels
 through `fallingBackTo`, which falls back as before on a failure, logs a defect, and lets an
-interruption through; no guard, order or covered column changed, so no model change. Run with tlx at
-the commit `docs/formal/tlx.sh` pins, which gives TLC's verdicts and counts on every case ("The
-checker" below).
+interruption through; no guard, order or covered column changed, so no model change. Read again at
+`bd50c80f` (2026-11-29): `BoatRuntimeAdapter`'s `stop`, `inspect`, `recover` and `locate` take the
+caller's `AbortSignal` and interrupt their step when it aborts, as its launch already did: an abort
+is the worker's crash at that step (`LCrash`, and for a removal the lapse of its claim, `RLapse`).
+`boat-assembly.ts` reads the install's Boat names through `readBoatInstallNames` on the assembly's
+repositories, the same reads; `accounts.ts` and `key-proof.ts` run their store calls with the
+process's observers (`runObservedPromise`); `workspace-runtime-instances.ts` changed its service id
+and `process-workspace-build-job.ts` records the launch identity on the job's own context;
+`process-workspace-stop.ts` hands the runtime calls the fiber's signal. No guard, order or covered
+column changed, so no model change. Run with tlx at the commit `docs/formal/tlx.sh` pins, which
+gives TLC's verdicts and counts on every case ("The checker" below).
 
 ## The two promises
 

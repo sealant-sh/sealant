@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { execFile, spawn } from "node:child_process";
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
@@ -101,6 +102,7 @@ import {
   type WorkspaceCloneAuth,
   type RuntimeAdapterSupportInput,
   type RuntimeAdapter,
+  type RuntimeAdapterCallOptions,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -117,6 +119,35 @@ import {
 } from "./runtime-adapter.js";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * The signal of the lifecycle call (`stop`, `inspect`, `recover`, `parkRetained`, `locate`) that a
+ * `docker` command runs for: every command the call starts, in whichever helper, is killed once
+ * its caller gives the call up (`RuntimeAdapterCallOptions`). A launch runs under none: its
+ * failure path must still remove what it made after its caller has gone.
+ */
+const callSignal = new AsyncLocalStorage<AbortSignal>();
+
+/** `run`, its commands killed when the current call's signal aborts as well as their own. */
+const underCallSignal =
+  (run: DockerCommandRunner): DockerCommandRunner =>
+  (command, args, options) => {
+    const call = callSignal.getStore();
+    if (call === undefined)
+      return options === undefined ? run(command, args) : run(command, args, options);
+    const signal = options?.signal === undefined ? call : AbortSignal.any([call, options.signal]);
+    return run(command, args, { ...options, signal });
+  };
+
+/** `work`, with every `docker` command it starts under `signal`. */
+const withCallSignal = async <A>(
+  signal: AbortSignal | undefined,
+  work: () => Promise<A>,
+): Promise<A> => {
+  if (signal === undefined) return work();
+  signal.throwIfAborted();
+  return callSignal.run(signal, work);
+};
 
 /** `docker events` reconnect backoff: a dropped stream is retried at once, a dead daemon slowly. */
 const EVENT_STREAM_RECONNECT_MIN_MS = 1_000;
@@ -1187,7 +1218,9 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
   public constructor(options: DockerRuntimeAdapterOptions = {}) {
     const dockerSocketPath = options.dockerSocketPath ?? "/var/run/docker.sock";
 
-    this.commandRunner = options.commandRunner ?? createDockerCommandRunner(dockerSocketPath);
+    this.commandRunner = underCallSignal(
+      options.commandRunner ?? createDockerCommandRunner(dockerSocketPath),
+    );
     this.eventStreamOpener =
       options.eventStreamOpener ?? createDefaultEventStreamOpener(dockerSocketPath);
     this.runtimeCatalogLoader =
@@ -2745,7 +2778,16 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * post-mortem); a container the daemon no longer knows — or is removing — is `missing`; every
    * other state (running, paused, restarting) is `running`.
    */
-  public async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
+  public inspect(
+    input: RuntimeAdapterInspectInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterInspectResult> {
+    return withCallSignal(options?.signal, () => this.inspectExecutor(input));
+  }
+
+  private async inspectExecutor(
+    input: RuntimeAdapterInspectInput,
+  ): Promise<RuntimeAdapterInspectResult> {
     const containerId = input.resourceId;
     let state: Awaited<ReturnType<DockerRuntimeAdapter["inspectContainerState"]>>;
     try {
@@ -2778,7 +2820,16 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * at once: it closes admission, terminates every managed process, snapshots both classes and
    * ships. Waits for the control socket when the adapter verifies readiness.
    */
-  public async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
+  public recover(
+    input: RuntimeAdapterRecoverInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterRecoverResult> {
+    return withCallSignal(options?.signal, () => this.recoverExecutor(input));
+  }
+
+  private async recoverExecutor(
+    input: RuntimeAdapterRecoverInput,
+  ): Promise<RuntimeAdapterRecoverResult> {
     let state: Awaited<ReturnType<DockerRuntimeAdapter["inspectContainerState"]>>;
     try {
       state = await this.inspectContainerState(input.resourceId);
@@ -2864,7 +2915,14 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * recovered daemon's FINAL counts an unreachable workspace Docker daemon as a writer still
    * there), and parks it again when that start fails.
    */
-  public async parkRetained(input: RuntimeAdapterParkInput): Promise<RuntimeAdapterParkResult> {
+  public parkRetained(
+    input: RuntimeAdapterParkInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterParkResult> {
+    return withCallSignal(options?.signal, () => this.parkExecutor(input));
+  }
+
+  private async parkExecutor(input: RuntimeAdapterParkInput): Promise<RuntimeAdapterParkResult> {
     const container = await this.inspectContainerState(input.resourceId).catch(() => undefined);
     if (container === undefined || container.running) {
       // Gone (nothing to park beside it), unreadable, or running again (recovered): left alone.
@@ -2893,7 +2951,14 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * `<prefix>-<run>` (`buildContainerName`), so a worker lost between `docker run` and recording
    * the container still leaves it findable. `undefined` only when Docker says no such container.
    */
-  public async locate(input: {
+  public locate(
+    input: { readonly runId: string },
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeLaunchIdentity | undefined> {
+    return withCallSignal(options?.signal, () => this.locateExecutor(input));
+  }
+
+  private async locateExecutor(input: {
     readonly runId: string;
   }): Promise<RuntimeLaunchIdentity | undefined> {
     const containerName = `${this.containerNamePrefix}-${normalizeContainerToken(input.runId) || "run"}`;
@@ -3051,7 +3116,14 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * once it returns, its container kept exited with its disk and sidecar; `remove` is the removal
    * below with nothing signalled again. Absent, both.
    */
-  public async stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
+  public stop(
+    input: RuntimeAdapterStopInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterStopResult> {
+    return withCallSignal(options?.signal, () => this.stopExecutor(input));
+  }
+
+  private async stopExecutor(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
     const parsed = parseRuntimeAdapterStopInput(input);
     if (parsed.phase === "end") return this.endContainer(parsed);
     let outcome: "stopped" | "not-found" = "stopped";

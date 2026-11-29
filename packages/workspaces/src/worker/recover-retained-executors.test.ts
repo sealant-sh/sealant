@@ -41,7 +41,11 @@ import { EMPTY_CAPTURE_DRAIN_ENTRY, inMemoryCaptureDrainLedger } from "./capture
 import {
   nextRecoveryDelayMs,
   recoverRetainedExecutorsEffect,
+  type RecoveryBounds,
 } from "./recover-retained-executors.js";
+
+/** What every runtime call is handed: the signal of the fiber that asked for it. */
+const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
 
 const NOW = Date.parse("2026-09-28T00:00:00.000Z");
 
@@ -94,6 +98,8 @@ const harness = (input: {
   readonly targetOptions?: SealantTargetDerivationOptions;
   /** The runtime's removal of the executor, in place of one that succeeds. */
   readonly stop?: RuntimeAdapter["stop"];
+  /** Bounds on the attempt's runtime calls, over the defaults. */
+  readonly bounds?: Partial<RecoveryBounds>;
   /** The runtime answers for an executor nothing was started on (`recoverAnswersUnstarted`). */
   readonly recoverAnswersUnstarted?: boolean;
   /** A capture status sealant recorded from the executor (`last_status`). */
@@ -203,6 +209,7 @@ const harness = (input: {
         backoff: { baseMs: 60_000, maxMs: 3_600_000 },
         now: () => NOW,
         credentialCipher,
+        ...(input.bounds === undefined ? {} : { bounds: input.bounds }),
         launchMaterialStager: stager,
         ...(input.targetOptions === undefined ? {} : { targetOptions: input.targetOptions }),
       }).pipe(
@@ -251,10 +258,13 @@ describe("recoverRetainedExecutorsEffect", () => {
     const outcomes = await h.run();
 
     expect(outcomes.get("run_1")).toBe("released");
-    expect(h.recover).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-    });
+    expect(h.recover).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+      },
+      RUNTIME_CALL,
+    );
     expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));
     expect(h.stop).toHaveBeenCalledTimes(1);
     expect(h.markStopped).toHaveBeenCalledWith({ runId: "run_1", stopReason: "failed" });
@@ -265,6 +275,28 @@ describe("recoverRetainedExecutorsEffect", () => {
     });
   });
 
+  it("gives up a removal that runs past its bound, and the runtime work it started with it (review 9 #8)", async () => {
+    const given: AbortSignal[] = [];
+    const h = harness({
+      inspect: { state: "exited", exitCode: 75 },
+      daemon: fakeCaptureDaemon([savedStatus()]),
+      // The runtime never answers, as a `docker rm` stuck on its daemon would not.
+      stop: (_request, options) =>
+        new Promise((_resolve, reject) => {
+          if (options?.signal === undefined) return;
+          given.push(options.signal);
+          options.signal.addEventListener("abort", () => reject(new Error("killed")));
+        }),
+      bounds: { removeMs: 20 },
+    });
+
+    await h.run();
+
+    expect(h.stop).toHaveBeenCalledTimes(1);
+    expect(given).toHaveLength(1);
+    expect(given[0]?.aborted).toBe(true);
+  });
+
   it("stops what runs beside an ended retained executor before anything else (e2e 5)", async () => {
     // e2e 5: a kept executor's Docker sidecar was still up 28 minutes later.
     const h = harness({
@@ -273,10 +305,13 @@ describe("recoverRetainedExecutorsEffect", () => {
     });
 
     expect((await h.run()).get("run_1")).toBe("retained");
-    expect(h.parkRetained).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-    });
+    expect(h.parkRetained).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+      },
+      RUNTIME_CALL,
+    );
     expect(h.order[0]).toBe("park");
     // Its disk is kept: nothing removed it.
     expect(h.stop).not.toHaveBeenCalled();
@@ -644,12 +679,15 @@ describe("recoverRetainedExecutorsEffect · a Boat VM (the shared recovery, no c
 
     expect((await h.run()).get("run_1")).toBe("released");
 
-    expect(h.recover).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-      runId: "run_1",
-      secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-    });
+    expect(h.recover).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        runId: "run_1",
+        secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+      },
+      RUNTIME_CALL,
+    );
     // Nothing is staged on the worker's host for a VM: the token went with the request.
     expect(h.staged).toEqual([]);
     expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));
@@ -768,15 +806,18 @@ describe("recoverRetainedExecutorsEffect · a runtime that answers for an execut
     expect((await h.run()).get("run_1")).toBe("released");
 
     const kept = !("captureTokenSealed" in gate);
-    expect(h.recover).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-      // Its token goes with the request when one was kept and unsealed; none is invented.
-      ...(kept
-        ? { runId: "run_1", secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" } }
-        : {}),
-      daemonRecoveryBoot: "instance" in gate ? gate.instance.daemonRecoveryBoot : true,
-    });
+    expect(h.recover).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        // Its token goes with the request when one was kept and unsealed; none is invented.
+        ...(kept
+          ? { runId: "run_1", secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" } }
+          : {}),
+        daemonRecoveryBoot: "instance" in gate ? gate.instance.daemonRecoveryBoot : true,
+      },
+      RUNTIME_CALL,
+    );
     expect(h.stop).toHaveBeenCalledTimes(1);
     expect(h.staged).toEqual([]);
   });
@@ -815,12 +856,15 @@ describe("recoverRetainedExecutorsEffect · a runtime that answers for an execut
       recover: unstarted,
     });
     await h.run();
-    expect(h.recover).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-      runId: "run_1",
-      secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-    });
+    expect(h.recover).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        runId: "run_1",
+        secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+      },
+      RUNTIME_CALL,
+    );
   });
 });
 
@@ -983,12 +1027,15 @@ describe("recoverRetainedExecutorsEffect · a MicroVM whose daemon exited on a l
     });
 
     expect((await h.run()).get("run_1")).toBe("released");
-    expect(h.recover).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-1",
-      runId: "run_1",
-      secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-    });
+    expect(h.recover).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        runId: "run_1",
+        secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+      },
+      RUNTIME_CALL,
+    );
     // Nothing is staged on the worker's host for a VM: the token went with the request.
     expect(h.staged).toEqual([]);
     expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));

@@ -12,6 +12,7 @@ import {
   type DB,
   type PublishedWorkspaceImage,
 } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import { Effect, Layer } from "effect";
 
 import { hostVmDigestOfKey } from "../images/host-vm-disk.js";
@@ -259,7 +260,7 @@ export const reapWorkspaceImages = async (
     return summary;
   });
 
-  return Effect.runPromise(program.pipe(Effect.provide(dataAccessLayer)));
+  return runObservedPromise(program.pipe(Effect.provide(dataAccessLayer)));
 };
 
 const deleteMicrovmImage = (api: Pick<MicrovmImageApi, "deleteImage">, name: string) =>
@@ -419,7 +420,7 @@ export const reapHostVmBaseImages = (
   options: HostVmBaseImageReapOptions & { readonly db: DB },
 ): Promise<HostVmBaseImageReapSummary> => {
   const { db, ...rest } = options;
-  return Effect.runPromise(
+  return runObservedPromise(
     reapHostVmBaseImagesEffect(rest).pipe(
       Effect.provide(
         WorkspaceRuntimeInstanceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),

@@ -330,9 +330,12 @@ const blueprintNamesWorktree = (payload: unknown): boolean | undefined => {
   return parsed.success ? parsed.data.sources.workspace.worktreeId !== undefined : undefined;
 };
 
-/** A runtime call of a recovery attempt, bounded (review 9 #8): past it, it failed. */
+/**
+ * A runtime call of a recovery attempt, bounded (review 9 #8): past it, it failed, and the runtime
+ * work it started is stopped (the call is handed the signal the timeout aborts).
+ */
 const boundedCall = <A>(
-  call: () => Promise<A>,
+  call: (signal: AbortSignal) => Promise<A>,
   boundMs: number,
   what: string,
 ): Effect.Effect<A, unknown> =>
@@ -396,7 +399,11 @@ const recoverOne = (
           runId,
           ticket,
           remove: boundedCall(
-            () => adapter.stop({ resourceId, ...(reference === null ? {} : { reference }) }),
+            (signal) =>
+              adapter.stop(
+                { resourceId, ...(reference === null ? {} : { reference }) },
+                { signal },
+              ),
             bounds.removeMs,
             "the runtime's removal of the executor",
           ),
@@ -444,7 +451,7 @@ const recoverOne = (
       inspect === undefined
         ? Effect.succeed("unknown")
         : boundedCall(
-            () => inspect.call(adapter, { resourceId }),
+            (signal) => inspect.call(adapter, { resourceId }, { signal }),
             bounds.inspectMs,
             "the runtime's inspection",
           ).pipe(
@@ -461,7 +468,12 @@ const recoverOne = (
     const park = adapter.parkRetained;
     if (state === "exited" && park !== undefined) {
       yield* boundedCall(
-        () => park.call(adapter, { resourceId, ...(reference === null ? {} : { reference }) }),
+        (signal) =>
+          park.call(
+            adapter,
+            { resourceId, ...(reference === null ? {} : { reference }) },
+            { signal },
+          ),
         bounds.parkMs,
         "stopping what runs beside the executor",
       ).pipe(
@@ -618,15 +630,19 @@ const recoverOne = (
             detail: `the ${adapter.id} runtime cannot restart an ended executor on its own disk`,
           }
         : yield* boundedCall(
-            () =>
-              recover.call(adapter, {
-                resourceId,
-                ...(reference === null ? {} : { reference }),
-                ...(handsTokenOver && recoverySecretEnv !== undefined
-                  ? { runId, secretEnv: recoverySecretEnv }
-                  : {}),
-                ...(asksAnyway ? { daemonRecoveryBoot: instance.daemonRecoveryBoot } : {}),
-              }),
+            (signal) =>
+              recover.call(
+                adapter,
+                {
+                  resourceId,
+                  ...(reference === null ? {} : { reference }),
+                  ...(handsTokenOver && recoverySecretEnv !== undefined
+                    ? { runId, secretEnv: recoverySecretEnv }
+                    : {}),
+                  ...(asksAnyway ? { daemonRecoveryBoot: instance.daemonRecoveryBoot } : {}),
+                },
+                { signal },
+              ),
             bounds.recoverMs,
             "the runtime's restart of the executor",
           ).pipe(

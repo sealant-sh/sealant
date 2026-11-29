@@ -75,7 +75,7 @@ export interface WorkspaceCredentialHomeRepoService {
 export class WorkspaceCredentialHomeRepo extends Context.Service<
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoService
->()("WorkspaceCredentialHomeRepo") {}
+>()("@sealant/db/WorkspaceCredentialHomeRepo") {}
 
 const toRepoError = (operation: string, cause: unknown) =>
   new WorkspaceCredentialHomeRepoError({

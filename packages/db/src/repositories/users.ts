@@ -116,7 +116,9 @@ const toRecord = (row: {
   readonly createdAt: Date;
 }): UserRecord => ({ id: row.id, email: row.email, name: row.name, createdAt: row.createdAt });
 
-export class UserRepo extends Context.Service<UserRepo, UserRepoService>()("UserRepo") {}
+export class UserRepo extends Context.Service<UserRepo, UserRepoService>()(
+  "@sealant/db/UserRepo",
+) {}
 
 export const UserRepoLive = Layer.effect(
   UserRepo,

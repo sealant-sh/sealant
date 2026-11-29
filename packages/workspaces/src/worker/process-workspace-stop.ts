@@ -153,7 +153,7 @@ const runtimeState = (
   if (inspect === undefined) {
     return Effect.succeed("running");
   }
-  return Effect.tryPromise(() => inspect.call(adapter, { resourceId })).pipe(
+  return Effect.tryPromise((signal) => inspect.call(adapter, { resourceId }, { signal })).pipe(
     Effect.map((result) => result.state),
     Effect.catchCause((cause) =>
       Effect.logWarning(
@@ -302,8 +302,10 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
           };
           const stop = (phase?: "end" | "remove") =>
             Effect.tryPromise({
-              try: () =>
-                input.adapter.stop(phase === undefined ? stopInput : { ...stopInput, phase }),
+              try: (signal) =>
+                input.adapter.stop(phase === undefined ? stopInput : { ...stopInput, phase }, {
+                  signal,
+                }),
               catch: toWorkspaceStopProcessingError,
             });
           const recordStopped = Effect.suspend(() =>

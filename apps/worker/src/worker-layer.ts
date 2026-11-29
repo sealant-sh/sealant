@@ -24,7 +24,7 @@ import {
 import {
   bundledRelease,
   describeSetting,
-  installProcessObservability,
+  processObservedLive,
   observabilitySettingFromEnv,
 } from "@sealant/observability";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
@@ -59,21 +59,14 @@ const Infrastructure = Layer.mergeAll(
  * fiber of this graph. Released last.
  */
 const ObservabilityLayer: Layer.Layer<never> = Layer.unwrap(
-  Effect.gen(function* () {
+  Effect.sync(() => {
     const setting = observabilitySettingFromEnv(process.env, {
       serviceName: "sealant-worker",
       buildRelease: bundledRelease(),
     });
-    const observability = yield* Effect.acquireRelease(
-      Effect.promise(() => installProcessObservability(setting)),
-      (installed) => Effect.promise(() => installed.shutdown()),
-    );
-    return Layer.succeedContext(observability.context).pipe(
-      Layer.merge(
-        Layer.effectDiscard(
-          Effect.logInfo(`Sealant worker ${describeSetting(observability.setting)}`),
-        ),
-      ),
+    return Layer.merge(
+      processObservedLive(setting),
+      Layer.effectDiscard(Effect.logInfo(`Sealant worker ${describeSetting(setting)}`)),
     );
   }),
 );

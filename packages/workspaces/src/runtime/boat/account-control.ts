@@ -1,6 +1,6 @@
-import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import { BoatRunRepo, BoatRunRepoLive, SealantDB, type DB } from "@sealant/db";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { CredentialCipher } from "@sealant/credentials";
+import { BoatAccountRepoLive, BoatRunRepo, BoatRunRepoLive, SealantDB } from "@sealant/db";
+import { Cache, Context, Duration, Effect, Exit, Layer, Scope } from "effect";
 
 import { boatAccountControl } from "./account-router.js";
 import {
@@ -11,82 +11,22 @@ import {
 } from "./accounts.js";
 import type { BoatSecret } from "./config.js";
 import { BoatControlMaterial, boatControlMaterialLayer } from "./control-material.js";
-import { boatInstallNames } from "./provider-env.js";
+import { readBoatInstallNames } from "./provider-env.js";
 import { BoatAllocationProvider } from "./provider.js";
 
-/**
- * The API's Boat control over every account of the install: a connection to a run is opened with
- * the key of the account the run was created under. Each account's control is built once, on the
- * first connection to one of its runs, and kept for the process.
- */
-export const boatAccountControlMaterial = (input: {
-  readonly db: DB;
-  readonly cipher: CredentialCipherService;
-  readonly directory: BoatAccountDirectory;
-}): { readonly service: BoatControlMaterial["Service"]; readonly dispose: () => Promise<void> } => {
-  const Infra = Layer.mergeAll(
-    Layer.succeed(SealantDB, input.db),
-    Layer.succeed(CredentialCipher, input.cipher),
-  );
-  const repos = ManagedRuntime.make(BoatRunRepoLive.pipe(Layer.provide(Infra)));
-  const runtimes = new Map<
-    string,
-    Promise<ManagedRuntime.ManagedRuntime<BoatControlMaterial, never> | undefined>
-  >();
-  const controlOf = (accountId: BoatAccountId) => {
-    const key = accountId ?? "default";
-    let runtime = runtimes.get(key);
-    if (runtime === undefined) {
-      runtime = input.directory.provider(accountId).then((provider) =>
-        provider === undefined
-          ? undefined
-          : ManagedRuntime.make(
-              boatControlMaterialLayer.pipe(
-                Layer.provide(
-                  Layer.merge(
-                    Infra,
-                    Layer.succeed(BoatAllocationProvider, {
-                      deploymentId: provider.deploymentId,
-                      ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
-                      api: provider.api,
-                    }),
-                  ),
-                ),
-              ),
-            ),
-      );
-      runtimes.set(key, runtime);
-      const pending = runtime;
-      // Nothing known of it yet (an unknown id, a store that failed): asked again next time.
-      void (async () => {
-        if ((await pending.catch(() => undefined)) === undefined && runtimes.get(key) === pending)
-          runtimes.delete(key);
-      })();
-    }
-    return runtime;
-  };
-  const service = boatAccountControl(async (runId) => {
-    const run = await repos.runPromise(Effect.flatMap(BoatRunRepo, (runs) => runs.get(runId)));
-    if (run === undefined) return undefined;
-    const runtime = await controlOf(run.accountId);
-    return runtime === undefined ? undefined : runtime.runPromise(BoatControlMaterial);
-  });
-  return {
-    service,
-    dispose: async () => {
-      for (const runtime of runtimes.values())
-        await (await runtime.catch(() => undefined))?.dispose();
-      await repos.dispose();
-    },
-  };
-};
+/** One entry per Boat account of the install: never evicted, so never built twice. */
+const ACCOUNT_CAPACITY = Number.MAX_SAFE_INTEGER;
 
 /**
- * The same control as a layer, for a process root that holds its database and cipher as services:
- * the API's. `defaultAccount` is the env key, where the install has one (its client names the
- * install's wallet, `installBoatApi`), and the deployment
- * its env names; without one, the install's stored name (`boatInstallNames`), the worker's too. An
- * install with no env key still opens its stored accounts' runs.
+ * The API's Boat control over every account of the install, for a process root that holds its
+ * database and cipher as services. A connection to a run is opened with the key of the account
+ * the run was created under. Each account's control is built once, on the first connection to
+ * one of its runs, in a scope of its own under this layer's, and released with it. An account
+ * nothing is known of yet (an unknown id, a store that failed) is asked again next time.
+ *
+ * `defaultAccount` is the env key, where the install has one (its client names the install's
+ * wallet, `installBoatApi`), and the deployment its env names; without one, the install's stored
+ * name, the worker's too. An install with no env key still opens its stored accounts' runs.
  */
 export const boatAccountControlMaterialLayer = (options: {
   readonly defaultAccount?: {
@@ -94,29 +34,26 @@ export const boatAccountControlMaterialLayer = (options: {
     readonly credential: BoatSecret;
   };
   readonly clientFor?: BoatClientFactory;
-}): Layer.Layer<BoatControlMaterial, never, SealantDB | CredentialCipher> => {
-  // Read once per process, not once per build of the layer: the name never changes.
-  let deployment: Promise<string> | undefined;
-  const deploymentOf = (db: DB, preferred: string | undefined) => {
-    deployment ??= boatInstallNames({ deploymentId: preferred, withBuilder: false }, db).then(
-      (names) => names.deploymentId,
-    );
-    deployment.catch(() => {
-      // A failed read is tried again by the next build.
-      deployment = undefined;
-    });
-    return deployment;
-  };
-  return Layer.effect(
+}): Layer.Layer<BoatControlMaterial, never, SealantDB | CredentialCipher> =>
+  Layer.effect(
     BoatControlMaterial,
     Effect.gen(function* () {
       const db = yield* SealantDB;
       const cipher = yield* CredentialCipher;
+      const runs = yield* BoatRunRepo;
+      const scope = yield* Scope.Scope;
+      // Each account's subgraph is built from the services this layer was given, never from a
+      // second copy of them.
+      const context = yield* Effect.context<SealantDB | CredentialCipher>();
       const fallback = options.defaultAccount;
+      // A store that cannot say the install's name fails the process's build, as it always has.
       const fallbackDeployment =
         fallback === undefined
           ? undefined
-          : yield* Effect.promise(() => deploymentOf(db, fallback.deploymentId));
+          : (yield* readBoatInstallNames({
+              deploymentId: fallback.deploymentId,
+              withBuilder: false,
+            }).pipe(Effect.orDie)).deploymentId;
       const defaultAccount =
         fallback === undefined || fallbackDeployment === undefined
           ? undefined
@@ -135,9 +72,43 @@ export const boatAccountControlMaterialLayer = (options: {
         ...(defaultAccount === undefined ? {} : { defaultAccount }),
         ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
       });
-      const made = boatAccountControlMaterial({ db, cipher, directory });
-      yield* Effect.addFinalizer(() => Effect.promise(made.dispose));
-      return made.service;
+
+      /** One account's control, built in a scope forked from this layer's. */
+      const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
+        const provider = yield* Effect.tryPromise(() => directory.provider(accountId));
+        if (provider === undefined) return undefined;
+        const owned = yield* Scope.fork(scope, "sequential");
+        const built = yield* Layer.buildWithScope(
+          boatControlMaterialLayer.pipe(
+            Layer.provide(
+              Layer.succeed(BoatAllocationProvider, {
+                deploymentId: provider.deploymentId,
+                ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
+                api: provider.api,
+              }),
+            ),
+          ),
+          owned,
+        ).pipe(
+          Effect.provideContext(context),
+          Effect.onError((cause) => Scope.close(owned, Exit.failCause(cause))),
+        );
+        return Context.get(built, BoatControlMaterial);
+      });
+      const controls = yield* Cache.makeWith(buildControl, {
+        capacity: ACCOUNT_CAPACITY,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value !== undefined ? Duration.infinity : Duration.zero,
+      });
+
+      return boatAccountControl((runId) =>
+        runs
+          .get(runId)
+          .pipe(
+            Effect.flatMap((run) =>
+              run === undefined ? Effect.undefined : Cache.get(controls, run.accountId),
+            ),
+          ),
+      );
     }),
-  );
-};
+  ).pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatAccountRepoLive)));

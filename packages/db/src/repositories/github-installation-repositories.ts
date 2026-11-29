@@ -165,7 +165,7 @@ export interface GitHubInstallationRepositoryCacheRepoService {
 export class GitHubInstallationRepositoryCacheRepo extends Context.Service<
   GitHubInstallationRepositoryCacheRepo,
   GitHubInstallationRepositoryCacheRepoService
->()("GitHubInstallationRepositoryCacheRepo") {}
+>()("@sealant/db/GitHubInstallationRepositoryCacheRepo") {}
 
 export const GitHubInstallationRepositoryCacheRepoLive = Layer.effect(
   GitHubInstallationRepositoryCacheRepo,

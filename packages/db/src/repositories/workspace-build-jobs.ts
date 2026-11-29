@@ -294,7 +294,7 @@ export interface WorkspaceBuildJobRepoService {
 export class WorkspaceBuildJobRepo extends Context.Service<
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoService
->()("WorkspaceBuildJobRepo") {}
+>()("@sealant/db/WorkspaceBuildJobRepo") {}
 
 export const WorkspaceBuildJobRepoLive = Layer.effect(
   WorkspaceBuildJobRepo,

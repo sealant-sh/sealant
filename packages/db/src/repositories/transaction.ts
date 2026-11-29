@@ -25,7 +25,7 @@ export interface DatabaseTransactionService {
 export class DatabaseTransaction extends Context.Service<
   DatabaseTransaction,
   DatabaseTransactionService
->()("DatabaseTransaction") {}
+>()("@sealant/db/DatabaseTransaction") {}
 
 export const DatabaseTransactionLive: Layer.Layer<DatabaseTransaction, never, SealantDB> =
   Layer.effect(

@@ -65,7 +65,7 @@ export interface CredentialPlacementRepoService {
 export class CredentialPlacementRepo extends Context.Service<
   CredentialPlacementRepo,
   CredentialPlacementRepoService
->()("CredentialPlacementRepo") {}
+>()("@sealant/db/CredentialPlacementRepo") {}
 
 const key = (home: CredentialPlacementHome) =>
   and(eq(placements.runId, home.runId), eq(placements.home, home.home));

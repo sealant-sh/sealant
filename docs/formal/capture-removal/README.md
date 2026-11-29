@@ -29,8 +29,14 @@ again at `eea3c55c` (2026-11-29): the best-effort reads and cleanups in
 the inspection, the launch, the staged secrets) and `reconcile-runtime-exits.ts`'s inspection answer
 through `fallingBackTo`: the same fallback as before on a failure, a defect now logged, and an
 interruption no longer taken for a failure. No ledger transaction, runtime call, guard or order
-changed; no model change. Run with tlx at the commit `docs/formal/tlx.sh` pins ("The checker"
-below).
+changed; no model change. Read again at `bd50c80f` (2026-11-29): `process-workspace-stop.ts`,
+`recover-retained-executors.ts` and `reconcile-runtime-exits.ts` hand each runtime call (`stop`,
+`inspect`, `recover`, `parkRetained`) the fiber's `AbortSignal`, so a removal that runs past its
+bound or a worker that shuts down stops the runtime work the call started. The removal already
+failed there with its call out, which the model has (`CrashDeleter`: a deleter that dies with its
+call out, whatever the runtime did); `workspace-capture-drains.ts` changed only its service id. No
+ledger transaction, runtime call, guard or order changed; no model change. Run with tlx at the
+commit `docs/formal/tlx.sh` pins ("The checker" below).
 
 ## The promise
 

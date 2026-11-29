@@ -280,7 +280,7 @@ export interface ResourceDomainAdmissionService {
 export class ResourceDomainRepo extends Context.Service<
   ResourceDomainRepo,
   ResourceDomainRepoService
->()("ResourceDomainRepo") {}
+>()("@sealant/db/ResourceDomainRepo") {}
 
 const withError = <A>(
   operation: ResourceDomainRepoError["operation"],

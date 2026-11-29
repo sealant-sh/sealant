@@ -561,13 +561,19 @@ export interface RuntimeAdapter<P extends WorkspacePublication = OciPublication>
     input: RuntimeLaunch<P>,
     hooks?: RuntimeAdapterLaunchHooks,
   ) => Promise<RuntimeAdapterLaunchResult>;
-  stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult>;
+  stop(
+    input: RuntimeAdapterStopInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterStopResult>;
   /**
    * Optional: what the runtime knows about a launched executor right now. Adapters that cannot
    * answer cheaply leave it undefined; callers treat an absent method as "no liveness signal
    * from this runtime" rather than as `missing`.
    */
-  inspect?(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult>;
+  inspect?(
+    input: RuntimeAdapterInspectInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterInspectResult>;
   /**
    * Optional: report when an executor ends, as the runtime announces it (`docker events`, a Pod
    * watch). Runtimes with no event stream poll `inspect` on their own cadence; the watch owns
@@ -580,21 +586,41 @@ export interface RuntimeAdapter<P extends WorkspacePublication = OciPublication>
    * back up on its own disk so its daemon can finish shipping (see
    * `RuntimeAdapterRecoverResult`). Absent = the runtime cannot; the executor stays retained.
    */
-  recover?(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult>;
+  recover?(
+    input: RuntimeAdapterRecoverInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterRecoverResult>;
   /**
    * Optional: stop what a RETAINED executor that ENDED no longer needs while it waits for its
    * recovery — never its disk. Docker: the workspace's Docker sidecar (`<name>-docker`, its own
    * dockerd), which otherwise runs on for as long as the executor is kept. Idempotent; answers
    * what it stopped (nothing, when there was nothing running beside the executor).
    */
-  parkRetained?(input: RuntimeAdapterParkInput): Promise<RuntimeAdapterParkResult>;
+  parkRetained?(
+    input: RuntimeAdapterParkInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterParkResult>;
   /**
    * Optional: the executor a launch of `runId` created, found by the identity the runtime gives
    * every executor of a run (Docker: the per-run container name) — for a launch whose worker was
    * lost between creating the executor and recording it. `undefined` = the runtime knows none;
    * a failed read throws (unknown is never taken for none). Absent = the runtime cannot tell.
    */
-  locate?(input: { readonly runId: string }): Promise<RuntimeLaunchIdentity | undefined>;
+  locate?(
+    input: { readonly runId: string },
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeLaunchIdentity | undefined>;
+}
+
+/**
+ * How a caller gives up a lifecycle call (`stop`, `inspect`, `recover`, `parkRetained`, `locate`):
+ * once `signal` aborts, the runtime work the call started is stopped (a `docker` child is killed, a
+ * platform request is aborted) and the call rejects. An Effect caller passes the signal
+ * `Effect.tryPromise` hands it, so interrupting the fiber (a timeout, a shutdown) reaches the
+ * runtime. A runtime with nothing to abort may ignore it.
+ */
+export interface RuntimeAdapterCallOptions {
+  readonly signal?: AbortSignal;
 }
 
 export interface RuntimeAdapterParkInput {

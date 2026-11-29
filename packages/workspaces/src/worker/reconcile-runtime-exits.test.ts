@@ -36,6 +36,9 @@ import {
   watchRuntimeExits,
 } from "./reconcile-runtime-exits.js";
 
+/** What every runtime call is handed: the signal of the fiber that asked for it. */
+const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
+
 // `reconcileRuntimeExits` (the Promise entry the worker and the watch use) builds the live repo
 // layer from the db handle; the mock swaps that layer for the harness's, keyed on a module-level
 // slot each test fills.
@@ -264,7 +267,10 @@ describe("reconcileRuntimeExitsEffect", () => {
       errorMessage:
         "Workspace runtime 'sealant-run-1' exited on its own (exitCode: 137). status: exited, exitCode: 137\nLogs:\nbye",
     });
-    expect(stop).toHaveBeenCalledWith({ resourceId: "container-1", reference: "sealant-run-1" });
+    expect(stop).toHaveBeenCalledWith(
+      { resourceId: "container-1", reference: "sealant-run-1" },
+      RUNTIME_CALL,
+    );
     expect(harness.markRemoved).toHaveBeenCalledWith({ runId: "run_1", resourceId: "container-1" });
     expect(removeAll).toHaveBeenCalledWith("run_1");
   });
@@ -299,11 +305,14 @@ describe("reconcileRuntimeExitsEffect", () => {
         olderThanMs: 5 * 60_000,
         limit: 20,
       });
-      expect(stop).toHaveBeenCalledWith({
-        resourceId: "container-stopped",
-        reference: "sealant-run-stopped",
-        phase: "remove",
-      });
+      expect(stop).toHaveBeenCalledWith(
+        {
+          resourceId: "container-stopped",
+          reference: "sealant-run-stopped",
+          phase: "remove",
+        },
+        RUNTIME_CALL,
+      );
       expect(harness.markRemoved).toHaveBeenCalledWith({
         runId: "run_stopped",
         resourceId: "container-stopped",
@@ -407,7 +416,7 @@ describe("reconcileRuntimeExitsEffect", () => {
     );
 
     expect(recorded).toBe(0);
-    expect(docker.inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
+    expect(docker.inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
     expect(harness.markExited).not.toHaveBeenCalled();
     expect(docker.stop).not.toHaveBeenCalled();
     expect(cloudflare.stop).not.toHaveBeenCalled();
@@ -461,7 +470,7 @@ describe("reconcileRuntimeExitsEffect", () => {
 
     expect(recorded).toBe(1);
     expect(inspect).toHaveBeenCalledTimes(1);
-    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-2" });
+    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-2" }, RUNTIME_CALL);
     expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_2"]);
   });
 
@@ -1100,7 +1109,7 @@ describe("watchRuntimeExits", () => {
     expect(inspect).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
     expect(inspect).toHaveBeenCalledTimes(1);
-    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
+    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
     expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_1"]);
 
     watch.close();

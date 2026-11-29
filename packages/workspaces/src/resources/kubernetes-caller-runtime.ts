@@ -20,7 +20,8 @@ import {
 } from "@sealant/api-contracts";
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { ResourceInstanceRecord } from "@sealant/db";
-import { Effect, Schema } from "effect";
+import { runObservedPromise } from "@sealant/observability";
+import { Schema } from "effect";
 
 import { callerInstanceName, type ResourceCallerConfig } from "./caller-config.js";
 import { CALLER_GUARD_IMAGE } from "./docker-caller-runtime.js";
@@ -413,7 +414,7 @@ export class KubernetesCallerRuntime implements ResourceRuntime {
         if (this.options.cipher === undefined)
           throw new Error("The credential cipher is unavailable.");
         secrets = Schema.decodeUnknownSync(Schema.fromJsonString(resourceInstanceSecretEnvSchema))(
-          await Effect.runPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
+          await runObservedPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
         );
       }
       const secret: V1Secret = {

@@ -42,7 +42,7 @@ import {
   type WorkspaceLaunchCredentialInjection,
   workspaceCredentialHomeProviderValues,
 } from "@sealant/db";
-import { currentTraceCarrier, withProcessObservers } from "@sealant/observability";
+import { currentTraceCarrier, runObservedPromise } from "@sealant/observability";
 import { type GitHubSourceIntegration } from "@sealant/source-integrations";
 import {
   nativeArtifactConsumerSchema,
@@ -1479,12 +1479,14 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         })
       : undefined;
 
+    // The adapter calls the hook from its own Promise code: it records on this job's services.
+    const runInJob = Effect.runPromiseWith(yield* Effect.context());
     const recordReadyIdentity =
       (runId: string) =>
       (identity: RuntimeLaunchIdentity): Promise<void> => {
         startedIdentity = identity;
         Deferred.doneUnsafe(started, Exit.succeed(identity));
-        return Effect.runPromise(
+        return runInJob(
           runtimeInstances
             .upsertRuntimeInstance({
               runId,
@@ -1806,11 +1808,7 @@ export const processWorkspaceBuildJob = (
   ).pipe(Layer.provide(dbLayer));
 
   const program = processWorkspaceBuildJobEffect(options).pipe(Effect.provide(dataAccessLayer));
-  return Effect.runPromise(
-    withProcessObservers(
-      options.parentSpan === undefined
-        ? program
-        : Effect.withParentSpan(program, options.parentSpan),
-    ),
+  return runObservedPromise(
+    options.parentSpan === undefined ? program : Effect.withParentSpan(program, options.parentSpan),
   );
 };

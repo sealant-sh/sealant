@@ -118,7 +118,7 @@ export interface GitHubWebhookDeliveryRepoService {
 export class GitHubWebhookDeliveryRepo extends Context.Service<
   GitHubWebhookDeliveryRepo,
   GitHubWebhookDeliveryRepoService
->()("GitHubWebhookDeliveryRepo") {}
+>()("@sealant/db/GitHubWebhookDeliveryRepo") {}
 
 export const GitHubWebhookDeliveryRepoLive = Layer.effect(
   GitHubWebhookDeliveryRepo,

@@ -72,7 +72,7 @@ export interface WorkspaceCreateReservationRepoService {
 export class WorkspaceCreateReservationRepo extends Context.Service<
   WorkspaceCreateReservationRepo,
   WorkspaceCreateReservationRepoService
->()("WorkspaceCreateReservationRepo") {}
+>()("@sealant/db/WorkspaceCreateReservationRepo") {}
 
 const keyMatches = (input: WorkspaceCreateReservationKey) =>
   and(

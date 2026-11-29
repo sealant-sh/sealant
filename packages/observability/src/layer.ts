@@ -3,10 +3,11 @@
  * log lines, a Sentry client for its errors, and the credential redaction over all three, so every
  * exporter receives only redacted data.
  *
- * An Effect-launched process (the API) provides {@link observedLive}. A process whose Effect
- * programs start from Promise code (the worker, the SSH gateway) calls
- * {@link installProcessObservability} once at startup, and each of its Effect roots runs through
- * {@link withProcessObservers}.
+ * An Effect-launched process (the API, the worker) provides {@link processObservedLive}: its
+ * observers for its own fibers, installed too for the Effect roots its libraries start from
+ * Promise code. A process that is not launched as Effect (the SSH gateway) calls
+ * {@link installProcessObservability} once at startup. Either way each Effect root that starts
+ * from Promise code runs through {@link withProcessObservers}.
  */
 import {
   Context,
@@ -207,7 +208,9 @@ export const installProcessObservability = async (
   );
   const process: ProcessObservability = {
     setting,
-    context,
+    // The build's own memo map stays behind: provided to a process's graph (`processObservedLive`),
+    // it would replace the graph's, and every layer built beneath it would be built again.
+    context: Context.omit(Layer.CurrentMemoMap)(context),
     captureError: sentry?.captureError ?? (() => undefined),
     shutdown: () => Effect.runPromise(Scope.close(scope, Exit.void)),
   };
@@ -215,11 +218,36 @@ export const installProcessObservability = async (
   return process;
 };
 
+/**
+ * `setting`'s observers for an Effect-launched process (the API, the worker): installed for the
+ * Effect roots its libraries start from Promise code ({@link withProcessObservers}), and provided
+ * to every fiber of the graph above it. Provide it last, so it is released last: its release
+ * flushes and stops every exporter.
+ */
+export const processObservedLive = (setting: ObservabilitySetting): Layer.Layer<never> =>
+  Layer.unwrap(
+    Effect.map(
+      Effect.acquireRelease(
+        Effect.promise(() => installProcessObservability(setting)),
+        (observability) => Effect.promise(() => observability.shutdown()),
+      ),
+      (observability) => Layer.succeedContext(observability.context),
+    ),
+  );
+
 /** `effect` with the installed observers; as it is when none are installed. */
 export const withProcessObservers = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, E, R> =>
   installed === undefined ? effect : Effect.provideContext(effect, installed.context);
+
+/**
+ * Run `effect` for Promise code, with the installed observers: the host bridge of a library method
+ * that non-Effect callers await (a runtime adapter's, a store's). Effect code yields the effect
+ * instead, and keeps its caller's span, scope and interruption.
+ */
+export const runObservedPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+  Effect.runPromise(withProcessObservers(effect));
 
 /** Report a failure a Promise boundary caught to the installed client, if any. */
 export const captureProcessError = (error: unknown, context?: CaptureContext): void => {

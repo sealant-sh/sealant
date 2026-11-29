@@ -1,4 +1,4 @@
-import { BoatAccountRepo, BoatAccountRepoLive, SealantDB, type DB } from "@sealant/db";
+import { BoatAccountRepo } from "@sealant/db";
 import { Effect } from "effect";
 
 import type { BoatSecret } from "./config.js";
@@ -53,24 +53,18 @@ export const boatProviderFromEnv = (env: BoatProviderEnvLike): BoatEnvAccount | 
  * install that drops a setting later keeps the name its VMs and images already carry. The builder
  * owner is asked for only by a worker that builds images (`withBuilder`).
  */
-export const boatInstallNames = (
-  input: {
-    readonly deploymentId?: string | undefined;
-    readonly builderOwner?: string | undefined;
-    readonly withBuilder: boolean;
-  },
-  db: DB,
-): Promise<{ readonly deploymentId: string; readonly builderOwner: string | undefined }> =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const repo = yield* BoatAccountRepo;
-      const deploymentId = yield* repo.installDeployment(input.deploymentId);
-      const builderOwner = input.withBuilder
-        ? yield* repo.installBuilderOwner(input.builderOwner)
-        : undefined;
-      return {
-        deploymentId: input.deploymentId ?? deploymentId,
-        builderOwner: input.builderOwner ?? builderOwner,
-      };
-    }).pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, db)),
-  );
+export const readBoatInstallNames = Effect.fn("sealant.boat.read_install_names")(function* (input: {
+  readonly deploymentId?: string | undefined;
+  readonly builderOwner?: string | undefined;
+  readonly withBuilder: boolean;
+}) {
+  const repo = yield* BoatAccountRepo;
+  const deploymentId = yield* repo.installDeployment(input.deploymentId);
+  const builderOwner = input.withBuilder
+    ? yield* repo.installBuilderOwner(input.builderOwner)
+    : undefined;
+  return {
+    deploymentId: input.deploymentId ?? deploymentId,
+    builderOwner: input.builderOwner ?? builderOwner,
+  };
+});

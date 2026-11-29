@@ -1153,13 +1153,15 @@ const RuntimeSweeps = sweepsLayer((assembly, env) =>
       { every: env.WORKSPACE_RUNTIME_EXIT_POLL_INTERVAL_MS },
       reconcileRuntimeExitsEffect(lifecycle),
     );
+    // The watch reports from its own callbacks: on this graph's observers, not an empty context.
+    const logFromWatch = Effect.runForkWith(yield* Effect.context());
     yield* Effect.acquireRelease(
       Effect.sync(() =>
         watchRuntimeExits({
           db: assembly.db,
           ...lifecycle,
           onError: (error: unknown) => {
-            Effect.runFork(Effect.logError("Runtime exit watch failed; reconnecting", error));
+            logFromWatch(Effect.logError("Runtime exit watch failed; reconnecting", error));
           },
         }),
       ),

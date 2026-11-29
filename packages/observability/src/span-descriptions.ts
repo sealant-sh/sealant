@@ -29,6 +29,7 @@ export const SPAN_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "sealant.boat.prepare_tunnel_keys": "prepare tunnel keys",
   "sealant.boat.prepare_vm": "prepare vm for launch",
   "sealant.boat.push_launch": "push launch to agent",
+  "sealant.boat.read_install_names": "read install boat names",
   "sealant.boat.reconcile_creates": "resolve unfinished vm creates",
   "sealant.boat.reconcile_resources": "sweep boat resource networks",
   "sealant.boat.recover_executor": "recover executor on vm",

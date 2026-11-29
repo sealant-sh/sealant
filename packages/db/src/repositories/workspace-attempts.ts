@@ -180,7 +180,7 @@ export interface WorkspaceAttemptRepoService {
 export class WorkspaceAttemptRepo extends Context.Service<
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoService
->()("WorkspaceAttemptRepo") {}
+>()("@sealant/db/WorkspaceAttemptRepo") {}
 
 export const WorkspaceAttemptRepoLive = Layer.effect(
   WorkspaceAttemptRepo,

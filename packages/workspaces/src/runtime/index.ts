@@ -198,6 +198,7 @@ export type {
   PublishedImage,
   RuntimeAdapterBlueprint,
   RuntimeAdapter,
+  RuntimeAdapterCallOptions,
   RuntimeAdapterExitEvent,
   RuntimeAdapterExitWatch,
   RuntimeAdapterExitWatchInput,

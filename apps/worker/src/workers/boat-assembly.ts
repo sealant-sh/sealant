@@ -39,7 +39,7 @@ import {
   boatAccountControl,
   boatControlMaterialLayer,
   boatConvergenceWorkerLayer,
-  boatInstallNames,
+  readBoatInstallNames,
   boatNativeCatalogLayer,
   boatProviderFromEnv,
   boatReadinessWorkerLayer,
@@ -341,7 +341,7 @@ const buildIn = <ROut, E, RIn>(
  *
  * The install's own account exists where the worker has the env key. Its names (deployment label,
  * builder owner) are the operator's settings where set, else the ones the install keeps in its
- * database (`boatInstallNames`), which the API reads too.
+ * database (`readBoatInstallNames`), which the API reads too.
  *
  * - With the state directory (`SEALANT_BOAT_STATE_DIRECTORY`) it serves Boat workspaces, in the
  *   install's own account where it has the env key and in every stored account: the adapter is registered, and its stops go through the shared stop path as
@@ -402,26 +402,6 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: {
       message: "Boat reconciliation configuration is incomplete.",
     });
   const allocationsOnly = gateway === undefined && !launches;
-  const names =
-    envAccount === undefined
-      ? undefined
-      : yield* Effect.tryPromise({
-          try: () =>
-            boatInstallNames(
-              {
-                deploymentId: envAccount.deploymentId,
-                builderOwner: env.SEALANT_BOAT_BUILDER_OWNER,
-                withBuilder: launches,
-              },
-              db,
-            ),
-          catch: (cause) =>
-            new BoatAssemblyError({
-              message: "The install's Boat names could not be read.",
-              cause,
-            }),
-        });
-
   /**
    * The worker's own services (its pool, its cipher, its observers) and the repositories above,
    * built once in this scope: every Boat read, sweep and adapter call runs on them.
@@ -431,6 +411,23 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: {
     yield* Effect.context<SealantDB | CredentialCipher>(),
     repos,
   );
+  const names =
+    envAccount === undefined
+      ? undefined
+      : yield* readBoatInstallNames({
+          deploymentId: envAccount.deploymentId,
+          builderOwner: env.SEALANT_BOAT_BUILDER_OWNER,
+          withBuilder: launches,
+        }).pipe(
+          Effect.provideContext(repos),
+          Effect.mapError(
+            (cause) =>
+              new BoatAssemblyError({
+                message: "The install's Boat names could not be read.",
+                cause,
+              }),
+          ),
+        );
   /** Runs one effect on the assembly's services: the bridge for the Promise-shaped callers. */
   const runAssembly = Effect.runPromiseWith(context);
 
@@ -1314,7 +1311,9 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: {
   };
   const control = allocationsOnly
     ? undefined
-    : boatAccountControl(async (runId) => (await stacks.ofRun(runId))?.control);
+    : boatAccountControl((runId) =>
+        Effect.tryPromise(() => stacks.ofRun(runId)).pipe(Effect.map((stack) => stack?.control)),
+      );
   return {
     registration,
     /** The adapter for the shared stop, exit and recovery paths, launching or not. */

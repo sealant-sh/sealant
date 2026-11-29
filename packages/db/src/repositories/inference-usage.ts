@@ -34,7 +34,7 @@ export interface InferenceUsageRepoService {
 export class InferenceUsageRepo extends Context.Service<
   InferenceUsageRepo,
   InferenceUsageRepoService
->()("InferenceUsageRepo") {}
+>()("@sealant/db/InferenceUsageRepo") {}
 
 const withRepoError = <A>(operation: string, effect: Effect.Effect<A, unknown>) =>
   effect.pipe(

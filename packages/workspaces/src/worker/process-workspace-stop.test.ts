@@ -33,6 +33,9 @@ import {
 } from "./capture-drain.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
 
+/** What every runtime call is handed: the signal of the fiber that asked for it. */
+const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
+
 /** A recovery ticket that holds no claim: admission answers only what excludes a recovery. */
 const NO_CLAIM = { token: "no-recovery-claim" };
 
@@ -562,7 +565,7 @@ describe("processWorkspaceStopEffect", () => {
       }).pipe(Effect.provide(harness.layer)),
     );
 
-    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
+    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
     // Nothing to read from a runtime that is gone: straight to the (idempotent) teardown.
     expect(order).toEqual(["adapter-stop", "adapter-stop"]);
     expect(harness.markStopped).toHaveBeenCalledTimes(1);
@@ -1391,12 +1394,15 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
 
     expect(outcome).toBe("stopped");
     expect(daemon.connect).not.toHaveBeenCalled();
-    expect(stop).toHaveBeenCalledWith({
-      resourceId: "container-1",
-      reference: "sealant-run-old",
-      fence: true,
-      phase: "end",
-    });
+    expect(stop).toHaveBeenCalledWith(
+      {
+        resourceId: "container-1",
+        reference: "sealant-run-old",
+        fence: true,
+        phase: "end",
+      },
+      RUNTIME_CALL,
+    );
     expect(harness.markStopped).toHaveBeenCalledWith({ runId: "run_old", stopReason: "user" });
     expect(ledger.store.rows.get("run_old")?.observation).toMatchObject({
       state: "discarded",

@@ -12,6 +12,7 @@ import { failLaunch, type RuntimeAdapterLaunchHooks } from "../launch-retention.
 import {
   removalRefused,
   type RuntimeAdapter,
+  type RuntimeAdapterCallOptions,
   type RuntimeAdapterInspectInput,
   type RuntimeAdapterInspectResult,
   type RuntimeAdapterRecoverInput,
@@ -111,9 +112,9 @@ export class BoatAccountRouterAdapter implements RuntimeAdapter<NativePublicatio
     return stack.adapter.launch(launch, hooks);
   }
 
-  async locate(input: { readonly runId: string }) {
+  async locate(input: { readonly runId: string }, options?: RuntimeAdapterCallOptions) {
     const stack = await this.options.stacks.ofRun(input.runId);
-    return stack?.adapter?.locate(input);
+    return stack?.adapter?.locate(input, options);
   }
 
   /** The adapter that answers for a VM: its run's account's, or the default one's. */
@@ -124,28 +125,34 @@ export class BoatAccountRouterAdapter implements RuntimeAdapter<NativePublicatio
     );
   }
 
-  async stop(input: RuntimeAdapterStopInput) {
+  async stop(input: RuntimeAdapterStopInput, options?: RuntimeAdapterCallOptions) {
     const adapter = await this.#forSandbox(input.resourceId).catch(() => {
       throw removalRefused(new BoatAdapterError("close-unavailable"));
     });
     if (adapter === undefined) throw removalRefused(new BoatAdapterError("target-mismatch"));
-    return adapter.stop(input);
+    return adapter.stop(input, options);
   }
 
-  async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
+  async inspect(
+    input: RuntimeAdapterInspectInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterInspectResult> {
     // Unknown is never an exit and never absence.
     const adapter = await this.#forSandbox(input.resourceId).catch(() => undefined);
-    return adapter === undefined ? { state: "running" } : adapter.inspect(input);
+    return adapter === undefined ? { state: "running" } : adapter.inspect(input, options);
   }
 
-  async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
+  async recover(
+    input: RuntimeAdapterRecoverInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterRecoverResult> {
     const adapter = await this.#forSandbox(input.resourceId);
     if (adapter === undefined)
       return {
         outcome: "unsupported",
         detail: `no Boat run of this install names VM ${input.resourceId}; it is not this adapter's to recover`,
       };
-    return adapter.recover(input);
+    return adapter.recover(input, options);
   }
 }
 
@@ -205,13 +212,11 @@ export const boatAccountCatalog = (input: {
  * of this install has.
  */
 export const boatAccountControl = (
-  ofRun: (runId: string) => Promise<BoatControlMaterial["Service"] | undefined>,
+  ofRun: (runId: string) => Effect.Effect<BoatControlMaterial["Service"] | undefined, unknown>,
 ): BoatControlMaterial["Service"] => {
   const routed = (runId: string) =>
-    Effect.tryPromise({
-      try: () => ofRun(runId),
-      catch: () => new BoatControlError("unavailable"),
-    }).pipe(
+    ofRun(runId).pipe(
+      Effect.mapError(() => new BoatControlError("unavailable")),
       Effect.flatMap((control) =>
         control === undefined
           ? Effect.fail(new BoatControlError("refused"))

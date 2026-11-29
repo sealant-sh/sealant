@@ -91,7 +91,7 @@ export interface PackageResolutionCacheRepoService {
 export class PackageResolutionCacheRepo extends Context.Service<
   PackageResolutionCacheRepo,
   PackageResolutionCacheRepoService
->()("PackageResolutionCacheRepo") {}
+>()("@sealant/db/PackageResolutionCacheRepo") {}
 
 export const PackageResolutionCacheRepoLive = Layer.effect(
   PackageResolutionCacheRepo,
