@@ -75,6 +75,7 @@ const runRow = (input: { readonly id: string; readonly harnessId: string }): Run
   changedFiles: null,
   changesReadFailedAt: null,
   recordDeletedAt: null,
+  idempotencyKey: null,
   startedAt: null,
   finishedAt: null,
   createdAt: new Date(0),

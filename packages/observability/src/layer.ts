@@ -197,7 +197,12 @@ export const installProcessObservability = async (
   const scope = Effect.runSync(Scope.make());
   const context = await Effect.runPromise(
     Layer.buildWithScope(observedLive(setting, sentry), scope).pipe(
-      Effect.catchCause(() => Layer.buildWithScope(TracingOffLive, scope)),
+      // Never rejects, but says so: a process whose telemetry is off should not look healthy.
+      Effect.catchCause((cause) =>
+        Effect.logWarning("Telemetry could not start; this process runs with it off.", cause).pipe(
+          Effect.andThen(Layer.buildWithScope(TracingOffLive, scope)),
+        ),
+      ),
     ),
   );
   const process: ProcessObservability = {

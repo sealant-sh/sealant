@@ -155,6 +155,7 @@ const newRow = (input: CreateRunInput): Run => ({
   changedFiles: null,
   changesReadFailedAt: null,
   recordDeletedAt: null,
+  idempotencyKey: null,
   startedAt: null,
   finishedAt: null,
   createdAt: new Date(0),
@@ -300,6 +301,8 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
             return row;
           }),
     getRunById: () => (options.failRead === true ? refused("getRunById") : Effect.sync(() => row)),
+    createRunOnce: unscripted("createRunOnce"),
+    getRunByIdempotencyKey: unscripted("getRunByIdempotencyKey"),
     listRuns: unscripted("listRuns"),
     markRunRunning: unscripted("markRunRunning"),
     claimRunForExec: () =>

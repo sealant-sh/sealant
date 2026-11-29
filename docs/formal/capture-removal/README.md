@@ -23,8 +23,14 @@ squash commit on main, `718125f7`, whose covered files are the same byte for byt
 again at `4f2d4d3c` (the worker runtime rebuild, 2026-11-29): `process-workspace-stop.ts` and
 `recover-retained-executors.ts` lost their Promise wrappers, which only provided repositories over a
 captured database; the worker runs `processWorkspaceStopEffect` and `recoverRetainedExecutorsEffect`
-over the root's. No ledger transaction, runtime call, guard or order changed; no model change. Run
-with tlx at the commit `docs/formal/tlx.sh` pins ("The checker" below).
+over the root's. No ledger transaction, runtime call, guard or order changed; no model change. Read
+again at `eea3c55c` (2026-11-29): the best-effort reads and cleanups in
+`recover-retained-executors.ts` (the capture token, the runtime row, the recovery attempt's record,
+the inspection, the launch, the staged secrets) and `reconcile-runtime-exits.ts`'s inspection answer
+through `fallingBackTo`: the same fallback as before on a failure, a defect now logged, and an
+interruption no longer taken for a failure. No ledger transaction, runtime call, guard or order
+changed; no model change. Run with tlx at the commit `docs/formal/tlx.sh` pins ("The checker"
+below).
 
 ## The promise
 

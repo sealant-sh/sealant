@@ -5,8 +5,8 @@
  * client, the events channel and the services, over a fetch `HttpClient` (the configured `fetch`,
  * else the global one) and the global `WebSocket`. Every facade call runs one effect on it and
  * surfaces a plain `SealantError` (the typed failure is squashed and mapped here). A call given an
- * `AbortSignal` is interrupted when it aborts. `dispose()` interrupts every call still running,
- * then releases the layer.
+ * `AbortSignal` is interrupted when it aborts and rejects with the signal's reason. `dispose()`
+ * interrupts every call still running, then releases the layer.
  */
 import { Cause, type Context, type Effect, Exit, Layer, ManagedRuntime, Stream } from "effect";
 import type { Socket } from "effect/socket";
@@ -35,7 +35,8 @@ export interface SdkRuntime {
   /**
    * Provide the app context and run an operation effect, surfacing plain `SealantError`s. The
    * effect continues `trace` when given, else the caller's trace captured when `run` is called
-   * (see `captureCallerTrace`), and is interrupted when `signal` aborts.
+   * (see `captureCallerTrace`), and is interrupted when `signal` aborts, rejecting with
+   * `signal.reason`.
    */
   readonly run: <A, E>(
     effect: Effect.Effect<A, E, SdkServices>,
@@ -103,6 +104,9 @@ export const makeSdkRuntime = (config: SealantInternalConfig): SdkRuntime => {
       signal === undefined ? undefined : { signal },
     );
     if (Exit.isSuccess(exit)) return exit.value;
+    // Interrupted because the caller aborted: reject with the signal's reason, as `fetch` does,
+    // so `error.name === "AbortError"` (or the caller's own reason) tells it apart from a failure.
+    if (signal?.aborted === true && Cause.hasInterruptsOnly(exit.cause)) throw signal.reason;
     // Squash the Cause to its underlying failure/defect value, then map to a plain error.
     throw toSealantError(Cause.squash(exit.cause));
   };

@@ -7,8 +7,10 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import {
+  admitEveryOwner,
   CurrentPrincipal,
   makeServicePrincipals,
+  RequestOwnerAdmission,
   servicePrincipalMiddleware,
   type RequestPrincipal,
 } from "../services/service-principals.js";
@@ -82,8 +84,12 @@ export const serveControlPlane = <Tested extends ControlPlaneGroupName = never, 
   options: ControlPlaneOptions<Tested, Provided> & { readonly principal?: RequestPrincipal },
 ) =>
   HttpRouter.toWebHandler(controlPlane(options).pipe(Layer.provide(HttpServer.layerServices)), {
+    // Stands in for the transport gate: the principal it admitted, and no owner budget.
     middleware: (app) =>
-      Effect.provideService(app, CurrentPrincipal, options.principal ?? { kind: "service" }),
+      app.pipe(
+        Effect.provideService(CurrentPrincipal, options.principal ?? { kind: "service" }),
+        Effect.provideService(RequestOwnerAdmission, admitEveryOwner),
+      ),
   });
 
 /** What a Node HTTP server layer provides the routes it serves. */

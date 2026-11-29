@@ -183,7 +183,23 @@ const isGatewayRecordedRun = (run: {
   readonly mode: string | null | undefined;
 }): boolean => run.harnessId === SSH_GATEWAY_HARNESS_ID && run.mode === "interactive";
 
-export const createRun = Effect.fn("sealant.run.create")(function* (payload: CreateRunRequest) {
+/**
+ * The run an earlier create with this key made, as this create's answer, or a refusal when that
+ * run is in another workspace: a key names one create, and this request is not a retry of it.
+ */
+const replayRun = (run: RunRecord, payload: CreateRunRequest, idempotencyKey: string) =>
+  run.workspaceId === payload.workspaceId
+    ? Effect.succeed(mapRun(run))
+    : Effect.fail(
+        new RunBadRequestError({
+          message: `The idempotency key ${idempotencyKey} was used for a run in another workspace; create with a new key.`,
+        }),
+      );
+
+export const createRun = Effect.fn("sealant.run.create")(function* (
+  payload: CreateRunRequest,
+  idempotencyKey?: string,
+) {
   const runs = yield* RunRepo;
 
   const principal = yield* CurrentPrincipal;
@@ -207,6 +223,18 @@ export const createRun = Effect.fn("sealant.run.create")(function* (payload: Cre
     return yield* new RunNotFoundError({
       message: `Workspace not found: ${payload.workspaceId}`,
     });
+  }
+
+  // A retry of a create whose answer was lost: answer its run, spending no budget and starting
+  // nothing. Keys are the owner's, so another owner's run is never found.
+  if (idempotencyKey !== undefined) {
+    const earlier = yield* withRunInternalError(
+      runs.getRunByIdempotencyKey({ ownerUserId: payload.ownerUserId, idempotencyKey }),
+      "Failed to load the run by idempotency key.",
+    );
+    if (earlier !== undefined) {
+      return yield* replayRun(earlier, payload, idempotencyKey);
+    }
   }
 
   // Budgets last among the refusals (CORE-04), before the run row exists.
@@ -235,30 +263,38 @@ export const createRun = Effect.fn("sealant.run.create")(function* (payload: Cre
     return { executable: built.executable, args: [...built.args] };
   })();
 
-  const run = yield* runs
-    .createRun({
-      id: `run_${randomUUID()}`,
-      workspaceId: payload.workspaceId,
-      ownerUserId: payload.ownerUserId,
-      harnessId: payload.harnessId,
-      ...(payload.mode === undefined ? {} : { mode: payload.mode }),
-      ...(payload.prompt === undefined ? {} : { prompt: payload.prompt }),
-      ...(payload.attemptId === undefined ? {} : { attemptId: payload.attemptId }),
-      ...(resolvedCommand === undefined ? {} : { command: resolvedCommand }),
-      ...(payload.metadata === undefined ? {} : { metadata: { ...payload.metadata } }),
-    })
-    .pipe(
-      Effect.catch(
-        (error): Effect.Effect<never, RunBadRequestError | RunInternalServerError> =>
-          isForeignKeyViolation(error)
-            ? Effect.fail(
-                new RunBadRequestError({
-                  message: `Unknown workspace or owner for run (workspace=${payload.workspaceId}).`,
-                }),
-              )
-            : failInternal("Failed to create run.", error),
-      ),
-    );
+  const input = {
+    id: `run_${randomUUID()}`,
+    workspaceId: payload.workspaceId,
+    ownerUserId: payload.ownerUserId,
+    harnessId: payload.harnessId,
+    ...(payload.mode === undefined ? {} : { mode: payload.mode }),
+    ...(payload.prompt === undefined ? {} : { prompt: payload.prompt }),
+    ...(payload.attemptId === undefined ? {} : { attemptId: payload.attemptId }),
+    ...(resolvedCommand === undefined ? {} : { command: resolvedCommand }),
+    ...(payload.metadata === undefined ? {} : { metadata: { ...payload.metadata } }),
+  };
+  // With a key, a create racing this one may have made the run first: answer that one.
+  const created = yield* (
+    idempotencyKey === undefined
+      ? Effect.map(runs.createRun(input), (run) => ({ run, replayed: false }))
+      : runs.createRunOnce({ ...input, idempotencyKey })
+  ).pipe(
+    Effect.catch(
+      (error): Effect.Effect<never, RunBadRequestError | RunInternalServerError> =>
+        isForeignKeyViolation(error)
+          ? Effect.fail(
+              new RunBadRequestError({
+                message: `Unknown workspace or owner for run (workspace=${payload.workspaceId}).`,
+              }),
+            )
+          : failInternal("Failed to create run.", error),
+    ),
+  );
+  if (created.replayed && idempotencyKey !== undefined) {
+    return yield* replayRun(created.run, payload, idempotencyKey);
+  }
+  const run = created.run;
 
   // With a resolved command (explicit or server-constructed), EXECUTE the run server-side:
   // enqueue a run-exec job for the worker (it docker-execs the harness + ingests telemetry).

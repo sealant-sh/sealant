@@ -115,6 +115,15 @@ export const createRunRequestSchema = Schema.Struct({
 });
 export type CreateRunRequest = typeof createRunRequestSchema.Type;
 
+/**
+ * `idempotency-key`: a create that repeats an earlier one's key, for the same owner, answers that
+ * run instead of starting another (a retry after a lost answer). Keys are scoped to the owner.
+ */
+export const createRunHeadersSchema = Schema.Struct({
+  "idempotency-key": Schema.optional(NonEmptyString),
+});
+export type CreateRunHeaders = typeof createRunHeadersSchema.Type;
+
 export const updateRunRequestSchema = Schema.Struct({
   /** The run's owner. Required by the control plane: an update that names no owner finds no run. */
   ownerUserId: Schema.optional(PersonId),
@@ -328,6 +337,7 @@ const runEventParams = Schema.Struct({ runId: NonEmptyString, sequence: NonEmpty
 export const RunsGroup = HttpApiGroup.make("runs")
   .add(
     HttpApiEndpoint.post("createRun", "/", {
+      headers: createRunHeadersSchema,
       payload: createRunRequestSchema,
       success: runSchema.pipe(HttpApiSchema.status(201)),
       error: [BudgetExceededError, RunBadRequestError, RunNotFoundError, RunInternalServerError],

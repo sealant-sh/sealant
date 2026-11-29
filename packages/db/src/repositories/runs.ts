@@ -36,6 +36,17 @@ export interface CreateRunInput {
   readonly processUser?: string;
 }
 
+/** A create that carries the caller's idempotency key (see `RunRepoService.createRunOnce`). */
+export interface CreateRunOnceInput extends CreateRunInput {
+  readonly idempotencyKey: string;
+}
+
+/** What `createRunOnce` answered: the run, and whether an earlier create with the key made it. */
+export interface CreatedRun {
+  readonly run: Run;
+  readonly replayed: boolean;
+}
+
 export interface MarkRunRunningInput {
   readonly id: string;
   readonly startedAt?: Date;
@@ -87,7 +98,9 @@ export interface ListRunsInput {
 
 const runRepoOperationSchema = Schema.Literals([
   "createRun",
+  "createRunOnce",
   "getRunById",
+  "getRunByIdempotencyKey",
   "listRuns",
   "markRunRunning",
   "claimRunForExec",
@@ -139,7 +152,17 @@ const withRunRepoError = <A>(
 
 export interface RunRepoService {
   readonly createRun: (input: CreateRunInput) => Effect.Effect<Run, RunRepoError>;
+  /**
+   * Creates the run, or answers the run of the same owner an earlier create with the same key
+   * made (`replayed`), when two creates with one key race. Nothing about the existing run changes.
+   */
+  readonly createRunOnce: (input: CreateRunOnceInput) => Effect.Effect<CreatedRun, RunRepoError>;
   readonly getRunById: (id: string) => Effect.Effect<Run | undefined, RunRepoError>;
+  /** The owner's run that a create with this idempotency key made. */
+  readonly getRunByIdempotencyKey: (input: {
+    readonly ownerUserId: string;
+    readonly idempotencyKey: string;
+  }) => Effect.Effect<Run | undefined, RunRepoError>;
   readonly listRuns: (input?: ListRunsInput) => Effect.Effect<readonly Run[], RunRepoError>;
   readonly markRunRunning: (input: MarkRunRunningInput) => Effect.Effect<Run | null, RunRepoError>;
   readonly claimRunForExec: (
@@ -157,43 +180,57 @@ export interface RunRepoService {
 
 export class RunRepo extends Context.Service<RunRepo, RunRepoService>()("RunRepo") {}
 
+const newRun = (input: CreateRunInput): NewRun => ({
+  id: input.id,
+  workspaceId: input.workspaceId,
+  ownerUserId: input.ownerUserId,
+  harnessId: input.harnessId,
+  ...(input.mode === undefined ? {} : { mode: input.mode }),
+  ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
+  ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+  // The executable and cwd only: the arguments are withheld (withheld-arguments.ts).
+  ...(input.command === undefined
+    ? {}
+    : {
+        command: {
+          executable: input.command.executable,
+          args: [],
+          ...(input.command.args.length === 0 ? {} : describeArguments(input.command.args)),
+          ...(input.command.cwd === undefined ? {} : { cwd: input.command.cwd }),
+        },
+      }),
+  ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+  ...(input.processUser === undefined ? {} : { processUser: input.processUser }),
+});
+
 export const RunRepoLive = Layer.effect(
   RunRepo,
   Effect.gen(function* () {
     const db = yield* SealantDB;
+
+    const getRunByIdempotencyKey = Effect.fnUntraced(function* (input: {
+      readonly ownerUserId: string;
+      readonly idempotencyKey: string;
+    }) {
+      const [run] = yield* db
+        .select()
+        .from(runs)
+        .where(
+          and(
+            eq(runs.ownerUserId, input.ownerUserId),
+            eq(runs.idempotencyKey, input.idempotencyKey),
+          ),
+        )
+        .limit(1);
+      return run;
+    });
 
     return {
       createRun: (input) =>
         withRunRepoError(
           "createRun",
           Effect.gen(function* () {
-            const [run] = yield* db
-              .insert(runs)
-              .values({
-                id: input.id,
-                workspaceId: input.workspaceId,
-                ownerUserId: input.ownerUserId,
-                harnessId: input.harnessId,
-                ...(input.mode === undefined ? {} : { mode: input.mode }),
-                ...(input.prompt === undefined ? {} : { prompt: input.prompt }),
-                ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
-                // The executable and cwd only: the arguments are withheld (withheld-arguments.ts).
-                ...(input.command === undefined
-                  ? {}
-                  : {
-                      command: {
-                        executable: input.command.executable,
-                        args: [],
-                        ...(input.command.args.length === 0
-                          ? {}
-                          : describeArguments(input.command.args)),
-                        ...(input.command.cwd === undefined ? {} : { cwd: input.command.cwd }),
-                      },
-                    }),
-                ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
-                ...(input.processUser === undefined ? {} : { processUser: input.processUser }),
-              } satisfies NewRun)
-              .returning();
+            const [run] = yield* db.insert(runs).values(newRun(input)).returning();
 
             if (run === undefined) {
               return yield* new RunRepoInvariantError({
@@ -206,6 +243,30 @@ export const RunRepoLive = Layer.effect(
           }),
         ),
 
+      createRunOnce: (input) =>
+        withRunRepoError(
+          "createRunOnce",
+          Effect.gen(function* () {
+            const [created] = yield* db
+              .insert(runs)
+              .values({ ...newRun(input), idempotencyKey: input.idempotencyKey })
+              .onConflictDoNothing({ target: [runs.ownerUserId, runs.idempotencyKey] })
+              .returning();
+            if (created !== undefined) {
+              return { run: created, replayed: false };
+            }
+
+            const existing = yield* getRunByIdempotencyKey(input);
+            if (existing === undefined) {
+              return yield* new RunRepoInvariantError({
+                operation: "createRunOnce",
+                message: "The run's idempotency key conflicted, and no run holds it.",
+              });
+            }
+            return { run: existing, replayed: true };
+          }),
+        ),
+
       getRunById: (id) =>
         withRunRepoError(
           "getRunById",
@@ -214,6 +275,9 @@ export const RunRepoLive = Layer.effect(
             return run;
           }),
         ),
+
+      getRunByIdempotencyKey: (input) =>
+        withRunRepoError("getRunByIdempotencyKey", getRunByIdempotencyKey(input)),
 
       listRuns: (input = {}) =>
         withRunRepoError(

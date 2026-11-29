@@ -37,8 +37,12 @@ launch the fiber's `AbortSignal` in its hooks, which `BoatRuntimeAdapter` does n
 order or covered column changed, so no model change. Read again at `059c35a3` (SLNT-1440,
 2026-11-29): `BoatRuntimeAdapter` now reads that signal, and an abort is `LCrash`; the worker builds
 Boat on its layer graph with the same statements in the same order; no model change ("Covered hunks
-read without a model change"). Run with tlx at the commit `docs/formal/tlx.sh` pins, which gives
-TLC's verdicts and counts on every case ("The checker" below).
+read without a model change"). Read again at `eea3c55c` (2026-11-29):
+`process-workspace-build-job.ts` reads the launch's attempt and workspace for Kubernetes labels
+through `fallingBackTo`, which falls back as before on a failure, logs a defect, and lets an
+interruption through; no guard, order or covered column changed, so no model change. Run with tlx at
+the commit `docs/formal/tlx.sh` pins, which gives TLC's verdicts and counts on every case ("The
+checker" below).
 
 ## The two promises
 

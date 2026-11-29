@@ -3,7 +3,7 @@ import { createServer, type Server } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { ControlPlaneAPI, PersonId, RequestBudget } from "@sealant/api-contracts";
 import { Effect, Exit, Layer, Schema, SchemaAST, Scope } from "effect";
-import { HttpRouter, HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
@@ -247,5 +247,37 @@ describe("control-plane admission declaration", () => {
             : "unowned";
         expect(endpointOwnerSource(endpoint), endpoint.name).toBe(expected);
       }
+  });
+});
+
+describe("an owner admission no authentication gate installed", () => {
+  it("refuses a raw route with 401", async () => {
+    const response = await Effect.runPromise(admitRawRequest("alice"));
+    expect(response?.status).toBe(401);
+  });
+
+  it("refuses an API endpoint before its handler runs", async () => {
+    const reached: string[] = [];
+    const handlers = HttpApiBuilder.group(api, "requests", (h) =>
+      h
+        .handle("write", () => Effect.sync(() => (reached.push("write"), "write")))
+        .handle("read", () => Effect.sync(() => (reached.push("read"), "read")))
+        .handle("unowned", () => Effect.sync(() => (reached.push("unowned"), "unowned"))),
+    );
+    const { handler, dispose } = HttpRouter.toWebHandler(
+      HttpApiBuilder.layer(api).pipe(
+        Layer.provide(handlers),
+        Layer.provide(RequestBudgetLive),
+        Layer.provide(HttpServer.layerServices),
+      ),
+    );
+    try {
+      const response = await handler(new Request("http://localhost/unowned"));
+      expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ _tag: "UnauthorizedError" });
+      expect(reached).toEqual([]);
+    } finally {
+      await dispose();
+    }
   });
 });

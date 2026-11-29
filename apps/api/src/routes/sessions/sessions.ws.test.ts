@@ -30,6 +30,8 @@ const SERVICE_KEY = "ws-attach-service-key";
 process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionAttachRoute } = await import("./sessions.ws.js");
+const { admitEveryOwner, RequestOwnerAdmission } =
+  await import("../../services/service-principals.js");
 
 let sockets: WebSocket[] = [];
 let closers: Array<() => Promise<void>> = [];
@@ -52,7 +54,15 @@ afterEach(async () => {
 const serve = async (served: Served) => {
   let server: Server | undefined;
   const layer = HttpRouter.serve(
-    SessionAttachRoute.pipe(HttpRouter.provideRequest(sessionOutputServices(served))),
+    // Served without the authentication gate, so nothing installs an owner admission: admit all.
+    SessionAttachRoute.pipe(
+      HttpRouter.provideRequest(
+        Layer.merge(
+          sessionOutputServices(served),
+          Layer.succeed(RequestOwnerAdmission, admitEveryOwner),
+        ),
+      ),
+    ),
   ).pipe(Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })));
   const scope = Effect.runSync(Scope.make());
   await Effect.runPromise(Layer.buildWithScope(layer, scope));

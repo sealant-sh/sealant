@@ -44,15 +44,18 @@ const createHarnessRunEffect = (
     const harness = init.harness;
     if (harness !== undefined) {
       const command = harness.buildRunCommand(prompt);
-      return yield* createRunOp({
-        workspaceId: init.id,
-        ownerUserId: ctx.config.hostLocal.ownerUserId,
-        harnessId: harness.id,
-        mode: "one-shot",
-        prompt,
-        command: { executable: command.executable, args: [...command.args] },
-        ...metadata,
-      });
+      return yield* createRunOp(
+        {
+          workspaceId: init.id,
+          ownerUserId: ctx.config.hostLocal.ownerUserId,
+          harnessId: harness.id,
+          mode: "one-shot",
+          prompt,
+          command: { executable: command.executable, args: [...command.args] },
+          ...metadata,
+        },
+        options?.idempotencyKey,
+      );
     }
 
     const details = yield* getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId);
@@ -65,14 +68,17 @@ const createHarnessRunEffect = (
         ),
       );
     }
-    return yield* createRunOp({
-      workspaceId: init.id,
-      ownerUserId: ctx.config.hostLocal.ownerUserId,
-      harnessId,
-      mode: "one-shot",
-      prompt,
-      ...metadata,
-    });
+    return yield* createRunOp(
+      {
+        workspaceId: init.id,
+        ownerUserId: ctx.config.hostLocal.ownerUserId,
+        harnessId,
+        mode: "one-shot",
+        prompt,
+        ...metadata,
+      },
+      options?.idempotencyKey,
+    );
   });
 
 const runHarnessEffect = (
@@ -120,18 +126,23 @@ const runHarnessEffect = (
     );
   });
 
-/** The BLOCKING `harness.run()` implementation, registered into the Workspace facade by the client. */
+/**
+ * The BLOCKING `harness.run()` implementation, registered into the Workspace facade by the client.
+ * `options.signal` interrupts the create and the wait.
+ */
 export const runHarness: RunHarnessFn = (ctx, init, prompt, options): Promise<Run> =>
-  ctx.runtime.run(runHarnessEffect(ctx, init, prompt, options));
+  ctx.runtime.run(runHarnessEffect(ctx, init, prompt, options), undefined, options?.signal);
 
 /**
  * The NON-BLOCKING `harness.start()` implementation: register the run and return the live handle
  * immediately. Callers stream progress via `run.record.stream()` and settle via `run.wait()` (which
- * fetches the captured changes once terminal).
+ * fetches the captured changes once terminal). `options.signal` interrupts the create.
  */
 export const startHarness: RunHarnessFn = (ctx, init, prompt, options): Promise<Run> =>
   ctx.runtime.run(
     Effect.map(createHarnessRunEffect(ctx, init, prompt, options), (created) =>
       makeRun(ctx, { wire: created }),
     ),
+    undefined,
+    options?.signal,
   );
