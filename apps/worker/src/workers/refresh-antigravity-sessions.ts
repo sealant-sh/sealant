@@ -23,22 +23,13 @@ import {
   removeAntigravityHome,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
-  CredentialPlacementRepoLive,
-  SealantDB,
-  WorkspaceCredentialHomeRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
-  type ConnectedAccount,
-  type DB,
-} from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistAntigravityTokenIfNewer,
   pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Effect, Layer, Predicate } from "effect";
+import { Clock, Effect, Predicate } from "effect";
 
 /** How often the sweeper scans. Google access tokens live 60 minutes. */
 export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1_000;
@@ -251,75 +242,51 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
 });
 
 export interface RefreshAntigravitySessionCredentialsOptions {
-  readonly db: DB;
   readonly credentialCipher: CredentialCipherService;
   /** How the push reaches running workspaces (the worker's own target derivation). */
   readonly targetOptions?: SealantTargetDerivationOptions;
 }
 
-/** One sweep at a time per worker process; the DB claim covers other workers. */
-let sweepInProgress = false;
-
 /**
  * One sweeper tick: scan active Antigravity accounts and refresh every one due. Returns the number
  * refreshed. Never rejects on per-account trouble; only infrastructure failures reject.
  */
-export const refreshAntigravitySessionCredentials = async (
-  options: RefreshAntigravitySessionCredentialsOptions,
-): Promise<number> => {
-  if (sweepInProgress) {
-    return 0;
-  }
-  sweepInProgress = true;
-
-  const dataAccessLayer = Layer.mergeAll(
-    ConnectedAccountRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceCredentialHomeRepoLive,
-    CredentialPlacementRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
-
-  const program = Effect.gen(function* () {
-    const accounts = yield* ConnectedAccountRepo;
-    const candidates = yield* accounts.listActiveByProviderKind({
-      provider: "antigravity",
-      kind: "antigravity-token",
-    });
-    const now = Date.now();
-
-    let refreshed = 0;
-    for (const account of candidates) {
-      const outcome = yield* refreshOneAccount({
-        account,
-        credentialCipher: options.credentialCipher,
-        targetOptions: options.targetOptions ?? {},
-        now,
-      });
-      if (outcome === "refreshed") refreshed += 1;
-      if (outcome !== "skipped" && outcome !== "fresh") {
-        yield* accounts
-          .updateSyncState({
-            id: account.id,
-            metadata: { ...account.metadata, lastRefreshOutcome: outcome },
-          })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                `keep-fresh sweeper: could not record the Antigravity refresh outcome for ${account.id}.`,
-                cause,
-              ),
-            ),
-          );
-      }
-    }
-    return refreshed;
+export const refreshAntigravitySessionCredentials = Effect.fn(
+  "sealant.credential.antigravity_refresh_sweep",
+)(function* (options: RefreshAntigravitySessionCredentialsOptions) {
+  const accounts = yield* ConnectedAccountRepo;
+  const candidates = yield* accounts.listActiveByProviderKind({
+    provider: "antigravity",
+    kind: "antigravity-token",
   });
+  const now = yield* Clock.currentTimeMillis;
 
-  try {
-    return await Effect.runPromise(program.pipe(Effect.provide(dataAccessLayer)));
-  } finally {
-    sweepInProgress = false;
+  let refreshed = 0;
+  for (const account of candidates) {
+    const outcome = yield* refreshOneAccount({
+      account,
+      credentialCipher: options.credentialCipher,
+      targetOptions: options.targetOptions ?? {},
+      now,
+    });
+    if (outcome === "refreshed") refreshed += 1;
+    if (outcome !== "skipped" && outcome !== "fresh") {
+      yield* accounts
+        .updateSyncState({
+          id: account.id,
+          metadata: { ...account.metadata, lastRefreshOutcome: outcome },
+        })
+        .pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `keep-fresh sweeper: could not record the Antigravity refresh outcome for ${account.id}.`,
+              cause,
+            ),
+          ),
+        );
+    }
   }
-};
+  return refreshed;
+});
 
 export { refreshOneAccount as refreshAntigravitySessionAccount };

@@ -20,14 +20,10 @@
  */
 import {
   LAUNCH_RETAINED_ERROR_CODE,
-  SealantDB,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -49,7 +45,6 @@ import {
 } from "./capture-drain.js";
 
 export interface ReapOrphanedKubernetesResourcesOptions {
-  readonly db: DB;
   readonly adapter: KubernetesRuntimeAdapter;
   readonly maxReapsPerTick?: number;
   /**
@@ -63,7 +58,7 @@ const DEFAULT_MAX_REAPS_PER_TICK = 10;
 
 export const reapOrphanedKubernetesResourcesEffect = Effect.fn(
   "sealant.runtime.reap_orphaned_kubernetes",
-)(function* (options: Omit<ReapOrphanedKubernetesResourcesOptions, "db">) {
+)(function* (options: ReapOrphanedKubernetesResourcesOptions) {
   const maxReaps = options.maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK;
   const instances = yield* WorkspaceRuntimeInstanceRepo;
   const managed = yield* Effect.promise(() => options.adapter.listManagedWorkspaces());
@@ -139,7 +134,7 @@ export const reapOrphanedKubernetesResourcesEffect = Effect.fn(
  * read keeps the Pod.
  */
 const podMayGo = (
-  options: Omit<ReapOrphanedKubernetesResourcesOptions, "db">,
+  options: ReapOrphanedKubernetesResourcesOptions,
   instance: {
     readonly runId: string;
     readonly sourceKind: string | null;
@@ -254,18 +249,3 @@ const recordUnrecordedPod = (adapter: KubernetesRuntimeAdapter, runId: string) =
         ),
       );
   });
-
-export const reapOrphanedKubernetesResources = async (
-  options: ReapOrphanedKubernetesResourcesOptions,
-): Promise<number> => {
-  const { db, ...effectOptions } = options;
-  return Effect.runPromise(
-    reapOrphanedKubernetesResourcesEffect(effectOptions).pipe(
-      Effect.provide(
-        Layer.mergeAll(WorkspaceRuntimeInstanceRepoLive, WorkspaceAttemptRepoLive).pipe(
-          Layer.provide(Layer.succeed(SealantDB, db)),
-        ),
-      ),
-    ),
-  );
-};

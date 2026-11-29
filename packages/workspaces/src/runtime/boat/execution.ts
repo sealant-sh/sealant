@@ -484,7 +484,13 @@ export const createBoatGuestTransport = (
         response = await fetch(`${access.origin}${pathClass}`, {
           method,
           redirect: "error",
-          signal: signal ?? AbortSignal.timeout(budgetMs),
+          // The route's own budget always applies; the caller's signal (an interrupted fiber)
+          // ends the request sooner. `Effect.tryPromise` always hands a signal, so a fallback to
+          // the budget would never apply.
+          signal:
+            signal === undefined
+              ? AbortSignal.timeout(budgetMs)
+              : AbortSignal.any([signal, AbortSignal.timeout(budgetMs)]),
           headers: {
             Cookie: `_port_auth=${access.cookie.reveal()}`,
             Authorization: `Bearer ${bearer.reveal()}`,

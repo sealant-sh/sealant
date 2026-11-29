@@ -241,6 +241,12 @@ export interface DockerCommandOptions {
   readonly input?: string;
   /** Kill the command and fail once it has run this long. Unset: no bound. */
   readonly timeoutMs?: number;
+  /**
+   * Kill the command and fail once this aborts: the caller gave the call up (its fiber was
+   * interrupted, an `Effect.tryPromise` passes its signal), and a `docker` child must not outlive
+   * it.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export type DockerCommandRunner = (
@@ -545,6 +551,7 @@ export const createDockerCommandRunner = (dockerSocketPath: string): DockerComma
     const pendingResult = execFileAsync(command, args, {
       maxBuffer: 1024 * 1024 * 10,
       ...(options?.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
+      ...(options?.signal === undefined ? {} : { signal: options.signal }),
       env: {
         ...process.env,
         DOCKER_HOST: `unix://${dockerSocketPath}`,
@@ -3558,7 +3565,9 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
             containerId,
             containerName,
             controlScope ?? containerName,
-            readiness.signal,
+            hooks?.signal === undefined
+              ? readiness.signal
+              : AbortSignal.any([readiness.signal, hooks.signal]),
           );
         }
       })();
@@ -3591,6 +3600,8 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         identity: executor.identity,
         hooks,
         steps: async () => {
+          // A launch its caller gave up writes nothing more into the executor.
+          hooks?.signal?.throwIfAborted();
           // Credential FILE injections happen only after the container is up (and, when
           // verification is enabled, after the readiness wait): a `docker exec` into it.
           const credentialFiles = parsed.credentialFiles ?? [];

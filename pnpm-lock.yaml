@@ -301,6 +301,9 @@ importers:
         specifier: ^4.2.4
         version: 4.2.4(zod@4.6.7)
     devDependencies:
+      '@effect/vitest':
+        specifier: 'catalog:'
+        version: 4.0.5(effect@4.0.5)(vitest@5.0.5(@types/node@26.2.0)(jsdom@28.1.0(@noble/hashes@2.2.0))(vite@8.3.4(@types/node@26.2.0)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0)))
       '@sealant/sdk':
         specifier: workspace:*
         version: link:../../packages/sdk
@@ -313,6 +316,9 @@ importers:
       dotenv-cli:
         specifier: 'catalog:'
         version: 11.0.0
+      vitest:
+        specifier: 'catalog:'
+        version: 5.0.5(@types/node@26.2.0)(jsdom@28.1.0(@noble/hashes@2.2.0))(vite@8.3.4(@types/node@26.2.0)(esbuild@0.28.1)(jiti@2.7.0)(terser@5.48.0)(tsx@4.22.4)(yaml@2.9.0))
 
   apps/cf-bridge:
     dependencies:
@@ -742,6 +748,9 @@ importers:
       '@anthropic-ai/claude-agent-sdk':
         specifier: 'catalog:'
         version: 0.3.201(@anthropic-ai/sdk@0.110.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.29.0(zod@4.6.7))(zod@4.6.7)
+      '@effect/platform-node':
+        specifier: 'catalog:'
+        version: 4.0.5(effect@4.0.5)(redis@6.3.0)
       '@effect/sql-pg':
         specifier: 'catalog:'
         version: 4.0.5(effect@4.0.5)

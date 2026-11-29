@@ -52,6 +52,12 @@ export interface RuntimeAdapterLaunchHooks {
    * failure here is a post-start failure like any other (retained when capture-sourced).
    */
   readonly onReady?: (identity: RuntimeLaunchIdentity) => Promise<void>;
+  /**
+   * Aborts when the caller gives the launch up (its fiber was interrupted, or the launch was
+   * abandoned): an adapter that honours it stops waiting for readiness and starts no later step.
+   * What it already created stays, as a retained launch, for the sweeps to settle.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** A capture-sourced launch failed after its executor existed; the executor was kept. */

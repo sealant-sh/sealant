@@ -29,22 +29,13 @@ import {
   removeCodexHome,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
-  SealantDB,
-  WorkspaceCredentialHomeRepoLive,
-  CredentialPlacementRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
-  type ConnectedAccount,
-  type DB,
-} from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistCodexAuthJsonIfNewer,
   pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Effect, Layer, Predicate } from "effect";
+import { Clock, Effect, Predicate } from "effect";
 
 /** How often the sweeper scans. A Codex access token lives about ten days. */
 export const CODEX_SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1_000;
@@ -307,41 +298,23 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
 });
 
 export interface RefreshCodexSessionCredentialsOptions {
-  readonly db: DB;
   readonly credentialCipher: CredentialCipherService;
   /** How the push reaches running workspaces (the worker's own target derivation). */
   readonly targetOptions?: SealantTargetDerivationOptions;
 }
 
-/** One sweep at a time per worker process; the claim covers other workers. */
-let sweepInProgress = false;
-
 /**
  * One sweeper tick: scan active Codex auth-json accounts and refresh every one due. Returns the
  * number refreshed. Never rejects on per-account trouble; only infrastructure failures reject.
  */
-export const refreshCodexSessionCredentials = async (
-  options: RefreshCodexSessionCredentialsOptions,
-): Promise<number> => {
-  if (sweepInProgress) {
-    return 0;
-  }
-  sweepInProgress = true;
-
-  const dataAccessLayer = Layer.mergeAll(
-    ConnectedAccountRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceCredentialHomeRepoLive,
-    CredentialPlacementRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
-
-  const program = Effect.gen(function* () {
+export const refreshCodexSessionCredentials = Effect.fn("sealant.credential.codex_refresh_sweep")(
+  function* (options: RefreshCodexSessionCredentialsOptions) {
     const accounts = yield* ConnectedAccountRepo;
     const candidates = yield* accounts.listActiveByProviderKind({
       provider: "codex",
       kind: "auth-json",
     });
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
 
     let refreshed = 0;
     for (const account of candidates) {
@@ -369,13 +342,7 @@ export const refreshCodexSessionCredentials = async (
       }
     }
     return refreshed;
-  });
-
-  try {
-    return await Effect.runPromise(program.pipe(Effect.provide(dataAccessLayer)));
-  } finally {
-    sweepInProgress = false;
-  }
-};
+  },
+);
 
 export { refreshOneAccount as refreshCodexSessionAccount };

@@ -5993,7 +5993,7 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
         expect(await waiting()).toHaveLength(1);
         const before = touched(s);
         s.releasedCarriers.length = 0;
-        // The worker's consumer, as `startWorkspaceWorker` registers it. No tick runs here.
+        // The worker's consumer, as the worker's `BoatLinkConsumer` registers it. No tick runs here.
         const outcomes: string[] = [];
         const consumer = await consumeBoatResourceLinkJobs({
           databaseUrl: s.databaseUrl,
