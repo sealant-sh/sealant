@@ -19,7 +19,11 @@ moves to `393ff282`. Read again at `eeafaddb` (SLNT-1406, 2026-11-28): the drain
 the recovery and exit sweeps only had their spans renamed (`sealant.capture.drain`,
 `sealant.workspace.remove_runtime`, `sealant.runtime.*`); no model change. `eeafaddb` was a commit
 of that pull request's own branch, gone with the branch at its squash merge, so `sync` names the
-squash commit on main, `718125f7`, whose covered files are the same byte for byte (SLNT-1424). Run
+squash commit on main, `718125f7`, whose covered files are the same byte for byte (SLNT-1424). Read
+again at `4f2d4d3c` (the worker runtime rebuild, 2026-11-29): `process-workspace-stop.ts` and
+`recover-retained-executors.ts` lost their Promise wrappers, which only provided repositories over a
+captured database; the worker runs `processWorkspaceStopEffect` and `recoverRetainedExecutorsEffect`
+over the root's. No ledger transaction, runtime call, guard or order changed; no model change. Run
 with tlx at the commit `docs/formal/tlx.sh` pins ("The checker" below).
 
 ## The promise
