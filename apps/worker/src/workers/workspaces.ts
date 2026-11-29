@@ -126,6 +126,7 @@ import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
+import { stopConsumersThenRelease } from "./shutdown.js";
 
 // Build scratch older than this is a leftover, never a build in flight.
 const STALE_BUILD_CONTEXT_AGE_MS = 6 * 60 * 60 * 1000;
@@ -1623,9 +1624,6 @@ export const startWorkspaceWorker = async (env: WorkerEnv) => {
       if (boatKeyRefreshTimer !== undefined) clearInterval(boatKeyRefreshTimer);
       if (boatImageRetentionBootTimer !== undefined) clearTimeout(boatImageRetentionBootTimer);
       if (boatImageRetentionTimer !== undefined) clearInterval(boatImageRetentionTimer);
-      // Before the Boat runtime goes: a delivery in flight finishes its configuration on it.
-      await boatLinkConsumer?.cancel();
-      await boatAssembly?.dispose();
       exitWatch.close();
       if (imageRetentionBootTimer !== undefined) clearTimeout(imageRetentionBootTimer);
       if (imageRetentionTimer !== undefined) clearInterval(imageRetentionTimer);
@@ -1642,10 +1640,13 @@ export const startWorkspaceWorker = async (env: WorkerEnv) => {
       if (antigravityRefreshTimer !== undefined) {
         clearInterval(antigravityRefreshTimer);
       }
-      await lifecycleConsumer.cancel();
-      await runExecConsumer.cancel();
-      await consumer.cancel();
-      await jobs.close();
+      // Every consumer's handlers reach Boat (launches, stops and drains through the runtime
+      // adapters, link configuration through the assembly), so the Boat runtimes go only once the
+      // deliveries in flight have finished on them.
+      await stopConsumersThenRelease(
+        [boatLinkConsumer, lifecycleConsumer, runExecConsumer, consumer],
+        [async () => boatAssembly?.dispose(), () => jobs.close()],
+      );
     },
   };
 };

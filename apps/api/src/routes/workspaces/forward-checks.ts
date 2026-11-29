@@ -67,7 +67,10 @@ const requireOwnedWorkspace = (workspaceId: string, principal: SessionPrincipal)
     }
   });
 
-/** The bearer rides `?token=` because a browser WebSocket cannot set headers. */
+/**
+ * The bearer rides the upgrade's `Authorization` header, or `?token=` from a browser WebSocket
+ * (which cannot set headers) or an SDK that predates the header.
+ */
 export const checkForward = (input: {
   readonly authorization: string | undefined;
   readonly url: URL;

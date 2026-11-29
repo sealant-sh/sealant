@@ -96,6 +96,18 @@ describe("service principal middleware", () => {
     expect(await statusOf("k1", "/v1/sessions/s/attach?token=k1")).toBe(200);
   });
 
+  it("admits a service key from the Authorization header on the gated WebSocket upgrade paths", async () => {
+    // The SDK sends its key in the upgrade's header and never in the URL. `/forward/v2` admits
+    // after the upgrade, in its own route (`workspaces.forward-v2.test.ts`).
+    const bearer = { headers: { authorization: "Bearer k" } };
+    for (const path of [
+      "/v1/sessions/s/attach?ownerUserId=u",
+      "/v1/workspaces/w/forward?port=3000&ownerUserId=u",
+    ]) {
+      expect(await principalOf(path, bearer)).toBe("service");
+    }
+  });
+
   it("reads a query token on the session surface only", async () => {
     expect(await statusOf("k1", "/v1/workspaces?ownerUserId=u&token=k1")).toBe(401);
     expect(await statusOf("k1", "/v1/runs/run_1?token=k1")).toBe(401);

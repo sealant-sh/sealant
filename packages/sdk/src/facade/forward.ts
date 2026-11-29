@@ -9,6 +9,7 @@ import { Option, Predicate, Schema } from "effect";
 
 import { ForwardDialError } from "../errors.js";
 import { resolveRequestPriority } from "../internal/config.js";
+import { openControlPlaneWebSocket } from "../internal/websocket.js";
 import type {
   BoundedForwardTarget,
   BoundedWorkspaceForward,
@@ -36,12 +37,9 @@ const forwardUrl = (
   for (const [name, value] of Object.entries(query)) {
     if (value !== undefined) url.searchParams.set(name, value);
   }
-  // The owner assertion always rides the URL (a service principal needs it alongside its
-  // key, and WebSocket cannot carry headers — same contract as the session attach).
+  // The owner assertion rides the URL; the key rides the upgrade's Authorization header
+  // (`openControlPlaneWebSocket`), never the URL.
   url.searchParams.set("ownerUserId", endpoint.ownerUserId);
-  if (endpoint.apiKey !== undefined) {
-    url.searchParams.set("token", endpoint.apiKey);
-  }
   return url;
 };
 
@@ -125,7 +123,7 @@ export const openForward = (
   });
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = openControlPlaneWebSocket(url, endpoint.apiKey);
     ws.binaryType = "arraybuffer";
     const forward = bridgeForward(ws);
     ws.addEventListener("open", () => resolve(forward), { once: true });
@@ -225,7 +223,7 @@ export const openForwardV2 = (
 
   return new Promise((resolve, reject) => {
     if (signal?.aborted === true) return reject(signal.reason);
-    const ws = new WebSocket(url, FORWARD_V2_SUBPROTOCOL);
+    const ws = openControlPlaneWebSocket(url, endpoint.apiKey, FORWARD_V2_SUBPROTOCOL);
     ws.binaryType = "arraybuffer";
     const probing = new AbortController();
     let phase: "handshake" | "awaiting-answer" | "awaiting-window" | "probing" | "open" | "failed" =

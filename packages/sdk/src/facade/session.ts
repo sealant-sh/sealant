@@ -23,6 +23,8 @@ import { traceHeaders, type CallerTrace } from "../effect/trace.js";
 import { SealantBudgetExceededError } from "../errors.js";
 import { resolveRequestPriority } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
+import { pause } from "../internal/pause.js";
+import { openControlPlaneWebSocket } from "../internal/websocket.js";
 import type {
   InteractiveSession,
   InteractiveSessionStatus,
@@ -37,9 +39,9 @@ import { bindPolling, type Polling, type SdkContext } from "./context.js";
  * Open the held-WebSocket terminal attachment (the data plane). One socket:
  * binary frames are PTY bytes in both directions, text frames are control
  * JSON (`{"t":"resize",...}` up, `{"t":"end"}` down). Auth rides the connect —
- * `?ownerUserId=` always, plus `?token=` for apiKey clients (WebSocket cannot
- * set headers; a service principal needs the owner assertion *and* its key) —
- * and never repeats per event.
+ * `?ownerUserId=` in the URL, the API key as the upgrade's `Authorization`
+ * header (a service principal needs the owner assertion *and* its key) — and
+ * never repeats per event.
  */
 const openAttachment = (
   ctx: SdkContext,
@@ -50,15 +52,12 @@ const openAttachment = (
   const url = new URL(`/v1/sessions/${sessionId}/attach`, config.baseUrl);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.searchParams.set("from", (options?.from ?? 0n).toString());
-  // The owner assertion always rides the URL; a service principal needs it *alongside* its key,
-  // and WebSocket cannot carry headers, so the key rides the URL too.
+  // The owner assertion rides the URL; a service principal needs it *alongside* its key, which
+  // rides the upgrade's Authorization header and never the URL.
   url.searchParams.set("ownerUserId", config.hostLocal.ownerUserId);
-  if (config.apiKey !== undefined) {
-    url.searchParams.set("token", config.apiKey);
-  }
 
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(url);
+    const ws = openControlPlaneWebSocket(url, config.apiKey);
     ws.binaryType = "arraybuffer";
 
     // Push-queue bridging WS message events to the pull-based async iterable.
@@ -174,7 +173,15 @@ const parseSseFrame = (
   return { event, id, data: dataLines.join("\n") };
 };
 
-/** Stream the session's output over SSE. Throws on transport failure (caller falls back). */
+/**
+ * How one SSE connection ended. `ended`: the server sent `end`, so the session settled. `cut`: the
+ * body stopped without `end` (a control-plane restart or deploy, a proxy timeout, a dropped
+ * connection), so the session may still be running. `unavailable`: the endpoint could not be
+ * opened at all (an older server, a proxy or fetch that does not stream, a refused request).
+ */
+type SseOutcome = "ended" | "cut" | "unavailable";
+
+/** One connection to the session's SSE output: its chunks, then how it ended. */
 async function* streamOverSse(
   ctx: SdkContext,
   sessionId: string,
@@ -182,29 +189,35 @@ async function* streamOverSse(
   signal: AbortSignal | undefined,
   priority: RequestPriority,
   trace: CallerTrace | undefined,
-): AsyncGenerator<SessionOutputChunk> {
+): AsyncGenerator<SessionOutputChunk, SseOutcome> {
   const config = ctx.config;
   const fetchImpl = config.fetch ?? fetch;
   const url = new URL(`/v1/sessions/${sessionId}/output/stream`, config.baseUrl);
   url.searchParams.set("from", from.toString());
   url.searchParams.set("ownerUserId", config.hostLocal.ownerUserId);
 
-  const response = await fetchImpl(url, {
-    headers: {
-      accept: "text/event-stream",
-      "x-sealant-request-priority": priority,
-      ...traceHeaders(trace),
-      ...(config.apiKey === undefined ? {} : { authorization: `Bearer ${config.apiKey}` }),
-    },
-    ...(signal === undefined ? {} : { signal }),
-  });
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      headers: {
+        accept: "text/event-stream",
+        "x-sealant-request-priority": priority,
+        ...traceHeaders(trace),
+        ...(config.apiKey === undefined ? {} : { authorization: `Bearer ${config.apiKey}` }),
+      },
+      ...(signal === undefined ? {} : { signal }),
+    });
+  } catch {
+    return "unavailable";
+  }
   if (response.status === 429) {
     const body: unknown = await response.json().catch(() => undefined);
     const error = toSealantError(body);
     if (error instanceof SealantBudgetExceededError) throw error;
   }
   if (!response.ok || response.body === null) {
-    throw new Error(`session output stream failed: HTTP ${response.status}`);
+    await response.body?.cancel().catch(() => undefined);
+    return "unavailable";
   }
 
   const reader = response.body.getReader();
@@ -212,11 +225,17 @@ async function* streamOverSse(
   let buffered = "";
   try {
     for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        return;
+      let read: ReadableStreamReadResult<Uint8Array>;
+      try {
+        read = await reader.read();
+      } catch {
+        // The connection dropped mid-stream (or the caller aborted): not the session's end.
+        return "cut";
       }
-      buffered += decoder.decode(value, { stream: true });
+      if (read.done) {
+        return "cut";
+      }
+      buffered += decoder.decode(read.value, { stream: true });
       for (;;) {
         const boundary = buffered.indexOf("\n\n");
         if (boundary === -1) {
@@ -229,7 +248,7 @@ async function* streamOverSse(
           continue;
         }
         if (frame.event === "end") {
-          return;
+          return "ended";
         }
         if (frame.event === "output" && frame.id !== undefined) {
           yield { sequence: BigInt(frame.id), data: decodeBase64(frame.data) };
@@ -240,6 +259,20 @@ async function* streamOverSse(
     await reader.cancel().catch(() => undefined);
   }
 }
+
+/**
+ * Reconnects after an SSE connection is cut, from the last chunk seen. The delay doubles with each
+ * connection in a row that brought no output, up to `SSE_RECONNECT_MAX_DELAY_MS`; after
+ * `SSE_RECONNECT_ATTEMPTS` of them (about half a minute, enough to ride out a control-plane
+ * deploy) the output falls back to polling, which ends only when the session has exited or failed
+ * and otherwise reports the error.
+ */
+const SSE_RECONNECT_ATTEMPTS = 10;
+const SSE_RECONNECT_BASE_DELAY_MS = 250;
+const SSE_RECONNECT_MAX_DELAY_MS = 5_000;
+
+const reconnectDelay = (failures: number): number =>
+  Math.min(SSE_RECONNECT_BASE_DELAY_MS * 2 ** failures, SSE_RECONNECT_MAX_DELAY_MS);
 
 /** Poll-backed fallback: page the range endpoint until the session settles. */
 async function* streamByPolling(
@@ -299,33 +332,54 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
     output: (options) => {
       const from = options?.from ?? 0n;
       const signal = options?.signal;
+      // A function, so the check reads the signal now: an abort lands while the loop awaits.
+      const aborted = () => signal?.aborted === true;
       // Captured when output() is called: the generator's body first runs on the first next().
       const polling = bindPolling(ctx);
       const trace = polling.trace;
       async function* iterate(): AsyncGenerator<SessionOutputChunk> {
         let cursor = from;
         const priority = resolveRequestPriority(ctx.config.requestPriority);
-        try {
-          for await (const chunk of streamOverSse(
+        let connected = false;
+        let failures = 0;
+        for (;;) {
+          // Only the first connection continues the caller's trace; a reconnect is its own.
+          const frames = streamOverSse(
             ctx,
             sessionId,
             cursor,
             signal,
             priority,
-            trace,
-          )) {
-            yield chunk;
-            cursor = chunk.sequence + 1n;
+            connected ? undefined : trace,
+          );
+          let outcome: SseOutcome;
+          let delivered = false;
+          try {
+            for (;;) {
+              const next = await frames.next();
+              if (next.done === true) {
+                outcome = next.value;
+                break;
+              }
+              delivered = true;
+              cursor = next.value.sequence + 1n;
+              yield next.value;
+            }
+          } finally {
+            await frames.return("cut");
           }
-          return;
-        } catch (error) {
-          if (error instanceof SealantBudgetExceededError) throw error;
-          if (signal?.aborted === true) {
-            return;
-          }
-          // SSE transport unavailable (proxy, fetch impl, older server) — fall back to polling
-          // from the cursor; the sequence keying makes the switch seamless.
-          void error;
+          // Only an `end` frame says the session settled. A body that stops without one was cut,
+          // and the session may still be running: reconnect from the cursor, which the sequence
+          // keying makes seamless.
+          if (outcome === "ended" || aborted()) return;
+          // An endpoint that never opened is a transport that cannot stream SSE (an older
+          // server, a proxy, a fetch impl): poll instead.
+          if (outcome === "unavailable" && !connected) break;
+          connected = true;
+          failures = delivered ? 0 : failures + 1;
+          if (failures >= SSE_RECONNECT_ATTEMPTS) break;
+          await pause(reconnectDelay(failures), signal);
+          if (aborted()) return;
         }
         yield* streamByPolling(ctx, sessionId, cursor, signal, polling);
       }

@@ -2465,8 +2465,17 @@ export interface RunRecord {
   commands(): Promise<readonly RunCommand[]>;
   /** A human-readable transcript: the commands and their outcomes, nicely laid out (no event noise). */
   transcript(): Promise<string>;
-  /** Subscribe to the live event stream while the run is in progress (poll-backed; SSE later). */
-  stream(options?: { readonly from?: bigint }): AsyncIterable<TimelineEntry>;
+  /**
+   * Subscribe to the live event stream while the run is in progress (poll-backed; SSE later). It
+   * ends after the run reaches a terminal status and its last entries are read, or quietly when
+   * `signal` aborts. With `timeoutMs` it throws `SealantTimeoutError` (`run_stream_timeout`) once
+   * that long has passed with the run still going; without it there is no time limit.
+   */
+  stream(options?: {
+    readonly from?: bigint;
+    readonly signal?: AbortSignal;
+    readonly timeoutMs?: number;
+  }): AsyncIterable<TimelineEntry>;
   /** Iterate the full timeline as structured data. */
   timeline(options?: { readonly from?: bigint }): AsyncIterable<TimelineEntry>;
   /** Byte-exact scrollback for a process's output stream. */

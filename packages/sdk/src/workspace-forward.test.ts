@@ -23,9 +23,9 @@ const opened: Array<{ readonly url: string; readonly protocols: unknown }> = [];
 
 class RecordingWebSocket extends EventTarget {
   binaryType = "blob";
-  constructor(url: URL | string, protocols?: string | string[]) {
+  constructor(url: URL | string, init?: { readonly protocols?: string | string[] }) {
     super();
-    opened.push({ url: String(url), protocols });
+    opened.push({ url: String(url), protocols: init?.protocols });
   }
   close() {}
 }

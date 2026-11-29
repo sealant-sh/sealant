@@ -18,8 +18,9 @@ import {
   getRunScrollbackOp,
   getRunTimelineOp,
 } from "../effect/operations.js";
-import { SealantNotImplementedError } from "../errors.js";
+import { SealantNotImplementedError, SealantTimeoutError } from "../errors.js";
 import { elapsed } from "../internal/clock.js";
+import { pause } from "../internal/pause.js";
 import type {
   IoStream,
   LossReport,
@@ -35,8 +36,6 @@ import { bindPolling, type SdkContext } from "./context.js";
 // The transport swaps to SSE over Postgres LISTEN/NOTIFY in Stage 5 behind this same signature.
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const STREAM_POLL_INTERVAL_MS = 500;
-const STREAM_TIMEOUT_MS = 30 * 60 * 1_000;
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * Maps a wire entry to the public DISCRIMINATED entry: the contract's payload schemas fold
@@ -241,11 +240,16 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
       // Captured when stream() is called: the generator's body first runs on the first next().
       // The first read and the final drain join the caller's trace; the polls between are their own.
       const polling = bindPolling(ctx);
+      const signal = options?.signal;
+      const timeoutMs = options?.timeoutMs;
       async function* iterate(): AsyncGenerator<TimelineEntry> {
         let from = options?.from;
-        const deadline = elapsed() + STREAM_TIMEOUT_MS;
+        // No deadline unless the caller set one: the stream follows the run for as long as it
+        // lives, and ends only at its terminal status or when `signal` aborts.
+        const startedAt = elapsed();
         let call = polling.run;
         for (;;) {
+          if (signal?.aborted === true) return;
           const wire = await call(
             getRunTimelineOp(runId, {
               ownerUserId: ctx.config.hostLocal.ownerUserId,
@@ -273,10 +277,13 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
             }
             return;
           }
-          if (elapsed() > deadline) {
-            return;
+          if (timeoutMs !== undefined && elapsed() - startedAt > timeoutMs) {
+            throw new SealantTimeoutError(
+              `Run ${runId} was still ${run.status} when its record stream's ${timeoutMs} ms timeout passed.`,
+              { code: "run_stream_timeout", timeoutMs },
+            );
           }
-          await delay(STREAM_POLL_INTERVAL_MS);
+          await pause(STREAM_POLL_INTERVAL_MS, signal);
         }
       }
       return iterate();

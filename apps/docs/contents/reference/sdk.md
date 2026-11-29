@@ -315,8 +315,10 @@ These call the live API and work end-to-end:
   listens on the port.
 - **Runs:** `sealant.runs.get(runId)`, `run.wait()` (polls to terminal, then fetches the captured
   changes), `run.result`, `run.changes` (files + diff)
-- **Execution record** (`run.record`): `replay()`, `timeline()`, `stream()` (poll-backed),
-  `scrollback()`, `loss()`, `summary()`, `commands()`, `transcript()`
+- **Execution record** (`run.record`): `replay()`, `timeline()`, `stream()` (poll-backed; follows
+  the run until it is terminal, takes `signal` to stop and `timeoutMs` to throw
+  `SealantTimeoutError` instead of waiting on), `scrollback()`, `loss()`, `summary()`, `commands()`,
+  `transcript()`
 
 ## Typed but not implemented
 

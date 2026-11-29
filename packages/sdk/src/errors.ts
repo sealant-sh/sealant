@@ -226,6 +226,20 @@ export class ForwardDialError extends SealantApiError {
   }
 }
 
+/**
+ * A wait the caller bounded with a timeout ran out before what it waited for happened. `code` says
+ * which wait (`run_stream_timeout`); the work itself goes on server-side.
+ */
+export class SealantTimeoutError extends SealantError {
+  override readonly name = "SealantTimeoutError";
+  /** The timeout the caller set, in milliseconds. */
+  readonly timeoutMs: number;
+  constructor(message: string, options: { readonly code: string; readonly timeoutMs: number }) {
+    super(message, { code: options.code });
+    this.timeoutMs = options.timeoutMs;
+  }
+}
+
 /** The requested operation is part of the public surface but not yet implemented in this slice. */
 export class SealantNotImplementedError extends SealantError {
   override readonly name = "SealantNotImplementedError";
