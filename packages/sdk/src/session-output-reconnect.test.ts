@@ -1,0 +1,153 @@
+/**
+ * `session.output()` over SSE ends only when the control plane sends `end`. A body that stops
+ * without it (a control-plane restart or deploy, a proxy cutting the connection) is a cut: the SDK
+ * reconnects from the chunk after the last one it saw, and the session is not taken for exited.
+ * Served by a real HTTP server standing in for the control plane.
+ */
+import { createServer, type ServerResponse } from "node:http";
+
+import { describe, expect, it } from "vitest";
+
+import { Sealant } from "./index.js";
+
+const now = "2026-11-05T00:00:00.000Z";
+const details = {
+  workspaceId: "ws_1",
+  name: "test",
+  ownerUserId: "alice",
+  status: "ready",
+  createdAt: now,
+  updatedAt: now,
+  spec: { harness: { id: "codex" } },
+};
+const sessionWire = {
+  sessionId: "ses_1",
+  workspaceId: "ws_1",
+  runId: "run_1",
+  ownerUserId: "alice",
+  status: "running",
+  argv: ["sh"],
+  cols: 80,
+  rows: 24,
+  outputHighWater: "0",
+  createdAt: now,
+};
+
+const output = (sequence: number, text: string) =>
+  `event: output\nid: ${sequence}\ndata: ${Buffer.from(text).toString("base64")}\n\n`;
+const END = 'event: end\ndata: {"status":"exited","exitCode":0}\n\n';
+
+/** One answer to an output-stream request: an SSE body, or a bare status (a restarting proxy). */
+type Answer = { readonly sse: string } | { readonly status: number };
+
+const json = (response: ServerResponse, body: unknown) => {
+  response.writeHead(200, { "content-type": "application/json" });
+  response.end(JSON.stringify(body));
+};
+
+const serve = async (answers: Answer[]) => {
+  const streams: { from: string | null; authorization: string | undefined }[] = [];
+  const server = createServer((request, response) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (url.pathname === "/v1/workspaces/ws_1") return json(response, details);
+    if (url.pathname === "/v1/sessions/ses_1") return json(response, sessionWire);
+    if (url.pathname === "/v1/sessions/ses_1/output/stream") {
+      streams.push({
+        from: url.searchParams.get("from"),
+        authorization: request.headers.authorization,
+      });
+      const answer = answers.shift() ?? { status: 503 };
+      if ("status" in answer) {
+        response.writeHead(answer.status);
+        return response.end();
+      }
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      return response.end(answer.sse);
+    }
+    response.writeHead(404);
+    response.end();
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  if (typeof address !== "object" || address === null) throw new Error("expected TCP address");
+  const client = new Sealant({
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    apiKey: "key",
+    ownerUserId: "alice",
+  });
+  const session = await (await client.workspaces.get("ws_1")).sessions.get("ses_1");
+  return {
+    session,
+    streams,
+    close: async () => {
+      await client.close();
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+};
+
+const textOf = async (
+  chunks: AsyncIterable<{ readonly sequence: bigint; readonly data: Uint8Array }>,
+) => {
+  const seen: string[] = [];
+  for await (const chunk of chunks)
+    seen.push(`${chunk.sequence}:${Buffer.from(chunk.data).toString()}`);
+  return seen;
+};
+
+describe("session.output() over SSE", () => {
+  it("ends at the end frame, with one connection", async () => {
+    const s = await serve([{ sse: output(1, "hi") + END }]);
+    try {
+      expect(await textOf(s.session.output())).toEqual(["1:hi"]);
+      expect(s.streams).toEqual([{ from: "0", authorization: "Bearer key" }]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("reconnects from the next sequence when the body stops without an end frame", async () => {
+    const s = await serve([
+      { sse: output(1, "a") + output(2, "b") },
+      { sse: output(3, "c") + END },
+    ]);
+    try {
+      expect(await textOf(s.session.output())).toEqual(["1:a", "2:b", "3:c"]);
+      expect(s.streams.map((stream) => stream.from)).toEqual(["0", "3"]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps reconnecting while the control plane restarts, and resumes where it was", async () => {
+    const s = await serve([
+      { sse: output(1, "a") },
+      { status: 502 },
+      { status: 503 },
+      { sse: output(2, "b") + END },
+    ]);
+    try {
+      expect(await textOf(s.session.output())).toEqual(["1:a", "2:b"]);
+      expect(s.streams.map((stream) => stream.from)).toEqual(["0", "2", "2", "2"]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("stops quietly, without reconnecting, when the caller aborts", async () => {
+    const s = await serve([{ sse: output(1, "a") }]);
+    try {
+      const abort = new AbortController();
+      const seen: bigint[] = [];
+      for await (const chunk of s.session.output({ signal: abort.signal })) {
+        seen.push(chunk.sequence);
+        abort.abort();
+      }
+      expect(seen).toEqual([1n]);
+      expect(s.streams).toHaveLength(1);
+    } finally {
+      await s.close();
+    }
+  });
+});

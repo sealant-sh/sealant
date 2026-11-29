@@ -16,8 +16,9 @@
  *   client → server   binary frame = PTY input bytes (written to the held connection)
  *   client → server   text frame   = JSON `{"t":"resize","cols":n,"rows":n}` | `{"t":"signal","signal":n}`
  *
- * Auth: `Authorization: Bearer` when the client can set headers, else
- * `?token=` (browser `WebSocket` cannot send headers). Scope: `session:input`
+ * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else
+ * `?token=` for a browser `WebSocket`, which cannot send headers, and SDKs
+ * that predate the header. Scope: `session:input`
  * — the socket accepts input, so it carries the stricter of the two session
  * scopes. Registered as a RAW route (HttpApi cannot express an upgrade).
  */
@@ -62,7 +63,7 @@ export const SessionAttachRoute = HttpRouter.add(
         return HttpServerResponse.text("from must be a decimal integer", { status: 400 });
       }
 
-      // Browser WebSocket clients cannot set headers; accept the bearer via query.
+      // The header first; browser WebSocket clients (and older SDKs) send the bearer as `?token=`.
       const headerAuth = request.headers["authorization"];
       const queryToken = url.searchParams.get("token");
       const authorization =

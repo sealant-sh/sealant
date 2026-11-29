@@ -464,17 +464,18 @@ untrimmed argument with an empty `400` and logs the argument; the SDK says so wh
 answer. An SDK from before this rule refuses such an argument itself, before it sends anything.
 
 What the API observes (request spans, log lines, error reports) can hold credentials: the terminal
-attach, the output stream and the port forward take their bearer as `?token=`, because browser
-WebSocket and EventSource clients cannot set headers; request spans record URLs and headers; an HTTP
-error quotes its request's URL and holds the request itself. Observers receive plain data only,
-built when they observe it: text has every credential it can recognise replaced by `REDACTED`
-(userinfo, plain, slash-escaped or percent-encoded; credential query parameters such as `token`,
-`access_token`, `ticket`, `key` and `signature`; `Bearer` and `Basic` credentials in any case,
-quoted or escaped; and the value of any field or header named for a credential, such as
-`authorization`, `cookie` or `x-sealant-gateway-token`), an error arrives as its plain form (name,
-tag, message, stack, fields), URLs, headers and requests as redacted plain data, and any other
-object as its label. `?token=` is still accepted. Not redacted: a fiber's log annotations and
-log-span labels, and a span's name and links; Sealant puts no credential there.
+attach, the output stream and the port forward also take their bearer as `?token=`, for browser
+WebSocket and EventSource clients that cannot set headers (the SDK sends `Authorization: Bearer` on
+every one of them, the WebSocket upgrades included, and never puts its key in a URL); request spans
+record URLs and headers; an HTTP error quotes its request's URL and holds the request itself.
+Observers receive plain data only, built when they observe it: text has every credential it can
+recognise replaced by `REDACTED` (userinfo, plain, slash-escaped or percent-encoded; credential
+query parameters such as `token`, `access_token`, `ticket`, `key` and `signature`; `Bearer` and
+`Basic` credentials in any case, quoted or escaped; and the value of any field or header named for a
+credential, such as `authorization`, `cookie` or `x-sealant-gateway-token`), an error arrives as its
+plain form (name, tag, message, stack, fields), URLs, headers and requests as redacted plain data,
+and any other object as its label. `?token=` is still accepted. Not redacted: a fiber's log
+annotations and log-span labels, and a span's name and links; Sealant puts no credential there.
 
 `POST /v1/workspaces/:workspaceId/dotfiles { ownerUserId, onBehalfOfUserId, user, home, repository?, archives? }`
 (service key only) applies a person's dotfiles into their home of a running workspace, as their
@@ -515,10 +516,11 @@ defaults to `usr_local`). Published images run with `NODE_ENV=production` and ig
 Every `/v1` request must carry a credential:
 
 - A **service key** — one of the comma-separated secrets in `SEALANT_SERVICE_KEYS`, sent as
-  `Authorization: Bearer <key>` (or `?token=<key>` on WebSocket routes). A service key belongs to a
-  trusted product that owns its own login (Mend) and may assert any `ownerUserId`; the payload
-  shapes are unchanged. Provision one Sealant user per person with `POST /v1/users` (idempotent on
-  email) and send that id as the owner from then on.
+  `Authorization: Bearer <key>`, WebSocket upgrades included (`?token=<key>` is also accepted on
+  WebSocket routes, for clients that cannot set headers). A service key belongs to a trusted product
+  that owns its own login (Mend) and may assert any `ownerUserId`; the payload shapes are unchanged.
+  Provision one Sealant user per person with `POST /v1/users` (idempotent on email) and send that id
+  as the owner from then on.
 - A **scoped user access token** (`POST /v1/access-tokens`; `slt_…`) authenticates the session
   surface (`/v1/sessions/*`, `/v1/workspaces/:id/forward`) on its own — a paired phone or desktop
   never holds a service key. A presented user token is authoritative: its owner and optional

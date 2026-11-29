@@ -20,8 +20,9 @@
  *                     outbound bytes, keep reading. WebSocket has no native
  *                     half-close, and TCP protocols that shutdown(WR) need one.
  *
- * Auth: `Authorization: Bearer` when the client can set headers, else
- * `?token=` (browser WebSocket cannot). Scope: `workspace:exec` — a forward
+ * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else
+ * `?token=` (browser WebSocket cannot set headers; older SDKs sent it there).
+ * Scope: `workspace:exec` — a forward
  * reaches arbitrary in-workspace servers, the same trust as exec. The target
  * host is a CLOSED set: `127.0.0.1` (default) or `docker`, the
  * workspace-scoped dind sidecar's network alias, where inner `docker compose`

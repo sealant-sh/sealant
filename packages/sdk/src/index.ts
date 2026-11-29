@@ -27,6 +27,7 @@ export {
   SealantError,
   SealantNotImplementedError,
   SealantRuntimeError,
+  SealantTimeoutError,
 } from "./errors.js";
 export type * from "./types.js";
 // Why Boat refused a call for a Boat workspace (`SealantBoatError.boat`): a closed set of kinds.

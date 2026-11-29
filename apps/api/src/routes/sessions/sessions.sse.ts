@@ -9,6 +9,10 @@
  * Terminal event:         `event: end` + `data: {"status":...,"exitCode":...}`
  * Keep-alive:             `: ping` comment every ~15s of silence.
  *
+ * `end` is sent once the session has exited or failed, and is the only sign that it did. A body
+ * that stops without it was cut (a failed read here, a restart or deploy, a proxy), and the
+ * session may still be running.
+ *
  * Reconnect: pass the last received SSE id (+1) as `?from=` — the id IS the durable telemetry
  * sequence, so a reconnecting client resumes byte-exact with no gap. Scope: `session:read`.
  */
@@ -218,6 +222,8 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         ),
         Stream.onExit(endOutput),
         Stream.provideContext(context),
+        // A failed read ends the body without `end`, so the client reconnects instead of taking
+        // the session for exited.
         Stream.catchCause(() => Stream.empty),
       );
 
