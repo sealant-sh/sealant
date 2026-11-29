@@ -23,6 +23,13 @@ export {
 export * as ControlPlaneEventBusLayer from "./control-plane-events/layer.js";
 
 export {
+  TelemetryIngestLeaseError,
+  TelemetryIngestLeases,
+  type LeaseInput as TelemetryIngestLeaseInput,
+} from "./telemetry-ingest-leases/service.js";
+export * as TelemetryIngestLeasesLayer from "./telemetry-ingest-leases/layer.js";
+
+export {
   GitHubInstallationRepo,
   GitHubInstallationRepoInvariantError,
   GitHubInstallationRepoLive,
@@ -501,6 +508,8 @@ export {
   telemetryEpochCloseReasonValues,
   type TelemetryEvent,
   telemetryEvents,
+  type TelemetryIngestLease,
+  telemetryIngestLeases,
   type TelemetryLossSpan,
   type TelemetryLossSpanDetectedVia,
   telemetryLossSpanDetectedViaValues,

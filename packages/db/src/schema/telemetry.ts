@@ -246,10 +246,29 @@ export const telemetryLossSpans = pgTable(
   (table) => [index("telemetry_loss_spans_run_idx").on(table.runId)],
 );
 
+// ---------------------------------------------------------------------------------------------
+// INGEST LEASES — which telemetry worker records an interactive run now.
+// ---------------------------------------------------------------------------------------------
+/**
+ * One row per interactive run a telemetry worker is recording: the worker holds the run until
+ * `leaseExpiresAt` and renews it while its ingester runs, so of several workers only one records
+ * a run, and a worker that dies stops holding it once the lease expires. A worker deletes its row
+ * when it stops recording the run.
+ */
+export const telemetryIngestLeases = pgTable("telemetry_ingest_leases", {
+  runId: text("run_id")
+    .primaryKey()
+    .references(() => runs.id, { onDelete: "cascade" }),
+  leaseOwner: text("lease_owner").notNull(),
+  leaseExpiresAt: timestamp("lease_expires_at", { mode: "date", withTimezone: true }).notNull(),
+  updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true }).notNull(),
+});
+
 export type TelemetryEvent = typeof telemetryEvents.$inferSelect;
 export type NewTelemetryEvent = typeof telemetryEvents.$inferInsert;
 export type TelemetryRunEpoch = typeof telemetryRunEpochs.$inferSelect;
 export type NewTelemetryRunEpoch = typeof telemetryRunEpochs.$inferInsert;
+export type TelemetryIngestLease = typeof telemetryIngestLeases.$inferSelect;
 export type TelemetryArtifact = typeof telemetryArtifacts.$inferSelect;
 export type NewTelemetryArtifact = typeof telemetryArtifacts.$inferInsert;
 export type TelemetryScrollbackRow = typeof telemetryScrollback.$inferSelect;

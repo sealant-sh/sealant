@@ -37,6 +37,7 @@ import {
   CaptureClass as WireCaptureClass,
   CaptureFlushKind as WireCaptureFlushKind,
   SessionMode as WireSessionMode,
+  SessionState as WireSessionState,
   type Capabilities,
   type CaptureReplanned,
   type CaptureStatusReport,
@@ -149,6 +150,7 @@ const sealantOperationSchema = Schema.Literals([
   "listSessions",
   "writeSessionInput",
   "attachSession",
+  "readSessionOutput",
   "openForward",
   "closeForward",
   "bindMount",
@@ -205,6 +207,20 @@ export class SealantUnexpectedError extends Schema.TaggedError<SealantUnexpected
     operation: sealantOperationSchema,
     message: Schema.String,
     cause: Schema.Defect(),
+  },
+) {}
+
+/**
+ * A followed session output journal stopped short of the session's end: the connection or the
+ * attach channel went away, the daemon reported the attachment fell behind its retained journal,
+ * or the journal rotated past the requested sequence while the attach was set up. Nothing after
+ * the last record was lost from the journal; follow again from the next sequence.
+ */
+export class SealantSessionOutputCut extends Schema.TaggedError<SealantSessionOutputCut>()(
+  "SealantSessionOutputCut",
+  {
+    sessionId: Schema.String,
+    reason: Schema.String,
   },
 ) {}
 
@@ -1215,6 +1231,32 @@ export interface SealantSessionSummary {
   readonly executionId?: string;
 }
 
+/** How a session's leader ended, as the daemon reports it. */
+export interface SealantSessionExit {
+  readonly exitCode?: number;
+  readonly signal?: number;
+}
+
+/** A session's output journal cursors (sealantd `readSessionOutput`). */
+export interface SealantSessionOutputWindow {
+  /** The oldest sequence the journal still holds; the output before it was rotated out. */
+  readonly firstAvailableSequence: bigint;
+  /** The sequence the journal's next record takes. */
+  readonly nextSequence: bigint;
+  /** Present once the leader exited. */
+  readonly exit?: SealantSessionExit;
+}
+
+/** One element of a followed session output journal: a record, or the session's end. */
+export type SealantSessionOutput =
+  | {
+      readonly kind: "output";
+      /** The record's journal sequence: contiguous from 0 for the session's life. */
+      readonly sequence: bigint;
+      readonly data: Uint8Array;
+    }
+  | ({ readonly kind: "exited" } & SealantSessionExit);
+
 /**
  * A live, connected control session against one sealantd instance. All methods are
  * exception-free: failures land on the typed `SealantError` channel. The session's lifetime is the
@@ -1257,16 +1299,29 @@ export interface SealantSession {
     data: Uint8Array,
   ) => Effect.Effect<void, SealantError>;
   /**
-   * Attaches a reliable output channel to a PTY session: byte-exact replay
-   * from `fromSequence`, then live output, as one `AsyncIterable<Uint8Array>`.
-   * The channel is CONNECTION-scoped — it dies with this control connection —
-   * which is exactly what a held attach (WS bridge) wants: one connection, one
-   * channel, torn down together.
+   * Where a session's output journal stands: the oldest sequence it still holds and the one its
+   * next record takes. Answers for a running session and for an exited one the daemon still keeps.
    */
-  readonly attachSession: (
+  readonly sessionOutputWindow: (
     sessionId: string,
-    options?: { readonly fromSequence?: bigint },
-  ) => Effect.Effect<Channel, SealantError>;
+  ) => Effect.Effect<SealantSessionOutputWindow, SealantError>;
+  /**
+   * The session's output journal from `fromSequence`, record by record, each with its journal
+   * sequence: replay of what the journal holds, then live output, then one `Exited` once the
+   * leader exited and every record before it was sent. A record before `fromSequence` is never
+   * sent; one after the journal's end waits until it is written.
+   *
+   * The stream fails with {@link SealantSessionOutputCut} when it stops short of `Exited` (the
+   * connection or the attachment went away, the journal rotated past the cursor) and never skips
+   * a record: following again from the next sequence resumes it. It fails at once when
+   * `fromSequence` is older than the journal's first record, which the caller reads from
+   * {@link SealantSession.sessionOutputWindow} first. The attachment lives on this connection and
+   * ends with the stream.
+   */
+  readonly followSessionOutput: (
+    sessionId: string,
+    fromSequence: bigint,
+  ) => Stream.Stream<SealantSessionOutput, SealantError | SealantSessionOutputCut>;
   /**
    * Opens a raw TCP (or connected-UDP) forward INSIDE the workspace and returns its byte
    * channel. The target host is a CLOSED workspace-private set — the
@@ -1468,6 +1523,93 @@ const requestResult = <Case extends CommandResultCase>(
 const toEnvVars = (env: Readonly<Record<string, string>> | undefined) =>
   Object.entries(env ?? {}).map(([key, value]) => ({ key, value }));
 
+const readSessionOutputWindow = (
+  client: SealantClient,
+  connection: ControlConnection,
+  sessionId: string,
+): Effect.Effect<SealantSessionOutputWindow, SealantError> =>
+  withSealantError(
+    connection,
+    "readSessionOutput",
+    // One byte of payload at most: only the cursors are wanted.
+    Effect.tryPromise(() => client.readSessionOutput(sessionId, 0n, 1n)),
+  ).pipe(
+    Effect.map((output) => ({
+      firstAvailableSequence: output.firstAvailableSequence,
+      nextSequence: output.nextSequence,
+      ...(output.state === WireSessionState.EXITED
+        ? {
+            exit: {
+              ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }),
+              ...(output.signal === undefined ? {} : { signal: output.signal }),
+            },
+          }
+        : {}),
+    })),
+  );
+
+/**
+ * `followSessionOutput`. The daemon's attach clamps its cursor into the journal and sends one data
+ * frame per record, in order, from there, but the client's channel drops each frame's sequence.
+ * So the cursor is made one the daemon will not clamp — no later than the journal's end, read just
+ * before — and the window is read again after the attach: a first record still at or before the
+ * cursor means it was not clamped up either (the journal's start only moves forward), so record
+ * `i` is `cursor + i`. A journal that rotated past the cursor in between cuts the stream.
+ */
+const followSessionOutput = (
+  client: SealantClient,
+  connection: ControlConnection,
+  sessionId: string,
+  fromSequence: bigint,
+): Stream.Stream<SealantSessionOutput, SealantError | SealantSessionOutputCut> =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const cut = (reason: string) => new SealantSessionOutputCut({ sessionId, reason });
+      const before = yield* readSessionOutputWindow(client, connection, sessionId);
+      if (fromSequence < before.firstAvailableSequence) {
+        return yield* cut(
+          `sequence ${fromSequence} was rotated out of the journal, which starts at ${before.firstAvailableSequence}`,
+        );
+      }
+      const cursor = fromSequence < before.nextSequence ? fromSequence : before.nextSequence;
+      const { channel } = yield* withSealantError(
+        connection,
+        "attachSession",
+        Effect.tryPromise(() => client.attachSession(sessionId, { fromSequence: cursor })),
+      );
+      const after = yield* readSessionOutputWindow(client, connection, sessionId);
+      if (after.firstAvailableSequence > cursor) {
+        return yield* cut("the journal rotated past the cursor while the attach was set up");
+      }
+
+      const records = Stream.fromAsyncIterable(channel, (cause) =>
+        mapSealantError(connection, "attachSession", cause),
+      ).pipe(
+        Stream.zipWithIndex,
+        Stream.map(([data, index]) => ({ sequence: cursor + BigInt(index), data })),
+        Stream.filter((record) => record.sequence >= fromSequence),
+        Stream.map((record): SealantSessionOutput => ({ kind: "output", ...record })),
+      );
+      // The iterator ends on the daemon's StreamEnd, a local teardown or a lost connection; only
+      // an End with no error says the leader exited with every record sent.
+      const end = Stream.fromEffect(
+        Effect.suspend(() => {
+          const close = channel.closeCause;
+          if (close?.kind !== "remote") {
+            return Effect.fail(cut("the attach channel closed before the session ended"));
+          }
+          if (close.end.error !== undefined) return Effect.fail(cut(close.end.error));
+          return Effect.succeed<SealantSessionOutput>({
+            kind: "exited",
+            ...(close.end.exitCode === undefined ? {} : { exitCode: close.end.exitCode }),
+            ...(close.end.signal === undefined ? {} : { signal: close.end.signal }),
+          });
+        }),
+      );
+      return Stream.concat(records, end);
+    }),
+  );
+
 /** Builds the per-connection session handle around a connected `SealantClient`. */
 const makeSession = (client: SealantClient, connection: ControlConnection): SealantSession => ({
   // `health`/`capabilities` are round-trip control requests that REJECT when the connection drops
@@ -1610,17 +1752,10 @@ const makeSession = (client: SealantClient, connection: ControlConnection): Seal
       Effect.tryPromise(() => client.writeSessionInput(sessionId, data)),
     ),
 
-  attachSession: (sessionId, options) =>
-    withSealantError(
-      connection,
-      "attachSession",
-      Effect.tryPromise(() =>
-        client.attachSession(
-          sessionId,
-          options?.fromSequence === undefined ? {} : { fromSequence: options.fromSequence },
-        ),
-      ),
-    ).pipe(Effect.map(({ channel }) => channel)),
+  sessionOutputWindow: (sessionId) => readSessionOutputWindow(client, connection, sessionId),
+
+  followSessionOutput: (sessionId, fromSequence) =>
+    followSessionOutput(client, connection, sessionId, fromSequence),
 
   openForward: (port, host, protocol) =>
     withSealantError(

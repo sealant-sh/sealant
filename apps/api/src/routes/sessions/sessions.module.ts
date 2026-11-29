@@ -26,6 +26,7 @@ import {
 } from "@sealant/api-contracts";
 import {
   AccessTokenRepo,
+  ControlPlaneEventBus,
   RunRepo,
   WorkspaceAttemptRepo,
   WorkspaceRepo,
@@ -45,7 +46,7 @@ import {
   type ProcessUserChannel,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Effect, Stream } from "effect";
+import { Effect, identity, Stream } from "effect";
 
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { authPosture, servicePrincipals } from "../../services/service-principals.js";
@@ -61,14 +62,15 @@ import {
  *
  * ARCHITECTURE: daemon PTY sessions are DAEMON-OWNED (they survive control-connection drops; only
  * stream attachments are connection-scoped), so every verb here rides a SHORT-LIVED per-request
- * daemon connection — the API stays stateless and any instance can serve any session. Output is
- * never read from the daemon: the telemetry ingester (worker) records the PTY byte stream into the
- * run record (redacted upstream, sequence-keyed, byte-exact), and the output endpoints serve THAT,
- * which is what makes detach/reattach with byte-exact history work.
+ * daemon connection — the API stays stateless and any instance can serve any session. Output has
+ * two homes: the daemon's session output journal (its newest 32 MiB, lossless), which the attach
+ * socket and the output stream follow (`session-output.ts`), and the run's record, which the
+ * telemetry ingester (worker) writes (redacted upstream, sequence-keyed, byte-exact) and which
+ * serves the range endpoint and whatever the daemon no longer holds.
  *
  * HEAD-LOSS: the daemon telemetry protocol is live-tail (no replay), so `createSession` creates
  * the interactive run FIRST, waits for the worker's ingester to open its epoch (the "recorder is
- * rolling" signal), and only then opens the PTY — recording starts at byte zero.
+ * rolling" signal, `run.recording`), and only then opens the PTY — recording starts at byte zero.
  *
  * AUTHORIZATION: three scopes, enforced when a bearer token is presented — `session:read`
  * (status/output), `session:input` (input/resize/signal), `workspace:exec` (create/close).
@@ -93,9 +95,10 @@ const DAEMON_SESSION_NOT_FOUND = 8;
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 const DEFAULT_TERM = "xterm-256color";
-// How long createSession waits for the telemetry ingester to start recording (worker polls at 1s).
-const EPOCH_WAIT_TIMEOUT_MS = 15_000;
-const EPOCH_WAIT_INTERVAL_MS = 200;
+// How long createSession waits for the telemetry ingester to start recording, and how often it
+// checks without an event, in case the event listen is down.
+const RECORDER_WAIT_TIMEOUT = "15 seconds";
+const RECORDER_RECHECK_EVERY = "2 seconds";
 // How long closeSession waits for the settle evidence (processExited) to be ingested.
 const EXIT_WAIT_TIMEOUT_MS = 5_000;
 const EXIT_WAIT_INTERVAL_MS = 250;
@@ -117,6 +120,8 @@ export interface SessionPrincipal {
   readonly ownerUserId: string;
   /** Set when a bearer token narrowed the principal to one workspace. */
   readonly workspaceId?: string;
+  /** A user access token's scopes; absent for a service key or an open API, which hold them all. */
+  readonly tokenScopes?: readonly AccessTokenScope[];
 }
 
 /**
@@ -191,8 +196,9 @@ export const authorize = (input: {
     return {
       ownerUserId: token.ownerUserId,
       ...(token.workspaceId === null ? {} : { workspaceId: token.workspaceId }),
+      tokenScopes: token.scopes,
     } satisfies SessionPrincipal;
-  });
+  }).pipe(Effect.map((principal): SessionPrincipal => principal));
 
 // ---------------------------------------------------------------------------------------------
 // Shared lookups
@@ -472,48 +478,81 @@ const sessionWithHighWater = Effect.fnUntraced(function* (session: WorkspaceSess
 });
 
 /**
- * Wait for the telemetry ingester to open the run's epoch before the PTY opens: the daemon
- * telemetry protocol is live-tail (no replay), so output emitted before it attaches is lost.
+ * Starts the session's run and waits for the telemetry ingester to open its epoch, before the PTY
+ * opens: the daemon telemetry protocol is live-tail (no replay), so output emitted before it
+ * attaches is missing from the run's record.
+ *
+ * The worker starts the ingester on the `run.status` event `markRunRunning` sends, and opening the
+ * epoch sends `run.recording`, so this listens from before the run is marked running and checks
+ * the epoch on each `run.recording` for the run, each `resync` (events may have been missed) and,
+ * in case the listen itself is down, every few seconds. A run whose recorder never attaches, or
+ * whose caller goes away first, is settled failed, and no PTY is opened.
  */
-const waitForRecorder = Effect.fn("sealant.session.wait_for_recorder")(function* (
+const startRecordedRun = Effect.fn("sealant.session.wait_for_recorder")(function* (
   runId: string,
   sessionId: string,
 ) {
   const runs = yield* RunRepo;
   const sessions = yield* WorkspaceSessionRepo;
   const query = yield* TelemetryQuery;
-  const deadline = Date.now() + EPOCH_WAIT_TIMEOUT_MS;
-  for (;;) {
-    const recording = yield* withInternalError(
-      query.hasEpoch(runId),
-      "Failed to check session recording status.",
+  const bus = yield* ControlPlaneEventBus;
+
+  const settleFailed = (errorMessage: string) =>
+    Effect.all(
+      [
+        runs.markRunFailed({ id: runId, errorMessage }),
+        sessions.markSessionEnded({ id: sessionId, status: "failed", errorMessage }),
+      ],
+      { discard: true },
+    ).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("could not settle a session whose recorder did not attach").pipe(
+          Effect.annotateLogs({ runId, sessionId, error: error.message }),
+        ),
+      ),
     );
-    if (recording) {
-      break;
-    }
-    if (Date.now() > deadline) {
-      yield* withInternalError(
-        runs.markRunFailed({
-          id: runId,
-          errorMessage: "Telemetry ingester never attached; is the worker running?",
-        }),
-        "Failed to settle session run.",
-      ).pipe(Effect.ignore);
-      yield* withInternalError(
-        sessions.markSessionEnded({
-          id: sessionId,
-          status: "failed",
-          errorMessage: "Telemetry ingester never attached; is the worker running?",
-        }),
-        "Failed to settle session.",
-      ).pipe(Effect.ignore);
-      return yield* new SessionBadGatewayError({
-        message:
-          "The session recorder did not attach in time (is the worker running?). No PTY was opened.",
-      });
-    }
-    yield* delay(EPOCH_WAIT_INTERVAL_MS);
-  }
+
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const events = yield* bus.subscribe;
+      // `running` is what the telemetry worker listens for — flipping it starts the recorder.
+      yield* withInternalError(runs.markRunRunning({ id: runId }), "Failed to start session run.");
+      const wakes = Stream.merge(
+        events.pipe(
+          Stream.filter(
+            (event) =>
+              event.type === "resync" || (event.type === "run.recording" && event.runId === runId),
+          ),
+        ),
+        Stream.tick(RECORDER_RECHECK_EVERY),
+      );
+      yield* wakes.pipe(
+        Stream.mapEffect(() =>
+          withInternalError(query.hasEpoch(runId), "Failed to check session recording status."),
+        ),
+        Stream.filter(identity),
+        Stream.runHead,
+      );
+    }),
+  ).pipe(
+    Effect.timeoutOrElse({
+      duration: RECORDER_WAIT_TIMEOUT,
+      orElse: () =>
+        settleFailed("Telemetry ingester never attached; is the worker running?").pipe(
+          Effect.andThen(
+            Effect.fail(
+              new SessionBadGatewayError({
+                message:
+                  "The session recorder did not attach in time (is the worker running?). No PTY was opened.",
+              }),
+            ),
+          ),
+        ),
+    }),
+    Effect.onInterrupt(() =>
+      settleFailed("The caller went away before the session's recorder attached."),
+    ),
+  );
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -660,10 +699,7 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
     }),
     "Failed to create session.",
   );
-  // `running` is what the telemetry worker polls for — flipping it starts the recorder.
-  yield* withInternalError(runs.markRunRunning({ id: runId }), "Failed to start session run.");
-
-  yield* waitForRecorder(runId, sessionId);
+  yield* startRecordedRun(runId, sessionId);
 
   const opened = yield* withDaemon(address, (daemon) =>
     Effect.gen(function* () {

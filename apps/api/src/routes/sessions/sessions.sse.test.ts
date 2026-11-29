@@ -1,67 +1,29 @@
 /**
- * The session output stream ends with an explicit `end` frame when, and only when, the session has
- * settled. A body that stops without one means the stream was cut and the client reconnects, so a
- * failed read must not send `end`. The service key is set before the dynamic import because
- * runtime-env parses process.env at module load.
+ * The session output stream. With `fromSequence` it serves the daemon's output journal directly,
+ * reads the run's record only for what the journal has rotated out, and hands over between the two
+ * with no gap and no repeat. With `from` it serves the record, read when the journal shows new
+ * output. Either ends with an explicit `end` frame when, and only when, the session has settled: a
+ * body that stops without one means the stream was cut and the client reconnects. The service key
+ * is set before the dynamic import because runtime-env parses process.env at module load.
  */
-import {
-  RunRepo,
-  WorkspaceRepo,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceSessionRepo,
-} from "@sealant/db";
-import { fakeService } from "@sealant/db/testing/fake-service";
-import { sessionRow } from "@sealant/db/testing/rows";
-import { TelemetryQuery } from "@sealant/telemetry";
-import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
+
+import {
+  daemonCalls,
+  OWNER,
+  session,
+  sessionOutputServices,
+  SESSION_ID,
+  type FakeRecord,
+  type RecordReads,
+  type Served,
+} from "./session-output.fixture.js";
 
 const SERVICE_KEY = "sse-end-frame-service-key";
 process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
-const OWNER = "usr_1";
 const { SessionOutputStreamRoute } = await import("./sessions.sse.js");
-
-const served = (scrollbackChunks: TelemetryQuery["Service"]["scrollbackChunks"]) => {
-  const dependencies = Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceSessionRepo,
-      fakeService({
-        getSessionById: (id: string) =>
-          Effect.succeed(
-            sessionRow({
-              id,
-              workspaceId: "wks_1",
-              runId: "run_1",
-              ownerUserId: OWNER,
-              status: "exited",
-              exitCode: 3,
-              daemonSessionId: "dsess_1",
-            }),
-          ),
-      }),
-    ),
-    Layer.succeed(RunRepo, fakeService({})),
-    Layer.succeed(WorkspaceRepo, fakeService({})),
-    Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService({})),
-    Layer.succeed(TelemetryQuery, fakeService({ scrollbackChunks })),
-  );
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- drops the route's Request<"Error", …> markers, which HttpRouter.serve answers (as index.ts does).
-  const routes = SessionOutputStreamRoute.pipe(
-    HttpRouter.provideRequest(dependencies),
-  ) as Layer.Layer<never, never, HttpRouter.HttpRouter>;
-  const { handler, dispose } = HttpRouter.toWebHandler(routes);
-  disposers.push(dispose);
-  return async () => {
-    const response = await handler(
-      new Request(`http://localhost/v1/sessions/sess_1/output/stream?from=0&ownerUserId=${OWNER}`, {
-        headers: { authorization: `Bearer ${SERVICE_KEY}` },
-      }),
-    );
-    return { status: response.status, body: await response.text() };
-  };
-};
 
 let disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -69,30 +31,146 @@ afterEach(async () => {
   disposers = [];
 });
 
-describe("the session output stream", () => {
-  it("sends the recorded output, then an end frame carrying how the session settled", async () => {
-    const chunk = {
-      sequence: 7n,
-      stream: 1,
-      streamOffset: 0n,
-      bytes: new TextEncoder().encode("hi"),
-      missing: false,
-    };
-    const pages = [[chunk], []];
-    const read = served(() => Effect.succeed(pages.shift() ?? []));
+const read = async (served: Served, query: string) => {
+  const routes = SessionOutputStreamRoute.pipe(
+    HttpRouter.provideRequest(sessionOutputServices(served)),
+  );
+  const { handler, dispose } = HttpRouter.toWebHandler(routes);
+  disposers.push(dispose);
+  const response = await handler(
+    new Request(
+      `http://localhost/v1/sessions/${SESSION_ID}/output/stream?${query}&ownerUserId=${OWNER}`,
+      { headers: { authorization: `Bearer ${SERVICE_KEY}` } },
+    ),
+  );
+  return { status: response.status, body: await response.text() };
+};
 
-    const { status, body } = await read();
+const output = (id: number, text: string) =>
+  `event: output\nid: ${id}\ndata: ${Buffer.from(text).toString("base64")}\n\n`;
+const end = (ended: object) => `event: end\ndata: ${JSON.stringify(ended)}\n\n`;
+
+describe("the session output stream from a journal sequence", () => {
+  it("serves the daemon's journal and its end, reading nothing from the record", async () => {
+    const reads: RecordReads = { count: 0 };
+    const { status, body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 0n, records: ["a", "b"], exit: { exitCode: 0 } },
+        calls: daemonCalls(),
+        reads,
+      },
+      "fromSequence=1",
+    );
 
     expect(status).toBe(200);
+    expect(body).toBe(output(1, "b") + end({ status: "exited", exitCode: 0 }));
+    expect(reads.count).toBe(0);
+  });
+
+  it("reads what the journal rotated out from the record, then hands over at its first record", async () => {
+    // Journal records 0-3 were recorded as telemetry sequences 10-13; the journal keeps 2 and 3.
+    const record: FakeRecord = {
+      chunks: [
+        { sequence: 10n, text: "a" },
+        { sequence: 11n, text: "b" },
+        { sequence: 12n, text: "c" },
+        { sequence: 13n, text: "d" },
+      ],
+    };
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 2n, records: ["c", "d"], exit: { signal: 9 } },
+        record: () => record,
+      },
+      "fromSequence=1",
+    );
+
     expect(body).toBe(
-      'event: output\nid: 7\ndata: aGk=\n\nevent: end\ndata: {"status":"exited","exitCode":3}\n\n',
+      output(1, "b") + output(2, "c") + output(3, "d") + end({ status: "exited", exitSignal: 9 }),
     );
   });
 
-  it("sends no end frame when it fails to read the record, so the client reconnects", async () => {
-    const read = served(() => Effect.die(new Error("database gone")));
+  it("resumes at the journal's first record when the record lost events, its id saying so", async () => {
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 2n, records: ["c"], exit: { exitCode: 0 } },
+        record: () => ({ chunks: [{ sequence: 10n, text: "a" }], missingEvents: true }),
+      },
+      "fromSequence=0",
+    );
 
-    const { status, body } = await read();
+    expect(body).toBe(output(2, "c") + end({ status: "exited", exitCode: 0 }));
+  });
+
+  it("replays a settled session from its record once the daemon is gone, then ends", async () => {
+    const { body } = await read(
+      {
+        session: session({ status: "exited", exitCode: 3 }),
+        record: () => ({
+          chunks: [
+            { sequence: 7n, text: "hi" },
+            { sequence: 9n, text: "there" },
+          ],
+        }),
+      },
+      "fromSequence=0",
+    );
+
+    expect(body).toBe(
+      output(0, "hi") + output(1, "there") + end({ status: "exited", exitCode: 3 }),
+    );
+  });
+
+  it("sends no end frame for a running session nothing can read, so the client reconnects", async () => {
+    const { body } = await read({ session: session() }, "fromSequence=0");
+
+    expect(body).not.toContain("event: end");
+  });
+});
+
+describe("the session output stream from a telemetry sequence", () => {
+  it("sends the recorded output, then an end frame carrying how the session settled", async () => {
+    const { status, body } = await read(
+      {
+        session: session({ status: "exited", exitCode: 3 }),
+        record: () => ({ chunks: [{ sequence: 7n, text: "hi" }] }),
+      },
+      "from=0",
+    );
+
+    expect(status).toBe(200);
+    expect(body).toBe(output(7, "hi") + end({ status: "exited", exitCode: 3 }));
+  });
+
+  it("waits for the record to catch up with the journal before it ends", async () => {
+    // The journal holds two records; the record shows the second only on a later read, as an
+    // ingester that has not committed it yet would.
+    const chunks = [{ sequence: 10n, text: "a" }];
+    let reads = 0;
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 0n, records: ["a", "b"], exit: { exitCode: 0 } },
+        record: () => {
+          reads += 1;
+          if (reads === 4) chunks.push({ sequence: 11n, text: "b" });
+          return { chunks };
+        },
+      },
+      "from=0",
+    );
+
+    expect(body).toBe(output(10, "a") + output(11, "b") + end({ status: "exited", exitCode: 0 }));
+  });
+
+  it("sends no end frame when it fails to read the record, so the client reconnects", async () => {
+    const { status, body } = await read(
+      { session: session({ status: "exited" }), record: () => ({ chunks: [], unreadable: true }) },
+      "from=0",
+    );
 
     expect(status).toBe(200);
     expect(body).not.toContain("event: end");

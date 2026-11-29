@@ -7,6 +7,7 @@
  * the dynamic import because runtime-env parses process.env at module load.
  */
 import {
+  ControlPlaneEventBusLayer,
   AccessTokenRepo,
   RunRepo,
   WorkspaceAttemptRepo,
@@ -254,6 +255,7 @@ const harness = (daemon: Daemon) => {
       ),
     ),
     Layer.succeed(AccessTokenRepo, fakeService({})),
+    ControlPlaneEventBusLayer.layerMemory,
   );
   return { layer, recorded };
 };
