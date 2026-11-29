@@ -11,7 +11,12 @@ import {
 } from "@sealant/api-contracts";
 import { Option, Predicate, Schema } from "effect";
 
-import { SealantApiError, SealantBudgetExceededError, SealantError } from "../errors.js";
+import {
+  SealantApiError,
+  SealantBudgetExceededError,
+  SealantError,
+  SealantTimeoutError,
+} from "../errors.js";
 import type { InferenceReceipt } from "../types.js";
 
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
@@ -75,6 +80,27 @@ export const toSealantError = (cause: unknown): SealantError => {
         cause,
       });
     }
+  }
+
+  // A wait the Effect SDK ran out of: its stable code, and the caller's bound when it set one.
+  if (tag === "SealantWaitTimeoutError") {
+    const code = nonEmptyString(record?.["code"]) ?? "wait_timeout";
+    const timeoutMs = record?.["timeoutMs"];
+    return typeof timeoutMs === "number"
+      ? new SealantTimeoutError(message, { code, timeoutMs })
+      : new SealantError(message, { code, cause });
+  }
+
+  // The Effect SDK's transport failure: the request got no answer the contract describes, or kept
+  // failing until its retries ran out. Its `cause` is what the last attempt failed with.
+  if (tag === "SealantTransportError") {
+    const status = extractStatus(record);
+    const last = asRecord(record?.["cause"])?.["_tag"];
+    return new SealantApiError(message, {
+      code: typeof last === "string" ? last : "transport_error",
+      ...(status === undefined ? {} : { status }),
+      cause,
+    });
   }
 
   if (typeof tag === "string") {

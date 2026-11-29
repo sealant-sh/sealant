@@ -12,6 +12,7 @@ import { HttpClientError } from "effect/http";
 import { SealantApiError } from "../errors.js";
 import { elapsed } from "../internal/clock.js";
 import { toSealantError } from "../internal/map-error.js";
+import { SealantTransportError } from "./errors.js";
 import { CurrentRetryPolicy, NO_HTTP_RETRY_POLICY, parseRetryAfterMs } from "./retry-middleware.js";
 
 /** The first backoff when the answer names no `Retry-After`; it doubles up to the cap. */
@@ -101,14 +102,15 @@ export const retryRead = <A, E, R>(
 
 /**
  * Retries an idempotent workspace status read on transient transport errors and 5xx responses,
- * within {@link READ_RETRY_BUDGET_MS} and `deadline`. Non-retryable failures — including 429
+ * within {@link READ_RETRY_BUDGET_MS} and `deadline`, failing with `SealantTransportError` naming
+ * the workspace once they run out. Non-retryable failures — including 429
  * budget refusals, which callers translate into `workspace_readiness_refused` /
  * `workspace_stop_observation_refused` — fail immediately unchanged.
  */
 export const retryWorkspaceRead = <A, E, R>(
   read: Effect.Effect<A, E, R>,
   options: { readonly workspaceId: string; readonly deadline: number },
-): Effect.Effect<A, E | SealantApiError, R> =>
+): Effect.Effect<A, E | SealantTransportError, R> =>
   Effect.gen(function* () {
     let waited = 0;
     const singleAttempt = Effect.provideService(read, CurrentRetryPolicy, NO_HTTP_RETRY_POLICY);
@@ -125,12 +127,12 @@ export const retryWorkspaceRead = <A, E, R>(
         const mapped = toSealantError(error);
         const status = statusOf(error);
         const tries = attempt === 0 ? "" : ` (read ${String(attempt + 1)} times)`;
-        return yield* Effect.fail(
-          new SealantApiError(
-            `Reading workspace ${options.workspaceId} failed${tries}: ${mapped.message}`,
-            { code: mapped.code, ...(status === undefined ? {} : { status }), cause: error },
-          ),
-        );
+        return yield* new SealantTransportError({
+          operation: "Workspaces.get",
+          message: `Reading workspace ${options.workspaceId} failed${tries}: ${mapped.message}`,
+          ...(status === undefined ? {} : { status }),
+          cause: error,
+        });
       }
       yield* Effect.sleep(Duration.millis(delay));
       waited += delay;

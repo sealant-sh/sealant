@@ -10,6 +10,9 @@ import type { BoundedWorkspaceForward, WorkspaceForward } from "./types.js";
 const ctx: SdkContext = {
   runtime: {
     run: () => Effect.runPromise(Effect.die("no control-plane call is expected")),
+    iterate: () => {
+      throw new Error("no control-plane stream is expected");
+    },
     dispose: () => Promise.resolve(),
   } satisfies SdkRuntime,
   config: resolveInternalConfig({

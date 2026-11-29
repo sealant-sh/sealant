@@ -19,23 +19,44 @@ await run.record.replay();
 
 ## Design
 
-- **Plain-Promise facade over an Effect core.** The default export is ordinary `async`/`await`. The
-  Effect-native core is reachable via the `@sealant/sdk/effect` subpath for consumers that are
-  Effect end-to-end: the contract-derived client as a service, one operation effect per endpoint,
-  and the typed contract errors on the failure channel (no squashing) —
+- **Plain-Promise facade over Effect services.** The default export is ordinary `async`/`await`. An
+  Effect program uses the services in `@sealant/sdk/effect` directly, with typed errors and no
+  Promise in the way. One layer serves every user: `ActingOwner` scopes a call to one, per fiber.
 
   ```ts
-  import { Effect } from "effect";
-  import { getRunOp, resolveInternalConfig, sealantApiClientLayer } from "@sealant/sdk/effect";
+  import { Effect, Layer } from "effect";
+  import {
+    ActingOwner,
+    SealantConfig,
+    SealantLayer,
+    Sessions,
+    Workspaces,
+  } from "@sealant/sdk/effect";
 
-  const layer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: "http://localhost:8080" }));
+  const program = Effect.gen(function* () {
+    const workspaces = yield* Workspaces;
+    // Woken by the workspace's events (`GET /v1/events`), not a timer.
+    yield* workspaces.waitReady("ws_123");
+    const { results } = yield* workspaces.execSync("ws_123", {
+      commands: [{ executable: "git", args: ["status", "--short"] }],
+    });
 
-  const status = getRunOp("run_123").pipe(
-    Effect.map((run) => run.status),
-    Effect.catchTag("RunNotFoundError", () => Effect.succeed("gone" as const)),
-    Effect.provide(layer),
+    // A scoped duplex socket: reopened from the next record if it is cut.
+    const sessions = yield* Sessions;
+    const attached = yield* sessions.attach("ses_456");
+    yield* attached.write("ls\n");
+    return yield* attached.exit;
+  }).pipe(
+    Effect.scoped,
+    Effect.provideService(ActingOwner, "usr_alice"),
+    Effect.catchTag("WorkspaceSettledError", (error) => Effect.die(error)),
   );
+
+  program.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfig.layerFromEnv))));
   ```
+
+  `SealantLayerNoInfra` leaves the `HttpClient` and `WebSocketConstructor` to the app, so its own
+  middleware, tracer and test clients see every request.
 
 - **Decoupled public types.** The types in [`src/types.ts`](src/types.ts) are hand-written and kept
   independent of the Effect-core and `@sealant/telemetry` internal shapes, so the public surface

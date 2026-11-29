@@ -20,6 +20,32 @@ describe("@sealant/sdk/effect subpath", () => {
     expect(typeof effectSubpath.expireWorkspaceOp).toBe("function");
   });
 
+  it("exposes the services, their layers, the context references and the SDK's errors", () => {
+    for (const service of [
+      effectSubpath.SealantEvents,
+      effectSubpath.Workspaces,
+      effectSubpath.Runs,
+      effectSubpath.Sessions,
+      effectSubpath.SealantConfig,
+    ]) {
+      expect(service).toBeDefined();
+    }
+    expect(effectSubpath.SealantLayer).toBeDefined();
+    expect(effectSubpath.SealantLayerNoInfra).toBeDefined();
+    expect(effectSubpath.WorkspacesLayer.layer).toBeDefined();
+    expect(effectSubpath.SessionsLayer.layerNoDeps).toBeDefined();
+    expect(effectSubpath.ActingOwner).toBeDefined();
+    expect(effectSubpath.RequestPriority).toBeDefined();
+    expect(new effectSubpath.SessionAttachError({ sessionId: "s", message: "m" })).toBeInstanceOf(
+      Error,
+    );
+  });
+
+  it("is re-exported from the package root as SealantEffect", async () => {
+    const root = await import("@sealant/sdk");
+    expect(root.SealantEffect.Workspaces).toBe(effectSubpath.Workspaces);
+  });
+
   it("exposes the scope operations, as it does every other namespace's", () => {
     expect(typeof effectSubpath.ensureResourceDomainOp).toBe("function");
     expect(typeof effectSubpath.getResourceDomainOp).toBe("function");

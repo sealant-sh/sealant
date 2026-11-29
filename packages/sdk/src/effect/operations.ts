@@ -117,6 +117,24 @@ export const execWorkspaceAsUserOp = (workspaceId: string, payload: ExecWorkspac
     client.workspaces.execWorkspaceAsUser({ params: { workspaceId }, payload }),
   );
 
+/**
+ * `execWorkspaceOp` answered in its request once the run settled: the run, and each started
+ * command's exit code and bounded output (`POST /v1/workspaces/:id/exec-sync`).
+ */
+export const execWorkspaceSyncOp = (workspaceId: string, payload: ExecWorkspaceRequest) =>
+  Effect.flatMap(SealantApiClient, (client) =>
+    client.workspaces.execWorkspaceSync({ params: { workspaceId }, payload }),
+  );
+
+/** `execWorkspaceSyncOp` as a Linux user: its own route, which an older control plane answers 404. */
+export const execWorkspaceSyncAsUserOp = (
+  workspaceId: string,
+  payload: ExecWorkspaceAsUserRequest,
+) =>
+  Effect.flatMap(SealantApiClient, (client) =>
+    client.workspaces.execWorkspaceSyncAsUser({ params: { workspaceId }, payload }),
+  );
+
 export const applyWorkspaceDotfilesOp = (
   workspaceId: string,
   payload: ApplyWorkspaceDotfilesRequest,

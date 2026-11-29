@@ -14,13 +14,13 @@ import { Effect } from "effect";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client.js";
 import { READ_RETRY_BUDGET_MS } from "./effect/read-retry.js";
-import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
 import { SealantApiError } from "./errors.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace, type WorkspaceInit } from "./facade/workspace.js";
 import { resolveInternalConfig } from "./internal/config.js";
+import { stubRuntime } from "./stub-runtime.fixture.js";
 
 const details = (overrides: Partial<WorkspaceDetails> = {}): WorkspaceDetails => ({
   workspaceId: "ws_1",
@@ -83,11 +83,7 @@ const makeReadStub = (read: () => Effect.Effect<WorkspaceDetails, unknown>) => {
 };
 
 const makeCtx = (client: ControlPlaneClient): SdkContext => ({
-  runtime: {
-    run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
-      Effect.runPromise(Effect.provideService(effect, SealantApiClient, client)),
-    dispose: () => Promise.resolve(),
-  } satisfies SdkRuntime,
+  runtime: stubRuntime(client),
   config: resolveInternalConfig({ baseUrl: "http://stub.invalid" }),
 });
 

@@ -11,11 +11,11 @@ import {
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
-import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
+import type { ControlPlaneClient } from "./effect/api-client.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace } from "./facade/workspace.js";
 import { resolveInternalConfig } from "./internal/config.js";
+import { stubRuntime } from "./stub-runtime.fixture.js";
 
 const STATUS: WorkspaceCaptureStatus = {
   epoch: 3,
@@ -75,11 +75,7 @@ const makeStub = (handlers: StubHandlers): { client: ControlPlaneClient; calls: 
 };
 
 const makeCtx = (client: ControlPlaneClient): SdkContext => ({
-  runtime: {
-    run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
-      Effect.runPromise(Effect.provideService(effect, SealantApiClient, client)),
-    dispose: () => Promise.resolve(),
-  } satisfies SdkRuntime,
+  runtime: stubRuntime(client),
   config: resolveInternalConfig({ baseUrl: "http://stub.invalid" }),
 });
 

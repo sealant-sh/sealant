@@ -7,13 +7,13 @@ import type { Run as WireRun, RunChangesResponse } from "@sealant/api-contracts"
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client.js";
 import { runHarness, startHarness } from "./effect/run-harness.js";
-import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
 import type { SdkContext } from "./facade/context.js";
 import type { WorkspaceInit } from "./facade/workspace.js";
 import { opencode } from "./harness.js";
 import { resolveInternalConfig } from "./internal/config.js";
+import { stubRuntime } from "./stub-runtime.fixture.js";
 
 const wireRun = (status: WireRun["status"], overrides: Partial<WireRun> = {}): WireRun => ({
   runId: "run_1",
@@ -69,14 +69,8 @@ const makeStub = (handlers: StubHandlers): { client: ControlPlaneClient; calls: 
   return { client, calls };
 };
 
-const makeFakeRuntime = (client: ControlPlaneClient): SdkRuntime => ({
-  run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
-    Effect.runPromise(Effect.provideService(effect, SealantApiClient, client)),
-  dispose: () => Promise.resolve(),
-});
-
 const makeCtx = (client: ControlPlaneClient): SdkContext => ({
-  runtime: makeFakeRuntime(client),
+  runtime: stubRuntime(client),
   config: resolveInternalConfig({ baseUrl: "http://stub.invalid" }),
 });
 
