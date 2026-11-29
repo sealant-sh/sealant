@@ -104,7 +104,9 @@ export interface SshKeyRepoService {
   }) => Effect.Effect<SshKey | undefined, SshKeyRepoError>;
 }
 
-export class SshKeyRepo extends Context.Service<SshKeyRepo, SshKeyRepoService>()("SshKeyRepo") {}
+export class SshKeyRepo extends Context.Service<SshKeyRepo, SshKeyRepoService>()(
+  "@sealant/db/SshKeyRepo",
+) {}
 
 export const SshKeyRepoLive = Layer.effect(
   SshKeyRepo,

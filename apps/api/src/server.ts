@@ -17,7 +17,7 @@ import {
   bundledRelease,
   describeSetting,
   observabilitySettingFromEnv,
-  observedLive,
+  processObservedLive,
   UntracedProbesLive,
   withSentryTraceFallback,
 } from "@sealant/observability";
@@ -520,5 +520,5 @@ export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLaye
   Layer.provide(UntracedProbesLive),
   Layer.provide(StartupLogLayer),
   Layer.provide(StartupChecksLayer),
-  Layer.provide(observedLive(observability)),
+  Layer.provide(processObservedLive(observability)),
 );

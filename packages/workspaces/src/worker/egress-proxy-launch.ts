@@ -9,6 +9,7 @@ import type { BrokeredSecret } from "@sealant/api-contracts";
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { WorkspaceEgressPolicy, WorkspaceEgressRepoService } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import {
   workspaceBrokeredSecretsSchema,
   workspaceNetworkPolicySchema,
@@ -78,7 +79,7 @@ export const egressProxyLaunch = (input: {
   let preparedRevision: number | undefined;
   return {
     prepare: (measured) =>
-      Effect.runPromise(
+      runObservedPromise(
         Effect.gen(function* () {
           let proxy = yield* repo.getProxy(runId);
           if (proxy === undefined) {
@@ -135,7 +136,7 @@ export const egressProxyLaunch = (input: {
         }),
       ),
     confirmed: (applied) =>
-      Effect.runPromise(
+      runObservedPromise(
         repo.confirmProxy({
           runId,
           policyHash: applied.policyHash,

@@ -39,10 +39,12 @@ class Ingests extends Context.Service<
     readonly running: Ref.Ref<ReadonlyMap<string, number>>;
     readonly started: Ref.Ref<number>;
   }
->()("test/Ingests") {}
+>()("@sealant/worker/test/Ingests") {}
 
 /** The runs the database holds. */
-class Runs extends Context.Service<Runs, Ref.Ref<ReadonlyArray<Run>>>()("test/Runs") {}
+class Runs extends Context.Service<Runs, Ref.Ref<ReadonlyArray<Run>>>()(
+  "@sealant/worker/test/Runs",
+) {}
 
 const bump = (runId: string, by: number) => (running: ReadonlyMap<string, number>) =>
   new Map(running).set(runId, (running.get(runId) ?? 0) + by);

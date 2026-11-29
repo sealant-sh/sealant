@@ -310,7 +310,7 @@ export interface ConnectedAccountRepoService {
 export class ConnectedAccountRepo extends Context.Service<
   ConnectedAccountRepo,
   ConnectedAccountRepoService
->()("ConnectedAccountRepo") {}
+>()("@sealant/db/ConnectedAccountRepo") {}
 
 export const ConnectedAccountRepoLive = Layer.effect(
   ConnectedAccountRepo,

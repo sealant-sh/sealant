@@ -242,8 +242,6 @@ export const gitHubSourceIntegrationLayer = (options: GitHubSourceIntegrationOpt
   return gitHubSourceIntegrationLiveLayer.pipe(Layer.provide(configLayer));
 };
 
-export const createGitHubSourceIntegration = (options: GitHubSourceIntegrationOptions = {}) => {
-  return Effect.runSync(
-    GitHubSourceIntegrationService.pipe(Effect.provide(gitHubSourceIntegrationLayer(options))),
-  );
-};
+export const createGitHubSourceIntegration = (
+  options: GitHubSourceIntegrationOptions = {},
+): GitHubSourceIntegration => makeGitHubSourceIntegration(options);

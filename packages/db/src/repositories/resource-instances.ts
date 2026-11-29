@@ -266,7 +266,7 @@ export interface ResourceInstanceRepoService {
 export class ResourceInstanceRepo extends Context.Service<
   ResourceInstanceRepo,
   ResourceInstanceRepoService
->()("ResourceInstanceRepo") {}
+>()("@sealant/db/ResourceInstanceRepo") {}
 
 const ipv4 = (address: string): number | undefined => {
   const parts = address.split(".");

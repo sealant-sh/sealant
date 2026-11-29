@@ -8,6 +8,7 @@ import type { BoatKeyReport } from "@sealant/api-contracts";
  */
 import type { CredentialCipherService } from "@sealant/credentials";
 import { BoatAccountRepo, BoatAccountRepoLive, SealantDB, type DB } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import type { NativeReopenReason } from "@sealant/validators";
 import { Effect, Option } from "effect";
 
@@ -62,7 +63,7 @@ export const reopenBoatQuarantine = (
   at: Date = new Date(),
   reasons?: readonly NativeReopenReason[],
 ) =>
-  Effect.runPromise(
+  runObservedPromise(
     Effect.flatMap(BoatAccountRepo, (repo) =>
       repo.reopenQuarantined({ deploymentId, at, ...(reasons === undefined ? {} : { reasons }) }),
     ).pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, db)),
@@ -108,14 +109,14 @@ export const openStoredBoatKey = async (
 ): Promise<
   { readonly credential: BoatSecret; readonly organization: string | undefined } | undefined
 > => {
-  const sealed = await Effect.runPromise(
+  const sealed = await runObservedPromise(
     Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)).pipe(
       Effect.provide(BoatAccountRepoLive),
       Effect.provideService(SealantDB, options.db),
     ),
   );
   if (sealed === undefined) return undefined;
-  const opened = await Effect.runPromise(
+  const opened = await runObservedPromise(
     options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option),
   );
   if (Option.isNone(opened)) return undefined;
@@ -144,7 +145,7 @@ export const refreshBoatKeyReports = async (
   const everyMs = options.everyMs ?? BOAT_KEY_REFRESH_MS;
   const clientFor = options.clientFor ?? defaultClientFor;
   const run = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
-    Effect.runPromise(
+    runObservedPromise(
       effect.pipe(
         Effect.provide(BoatAccountRepoLive),
         Effect.provideService(SealantDB, options.db),

@@ -489,7 +489,7 @@ const stranded = (unownedGraceMs: number) =>
 export class WorkspaceRuntimeInstanceRepo extends Context.Service<
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoService
->()("WorkspaceRuntimeInstanceRepo") {}
+>()("@sealant/db/WorkspaceRuntimeInstanceRepo") {}
 
 export const WorkspaceRuntimeInstanceRepoLive = Layer.effect(
   WorkspaceRuntimeInstanceRepo,

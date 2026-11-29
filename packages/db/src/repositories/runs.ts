@@ -178,7 +178,7 @@ export interface RunRepoService {
   readonly markRunFailed: (input: MarkRunFailedInput) => Effect.Effect<Run | null, RunRepoError>;
 }
 
-export class RunRepo extends Context.Service<RunRepo, RunRepoService>()("RunRepo") {}
+export class RunRepo extends Context.Service<RunRepo, RunRepoService>()("@sealant/db/RunRepo") {}
 
 const newRun = (input: CreateRunInput): NewRun => ({
   id: input.id,

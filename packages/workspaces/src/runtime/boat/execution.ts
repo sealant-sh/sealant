@@ -10,6 +10,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { CredentialCipher, type CredentialCipherError } from "@sealant/credentials";
 import { BoatRunRepo, BoatRunRepoLive, type BoatRunStoreError, type SealantDB } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import { RuntimeState } from "@sealant/runtime-protocol";
 import {
   boatAdmissionPinsSchema,
@@ -403,7 +404,7 @@ export const createBoatGuestTransport = (
   };
   return {
     probe: (access, bearer) =>
-      Effect.runPromise(
+      runObservedPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const connection = boatControlConnection(access, bearer);

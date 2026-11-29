@@ -21,6 +21,7 @@ import { randomUUID } from "node:crypto";
 
 import type { BoatKeyProof, BoatKeyProofStep, BoatKeyProofStepName } from "@sealant/api-contracts";
 import type { BoatKeyProofRecord, BoatKeyProofRepoService } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import { Effect } from "effect";
 
 import type { HttpBoatApi } from "./api.js";
@@ -81,7 +82,7 @@ export interface BoatKeyProofOptions {
 
 const ledger = (proofs: BoatKeyProofRepoService) => ({
   do: <A, E>(f: (repo: BoatKeyProofRepoService) => Effect.Effect<A, E>) =>
-    Effect.runPromise(f(proofs)),
+    runObservedPromise(f(proofs)),
 });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));

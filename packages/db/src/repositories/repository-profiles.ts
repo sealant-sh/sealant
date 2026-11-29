@@ -189,7 +189,7 @@ export interface RepositoryProfileRepoService {
 export class RepositoryProfileRepo extends Context.Service<
   RepositoryProfileRepo,
   RepositoryProfileRepoService
->()("RepositoryProfileRepo") {}
+>()("@sealant/db/RepositoryProfileRepo") {}
 
 export const RepositoryProfileRepoLive = Layer.effect(
   RepositoryProfileRepo,

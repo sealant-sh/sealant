@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { LambdaMicrovmsClient } from "@aws-sdk/client-lambda-microvms";
-import { Effect, Exit } from "effect";
+import { Deferred, Effect, Exit, Fiber } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SealantTarget } from "../../sealantd/runtime.js";
@@ -1126,6 +1126,38 @@ describe("MicrovmRuntimeAdapter.stop", () => {
     await expect(adapter.stop({ resourceId: "microvm-1", fence: true })).rejects.toThrow(
       /still TERMINATING .* the fence is not confirmed/,
     );
+  });
+
+  it("aborts the platform read of a stop its caller gave up, and sends no termination", async () => {
+    const api = new FakeMicrovmApi();
+    const reading = Deferred.makeUnsafe<AbortSignal | undefined>();
+    const adapter = new MicrovmRuntimeAdapter({
+      config,
+      api: {
+        ...api,
+        // The read hangs until its request is aborted, as one to an unanswering endpoint would.
+        getMicrovm: (_id, options) =>
+          new Promise((_resolve, reject) => {
+            Deferred.doneUnsafe(reading, Effect.succeed(options?.signal));
+            options?.signal?.addEventListener("abort", () => reject(new Error("aborted")));
+          }),
+        terminateMicrovm: (id) => api.terminateMicrovm(id),
+      },
+      pollIntervalMs: 1,
+    });
+    const readSignal = await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.tryPromise((signal) => adapter.stop({ resourceId: "microvm-1" }, { signal })),
+        );
+        const given = yield* Deferred.await(reading);
+        yield* Fiber.interrupt(fiber);
+        return given;
+      }),
+    );
+    // Its bound is 30 s: only the caller's interruption ended the read this soon.
+    expect(readSignal?.aborted).toBe(true);
+    expect(api.terminates).toEqual([]);
   });
 
   // Review 9 #5 (decision 27): only the platform's own refusal, or a failure before anything

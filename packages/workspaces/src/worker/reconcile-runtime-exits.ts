@@ -67,7 +67,7 @@ import {
   type DB,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
+import { runObservedPromise } from "@sealant/observability";
 import { Effect, Layer, Option, Schema } from "effect";
 
 import {
@@ -213,11 +213,14 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
         ledger: options.captureDrain?.ledger,
         runId: instance.runId,
         ticket: removal.ticket,
-        remove: Effect.tryPromise(() =>
-          adapter.stop({
-            resourceId,
-            ...(instance.reference === null ? {} : { reference: instance.reference }),
-          }),
+        remove: Effect.tryPromise((signal) =>
+          adapter.stop(
+            {
+              resourceId,
+              ...(instance.reference === null ? {} : { reference: instance.reference }),
+            },
+            { signal },
+          ),
         ),
       }).pipe(
         Effect.map((outcome) => outcome.removed),
@@ -285,8 +288,8 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
     const inspections = yield* Effect.forEach(
       owned,
       (instance) =>
-        Effect.tryPromise(() =>
-          inspect.call(adapter, { resourceId: instance.resourceId ?? "" }),
+        Effect.tryPromise((signal) =>
+          inspect.call(adapter, { resourceId: instance.resourceId ?? "" }, { signal }),
         ).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning(
@@ -503,12 +506,15 @@ const removeStoppedRemains = (
         continue;
       }
       const where = `run ${instance.runId} (${adapter.id} ${instance.reference ?? resourceId})`;
-      yield* Effect.tryPromise(() =>
-        adapter.stop({
-          resourceId,
-          ...(instance.reference === null ? {} : { reference: instance.reference }),
-          phase: "remove",
-        }),
+      yield* Effect.tryPromise((signal) =>
+        adapter.stop(
+          {
+            resourceId,
+            ...(instance.reference === null ? {} : { reference: instance.reference }),
+            phase: "remove",
+          },
+          { signal },
+        ),
       ).pipe(
         Effect.tap(() => runtimeInstances.markRemoved({ runId: instance.runId, resourceId })),
         Effect.tap((result) =>
@@ -628,7 +634,9 @@ const settleUnsettledExecutors = (
         if (!captureSourced) {
           return;
         }
-        const inspection = yield* Effect.tryPromise(() => inspect.call(adapter, { resourceId }));
+        const inspection = yield* Effect.tryPromise((signal) =>
+          inspect.call(adapter, { resourceId }, { signal }),
+        );
         // Only a drain lets a RUNNING executor go: the policy weighs recorded evidence only for
         // one that ended — as it stands after the inspection, authorized against it.
         const { decision, ticket, heldElsewhere } = yield* authorizedDeletion({
@@ -849,7 +857,7 @@ const runtimeReportsState = (
   if (inspect === undefined) {
     return Effect.succeed("running");
   }
-  return Effect.tryPromise(() => inspect.call(adapter, { resourceId })).pipe(
+  return Effect.tryPromise((signal) => inspect.call(adapter, { resourceId }, { signal })).pipe(
     Effect.map((result) => result.state),
     fallingBackTo(
       `Runtime exit reconciler: inspecting ${adapter.id} runtime ${resourceId}`,
@@ -933,11 +941,9 @@ export const reconcileRuntimeExits = async (
   ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
   // A stranded launch it adopts is a trace of its own, linked to the launch; the sweep's own reads
   // start none (`mayStartTrace`).
-  return Effect.runPromise(
-    withProcessObservers(
-      reconcileRuntimeExitsEffect(effectOptions).pipe(
-        Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-      ),
+  return runObservedPromise(
+    reconcileRuntimeExitsEffect(effectOptions).pipe(
+      Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
     ),
   );
 };

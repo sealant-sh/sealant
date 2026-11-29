@@ -11,6 +11,7 @@ import type {
   ResourceInstanceRecord,
   ResourceWorkspaceLink,
 } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import { Effect } from "effect";
 
 import type { DockerExecutorNetworkHooks } from "../runtime/docker-runtime-adapter.js";
@@ -35,7 +36,7 @@ export interface ResourceReconciler {
   readonly tick: (now?: Date) => Promise<ResourceTickReport>;
 }
 
-const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect);
+const run = <A, E>(effect: Effect.Effect<A, E>) => runObservedPromise(effect);
 
 const message = (error: unknown) =>
   error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);

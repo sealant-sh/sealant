@@ -92,7 +92,7 @@ export interface AccessTokenRepoService {
 }
 
 export class AccessTokenRepo extends Context.Service<AccessTokenRepo, AccessTokenRepoService>()(
-  "AccessTokenRepo",
+  "@sealant/db/AccessTokenRepo",
 ) {}
 
 export const AccessTokenRepoLive = Layer.effect(

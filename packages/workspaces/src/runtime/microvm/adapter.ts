@@ -50,6 +50,7 @@ import {
   parseRuntimeAdapterSupportInput,
   removalRefused,
   type RuntimeAdapter,
+  type RuntimeAdapterCallOptions,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -219,6 +220,16 @@ class MicrovmGuestFailure extends Error {
 }
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A bound of `ms` on one request, which also ends when the caller gives the call up. */
+const boundedBy = (ms: number, signal: AbortSignal | undefined): AbortSignal =>
+  signal === undefined
+    ? AbortSignal.timeout(ms)
+    : AbortSignal.any([AbortSignal.timeout(ms), signal]);
+
+/** The caller's signal as a platform call's options; none when it gave none. */
+const callerBound = (signal: AbortSignal | undefined) =>
+  signal === undefined ? undefined : { signal };
 
 const wantsDockerService = (input: RuntimeAdapterSupportInput): boolean =>
   input.blueprint.tooling.services?.docker?.enabled === true;
@@ -657,7 +668,11 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
   }
 
-  async stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
+  async stop(
+    input: RuntimeAdapterStopInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterStopResult> {
+    const signal = options?.signal;
     const parsed = parseRuntimeAdapterStopInput(input);
     const microvmId = parsed.resourceId;
     // Both calls are bounded, so nothing of this removal is signed (and can act) past
@@ -668,7 +683,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     let existing: MicrovmDescription | undefined;
     try {
       existing = await this.#api.getMicrovm(microvmId, {
-        signal: AbortSignal.timeout(MICROVM_STOP_READ_BOUND_MS),
+        signal: boundedBy(MICROVM_STOP_READ_BOUND_MS, signal),
       });
     } catch (error) {
       throw removalRefused(
@@ -688,7 +703,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     let terminated: "terminated" | "not-found";
     try {
       terminated = await this.#api.terminateMicrovm(microvmId, {
-        signal: AbortSignal.timeout(MICROVM_TERMINATE_BOUND_MS),
+        signal: boundedBy(MICROVM_TERMINATE_BOUND_MS, signal),
       });
     } catch (error) {
       const failure = Object.assign(
@@ -702,7 +717,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
     const outcome = alreadyEnded || terminated === "not-found" ? "not-found" : "stopped";
     if (parsed.fence === true) {
-      await this.#awaitTerminated(microvmId);
+      await this.#awaitTerminated(microvmId, signal);
     }
     this.#tokens.forget(microvmId);
     return { adapter: this.id, resourceId: microvmId, outcome };
@@ -723,15 +738,19 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
    * pre-deadline recovery of a retained VM, protect it. An agent without the route (an image built
    * before it) answers 404: `unsupported`, kept.
    */
-  async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
+  async recover(
+    input: RuntimeAdapterRecoverInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterRecoverResult> {
+    const signal = options?.signal;
     const microvmId = input.resourceId;
     const vm = await this.#api.getMicrovm(microvmId, {
-      signal: AbortSignal.timeout(MICROVM_STOP_READ_BOUND_MS),
+      signal: boundedBy(MICROVM_STOP_READ_BOUND_MS, signal),
     });
     if (vm === undefined || isEnded(vm.state)) {
       return { outcome: "missing" };
     }
-    const state = await this.inspect({ resourceId: microvmId });
+    const state = await this.inspect({ resourceId: microvmId }, options);
     if (state.state === "running") {
       return { outcome: "running" };
     }
@@ -763,7 +782,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       try {
         response = await this.#fetch(`https://${host}${AGENT_RECOVER_ROUTE}`, {
           method: "POST",
-          signal: AbortSignal.timeout(MICROVM_AGENT_RECOVER_BOUND_MS),
+          signal: boundedBy(MICROVM_AGENT_RECOVER_BOUND_MS, signal),
           headers: {
             ...(await this.#tokens.headers(microvmId)),
             authorization: `Bearer ${this.#config.controlBearerToken}`,
@@ -796,10 +815,13 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       if (answer.outcome === "nothing-to-save") {
         return { outcome: "nothing-to-save", detail: nothingToSaveDetail(answer.detail) };
       }
-      const recovered = await this.#awaitRecovered(host, microvmId, input.runId, [
-        this.#config.controlBearerToken,
-        ...Object.values(input.secretEnv),
-      ]);
+      const recovered = await this.#awaitRecovered(
+        host,
+        microvmId,
+        input.runId,
+        [this.#config.controlBearerToken, ...Object.values(input.secretEnv)],
+        signal,
+      );
       return recovered === "ready"
         ? { outcome: "restarted" }
         : { outcome: "nothing-to-save", detail: recovered.nothingToSave };
@@ -808,8 +830,12 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
   }
 
-  async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
-    const vm = await this.#api.getMicrovm(input.resourceId);
+  async inspect(
+    input: RuntimeAdapterInspectInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterInspectResult> {
+    const signal = options?.signal;
+    const vm = await this.#api.getMicrovm(input.resourceId, callerBound(signal));
     if (vm === undefined) {
       return { state: "missing" };
     }
@@ -824,7 +850,11 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
     let serviceFailure: string | undefined;
     if (vm.state === "RUNNING" && vm.endpoint !== undefined && vm.endpoint.trim().length > 0) {
-      const health = await this.#readAgentHealth(endpointHost(vm.endpoint), input.resourceId);
+      const health = await this.#readAgentHealth(
+        endpointHost(vm.endpoint),
+        input.resourceId,
+        signal,
+      );
       const failure = this.#guestFailure(health, false, [this.#config.controlBearerToken]);
       // Only the daemon's own exit ends the workspace. A guest Docker failure while sealantd is
       // up leaves the executor, its captures and every session on it intact: terminating the VM
@@ -1018,12 +1048,16 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
   }
 
-  async #readAgentHealth(host: string, microvmId: string): Promise<AgentHealthResponse> {
+  async #readAgentHealth(
+    host: string,
+    microvmId: string,
+    signal?: AbortSignal,
+  ): Promise<AgentHealthResponse> {
     let response: Response;
     try {
       response = await this.#fetch(`https://${host}${AGENT_HEALTH_ROUTE}`, {
         method: "GET",
-        signal: AbortSignal.timeout(MICROVM_AGENT_HEALTH_BOUND_MS),
+        signal: boundedBy(MICROVM_AGENT_HEALTH_BOUND_MS, signal),
         headers: {
           ...(await this.#tokens.headers(microvmId)),
           authorization: `Bearer ${this.#config.controlBearerToken}`,
@@ -1166,12 +1200,14 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     microvmId: string,
     runId: string,
     redactions: readonly string[],
+    signal: AbortSignal | undefined,
   ): Promise<"ready" | { readonly nothingToSave: string }> {
     const deadline = this.#now() + this.#config.readinessTimeoutMs;
     const target = this.#controlTarget(host, microvmId);
     while (this.#now() <= deadline) {
+      signal?.throwIfAborted();
       try {
-        const health = await this.#readAgentHealth(host, microvmId);
+        const health = await this.#readAgentHealth(host, microvmId, signal);
         if (health.daemonExit?.code === SEALANTD_EXIT_NOTHING_TO_SAVE) {
           // The recovery boot found nothing to save: it never materialized a capture.
           return { nothingToSave: nothingToSaveDetail(health.daemonExit.output) };
@@ -1193,7 +1229,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           throw error;
         }
       }
-      const vm = await this.#api.getMicrovm(microvmId);
+      const vm = await this.#api.getMicrovm(microvmId, callerBound(signal));
       if (vm === undefined || isEnded(vm.state)) {
         throw createAdapterError(
           "adapter-unavailable",
@@ -1209,10 +1245,11 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
   }
 
   /** Fence: the VM must be TERMINATED (or gone) before a replacement may claim its worktree. */
-  async #awaitTerminated(microvmId: string): Promise<void> {
+  async #awaitTerminated(microvmId: string, signal: AbortSignal | undefined): Promise<void> {
     const deadline = this.#now() + this.#config.terminateTimeoutMs;
     for (;;) {
-      const vm = await this.#api.getMicrovm(microvmId);
+      signal?.throwIfAborted();
+      const vm = await this.#api.getMicrovm(microvmId, callerBound(signal));
       if (vm === undefined || vm.state === "TERMINATED") {
         return;
       }

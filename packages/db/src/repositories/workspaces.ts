@@ -213,7 +213,7 @@ export interface WorkspaceRepoService {
   ) => Effect.Effect<Workspace | null, WorkspaceRepoError>;
 }
 export class WorkspaceRepo extends Context.Service<WorkspaceRepo, WorkspaceRepoService>()(
-  "WorkspaceRepo",
+  "@sealant/db/WorkspaceRepo",
 ) {}
 
 export const WorkspaceRepoLive = Layer.effect(

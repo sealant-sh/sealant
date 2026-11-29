@@ -139,7 +139,7 @@ export interface WorkspaceSessionRepoService {
 export class WorkspaceSessionRepo extends Context.Service<
   WorkspaceSessionRepo,
   WorkspaceSessionRepoService
->()("WorkspaceSessionRepo") {}
+>()("@sealant/db/WorkspaceSessionRepo") {}
 
 export const WorkspaceSessionRepoLive = Layer.effect(
   WorkspaceSessionRepo,

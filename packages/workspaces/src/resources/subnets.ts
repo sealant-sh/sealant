@@ -1,5 +1,5 @@
 import { parseSubnetPool, type ResourceInstanceRepoService, type SubnetPool } from "@sealant/db";
-import { Effect } from "effect";
+import { runObservedPromise } from "@sealant/observability";
 
 import type { DockerWorkspaceSubnets } from "../runtime/docker-runtime-adapter.js";
 import type { ResourceSubnets } from "./docker-resource-runtime.js";
@@ -28,7 +28,7 @@ export const repositorySubnets = (
   pools: ResourceSubnetPools,
 ): ResourceSubnets => ({
   allocate: async ({ name, kind, owner }) => {
-    const allocation = await Effect.runPromise(
+    const allocation = await runObservedPromise(
       repo.allocateNetwork({ name, kind, owner, pool: pools[kind === "caller" ? "reach" : kind] }),
     );
     if (allocation.kind === "pool-exhausted") {
@@ -38,7 +38,7 @@ export const repositorySubnets = (
     }
     return allocation.subnet;
   },
-  release: (name) => Effect.runPromise(repo.releaseNetwork(name)),
+  release: (name) => runObservedPromise(repo.releaseNetwork(name)),
 });
 
 /**
@@ -50,7 +50,7 @@ export const workspaceEgressSubnets = (
   pool: SubnetPool,
 ): DockerWorkspaceSubnets => ({
   allocate: async ({ name, owner }) => {
-    const allocation = await Effect.runPromise(
+    const allocation = await runObservedPromise(
       repo.allocateNetwork({ name, kind: "workspace", owner, pool }),
     );
     if (allocation.kind === "pool-exhausted") {
@@ -60,5 +60,5 @@ export const workspaceEgressSubnets = (
     }
     return allocation.subnet;
   },
-  release: (name) => Effect.runPromise(repo.releaseNetwork(name)),
+  release: (name) => runObservedPromise(repo.releaseNetwork(name)),
 });

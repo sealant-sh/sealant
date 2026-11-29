@@ -5,7 +5,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
+import { runObservedPromise } from "@sealant/observability";
 import { Cause, Clock, Effect, Layer } from "effect";
 
 import { asLaunchFollowUp } from "./launch-trace.js";
@@ -132,5 +132,5 @@ export const reapStaleWorkspaceBuildJobs = async (
     return reaped;
   });
 
-  return Effect.runPromise(withProcessObservers(program.pipe(Effect.provide(dataAccessLayer))));
+  return runObservedPromise(program.pipe(Effect.provide(dataAccessLayer)));
 };

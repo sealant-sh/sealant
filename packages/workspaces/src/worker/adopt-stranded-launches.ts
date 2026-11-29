@@ -89,7 +89,9 @@ const identifyUnrecordedExecutors = (
             everyRuntimeLooked = false;
             continue;
           }
-          const located = yield* Effect.tryPromise(() => locate.call(adapter, { runId })).pipe(
+          const located = yield* Effect.tryPromise((signal) =>
+            locate.call(adapter, { runId }, { signal }),
+          ).pipe(
             Effect.map((identity) => ({ read: true as const, identity })),
             Effect.catchCause((cause) =>
               Effect.logWarning(
@@ -228,8 +230,8 @@ export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stra
         if (!captureSourced) {
           return true;
         }
-        const state = yield* Effect.tryPromise(() =>
-          inspect.call(adapter, { resourceId: row.resourceId ?? "" }),
+        const state = yield* Effect.tryPromise((signal) =>
+          inspect.call(adapter, { resourceId: row.resourceId ?? "" }, { signal }),
         ).pipe(
           Effect.map((result) => result.state),
           fallingBackTo(`Stranded launch: inspecting run ${runId}'s executor`, "running" as const),

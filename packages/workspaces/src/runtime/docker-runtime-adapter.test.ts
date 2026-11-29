@@ -11,6 +11,7 @@ import {
   createDockerCommandRunner,
   DockerRuntimeAdapter,
   STOP_GRACE_LABEL,
+  type DockerCommandRunner,
 } from "./docker-runtime-adapter.js";
 import { LaunchRetainedError } from "./launch-retention.js";
 import {
@@ -938,6 +939,48 @@ describe("DockerRuntimeAdapter", () => {
     const probes = commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec").length;
     // The launch's readiness poll is every 250 ms: the wait ended within a probe or two.
     expect(probes).toBeLessThanOrEqual(2);
+  });
+
+  it("kills the docker command a stop is running once the fiber that asked for it is interrupted", async () => {
+    const asked = Deferred.makeUnsafe<void>();
+    const signals: Array<AbortSignal | undefined> = [];
+    // Every command runs until it is killed, as a `docker` child stuck on a daemon would; one
+    // started under a signal already aborted fails at once, as `execFile` does.
+    const commandRunner = vi.fn<DockerCommandRunner>(
+      (_command, _args, options) =>
+        new Promise((_resolve, reject) => {
+          signals.push(options?.signal);
+          Deferred.doneUnsafe(asked, Effect.void);
+          if (options?.signal?.aborted === true) reject(new Error("aborted"));
+          options?.signal?.addEventListener("abort", () => reject(new Error("killed")));
+        }),
+    );
+    const adapter = new DockerRuntimeAdapter({
+      commandRunner,
+      runtimeCatalogLoader: createRuntimeCatalogLoader(),
+    });
+
+    let stopping: Promise<unknown> | undefined;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.tryPromise({
+            try: (signal) => {
+              stopping = adapter.stop({ resourceId: "container-id-stuck" }, { signal });
+              return stopping;
+            },
+            catch: (cause) => cause,
+          }),
+        );
+        yield* Deferred.await(asked);
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+
+    await expect(stopping).rejects.toThrow();
+    // Every command the stop's helpers started was given up with it: none is left running.
+    expect(signals.length).toBeGreaterThan(0);
+    expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
   });
 
   it("kills a docker command when the fiber that ran it is interrupted", async () => {

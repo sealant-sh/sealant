@@ -17,9 +17,9 @@ const dbEffect = PgDrizzle.makeWithDefaults({ relations });
 // This becomes the actual DB type (schema-aware).
 export type DB = Effect.Success<typeof dbEffect>;
 
-// Define a typed service tag named "SealantDB".
+// Define a typed service tag for the Drizzle database client.
 // Anywhere you `yield* SealantDB`, you'll get a value of type `DB`.
-export class SealantDB extends Context.Service<SealantDB, DB>()("SealantDB") {}
+export class SealantDB extends Context.Service<SealantDB, DB>()("@sealant/db/SealantDB") {}
 
 // Export a type alias for the service tag, so you can refer to it as `TSealantDB` in your code.
 export type TSealantDB = Context.Service.Shape<typeof SealantDB>;

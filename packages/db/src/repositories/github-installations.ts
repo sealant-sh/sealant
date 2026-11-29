@@ -164,7 +164,7 @@ export interface GitHubInstallationRepoService {
 export class GitHubInstallationRepo extends Context.Service<
   GitHubInstallationRepo,
   GitHubInstallationRepoService
->()("GitHubInstallationRepo") {}
+>()("@sealant/db/GitHubInstallationRepo") {}
 
 export const GitHubInstallationRepoLive = Layer.effect(
   GitHubInstallationRepo,

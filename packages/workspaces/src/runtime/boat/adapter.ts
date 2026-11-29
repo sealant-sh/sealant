@@ -32,6 +32,7 @@ import {
   removalPending,
   removalRefused,
   type RuntimeAdapter,
+  type RuntimeAdapterCallOptions,
   type RuntimeAdapterInspectInput,
   type RuntimeAdapterInspectResult,
   type RuntimeAdapterRecoverInput,
@@ -372,8 +373,14 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     }
   }
 
-  async locate(input: { readonly runId: string }): Promise<RuntimeLaunchIdentity | undefined> {
-    const run = await this.#run(Effect.flatMap(BoatRunRepo, (repo) => repo.get(input.runId)));
+  async locate(
+    input: { readonly runId: string },
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeLaunchIdentity | undefined> {
+    const run = await this.#run(
+      Effect.flatMap(BoatRunRepo, (repo) => repo.get(input.runId)),
+      options?.signal,
+    );
     if (run?.deploymentId !== this.options.deploymentId) return undefined;
     if (run.sandboxId !== null)
       return { adapter: "boat", resourceId: run.sandboxId, reference: input.runId };
@@ -421,7 +428,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    *
    * It declares no `removalFenceMs`: Boat states no bound on a deletion.
    */
-  async stop(input: RuntimeAdapterStopInput) {
+  async stop(input: RuntimeAdapterStopInput, options?: RuntimeAdapterCallOptions) {
     const { deploymentId } = this.options;
     const now = this.options.now ?? Date.now;
     const saidNothingToSave = this.#nothingToSave;
@@ -452,6 +459,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         );
         return yield* (yield* BoatRemoval).remove(run, { authorized });
       }).pipe(Effect.result, Effect.timeoutOption(this.options.stopBoundMs ?? BOAT_STOP_BOUND_MS)),
+      options?.signal,
     );
     // Not answered within the bound: Boat may have been asked, and nobody knows.
     if (Option.isNone(settled)) throw new BoatAdapterError("close-pending");
@@ -501,7 +509,10 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    *
    * `missing` only from Boat's committed absence.
    */
-  async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
+  async recover(
+    input: RuntimeAdapterRecoverInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterRecoverResult> {
     const { deploymentId } = this.options;
     const sandboxId = input.resourceId;
     const result = await this.#run(
@@ -604,6 +615,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           `the agent of Boat VM ${sandboxId} recorded no launch on the boot it was bound on, so no daemon ran on it`,
         );
       }),
+      options?.signal,
     );
     if (result.outcome === "nothing-to-save")
       this.#nothingToSave.set(sandboxId, (this.options.now ?? Date.now)());
@@ -635,7 +647,10 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    * daemon's last output is redacted with the run's bearer only (the agent removes the launch's
    * secrets itself).
    */
-  async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
+  async inspect(
+    input: RuntimeAdapterInspectInput,
+    options?: RuntimeAdapterCallOptions,
+  ): Promise<RuntimeAdapterInspectResult> {
     const { deploymentId } = this.options;
     const boundMs = this.options.inspectBoundMs ?? BOAT_INSPECT_BOUND_MS;
     const inspected = this.#inspected;
@@ -746,7 +761,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       }),
       Effect.annotateLogs({ sandboxId, deploymentId }),
     );
-    const result: RuntimeAdapterInspectResult = await this.#run(read);
+    const result: RuntimeAdapterInspectResult = await this.#run(read, options?.signal);
     // An ended answer is never remembered: the next call reads again.
     if (result.state !== "running") inspected.delete(sandboxId);
     return result;

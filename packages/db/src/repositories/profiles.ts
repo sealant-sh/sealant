@@ -178,7 +178,7 @@ export interface ProfileRepoService {
 }
 
 export class ProfileRepo extends Context.Service<ProfileRepo, ProfileRepoService>()(
-  "ProfileRepo",
+  "@sealant/db/ProfileRepo",
 ) {}
 
 export const ProfileRepoLive = Layer.effect(

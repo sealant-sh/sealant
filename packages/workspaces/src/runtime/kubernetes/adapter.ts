@@ -28,6 +28,7 @@
 import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
+import { runObservedPromise } from "@sealant/observability";
 import { StreamKind } from "@sealant/runtime-client";
 import { Effect, Schedule } from "effect";
 
@@ -155,7 +156,7 @@ const WATCH_RECONNECT_MAX_MS = 30_000;
 /** Live control channel: the same Effect runtime + transport every worker path uses. */
 export const liveControlChannel: ControlChannel = {
   health: (target) =>
-    Effect.runPromise(
+    runObservedPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
@@ -165,7 +166,7 @@ export const liveControlChannel: ControlChannel = {
       ).pipe(Effect.provide(SealantRuntimeControlLive)),
     ),
   writeCredentialFiles: (target, files) =>
-    Effect.runPromise(
+    runObservedPromise(
       Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;

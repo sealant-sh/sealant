@@ -11,6 +11,7 @@ import {
   type BoatWalletOwner,
   type DB,
 } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import { Effect, Option } from "effect";
 
 import { HttpBoatApi, type BoatApi, type BoatDiscovery } from "./api.js";
@@ -454,7 +455,7 @@ export class BoatAccountDirectory {
   }
 
   #run<A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>): Promise<A> {
-    return Effect.runPromise(
+    return runObservedPromise(
       effect.pipe(
         Effect.provide(BoatAccountRepoLive),
         Effect.provideService(SealantDB, this.#options.db),
@@ -626,7 +627,7 @@ export class BoatAccountDirectory {
       Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)),
     );
     if (sealed === undefined) return { ok: false, error: keyUnavailable("credential") };
-    const opened = await Effect.runPromise(
+    const opened = await runObservedPromise(
       this.#options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option),
     );
     if (Option.isNone(opened)) return { ok: false, error: keyUnavailable("credential") };
@@ -667,7 +668,7 @@ const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjec
   const apis = new Map<string, BoatApi>();
   const owner: BoatWalletOwner = { install: { deploymentId: options.deploymentId } };
   const repo = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
-    Effect.runPromise(
+    runObservedPromise(
       effect.pipe(
         Effect.provide(BoatAccountRepoLive),
         Effect.provideService(SealantDB, options.db),

@@ -6,6 +6,7 @@ import {
   WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
 } from "@sealant/db";
+import { runObservedPromise } from "@sealant/observability";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect, Layer, Redacted } from "effect";
 
@@ -169,7 +170,7 @@ export const boatConnectMaterial =
     service: BoatControlMaterial["Service"],
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    Effect.runPromise(service.connectMaterial(runId, sandboxId));
+    runObservedPromise(service.connectMaterial(runId, sandboxId));
 
 /**
  * The same hook for the worker's own drains (the stop consumer, the reapers, the recovery sweep
@@ -180,4 +181,4 @@ export const boatDrainConnectMaterial =
     service: BoatControlMaterial["Service"],
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    Effect.runPromise(service.drainMaterial(runId, sandboxId));
+    runObservedPromise(service.drainMaterial(runId, sandboxId));

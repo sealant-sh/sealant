@@ -42,27 +42,25 @@ export class JobQueueServiceTag extends Context.Service<
 
 export type JobQueueService = Context.Service.Shape<typeof JobQueueServiceTag>;
 
+/** The queue's operations over one database; nothing is opened until the first is called. */
+const makeJobQueueService = (databaseUrl: string): JobQueueService => ({
+  getSingleton: () => getJobQueueSingleton(databaseUrl),
+  publishJson: (input) => publishJobQueueJson({ databaseUrl, ...input }),
+  consumeJson: (options) => consumeJobQueueJson({ databaseUrl, ...options }),
+  ensureQueue: async (queue) => {
+    const singleton = await getJobQueueSingleton(databaseUrl);
+    await singleton.ensureQueue(queue);
+  },
+  close: () => closeJobQueueSingleton(),
+});
+
 export const jobQueueServiceLiveLayer: Layer.Layer<
   JobQueueServiceTag,
   never,
   JobQueueConnectionConfig
 > = Layer.effect(
   JobQueueServiceTag,
-  Effect.gen(function* () {
-    const config = yield* JobQueueConnectionConfig;
-
-    return {
-      getSingleton: () => getJobQueueSingleton(config.databaseUrl),
-      publishJson: (input) => publishJobQueueJson({ databaseUrl: config.databaseUrl, ...input }),
-      consumeJson: (options) =>
-        consumeJobQueueJson({ databaseUrl: config.databaseUrl, ...options }),
-      ensureQueue: async (queue) => {
-        const singleton = await getJobQueueSingleton(config.databaseUrl);
-        await singleton.ensureQueue(queue);
-      },
-      close: () => closeJobQueueSingleton(),
-    };
-  }),
+  Effect.map(JobQueueConnectionConfig, (config) => makeJobQueueService(config.databaseUrl)),
 );
 
 export const jobQueueServiceLayer = (databaseUrl: string): Layer.Layer<JobQueueServiceTag> => {
@@ -74,6 +72,5 @@ export const jobQueueServiceLayer = (databaseUrl: string): Layer.Layer<JobQueueS
 /**
  * Materializes a synchronous service handle for imperative call sites.
  */
-export const createJobQueueService = (databaseUrl: string): JobQueueService => {
-  return Effect.runSync(JobQueueServiceTag.pipe(Effect.provide(jobQueueServiceLayer(databaseUrl))));
-};
+export const createJobQueueService = (databaseUrl: string): JobQueueService =>
+  makeJobQueueService(databaseUrl);
