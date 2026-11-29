@@ -40,6 +40,11 @@ import {
   Stream,
 } from "effect";
 
+import {
+  type CommandOutput,
+  commandOutputBuffer,
+  type CommandOutputBuffer,
+} from "./command-output.js";
 import type { TelemetrySinkConflictError } from "./errors.js";
 import { normalizeEnvelope } from "./normalize.js";
 import { TelemetrySink } from "./sink.js";
@@ -138,6 +143,7 @@ const EpochCloseBound = Context.Reference<Duration.Duration>("@sealant/telemetry
  * daemon's untagged ones too, up to the process's exit, batched into the sink. The epoch then
  * closes, suspicious when the exit was not seen. `exitCode` is undefined when the exit was not
  * seen (and -1 when the daemon reported none); `bound` ends the recording, never the process.
+ * With `output`, the process's own events are also kept there as they are recorded.
  */
 export const recordProcess = (input: {
   readonly session: SealantSession;
@@ -146,6 +152,7 @@ export const recordProcess = (input: {
   readonly processId: string;
   readonly includeUntagged: boolean;
   readonly bound?: Duration.Input;
+  readonly output?: CommandOutputBuffer;
 }) =>
   Effect.gen(function* () {
     const sink = yield* TelemetrySink;
@@ -172,6 +179,7 @@ export const recordProcess = (input: {
       Stream.takeUntil(isExit),
       Stream.tap((event) =>
         Effect.sync(() => {
+          input.output?.take(event);
           if (event.payload.case === "processExited" && isExit(event)) {
             exitCode = event.payload.value.exitCode ?? -1;
           }
@@ -205,15 +213,26 @@ export const recordProcess = (input: {
   });
 
 /**
+ * Where an exec run in its request keeps what each command printed, in order: every command that
+ * started, with what it printed until its exit or until the run stopped waiting.
+ */
+interface CommandOutputs {
+  readonly limitBytes: number;
+  readonly commands: CommandOutput[];
+}
+
+/**
  * Execs the harness and records its telemetry, bounded to the harness process. Returns the exit
  * code. With `user`, the daemon starts the process as that Linux user (`ExecArgs.user`), and only a
  * daemon that reports `exec.user` is asked to (one capabilities read on the same connection).
+ * With `outputs`, what the process printed is kept there too.
  */
 export const captureRun = (
   runId: string,
   target: SealantTarget,
   command: RunExecCommand,
   user?: string,
+  outputs?: CommandOutputs,
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -263,13 +282,25 @@ export const captureRun = (
         );
 
       yield* sink.openEpoch({ runId, runtimeId, schemaVersion: 0 });
+      const output =
+        outputs === undefined
+          ? undefined
+          : commandOutputBuffer(accepted.processId, outputs.limitBytes);
       const { exitCode, drained } = yield* recordProcess({
         session,
         runId,
         runtimeId,
         processId: accepted.processId,
         includeUntagged: true,
-      });
+        ...(output === undefined ? {} : { output }),
+      }).pipe(
+        // Kept however the recording ends: a command cut off by the budget printed what it did.
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (output !== undefined) outputs?.commands.push(output.settle());
+          }),
+        ),
+      );
       if (Result.isFailure(drained)) return yield* Effect.fail(drained.failure);
       return exitCode ?? -1;
     }),
@@ -313,12 +344,13 @@ export const produceExecRun = (
   target: SealantTarget,
   commands: readonly RunExecCommand[],
   user?: string,
+  outputs?: CommandOutputs,
 ) =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     let lastExitCode = 0;
     for (const [index, command] of commands.entries()) {
-      const captured = yield* captureRun(runId, target, command, user).pipe(
+      const captured = yield* captureRun(runId, target, command, user, outputs).pipe(
         Effect.catchTag("ProcessUserUnavailableError", (error) =>
           runs.markRunFailed({ id: runId, errorMessage: error.message }).pipe(Effect.as(undefined)),
         ),
@@ -507,6 +539,9 @@ class ExecBudgetExceeded extends Schema.TaggedError<ExecBudgetExceeded>()(
  * commands get what those leave; once that is spent no command is sent. A write that does not
  * finish in time answers as the run's state is then known: not created (nothing ran), unsettled,
  * or unreadable. A client that goes away or an API that stops fails the run as the budget does.
+ *
+ * With the run comes what each command that started printed, the first `outputLimitBytes` of its
+ * stdout and of its stderr, so a caller of a short command needs no read of the record.
  */
 export const executeExecRun = (input: {
   readonly run: CreateRunInput;
@@ -515,10 +550,12 @@ export const executeExecRun = (input: {
   readonly user?: string;
   readonly budget: Duration.Input;
   readonly syncBackDeadline: Duration.Input;
+  readonly outputLimitBytes: number;
 }) =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const id = input.run.id;
+    const outputs: CommandOutputs = { limitBytes: input.outputLimitBytes, commands: [] };
     const budgetMs = Duration.toMillis(input.budget);
     const syncBackDeadline = Duration.fromInputUnsafe(input.syncBackDeadline);
     const step = Duration.millis(Math.min(10_000, budgetMs / 10));
@@ -551,7 +588,7 @@ export const executeExecRun = (input: {
         if (claim.outcome !== "claimed") {
           return yield* Effect.die(`Run ${id} was claimed elsewhere; it is on no queue.`);
         }
-        yield* produceExecRun(id, input.executor.target, input.commands, input.user);
+        yield* produceExecRun(id, input.executor.target, input.commands, input.user, outputs);
       }).pipe(
         Effect.provideService(EpochCloseBound, step),
         Effect.timeoutOrElse({
@@ -607,5 +644,11 @@ export const executeExecRun = (input: {
     );
     if (run === undefined) return yield* new ExecRunUnreadableError({ runId: id });
     if (!isTerminal(run)) return yield* new ExecRunUnsettledError({ runId: id });
-    return run;
+    return { run, commands: outputs.commands } satisfies ExecRunAnswer;
   });
+
+/** A settled exec run in its request, and what each of its commands that started printed. */
+export interface ExecRunAnswer {
+  readonly run: Run;
+  readonly commands: readonly CommandOutput[];
+}

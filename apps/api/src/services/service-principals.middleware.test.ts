@@ -89,6 +89,28 @@ describe("service principal middleware", () => {
     ).toBe(401);
   });
 
+  it("admits only a service key to every exec route: a user's access token or the gateway's secret is a 401", async () => {
+    for (const route of ["exec", "exec-as-user", "exec-sync", "exec-sync-as-user"]) {
+      const path = `/v1/workspaces/w/${route}`;
+      expect(
+        await statusOf("k", path, { method: "POST", headers: { authorization: "Bearer k" } }),
+      ).toBe(200);
+      expect(
+        await statusOf("k", path, {
+          method: "POST",
+          headers: { authorization: "Bearer slt_user" },
+        }),
+      ).toBe(401);
+      expect(await statusOf("k", `${path}?token=k`, { method: "POST" })).toBe(401);
+      expect(
+        await statusOf("k", path, {
+          method: "POST",
+          headers: { "x-sealant-gateway-token": "gateway-secret" },
+        }),
+      ).toBe(401);
+    }
+  });
+
   it("admits a service key by header or by query token", async () => {
     expect(await statusOf("k1,k2", "/v1/users", { headers: { authorization: "Bearer k2" } })).toBe(
       200,

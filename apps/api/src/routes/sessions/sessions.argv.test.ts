@@ -24,6 +24,7 @@ import { runRow, runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/d
 import { TelemetryQuery } from "@sealant/telemetry";
 import { capabilitiesReport } from "@sealant/telemetry/testing";
 import {
+  DaemonConnections,
   SealantControlError,
   SealantRuntime,
   TransportError,
@@ -121,6 +122,8 @@ const harness = (daemon: Daemon) => {
       endedAt: null,
     });
   const live = fakeService<SealantSession>({
+    // The pool drains every connection's events; this daemon sends none.
+    events: Stream.never,
     capabilities: Effect.succeed(capabilitiesReport([])),
     openSession: (options: SealantOpenSessionOptions) =>
       Effect.suspend(() => {
@@ -245,7 +248,11 @@ const harness = (daemon: Daemon) => {
           ),
       }),
     ),
-    Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(live) })),
+    DaemonConnections.layer.pipe(
+      Layer.provideMerge(
+        Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(live) })),
+      ),
+    ),
     Layer.succeed(AccessTokenRepo, fakeService({})),
   );
   return { layer, recorded };

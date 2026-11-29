@@ -44,6 +44,8 @@ import {
   type ClearWorkspaceSshUserResponse,
   execRunHarnessId,
   type ExecWorkspaceRequest,
+  EXEC_SYNC_OUTPUT_LIMIT_BYTES,
+  type ExecWorkspaceSyncResponse,
   type ExpireWorkspaceRequest,
   type ExpireWorkspaceResponse,
   type RecoverWorkspaceRequest,
@@ -146,11 +148,12 @@ import {
   unknownWorkspacePackageIds,
   UnsupportedWorkspacePackageError,
   unsupportedWorkspacePackages,
-  SealantRuntime,
+  type SealantRuntime,
   type CaptureFlushRequest,
+  type DaemonAddress,
+  DaemonConnections,
+  type DaemonRpc,
   type SealantError,
-  type SealantSession,
-  type SealantTarget,
   resolveWorkspaceError,
   resolveWorkspacePublishedImage,
   resolveWorkspacePublication,
@@ -185,7 +188,7 @@ import {
   processUserOnLegacyRoute,
 } from "../process-user.js";
 import { mapRun } from "../runs/runs.module.js";
-import { resolveDaemonInstance, resolveDaemonTarget } from "../sessions/sessions.module.js";
+import { resolveDaemonAddress, resolveDaemonInstance } from "../sessions/sessions.module.js";
 import { validateClientSuppliedAuthRefs } from "./client-authrefs.js";
 import { resolveSelectedConnectedAccount } from "./connected-account-selection.js";
 import {
@@ -3060,12 +3063,13 @@ const EXEC_IN_REQUEST_BOUNDS = {
 } satisfies Record<string, Duration.Input>;
 
 /**
- * Exec in the request, never queued: `execWorkspace`'s admission, then the run is created, claimed
- * and recorded inside this request with the worker's recording, and the settled run is the
- * answer: completed with the last command's exit code (a nonzero exit is data), or failed, with
- * why, when the machinery broke or the budget ran out. Past its budget, or when the client goes
- * away or the API stops, no further command is sent and the run fails; a command already started
- * is not stopped and may still be running.
+ * Exec in the request, never queued (`POST /v1/workspaces/:id/exec-sync`): `execWorkspace`'s
+ * admission, then the run is created, claimed and recorded inside this request with the worker's
+ * recording, and the settled run is the answer, with each command's exit and the first
+ * `EXEC_SYNC_OUTPUT_LIMIT_BYTES` of its stdout and stderr: completed with the last command's exit
+ * code (a nonzero exit is data), or failed, with why, when the machinery broke or the budget ran
+ * out. Past its budget, or when the client goes away or the API stops, no further command is sent
+ * and the run fails; a command already started is not stopped and may still be running.
  */
 export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait")(function* (
   input: ExecWorkspaceInput & {
@@ -3095,7 +3099,7 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
   // As the worker decides: the API always holds a cipher, one that refuses every call without the key.
   const credentialCipher =
     (env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "" ? undefined : yield* CredentialCipher;
-  const run = yield* executeExecRun({
+  const answer = yield* executeExecRun({
     run: {
       id: runId,
       workspaceId: workspace.id,
@@ -3114,6 +3118,7 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
     ...(asUserRun === undefined ? {} : { user: asUserRun.user }),
     budget: bounds.budget,
     syncBackDeadline: bounds.syncBack,
+    outputLimitBytes: EXEC_SYNC_OUTPUT_LIMIT_BYTES,
   }).pipe(
     Effect.catchTags({
       ExecRunNotCreatedError: () =>
@@ -3136,7 +3141,7 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
         ),
     }),
   );
-  return mapRun(run);
+  return { run: mapRun(answer.run), results: answer.commands } satisfies ExecWorkspaceSyncResponse;
 });
 
 /**
@@ -3173,28 +3178,25 @@ export const bindWorkspace = Effect.fn("sealant.workspace.bind")(function* (inpu
       });
     }
   }
-  const target = yield* resolveDaemonTarget(workspace.id).pipe(
+  const address = yield* resolveDaemonAddress(workspace.id).pipe(
     Effect.catch(() => Effect.succeed(undefined)),
   );
-  if (target === undefined) {
+  if (address === undefined) {
     return yield* new WorkspaceConflictError({
       message: `Workspace ${input.workspaceId} has no ready runtime to bind in.`,
     });
   }
-  const runtime = yield* SealantRuntime;
-  yield* Effect.scoped(
-    Effect.gen(function* () {
-      const daemon = yield* runtime.connect(target);
-      yield* daemon.bindMount(mountPath, subpath);
-    }),
-  ).pipe(
-    Effect.mapError(
-      (error) =>
-        new WorkspaceConflictError({
-          message: `The workspace runtime refused the bind: ${error.message}`,
-        }),
-    ),
-  );
+  const connections = yield* DaemonConnections;
+  yield* connections
+    .withSession(address, (daemon) => daemon.bindMount(mountPath, subpath))
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkspaceConflictError({
+            message: `The workspace runtime refused the bind: ${error.message}`,
+          }),
+      ),
+    );
   const binds = [
     ...workspace.binds.filter((bind) => bind.mountPath !== mountPath),
     ...(subpath === "" ? [] : [{ mountPath, subpath }]),
@@ -3222,7 +3224,7 @@ export const flushWorkspaceCapture = (input: {
     // one (and the FINAL asked again when the daemon is not at one), never the close reported.
     // Every answer is recorded as it arrives, and when a later one is lost the last received is
     // returned (review 6 #4).
-    (target, runId) =>
+    ({ target }, runId) =>
       Effect.gen(function* () {
         const recorder = yield* apiObservationRecorder(runId);
         return yield* captureFlushAnswer(target, captureFlushRequestOf(input.payload), {
@@ -3331,7 +3333,7 @@ export const getWorkspaceCaptureStatus = (input: {
 }) =>
   withCaptureTarget(
     { workspaceId: input.workspaceId, ownerUserId: input.query.ownerUserId, verb: "read" },
-    (target, runId) =>
+    ({ target }, runId) =>
       Effect.gen(function* () {
         const recorder = yield* apiObservationRecorder(runId);
         return yield* captureStatusAnswer(target, recorder, API_CAPTURE_ROUND_TRIP_MS);
@@ -3415,35 +3417,31 @@ const requireLaunchOwnerMap = (input: {
 
 /**
  * The shared gate of the synchronous capture commands: the workspace must be owned, launched,
- * capture-sourced and have a ready daemon; `use` then runs against that daemon inside one scoped
+ * capture-sourced and have a ready daemon; `use` then runs against that daemon over a pooled
  * connection, and any runtime failure surfaces as a conflict naming the verb.
  */
 const withCaptureDaemon = <A, R = never>(
   input: { readonly workspaceId: string; readonly ownerUserId: string; readonly verb: string },
-  use: (daemon: SealantSession, runId: string) => Effect.Effect<A, SealantError, R>,
+  use: (daemon: DaemonRpc, runId: string) => Effect.Effect<A, SealantError, R>,
 ) =>
-  withCaptureTarget(input, (target, runId) =>
+  withCaptureTarget(input, (address, runId) =>
     Effect.gen(function* () {
-      const runtime = yield* SealantRuntime;
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const daemon = yield* runtime.connect(target);
-          return yield* use(daemon, runId);
-        }),
-      );
+      const connections = yield* DaemonConnections;
+      return yield* connections.withSession(address, (daemon) => use(daemon, runId));
     }),
   );
 
 /**
  * `withCaptureDaemon`, handing over the daemon's address for callers that connect themselves,
- * and the run whose executor that daemon is (its evidence is recorded against it).
+ * and the run whose executor that daemon is (its evidence is recorded against it). A flush and
+ * a status read connect themselves: a FINAL's sweep closes the connection that carried it.
  */
-const withCaptureTarget = <A, R = never>(
+const withCaptureTarget = <A, R>(
   input: { readonly workspaceId: string; readonly ownerUserId: string; readonly verb: string },
   use: (
-    target: SealantTarget,
+    address: DaemonAddress,
     runId: string,
-  ) => Effect.Effect<A, SealantError | CaptureObservationUnrecordedError, SealantRuntime | R>,
+  ) => Effect.Effect<A, SealantError | CaptureObservationUnrecordedError, R>,
 ) => {
   return Effect.gen(function* () {
     const workspace = yield* requireOwnedWorkspace(input.workspaceId, input.ownerUserId);
@@ -3459,15 +3457,15 @@ const withCaptureTarget = <A, R = never>(
         message: `Workspace ${input.workspaceId} is not capture-sourced; only a capture workspace (sealantd ADR-0015) has captures to ${input.verb}.`,
       });
     }
-    const target = yield* resolveDaemonTarget(workspace.id).pipe(
+    const address = yield* resolveDaemonAddress(workspace.id).pipe(
       Effect.catch(() => Effect.succeed(undefined)),
     );
-    if (target === undefined) {
+    if (address === undefined) {
       return yield* new WorkspaceConflictError({
         message: `Workspace ${input.workspaceId} has no ready runtime to ${input.verb}.`,
       });
     }
-    return yield* use(target, runId).pipe(
+    return yield* use(address, runId).pipe(
       Effect.mapError((error) =>
         error instanceof CaptureObservationUnrecordedError
           ? new WorkspaceInternalServerError({
@@ -3833,6 +3831,8 @@ export const stopWorkspace = Effect.fn("sealant.workspace.stop")(function* (inpu
     workspaces.setWorkspaceStatus({ id: workspace.id, status: "stopped" }),
     "Failed to record the workspace stop.",
   );
+  // Nothing short is asked of a stopping executor: its idle pooled connections close now.
+  yield* (yield* DaemonConnections).evict(latestRunId);
 
   const publisher = yield* WorkspaceLifecyclePublisherService;
   const requestTrace = yield* currentTraceCarrier;

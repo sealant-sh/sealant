@@ -21,6 +21,7 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
+  DaemonConnections,
   SealantRuntime,
   SealantUnexpectedError,
   type CaptureFlushReport,
@@ -28,7 +29,7 @@ import {
   type CaptureReplanReport,
   type SealantSession,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result, Schema } from "effect";
+import { Effect, Layer, Result, Schema, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { flushWorkspaceCapture, replanWorkspaceCapture } from "./workspaces.module.js";
@@ -80,6 +81,8 @@ const flushHarness = (
     harness: { id: "claude-code" },
   });
   const daemon = fakeService<SealantSession>({
+    // The pool drains every connection's events; this daemon sends none.
+    events: Stream.never,
     captureFlush: (request?: CaptureFlushRequest) => {
       flushRequests.push(request);
       calls.push("flush");
@@ -143,10 +146,14 @@ const flushHarness = (
           ),
       }),
     ),
-    Layer.succeed(SealantRuntime, {
-      connect: () => Effect.succeed(daemon),
-      openForwardConnection: () => Effect.die("forwards are unused here"),
-    }),
+    DaemonConnections.layer.pipe(
+      Layer.provideMerge(
+        Layer.succeed(SealantRuntime, {
+          connect: () => Effect.succeed(daemon),
+          openForwardConnection: () => Effect.die("forwards are unused here"),
+        }),
+      ),
+    ),
     // Every relayed answer is recorded against the run's executor (review 5 #3), under an
     // observation fence opened before it was asked for and resolved by the record (review 6 #5).
     Layer.mock(WorkspaceCaptureDrainRepo, {

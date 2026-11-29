@@ -51,6 +51,7 @@ export const SPAN_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "sealant.credential.save_refreshed_login": "save refreshed harness login",
   "sealant.credential.sync_back": "save logins from workspace",
   "sealant.daemon.connect": "connect to daemon",
+  "sealant.daemon.evict_connections": "close idle daemon connections",
   "sealant.db.query": "run database query",
   "sealant.db.transaction": "database transaction",
   "sealant.dotfiles.apply_workspace": "apply dotfiles to workspace",

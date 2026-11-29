@@ -88,6 +88,12 @@ export const systemIndexResponseSchema = Schema.Struct({
        * `allowedLogin` is dropped unread.
        */
       inferenceAllowedLogin: Schema.optional(Schema.Boolean),
+      /**
+       * `POST /v1/workspaces/:id/exec-sync` and `/exec-sync-as-user`: an exec answered in its
+       * request once its run settles, with each command's exit and output. Without it, exec and
+       * poll the run.
+       */
+      execSync: Schema.optional(Schema.Boolean),
     }),
   ),
 });

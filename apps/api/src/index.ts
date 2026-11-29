@@ -26,6 +26,7 @@ import {
 } from "@sealant/telemetry";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
 import {
+  DaemonConnections,
   SealantRuntimeControlLive,
   boatAccountControlMaterialLayer,
   boatProviderFromEnv,
@@ -206,6 +207,15 @@ const boatControlLayer =
         boatProvider === undefined ? {} : { defaultAccount: boatProvider },
       ).pipe(Layer.provide(Layer.mergeAll(databaseClientLayer, credentialCipher)));
 
+/**
+ * Warm daemon connections for the short control calls (session input, resize, signal, close, a
+ * bind, a capture re-plan): a few per daemon, closed after a minute idle. It is built once, here
+ * at the root (see `serverLayer`), so every route group shares one pool per daemon.
+ */
+const DaemonConnectionsLayer: Layer.Layer<DaemonConnections> = DaemonConnections.layer.pipe(
+  Layer.provide(SealantRuntimeControlLive),
+);
+
 export const requestDependenciesLayer = Layer.mergeAll(
   sourceIntegrationLayer,
   ControlPlaneCapabilitiesLive,
@@ -213,10 +223,10 @@ export const requestDependenciesLayer = Layer.mergeAll(
   telemetrySinkLayer,
   credentialCipher,
   boatControlLayer,
-  // Daemon control-channel access for the interactive-session verbs: each request opens a
-  // short-lived docker-exec bridge to the workspace daemon (sessions are daemon-owned, so no
-  // connection registry is needed API-side).
+  // Daemon control-channel access. The short calls borrow from `DaemonConnectionsLayer`; what
+  // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
   SealantRuntimeControlLive,
+  DaemonConnectionsLayer,
   // The engine layer is a thin facade over module-level session state (sessions must survive
   // across requests regardless of this layer's lifecycle), so providing it here is safe.
   InferenceEngineLive,
@@ -414,6 +424,9 @@ const serverLayer = HttpRouter.serve(appLayer, {
       port: env.PORT,
     }),
   ),
+  // Built in the root memo map before the routes: each `provideRequest` builds its layers in a
+  // child map that reads through to this one, so they all share this pool.
+  Layer.provide(DaemonConnectionsLayer),
   Layer.provide(ConnectedAccountDefaultsBackfillLive.pipe(Layer.provide(databaseLayer))),
   Layer.provide(
     CodexApiKeyConversionLive.pipe(Layer.provide(Layer.merge(databaseLayer, credentialCipher))),

@@ -84,8 +84,13 @@ describe("an exec whose answer is lost after it was sent", () => {
 type Bounds = { readonly budget: Duration.Input; readonly syncBackDeadline: Duration.Input };
 const FULL_BOUNDS: Bounds = { budget: "30 minutes", syncBackDeadline: "30 seconds" };
 
-/** The run, with its services still to provide: a test can wrap one first. */
-const executeRun = (args: readonly string[], bounds: Bounds = FULL_BOUNDS, keyConfigured = true) =>
+/** The run and its commands' output, with its services still to provide. */
+const executeAnswer = (
+  args: readonly string[],
+  bounds: Bounds = FULL_BOUNDS,
+  keyConfigured = true,
+  outputLimitBytes = 1024,
+) =>
   executeExecRun({
     run: { id: RUN, workspaceId: "ws_1", ownerUserId: "usr_1", harnessId: "exec" },
     executor: {
@@ -96,7 +101,12 @@ const executeRun = (args: readonly string[], bounds: Bounds = FULL_BOUNDS, keyCo
     },
     commands: commandsOf(args),
     ...bounds,
+    outputLimitBytes,
   });
+
+/** The run, with its services still to provide: a test can wrap one first. */
+const executeRun = (args: readonly string[], bounds: Bounds = FULL_BOUNDS, keyConfigured = true) =>
+  executeAnswer(args, bounds, keyConfigured).pipe(Effect.map((answer) => answer.run));
 
 const execute = (
   world: ReturnType<typeof fakeExecWorld>,
@@ -152,6 +162,39 @@ describe("an exec run executed in its request", () => {
       status: "failed",
       errorMessage: interruptedReason,
     });
+  });
+});
+
+describe("what an exec run in its request answers with", () => {
+  it("each command's exit and what it printed, in order, the changes reading left out", async () => {
+    const w = fakeExecWorld({ prints: true });
+    const { run, commands } = await Effect.runPromise(
+      executeAnswer(["2", "0"]).pipe(Effect.provide(w.layer)),
+    );
+    expect(run).toMatchObject({ status: "completed", exitCode: 0 });
+    expect(commands).toEqual([
+      { exitCode: 2, stdout: "2", stderr: "2 on stderr", truncated: false },
+      { exitCode: 0, stdout: "0", stderr: "0 on stderr", truncated: false },
+    ]);
+  });
+
+  it("the first bytes of each stream past its limit, saying some were left out", async () => {
+    const w = fakeExecWorld({ prints: true });
+    const { commands } = await Effect.runPromise(
+      executeAnswer(["12345"], FULL_BOUNDS, true, 3).pipe(Effect.provide(w.layer)),
+    );
+    expect(commands).toEqual([{ exitCode: 12_345, stdout: "123", stderr: "123", truncated: true }]);
+  });
+
+  it("a command cut off by the budget with no exit, and no command it never sent", async () => {
+    const w = fakeExecWorld();
+    const { run, commands } = await Effect.runPromise(
+      executeAnswer(["hang", "0"], { budget: "300 millis", syncBackDeadline: "100 millis" }).pipe(
+        Effect.provide(w.layer),
+      ),
+    );
+    expect(run).toMatchObject({ status: "failed", errorMessage: budgetReason });
+    expect(commands).toEqual([{ exitCode: null, stdout: "", stderr: "", truncated: false }]);
   });
 });
 

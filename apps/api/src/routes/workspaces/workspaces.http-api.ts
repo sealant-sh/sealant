@@ -20,6 +20,7 @@ import {
   cancelWorkspaceCreate,
   createWorkspace,
   execWorkspace,
+  execWorkspaceInRequest,
   expireWorkspace,
   flushWorkspaceCapture,
   getWorkspace,
@@ -71,6 +72,19 @@ export const WorkspacesHandlersLive = HttpApiBuilder.group(
       )
       .handle("execWorkspaceAsUser", ({ params, payload }) =>
         execWorkspace({
+          workspaceId: params.workspaceId,
+          payload,
+          asUser: true,
+        }),
+      )
+      .handle("execWorkspaceSync", ({ params, payload }) =>
+        execWorkspaceInRequest({
+          workspaceId: params.workspaceId,
+          payload,
+        }),
+      )
+      .handle("execWorkspaceSyncAsUser", ({ params, payload }) =>
+        execWorkspaceInRequest({
           workspaceId: params.workspaceId,
           payload,
           asUser: true,

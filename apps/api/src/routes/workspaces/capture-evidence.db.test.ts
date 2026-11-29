@@ -28,6 +28,7 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
+  DaemonConnections,
   databaseCaptureDrainLedger,
   decideExecutorDeletion,
   recordedDeletionEvidence,
@@ -181,6 +182,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         }),
         WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         Layer.succeed(SealantRuntime, fakeService<SealantRuntimeService>({ connect })),
+        // A stop asks nothing of the daemon; it only lets its pooled connections go.
+        Layer.mock(DaemonConnections, { evict: () => Effect.void }),
         Layer.succeed(WorkspaceLifecyclePublisherService, {
           publishStopRequested: async () => undefined,
         }),

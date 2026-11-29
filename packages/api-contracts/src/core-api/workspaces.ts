@@ -492,6 +492,44 @@ export const execWorkspaceAsUserRequestSchema = Schema.Struct({
 });
 export type ExecWorkspaceAsUserRequest = typeof execWorkspaceAsUserRequestSchema.Type;
 
+/**
+ * How much of each stream of each command `POST /v1/workspaces/:id/exec-sync` answers with: the
+ * first 64 KiB of its stdout and of its stderr. The run's record has all of it.
+ */
+export const EXEC_SYNC_OUTPUT_LIMIT_BYTES = 64 * 1024;
+
+/** One command of a synchronous exec: its exit and what it printed. */
+export const execCommandResultSchema = Schema.Struct({
+  /** Its exit code; `null` when its exit was not seen (the run's `errorMessage` says why). */
+  exitCode: Schema.NullOr(Schema.Number),
+  /** The first `EXEC_SYNC_OUTPUT_LIMIT_BYTES` of its stdout, decoded as UTF-8. */
+  stdout: Schema.String,
+  /** The first `EXEC_SYNC_OUTPUT_LIMIT_BYTES` of its stderr, decoded as UTF-8. */
+  stderr: Schema.String,
+  /**
+   * Some of its output is not here: past the limit, or held back by the workspace. Read the run's
+   * record (`GET /v1/runs/:runId/timeline`) for the rest.
+   */
+  truncated: Schema.Boolean,
+});
+export type ExecCommandResult = typeof execCommandResultSchema.Type;
+
+/**
+ * `POST /v1/workspaces/:id/exec-sync` (and `/exec-sync-as-user`): `POST /v1/workspaces/:id/exec`
+ * answered when the run has settled, in the same request, never queued. The run is recorded as
+ * every exec run is, and settles the same way: completed with the last command's exit code (a
+ * nonzero exit is data), or failed, saying why. `results` holds each command that started, in
+ * order: one that was never sent (after a failure, or past the request's budget) has none.
+ *
+ * For short commands (`git status`, a probe). A request held open past the budget, or abandoned by
+ * its client, fails the run: no further command is sent, and one already started may still run.
+ */
+export const execWorkspaceSyncResponseSchema = Schema.Struct({
+  run: runSchema,
+  results: Schema.Array(execCommandResultSchema),
+});
+export type ExecWorkspaceSyncResponse = typeof execWorkspaceSyncResponseSchema.Type;
+
 /** The `harnessId` stamped on runs that apply a person's dotfiles (`applyWorkspaceDotfiles`). */
 export const dotfilesRunHarnessId = "dotfiles";
 
@@ -2172,6 +2210,42 @@ export const WorkspacesGroup = HttpApiGroup.make("workspaces")
         // why), or none is running (`workspace-not-running`).
         WorkspaceConflictError,
         // The executor did not answer whether the user may run a process.
+        WorkspaceBadGatewayError,
+        WorkspaceInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    // `execWorkspace` answered in its request once the run settles: 200 + the run + each
+    // command's exit and output. Nothing is queued.
+    HttpApiEndpoint.post("execWorkspaceSync", "/:workspaceId/exec-sync", {
+      params: workspaceIdParams,
+      payload: execWorkspaceRequestSchema,
+      success: execWorkspaceSyncResponseSchema,
+      error: [
+        WorkspaceBadRequestError,
+        WorkspaceNotFoundError,
+        // As `execWorkspace`; also `workspace-not-running` when no executor is ready to exec in.
+        WorkspaceConflictError,
+        // The executor did not answer the exec's checks in time, or cannot be reached from here.
+        WorkspaceBadGatewayError,
+        // The run's record could not be written or read; the message says whether to ask again.
+        WorkspaceInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    // `execWorkspaceSync` with every command run as a Linux user, as `execWorkspaceAsUser`.
+    HttpApiEndpoint.post("execWorkspaceSyncAsUser", "/:workspaceId/exec-sync-as-user", {
+      params: workspaceIdParams,
+      payload: execWorkspaceAsUserRequestSchema,
+      success: execWorkspaceSyncResponseSchema,
+      error: [
+        WorkspaceBadRequestError,
+        WorkspaceNotFoundError,
+        // The executor cannot run a process as the user (`user-unsupported`), or none is running
+        // (`workspace-not-running`).
+        WorkspaceConflictError,
         WorkspaceBadGatewayError,
         WorkspaceInternalServerError,
       ],

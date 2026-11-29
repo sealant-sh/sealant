@@ -47,12 +47,13 @@ import {
   planMicrovmWorkspaceImage,
   planWorkspaceImageBuild,
   processImagePlatform,
+  DaemonConnections,
   SealantRuntime,
   type ProcessUserChannel,
   type ProcessUserCheck,
   type SealantSession,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Result, Stream } from "effect";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 process.env["SEALANT_SERVICE_KEYS"] = "svc-test";
@@ -290,11 +291,15 @@ describe("a process as a Linux user", () => {
       }),
       Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
       Layer.succeed(AccessTokenRepo, fakeService({})),
-      Layer.succeed(
-        SealantRuntime,
-        fakeService({
-          connect: () => Effect.die("only the channel reaches the daemon here"),
-        }),
+      DaemonConnections.layer.pipe(
+        Layer.provideMerge(
+          Layer.succeed(
+            SealantRuntime,
+            fakeService({
+              connect: () => Effect.die("only the channel reaches the daemon here"),
+            }),
+          ),
+        ),
       ),
       Layer.succeed(TelemetryQuery, fakeService({})),
       Layer.succeed(
@@ -470,6 +475,8 @@ describe("a session as a user, on the connection that opens it", () => {
     const settled: string[] = [];
     let openCalls = 0;
     const daemon = fakeService<SealantSession>({
+      // The pool drains every connection's events; this daemon sends none.
+      events: Stream.never,
       capabilities: Effect.succeed(capabilitiesReport(["restore.owner_map"])),
       openSession: () => {
         openCalls += 1;
@@ -529,7 +536,11 @@ describe("a session as a user, on the connection that opens it", () => {
         }),
       ),
       Layer.succeed(TelemetryQuery, fakeService({ hasEpoch: () => Effect.succeed(true) })),
-      Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(daemon) })),
+      DaemonConnections.layer.pipe(
+        Layer.provideMerge(
+          Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(daemon) })),
+        ),
+      ),
       Layer.succeed(AccessTokenRepo, fakeService({})),
     );
     // The check (or a kept yes) said the executor can; the daemon reached to open it cannot.
