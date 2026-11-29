@@ -3,7 +3,12 @@ import { createServer } from "node:http";
 import { NodeHttpServer, NodeRuntime } from "@effect/platform-node";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { CredentialCipherUnconfigured, credentialCipherLayer } from "@sealant/credentials";
-import { ControlPlaneDataAccessLive, SealantDBLive, workspaceEgressRepoLayer } from "@sealant/db";
+import {
+  ControlPlaneDataAccessLive,
+  ControlPlaneEventBusLayer,
+  SealantDBLive,
+  workspaceEgressRepoLayer,
+} from "@sealant/db";
 import {
   bundledRelease,
   describeSetting,
@@ -29,6 +34,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServerResponse } from "effect/http";
 
 import { makeControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
+import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import { InferenceEngineLive } from "./routes/inference/claude-engine.js";
 import { CodexInferenceEngineLive } from "./routes/inference/codex-engine.js";
 import { ResourceInstanceBackupRoute } from "./routes/resource-domains/resource-instances.backup.js";
@@ -85,12 +91,17 @@ const allowedOrigins = parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS);
  * This layer is allocated once at process startup and shared across requests.
  * It is not recreated per request.
  */
-const databaseClientLayer = SealantDBLive.pipe(
-  Layer.provide(
-    PgClient.layer({
-      url: Redacted.make(env.DATABASE_URL),
-    }),
-  ),
+const pgClientLayer = PgClient.layer({
+  url: Redacted.make(env.DATABASE_URL),
+});
+const databaseClientLayer = SealantDBLive.pipe(Layer.provide(pgClientLayer));
+
+/**
+ * Control-plane events (`GET /v1/events`): one LISTEN for the whole process, holding one pooled
+ * connection, shared by every stream. Built once with the server, never per request.
+ */
+const controlPlaneEventBusLayer = ControlPlaneEventBusLayer.layer.pipe(
+  Layer.provide(pgClientLayer),
 );
 
 /**
@@ -317,6 +328,9 @@ const corsMiddleware = HttpMiddleware.cors({
  */
 const sseLayer = SessionOutputStreamRoute.pipe(HttpRouter.provideRequest(requestDependenciesLayer));
 
+/** The control-plane events stream (events.sse.ts), over the process's one event bus. */
+const eventsLayer = ControlPlaneEventsRoute.pipe(Layer.provide(controlPlaneEventBusLayer));
+
 /** The WS terminal data plane (sessions.ws.ts): auth once, one held daemon connection. */
 const wsLayer = SessionAttachRoute.pipe(HttpRouter.provideRequest(requestDependenciesLayer));
 
@@ -333,6 +347,7 @@ const resourceExecLayer = Layer.merge(ResourceInstanceExecRoute, ResourceInstanc
 const appLayer = Layer.mergeAll(
   apiLayer,
   sseLayer,
+  eventsLayer,
   wsLayer,
   forwardLayer,
   resourceExecLayer,

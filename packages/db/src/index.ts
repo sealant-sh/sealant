@@ -16,6 +16,13 @@ export {
 export { ControlPlaneDataAccessLive, GitHubDataAccessLive } from "./layers.js";
 
 export {
+  CONTROL_PLANE_EVENTS_CHANNEL,
+  ControlPlaneEventBus,
+  ControlPlaneEventBusTest,
+} from "./control-plane-events/service.js";
+export * as ControlPlaneEventBusLayer from "./control-plane-events/layer.js";
+
+export {
   GitHubInstallationRepo,
   GitHubInstallationRepoInvariantError,
   GitHubInstallationRepoLive,
