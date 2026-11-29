@@ -17,7 +17,9 @@ export const stopConsumersThenRelease = async (
   releases: ReadonlyArray<() => Promise<void> | void>,
 ): Promise<void> => {
   const failures: unknown[] = [];
-  const cancelled = await Promise.allSettled(consumers.map((consumer) => consumer?.cancel()));
+  const cancelled = await Promise.allSettled(
+    consumers.flatMap((consumer) => (consumer === undefined ? [] : [consumer.cancel()])),
+  );
   for (const result of cancelled) {
     if (result.status === "rejected") failures.push(result.reason);
   }

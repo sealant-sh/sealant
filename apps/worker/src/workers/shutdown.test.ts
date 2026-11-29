@@ -2,17 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { stopConsumersThenRelease } from "./shutdown.js";
 
-const deferred = () => {
-  let resolve: () => void = () => {};
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-};
-
 /** A consumer whose cancel waits for the delivery it is handling, as pg-boss's `offWork` does. */
 const draining = (name: string, events: string[]) => {
-  const handler = deferred();
+  const handler = Promise.withResolvers<void>();
   return {
     finish: () => {
       events.push(`${name} handler done`);
