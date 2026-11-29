@@ -63,7 +63,12 @@ const framesOf = (response: Response) => {
               return [line.slice(0, colon), line.slice(colon + 2)];
             }),
           );
-          return { event: fields["event"], id: fields["id"], data: JSON.parse(fields["data"]) };
+          const field = (name: string): string => {
+            const value = fields[name];
+            if (value === undefined) throw new Error(`the frame has no ${name}: field`);
+            return value;
+          };
+          return { event: field("event"), id: field("id"), data: JSON.parse(field("data")) };
         }
         const chunk = await reader.read();
         if (chunk.done) throw new Error("the stream ended");
@@ -72,6 +77,13 @@ const framesOf = (response: Response) => {
     },
     cancel: () => reader.cancel(),
   };
+};
+
+/** The data of the next `count` frames of `stream`. */
+const kept = async (stream: ReturnType<typeof framesOf>, count: number) => {
+  const frames: unknown[] = [];
+  for (let i = 0; i < count; i += 1) frames.push((await stream.next()).data);
+  return frames;
 };
 
 const at = "2026-11-29T00:00:00.000Z";
@@ -165,11 +177,6 @@ describe("GET /v1/events", () => {
     await api.publish(session("user_a", "ws_1", "run_1", "sess_1"));
     await api.publish({ type: "resync", reason: "listen-lost" });
 
-    const kept = async (stream: ReturnType<typeof framesOf>, count: number) => {
-      const frames: unknown[] = [];
-      for (let i = 0; i < count; i += 1) frames.push((await stream.next()).data);
-      return frames;
-    };
     const lost = { type: "resync", reason: "listen-lost" };
     expect(await kept(byRun, 4)).toEqual([
       session("user_a", "ws_1", "run_1", "sess_2"),

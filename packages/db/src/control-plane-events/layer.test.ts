@@ -31,6 +31,13 @@ type Connection =
   | { readonly kind: "refused" }
   | { readonly kind: "listening"; readonly payloads: Queue.Queue<string, string | Cause.Done> };
 
+/** A connection whose LISTEN is confirmed; the test offers, fails or ends its payloads. */
+const listening = () =>
+  Effect.map(Queue.unbounded<string, string | Cause.Done>(), (payloads) => ({
+    kind: "listening" as const,
+    payloads,
+  }));
+
 describe("ControlPlaneEventBus memory", () => {
   it.effect("starts every subscription with `subscribed`, then sends what is published", () =>
     Effect.gen(function* () {
@@ -60,12 +67,6 @@ describe("ControlPlaneEventBus over a LISTEN", () => {
           ? Effect.fail("connection refused")
           : Effect.succeed(Stream.fromQueue(connection.payloads)),
       );
-      const listening = () =>
-        Effect.map(Queue.unbounded<string, string | Cause.Done>(), (payloads) => ({
-          kind: "listening" as const,
-          payloads,
-        }));
-
       const bus = yield* makeWith(open);
       const events = yield* subscriber(Stream.unwrap(bus.subscribe));
       expect(yield* events.next).toEqual({ type: "resync", reason: "subscribed" });

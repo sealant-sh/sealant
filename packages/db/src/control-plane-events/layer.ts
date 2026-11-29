@@ -1,6 +1,6 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { controlPlaneEventSchema } from "@sealant/api-contracts";
-import { Cause, Effect, Layer, Option, Schedule, Schema, type Scope, Stream } from "effect";
+import { Cause, Effect, Exit, Layer, Option, Schedule, Schema, type Scope, Stream } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { makeHub } from "./hub.js";
@@ -62,7 +62,7 @@ export const makeWith = <E>(
       Effect.flatMap((ended) =>
         Effect.logWarning(
           "lost the control-plane events listen; reconnecting",
-          ended._tag === "Failure" ? Cause.pretty(ended.cause) : "the listen ended",
+          Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "the listen ended",
         ).pipe(
           Effect.andThen(hub.publish({ type: "resync", reason: "listen-lost" })),
           Effect.andThen(Effect.sleep(RELISTEN_AFTER)),
