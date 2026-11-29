@@ -10,6 +10,11 @@ import {
   lookupConnectedAccount,
   missingAccountMessage,
 } from "../../services/connected-account-lookup.js";
+import { internalErrors } from "../internal-error.js";
+
+const { withInternalError } = internalErrors(
+  (message) => new WorkspaceInternalServerError({ message }),
+);
 
 export const resolveSelectedConnectedAccount = (input: {
   readonly ownerUserId: string;
@@ -17,13 +22,9 @@ export const resolveSelectedConnectedAccount = (input: {
   readonly selection: string;
 }) =>
   Effect.gen(function* () {
-    const lookup = yield* lookupConnectedAccount(input).pipe(
-      Effect.mapError(
-        (error) =>
-          new WorkspaceInternalServerError({
-            message: error instanceof Error ? error.message : "Failed to load connected account.",
-          }),
-      ),
+    const lookup = yield* withInternalError(
+      lookupConnectedAccount(input),
+      "Failed to load connected account.",
     );
 
     switch (lookup.kind) {

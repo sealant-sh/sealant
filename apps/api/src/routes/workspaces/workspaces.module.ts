@@ -178,6 +178,7 @@ import {
 import { requireLiveWorkspaceRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { OWNER_REQUIRED_HINT, resolveOwnerScope, scopeAdmits } from "../../services/owner-scope.js";
 import { runtimeInstall } from "../../services/runtime-support.js";
+import { internalErrors } from "../internal-error.js";
 import {
   checkProcessUser,
   processUserNameRefusal,
@@ -513,11 +514,17 @@ const sealSecretEnv = (
     }
     const cipher = yield* CredentialCipher;
     const sealed = yield* cipher.encrypt(JSON.stringify(merged)).pipe(
-      Effect.mapError(
-        (error) =>
-          new WorkspaceInternalServerError({
-            message: `Could not seal secretEnv for launch: ${error.message}`,
-          }),
+      Effect.mapError((error) =>
+        // An install without the key holds a cipher that refuses to seal: say so now, rather
+        // than let the worker fail the launch later with no way to open the row.
+        error.operation === "configure"
+          ? new WorkspaceServiceUnavailableError({
+              message:
+                "secretEnv and capture sources require SEALANT_CREDENTIALS_KEY to be configured.",
+            })
+          : new WorkspaceInternalServerError({
+              message: `Could not seal secretEnv for launch: ${error.message}`,
+            }),
       ),
     );
     return sealed.sealed;
@@ -782,16 +789,9 @@ const upsertDotfilesSourceInput = (
   return parseWorkspaceSpec(nextSpec);
 };
 
-export const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new WorkspaceInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+export const { withInternalError, failInternal } = internalErrors(
+  (message) => new WorkspaceInternalServerError({ message }),
+);
 
 // Mirrors the daemon's `is_proper_descendant`: component-boundary prefix, equality rejected —
 // mounting an entire store root as a workspace is always a configuration error. Both sides are
@@ -2035,9 +2035,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
       }
     }
 
-    return yield* new WorkspaceInternalServerError({
-      message: toErrorMessage(persistenceError, "Failed to create workspace."),
-    });
+    return yield* failInternal("Failed to create workspace.", persistenceError);
   }
 
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
@@ -2949,13 +2947,9 @@ const requireReadyExecutor = (
   channel: ProcessUserChannel | undefined,
 ) =>
   Effect.gen(function* () {
-    const executor = yield* resolveDaemonInstance(workspaceId).pipe(
-      Effect.mapError(
-        (error) =>
-          new WorkspaceInternalServerError({
-            message: toErrorMessage(error, "Failed to load the workspace runtime."),
-          }),
-      ),
+    const executor = yield* withInternalError(
+      resolveDaemonInstance(workspaceId),
+      "Failed to load the workspace runtime.",
     );
     if (executor === undefined) {
       return yield* new WorkspaceConflictError({
@@ -3039,19 +3033,17 @@ export const execWorkspace = Effect.fn("sealant.workspace.exec")(function* (
 
   const publisher = yield* RunExecPublisherService;
   const requestTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () =>
+  yield* withInternalError(
+    Effect.tryPromise(() =>
       publisher.publishRequested({
         runId: run.id,
         commands: execCommands(input.payload),
         ...asUserRun,
         trace: requestTrace,
       }),
-    catch: (error) =>
-      new WorkspaceInternalServerError({
-        message: toErrorMessage(error, "Failed to enqueue the exec run."),
-      }),
-  });
+    ),
+    "Failed to enqueue the exec run.",
+  );
 
   return mapRun(run);
 });
@@ -3100,7 +3092,7 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
   );
   const asUserRun = executor.asUserRun;
   const runId = `run_${yield* randomId}`;
-  // As the worker decides: the API always holds a cipher, a zero-key one without the key.
+  // As the worker decides: the API always holds a cipher, one that refuses every call without the key.
   const credentialCipher =
     (env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "" ? undefined : yield* CredentialCipher;
   const run = yield* executeExecRun({
@@ -4132,9 +4124,7 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   );
 
   if (Result.isFailure(persistenceResult)) {
-    return yield* new WorkspaceInternalServerError({
-      message: toErrorMessage(persistenceResult.failure, "Failed to record the restart."),
-    });
+    return yield* failInternal("Failed to record the restart.", persistenceResult.failure);
   }
 
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;

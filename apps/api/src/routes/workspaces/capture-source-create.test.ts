@@ -6,7 +6,7 @@ import {
   WorkspaceSshOwnerRefusedError,
   type CreateWorkspaceRequest,
 } from "@sealant/api-contracts";
-import { CredentialCipher } from "@sealant/credentials";
+import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   ConnectedAccountRepo,
@@ -1672,5 +1672,26 @@ describe("createWorkspace credentials key", () => {
     expect(Object.hasOwn(state.job, "credentials")).toBe(false);
     expect(Object.hasOwn(state.snapshot ?? {}, "credentials")).toBe(false);
     expect(parseWorkspaceBlueprint(state.job).sources.workspace.kind).toBe("capture");
+  });
+
+  it("refuses a create with secrets to seal on an install without the key, storing nothing", async () => {
+    const state: RecordingState = {};
+    const result = await Effect.runPromise(
+      Effect.result(
+        createWorkspace({ payload: capturePayload("/workspace/harness-home"), headers: {} }),
+      ).pipe(
+        // The cipher the API holds without SEALANT_CREDENTIALS_KEY, over the recording one.
+        Effect.provide(CredentialCipherUnconfigured),
+        Effect.provide(makeRecordingLayer(state)),
+      ),
+    );
+
+    expect(Result.isFailure(result) && result.failure).toMatchObject({
+      _tag: "WorkspaceServiceUnavailableError",
+      message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+    });
+    expect(state.job).toBeUndefined();
+    expect(state.snapshot).toBeUndefined();
+    expect(state.publishedJobId).toBeUndefined();
   });
 });

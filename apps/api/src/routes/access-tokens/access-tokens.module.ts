@@ -16,15 +16,11 @@ import {
 import { AccessTokenRepo, type AccessToken } from "@sealant/db";
 import { Effect } from "effect";
 
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
+import { internalErrors } from "../internal-error.js";
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new AccessTokenInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError } = internalErrors(
+  (message) => new AccessTokenInternalServerError({ message }),
+);
 
 const mapToken = (token: AccessToken): AccessTokenWire => ({
   tokenId: token.id,

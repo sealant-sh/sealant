@@ -51,6 +51,7 @@ import {
 import { Effect } from "effect";
 
 import { env } from "../../runtime-env.js";
+import { internalErrors } from "../internal-error.js";
 
 /*
 Connected provider accounts. Same trust model as ssh-keys: the internal API trusts the
@@ -63,20 +64,13 @@ const toErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;
 };
 
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new ConnectedAccountInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+const { withInternalError, failInternal } = internalErrors(
+  (message) => new ConnectedAccountInternalServerError({ message }),
+);
 
 /**
- * Every connected-accounts entry point is gated on this check, so the zero-key fallback cipher
- * layer wired in `index.ts` is never exercised when the feature is unconfigured.
+ * Every connected-accounts entry point is gated on this check, so an install without the key
+ * answers 503 before reaching the cipher, which would refuse every call anyway (`index.ts`).
  */
 const requireCredentialsKey = Effect.gen(function* () {
   const key = env.SEALANT_CREDENTIALS_KEY?.trim();
@@ -534,16 +528,14 @@ const loginMismatch = (
 const withOwnerLock = <A, E, R>(ownerUserId: string, write: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const connectedAccountRepo = yield* ConnectedAccountRepo;
-    return yield* connectedAccountRepo
-      .withOwnerLock(ownerUserId, write)
-      .pipe(
-        Effect.mapError((error) =>
+    return yield* connectedAccountRepo.withOwnerLock(ownerUserId, write).pipe(
+      Effect.catchIf(
+        (error) =>
           error instanceof ConnectedAccountRepoInvariantError ||
-          error instanceof ConnectedAccountRepoUnexpectedError
-            ? new ConnectedAccountInternalServerError({ message: error.message })
-            : error,
-        ),
-      );
+          error instanceof ConnectedAccountRepoUnexpectedError,
+        (error) => failInternal("Failed to write connected accounts.", error),
+      ),
+    );
   });
 
 const reloadAccount = (id: string) =>
@@ -659,18 +651,22 @@ export const createConnectedAccount = Effect.fn("sealant.connected_account.creat
                   metadata: normalized.metadata,
                 })
                 .pipe(
-                  Effect.mapError((error) => {
-                    // Owner FK failure means the user id does not exist.
-                    if (error.message.includes("violates foreign key constraint")) {
-                      return new ConnectedAccountNotFoundError({
-                        message: `Owner user not found: ${request.ownerUserId}`,
-                      });
-                    }
-
-                    return new ConnectedAccountInternalServerError({
-                      message: toErrorMessage(error, "Failed to create connected account."),
-                    });
-                  }),
+                  Effect.catch(
+                    (
+                      error,
+                    ): Effect.Effect<
+                      never,
+                      ConnectedAccountNotFoundError | ConnectedAccountInternalServerError
+                    > =>
+                      // Owner FK failure means the user id does not exist.
+                      error.message.includes("violates foreign key constraint")
+                        ? Effect.fail(
+                            new ConnectedAccountNotFoundError({
+                              message: `Owner user not found: ${request.ownerUserId}`,
+                            }),
+                          )
+                        : failInternal("Failed to create connected account.", error),
+                  ),
                 );
 
         if (account === undefined) {

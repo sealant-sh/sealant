@@ -3,6 +3,7 @@ export {
   CredentialCipherConfig,
   CredentialCipherError,
   CredentialCipherLive,
+  CredentialCipherUnconfigured,
   credentialCipherLayer,
   SEALED_CREDENTIAL_VERSION,
   sha256Hex,

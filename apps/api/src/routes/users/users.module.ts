@@ -22,16 +22,9 @@ import { UserRepo, type UserRecord } from "@sealant/db";
 import { Effect } from "effect";
 
 import { env } from "../../runtime-env.js";
+import { internalErrors } from "../internal-error.js";
 
-const toErrorMessage = (error: unknown, fallback: string): string =>
-  error instanceof Error ? error.message : fallback;
-
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) =>
-  effect.pipe(
-    Effect.mapError(
-      (error) => new UserInternalServerError({ message: toErrorMessage(error, fallback) }),
-    ),
-  );
+const { withInternalError } = internalErrors((message) => new UserInternalServerError({ message }));
 
 const mapUser = (user: UserRecord): UserWire => ({
   userId: user.id,

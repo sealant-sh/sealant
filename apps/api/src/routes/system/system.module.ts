@@ -9,6 +9,11 @@ import { Effect } from "effect";
 
 import packageJson from "../../../package.json" with { type: "json" };
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
+import { internalErrors } from "../internal-error.js";
+
+const { withInternalError } = internalErrors(
+  (message) => new SystemInternalServerError({ message }),
+);
 
 export const getIndex = () => {
   return Effect.succeed({
@@ -60,9 +65,10 @@ export const getSetupState = () => {
     const userRepo = yield* UserRepo;
     // Accounts, not users: the seeded SDK owner (usr_local) is a user row with no credentials and
     // must not count as "this deployment is set up".
-    const hasAccounts = yield* userRepo
-      .hasAnySignInAccounts()
-      .pipe(Effect.mapError((error) => new SystemInternalServerError({ message: error.message })));
+    const hasAccounts = yield* withInternalError(
+      userRepo.hasAnySignInAccounts(),
+      "Failed to read whether this deployment is set up.",
+    );
     const sshGateway = resolveWorkspaceSshGatewayConfig();
 
     return {

@@ -37,6 +37,7 @@ import { Duration, Effect, Result } from "effect";
 
 import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
+import { internalErrors } from "../internal-error.js";
 import { mapRun } from "../runs/runs.module.js";
 import { loadInstance, notRunning, targetFor } from "./workspace-credentials.js";
 
@@ -45,6 +46,10 @@ const STAGE_TIMEOUT = Duration.seconds(60);
 
 const toErrorMessage = (error: unknown, fallback: string): string =>
   error instanceof Error ? error.message : fallback;
+
+const { withInternalError } = internalErrors(
+  (message) => new WorkspaceInternalServerError({ message }),
+);
 
 /**
  * Applying a person's dotfiles names a Linux user and the person they are for: only a service key
@@ -129,13 +134,9 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
       return yield* notRunning(input.workspaceId);
     }
     // One person's dotfiles never go into a home whose logins another person holds.
-    const holders = yield* (yield* WorkspaceCredentialHomeRepo).listByRunId(instance.runId).pipe(
-      Effect.mapError(
-        (error) =>
-          new WorkspaceInternalServerError({
-            message: toErrorMessage(error, "Failed to load the workspace's homes."),
-          }),
-      ),
+    const holders = yield* withInternalError(
+      (yield* WorkspaceCredentialHomeRepo).listByRunId(instance.runId),
+      "Failed to load the workspace's homes.",
     );
     const holder = holders.find((row) => row.home === payload.home);
     if (holder !== undefined && holder.onBehalfOfUserId !== payload.onBehalfOfUserId) {
@@ -208,45 +209,35 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
       })
       .pipe(
         Effect.tapError(() => removeStaged),
-        Effect.mapError(
-          (error) =>
-            new WorkspaceInternalServerError({
-              message: toErrorMessage(error, "Failed to create the dotfiles run."),
-            }),
-        ),
+        (self) => withInternalError(self, "Failed to create the dotfiles run."),
       );
 
     const publisher = yield* RunExecPublisherService;
     const requestTrace = yield* currentTraceCarrier;
     const repository = payload.repository;
-    yield* Effect.tryPromise({
-      try: () =>
-        publisher.publishRequested({
-          trace: requestTrace,
-          runId: run.id,
-          dotfiles: {
-            ...who,
-            ...(archives.length === 0 ? {} : { archiveDir: dotfilesStagePath(runId) }),
-            ...(repository === undefined
-              ? {}
-              : {
-                  repository: {
-                    url: repository.url,
-                    ...(repository.ref === undefined ? {} : { reference: repository.ref }),
-                    ...(repository.manager === undefined ? {} : { manager: repository.manager }),
-                    bootstrap: repository.bootstrap ?? true,
-                    ...(repository.bootstrapCommand === undefined
-                      ? {}
-                      : { bootstrapCommand: repository.bootstrapCommand }),
-                  },
-                }),
-          },
-        }),
-      catch: (error) =>
-        new WorkspaceInternalServerError({
-          message: toErrorMessage(error, "Failed to enqueue the dotfiles run."),
-        }),
-    }).pipe(
+    yield* Effect.tryPromise(() =>
+      publisher.publishRequested({
+        trace: requestTrace,
+        runId: run.id,
+        dotfiles: {
+          ...who,
+          ...(archives.length === 0 ? {} : { archiveDir: dotfilesStagePath(runId) }),
+          ...(repository === undefined
+            ? {}
+            : {
+                repository: {
+                  url: repository.url,
+                  ...(repository.ref === undefined ? {} : { reference: repository.ref }),
+                  ...(repository.manager === undefined ? {} : { manager: repository.manager }),
+                  bootstrap: repository.bootstrap ?? true,
+                  ...(repository.bootstrapCommand === undefined
+                    ? {}
+                    : { bootstrapCommand: repository.bootstrapCommand }),
+                },
+              }),
+        },
+      }),
+    ).pipe(
       Effect.tapError(() =>
         Effect.all(
           [
@@ -261,6 +252,7 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
           { discard: true },
         ),
       ),
+      (self) => withInternalError(self, "Failed to enqueue the dotfiles run."),
     );
 
     return mapRun(run);

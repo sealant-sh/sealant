@@ -29,6 +29,8 @@ export interface GetTimelineOptions {
   readonly fromSequence?: bigint;
   readonly toSequence?: bigint;
   readonly cases?: readonly PayloadCase[];
+  /** At most this many entries, the lowest sequences first; every match when omitted. */
+  readonly limit?: number;
 }
 
 export interface ScrollbackRangeOptions {
@@ -141,63 +143,65 @@ export const makeTelemetryQuery = (
       }),
     ),
 
-  getTimeline: (runId, options) =>
-    Stream.unwrap(
+  getTimeline: (runId, options) => {
+    const ordered = db
+      .select({
+        eventId: telemetryTimeline.eventId,
+        sequence: telemetryTimeline.sequence,
+        kind: telemetryTimeline.kind,
+        occurredAt: telemetryTimeline.occurredAt,
+        summary: telemetryTimeline.summary,
+        refJson: telemetryTimeline.refJson,
+        // Correlation + provenance joined from the log (event_id is the PK on both sides).
+        processId: telemetryEvents.processId,
+        executionId: telemetryEvents.executionId,
+        captureMethod: telemetryEvents.captureMethod,
+        confidence: telemetryEvents.confidence,
+      })
+      .from(telemetryTimeline)
+      .innerJoin(telemetryEvents, eq(telemetryEvents.eventId, telemetryTimeline.eventId))
+      .where(
+        and(
+          eq(telemetryTimeline.runId, runId),
+          ...(options?.fromSequence === undefined
+            ? []
+            : [gte(telemetryTimeline.sequence, options.fromSequence)]),
+          ...(options?.toSequence === undefined
+            ? []
+            : [lte(telemetryTimeline.sequence, options.toSequence)]),
+          ...(options?.cases === undefined || options.cases.length === 0
+            ? []
+            : [inArray(telemetryTimeline.kind, [...options.cases])]),
+        ),
+      )
+      .orderBy(asc(telemetryTimeline.sequence));
+    const bounded = options?.limit === undefined ? ordered : ordered.limit(options.limit);
+    return Stream.unwrap(
       withTelemetryQueryError(
         "getTimeline",
-        db
-          .select({
-            eventId: telemetryTimeline.eventId,
-            sequence: telemetryTimeline.sequence,
-            kind: telemetryTimeline.kind,
-            occurredAt: telemetryTimeline.occurredAt,
-            summary: telemetryTimeline.summary,
-            refJson: telemetryTimeline.refJson,
-            // Correlation + provenance joined from the log (event_id is the PK on both sides).
-            processId: telemetryEvents.processId,
-            executionId: telemetryEvents.executionId,
-            captureMethod: telemetryEvents.captureMethod,
-            confidence: telemetryEvents.confidence,
-          })
-          .from(telemetryTimeline)
-          .innerJoin(telemetryEvents, eq(telemetryEvents.eventId, telemetryTimeline.eventId))
-          .where(
-            and(
-              eq(telemetryTimeline.runId, runId),
-              ...(options?.fromSequence === undefined
-                ? []
-                : [gte(telemetryTimeline.sequence, options.fromSequence)]),
-              ...(options?.toSequence === undefined
-                ? []
-                : [lte(telemetryTimeline.sequence, options.toSequence)]),
-              ...(options?.cases === undefined || options.cases.length === 0
-                ? []
-                : [inArray(telemetryTimeline.kind, [...options.cases])]),
-            ),
-          )
-          .orderBy(asc(telemetryTimeline.sequence))
-          .pipe(
-            Effect.map((rows) =>
-              Stream.fromIterable(
-                rows.map(
-                  (row): TimelineEntry => ({
-                    eventId: row.eventId,
-                    sequence: row.sequence,
-                    kind: row.kind,
-                    occurredAt: row.occurredAt,
-                    summary: row.summary,
-                    ref: row.refJson,
-                    processId: row.processId,
-                    executionId: row.executionId,
-                    captureMethod: row.captureMethod,
-                    confidence: row.confidence,
-                  }),
-                ),
+        bounded.pipe(
+          Effect.map((rows) =>
+            Stream.fromIterable(
+              rows.map(
+                (row): TimelineEntry => ({
+                  eventId: row.eventId,
+                  sequence: row.sequence,
+                  kind: row.kind,
+                  occurredAt: row.occurredAt,
+                  summary: row.summary,
+                  ref: row.refJson,
+                  processId: row.processId,
+                  executionId: row.executionId,
+                  captureMethod: row.captureMethod,
+                  confidence: row.confidence,
+                }),
               ),
             ),
           ),
+        ),
       ),
-    ),
+    );
+  },
 
   getEvent: (runId, sequence) =>
     withTelemetryQueryError(

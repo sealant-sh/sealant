@@ -10,25 +10,12 @@ import type { NewWorkspace } from "@sealant/validators";
 import { Effect } from "effect";
 
 import { env } from "../../runtime-env.js";
+import { internalErrors } from "../internal-error.js";
 import { gitHubWebHostOf, urlIsInstallationRepository } from "./credential-destinations.js";
 
-const toErrorMessage = (error: unknown, fallback: string) => {
-  if (error instanceof Error && error.message.length > 0) {
-    return error.message;
-  }
-  return fallback;
-};
-
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new WorkspaceInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+const { withInternalError } = internalErrors(
+  (message) => new WorkspaceInternalServerError({ message }),
+);
 
 /**
  * Every `authRef` a client can embed in a spec is untrusted input. The only namespace allowed

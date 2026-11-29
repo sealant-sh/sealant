@@ -15,6 +15,7 @@ import {
   missingAccountMessage,
 } from "../../services/connected-account-lookup.js";
 import { toConnectedAccountSummary } from "../connected-accounts/connected-accounts.module.js";
+import { internalErrors } from "../internal-error.js";
 
 /*
 Minimal profiles surface: list a user's profiles and manage the per-provider connected-account
@@ -27,20 +28,9 @@ type ProfileRecord = NonNullable<
   Effect.Success<ReturnType<ProfileRepoServiceShape["getProfileById"]>>
 >;
 
-const toErrorMessage = (error: unknown, fallback: string): string => {
-  return error instanceof Error ? error.message : fallback;
-};
-
-const withInternalError = <A, E, R>(effect: Effect.Effect<A, E, R>, fallback: string) => {
-  return effect.pipe(
-    Effect.mapError(
-      (error) =>
-        new ProfileInternalServerError({
-          message: toErrorMessage(error, fallback),
-        }),
-    ),
-  );
-};
+const { withInternalError } = internalErrors(
+  (message) => new ProfileInternalServerError({ message }),
+);
 
 const toProfileSummary = (profile: ProfileRecord): ProfileSummary => {
   return {

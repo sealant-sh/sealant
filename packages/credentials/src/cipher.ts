@@ -204,7 +204,32 @@ export const CredentialCipherLive = Layer.effect(
       });
     }
 
+    // Thirty-two zero bytes is a key anyone can write down, not a random one.
+    if (key.every((byte) => byte === 0)) {
+      return yield* new CredentialCipherError({
+        operation: "configure",
+        message: "Credential cipher key must be random bytes, not all zero.",
+      });
+    }
+
     return makeCredentialCipher(key, options.keyId ?? defaultKeyId);
+  }),
+);
+
+const credentialsKeyMissing = new CredentialCipherError({
+  operation: "configure",
+  message: "SEALANT_CREDENTIALS_KEY is not configured, so nothing can be sealed or opened.",
+});
+
+/**
+ * The cipher of an install with no `SEALANT_CREDENTIALS_KEY`: every `encrypt` and `decrypt` fails
+ * with operation `"configure"`, so nothing is sealed under a key that is not the install's own.
+ */
+export const CredentialCipherUnconfigured: Layer.Layer<CredentialCipher> = Layer.succeed(
+  CredentialCipher,
+  CredentialCipher.of({
+    encrypt: () => Effect.fail(credentialsKeyMissing),
+    decrypt: () => Effect.fail(credentialsKeyMissing),
   }),
 );
 
