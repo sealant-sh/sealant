@@ -268,8 +268,14 @@ export const getWorkspaceNetworkPolicyOp = (
 
 // ---- runs ----
 
-export const createRunOp = (payload: CreateRunRequest) =>
-  Effect.flatMap(SealantApiClient, (client) => client.runs.createRun({ payload }));
+/** With `idempotencyKey`, a retried create answers the run the first one made (and is retry-safe). */
+export const createRunOp = (payload: CreateRunRequest, idempotencyKey?: string) =>
+  Effect.flatMap(SealantApiClient, (client) =>
+    client.runs.createRun({
+      payload,
+      headers: idempotencyKey === undefined ? {} : { "idempotency-key": idempotencyKey },
+    }),
+  );
 
 const ownerQuery = (ownerUserId: string | undefined) =>
   ownerUserId === undefined ? {} : { ownerUserId };

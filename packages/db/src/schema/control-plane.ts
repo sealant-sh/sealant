@@ -944,6 +944,10 @@ export const runs = pgTable(
     finishedAt: timestamp("finished_at", { mode: "date", withTimezone: true }),
     // When run-record retention deleted this run's record (SEALANT_RUN_RECORD_RETENTION_DAYS).
     recordDeletedAt: timestamp("record_deleted_at", { mode: "date", withTimezone: true }),
+    // The caller's idempotency key for the create that made this run (`RunOptions.idempotencyKey`):
+    // a repeated create of the same owner with the same key answers this run instead of starting
+    // another. Unique per owner.
+    idempotencyKey: text("idempotency_key"),
     createdAt: timestamp({ mode: "date", withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -953,6 +957,7 @@ export const runs = pgTable(
       .$onUpdate(() => new Date()),
   },
   (table) => [
+    uniqueIndex("runs_owner_idempotency_key_idx").on(table.ownerUserId, table.idempotencyKey),
     index("runs_workspace_id_created_at_idx").on(table.workspaceId, table.createdAt),
     index("runs_owner_user_id_status_created_at_idx").on(
       table.ownerUserId,

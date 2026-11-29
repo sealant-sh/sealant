@@ -39,6 +39,7 @@ import { Effect } from "effect";
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
 import { runIsCaptureSourced, type CaptureDrainLedger } from "./capture-drain.js";
+import { fallingBackTo } from "./errors.js";
 import { asLaunchFollowUp } from "./launch-trace.js";
 
 export interface AdoptStrandedLaunchesOptions {
@@ -231,7 +232,7 @@ export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stra
           inspect.call(adapter, { resourceId: row.resourceId ?? "" }),
         ).pipe(
           Effect.map((result) => result.state),
-          Effect.catchCause(() => Effect.succeed("running" as const)),
+          fallingBackTo(`Stranded launch: inspecting run ${runId}'s executor`, "running" as const),
         );
         if (state === "exited") {
           yield* ledger.markRetained(

@@ -43,6 +43,7 @@ import {
   type CaptureDrainRead,
   type DeletionTicket,
 } from "./capture-drain.js";
+import { fallingBackTo } from "./errors.js";
 
 export interface ReapOrphanedKubernetesResourcesOptions {
   readonly adapter: KubernetesRuntimeAdapter;
@@ -158,7 +159,10 @@ const podMayGo = (
         ? "unknown"
         : yield* Effect.tryPromise(() => inspect({ resourceId })).pipe(
             Effect.map((result) => result.state),
-            Effect.catchCause(() => Effect.succeed("unknown" as const)),
+            fallingBackTo(
+              `Kubernetes reconciler: inspecting run ${instance.runId}'s Pod`,
+              "unknown" as const,
+            ),
           );
     // Decided on the evidence as it stands after the inspection, and authorized against it
     // (decision 18): a newer observation recorded meanwhile, or one in flight, keeps the Pod.
@@ -214,7 +218,7 @@ const recordUnrecordedPod = (adapter: KubernetesRuntimeAdapter, runId: string) =
     const instances = yield* WorkspaceRuntimeInstanceRepo;
     const snapshot = yield* attempts
       .getAttemptSnapshotByRunId(runId)
-      .pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+      .pipe(fallingBackTo(`Kubernetes reconciler: reading run ${runId}'s launch`, undefined));
     const kind =
       snapshot === undefined ? undefined : blueprintSourceKind(snapshot.blueprintPayload);
     if (kind !== undefined && kind !== "capture") {

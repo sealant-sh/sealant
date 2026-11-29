@@ -2122,9 +2122,20 @@ export interface BoundedWorkspaceForward {
 // ---------------------------------------------------------------------------------------------
 
 export interface RunOptions {
-  /** Cancel the run by aborting this signal. */
+  /**
+   * Stops the call. Aborting before `run()` or `start()` resolves cancels its requests and the
+   * wait, and the call rejects with `signal.reason` (an `AbortError` unless you abort with your
+   * own reason). It does not cancel a run the control plane has already accepted: that run goes
+   * on. Pass an `idempotencyKey` too, and calling again with the same key answers that run
+   * instead of starting another. Once `start()` has resolved, the signal is no longer watched.
+   */
   readonly signal?: AbortSignal;
-  /** Idempotency key so a retried call does not start a duplicate run. */
+  /**
+   * Your key for this run, unique per run you mean to start. A call that repeats a key of the
+   * same owner answers the run the first call started, as it is now, instead of starting another,
+   * and a create lost to a dropped connection is retried safely. A key is never reused for a run
+   * in another workspace: that call rejects.
+   */
   readonly idempotencyKey?: string;
   /**
    * Opaque correlation bag ({ projectId, sessionId, ... }): stored verbatim by the platform and

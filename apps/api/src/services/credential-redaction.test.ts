@@ -61,6 +61,7 @@ process.env["SEALANT_SERVICE_KEYS"] = MARKER;
 process.env["WORKSPACE_SSH_GATEWAY_TOKEN"] = GATEWAY_MARKER;
 
 let requestBudget: typeof import("../routes/request-budget.js");
+let principals: typeof import("./service-principals.js");
 let redaction: typeof import("@sealant/observability");
 let browserRoutes: Layer.Layer<never, never, HttpRouter.HttpRouter>;
 let sshKeysHandlers: Layer.Layer<never>;
@@ -124,6 +125,7 @@ type ControlPlaneGroups =
   typeof ControlPlaneAPI extends HttpApi.HttpApi<string, infer G> ? G : never;
 
 beforeAll(async () => {
+  principals = await import("./service-principals.js");
   const [ws, sse, forward, sshKeys] = await Promise.all([
     import("../routes/sessions/sessions.ws.js"),
     import("../routes/sessions/sessions.sse.js"),
@@ -262,8 +264,10 @@ const serve = (
     options?.headers === true
       ? Layer.succeed(HttpMiddleware.TracerHeaderFilter, () => true)
       : Layer.empty;
+  // Served without the authentication gate, so nothing installs an owner admission: admit all.
+  const admission = Layer.succeed(principals.RequestOwnerAdmission, principals.admitEveryOwner);
   const { handler, dispose } = HttpRouter.toWebHandler(
-    Layer.mergeAll(app, observed.layer, headers),
+    Layer.mergeAll(app, observed.layer, headers, admission),
   );
   disposers.push(dispose);
   const send = async (path: string, init?: RequestInit) => {

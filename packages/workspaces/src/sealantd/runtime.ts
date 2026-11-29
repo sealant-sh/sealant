@@ -46,7 +46,7 @@ import {
   type ExecAccepted,
   type HealthReport,
 } from "@sealant/runtime-protocol";
-import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect";
 import type * as Scope from "effect/Scope";
 import { WebSocket, createWebSocketStream } from "ws";
 
@@ -708,24 +708,12 @@ const isSdkSealantError = (
 };
 
 /**
- * Unwraps Effect's wrapper for a rejected `Effect.tryPromise` (effect 4 tags it `UnknownError`;
- * effect 3 used `UnknownException`) so the original SDK rejection is classified, not the Effect
- * wrapper. The wrapper exposes the original rejection on its `cause` field.
+ * Unwraps Effect's wrapper for a rejected `Effect.tryPromise` (`Cause.UnknownError`) so the
+ * original SDK rejection is classified, not the wrapper. The wrapper keeps the rejection on its
+ * `cause` field.
  */
-const unwrapEffectCause = (cause: unknown): unknown => {
-  if (
-    typeof cause === "object" &&
-    cause !== null &&
-    "cause" in cause &&
-    cause.cause !== undefined &&
-    "name" in cause &&
-    (cause.name === "UnknownError" || cause.name === "UnknownException")
-  ) {
-    return cause.cause;
-  }
-
-  return cause;
-};
+const unwrapEffectCause = (cause: unknown): unknown =>
+  Cause.isUnknownError(cause) ? cause.cause : cause;
 
 /**
  * Whether a session's control connection has gone. The client fails every request still waiting on

@@ -103,6 +103,7 @@ import {
   type CaptureDrainSettings,
   type DeletionTicket,
 } from "./capture-drain.js";
+import { fallingBackTo } from "./errors.js";
 
 export interface ReconcileRuntimeExitsEffectOptions {
   readonly runtimeAdapters: readonly RuntimeAdapterLifecycle[];
@@ -850,7 +851,10 @@ const runtimeReportsState = (
   }
   return Effect.tryPromise(() => inspect.call(adapter, { resourceId })).pipe(
     Effect.map((result) => result.state),
-    Effect.catchCause(() => Effect.succeed("running" as const)),
+    fallingBackTo(
+      `Runtime exit reconciler: inspecting ${adapter.id} runtime ${resourceId}`,
+      "running" as const,
+    ),
   );
 };
 

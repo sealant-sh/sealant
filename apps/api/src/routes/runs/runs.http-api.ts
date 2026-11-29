@@ -15,7 +15,7 @@ import {
 
 export const RunsHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "runs", (handlers) => {
   return handlers
-    .handle("createRun", ({ payload }) => createRun(payload))
+    .handle("createRun", ({ payload, headers }) => createRun(payload, headers["idempotency-key"]))
     .handle("listRuns", ({ query }) => listRuns(query))
     .handle("getRun", ({ params, query }) => getRun(params.runId, query.ownerUserId))
     .handle("updateRun", ({ params, payload }) => updateRun({ runId: params.runId, payload }))

@@ -187,10 +187,31 @@ export const ForwardAdmission = Context.Reference<
   }),
 });
 
-/** Request-local service-key scope check, installed only after key admission. */
+/** A request that reached an owner's budget check without passing the authentication gate. */
+export interface UngatedRequest {
+  readonly kind: "ungated";
+  readonly message: string;
+}
+
+/** Why a request is refused before its work: its budget is spent, or it never passed the gate. */
+export type OwnerAdmissionRefusal = BudgetExceededError | UngatedRequest;
+
+/** Admits every owner without counting: the open deployment, public paths and signed webhooks. */
+export const admitEveryOwner = (): OwnerAdmissionRefusal | undefined => undefined;
+
+/**
+ * Request-local service-key scope check. The authentication gate installs it for every request it
+ * lets through; a request it never saw is refused, so a route served without the gate cannot skip
+ * the budget.
+ */
 export const RequestOwnerAdmission = Context.Reference<
-  (ownerUserId: string | undefined) => BudgetExceededError | undefined
->("@sealant/api/RequestOwnerAdmission", { defaultValue: () => () => undefined });
+  (ownerUserId: string | undefined) => OwnerAdmissionRefusal | undefined
+>("@sealant/api/RequestOwnerAdmission", {
+  defaultValue: () => (): OwnerAdmissionRefusal => ({
+    kind: "ungated",
+    message: "This route is served only behind the authentication gate.",
+  }),
+});
 
 /** The same typed response for transport and raw-route admission. */
 export const requestBudgetResponse = (
@@ -201,11 +222,22 @@ export const requestBudgetResponse = (
     headers: { "retry-after": String(error.retryAfterSeconds) },
   });
 
+/** The response for a refused admission: 429 for a spent budget, 401 for an ungated request. */
+export const ownerRefusalResponse = (
+  refusal: OwnerAdmissionRefusal,
+): HttpServerResponseType.HttpServerResponse =>
+  refusal instanceof BudgetExceededError
+    ? requestBudgetResponse(refusal)
+    : HttpServerResponse.jsonUnsafe(
+        { _tag: "UnauthorizedError", message: refusal.message },
+        { status: 401 },
+      );
+
 /** Raw routes call this before lookups or reading a streaming body. */
 export const admitRawRequest = (ownerUserId?: string) =>
   Effect.map(RequestOwnerAdmission, (admit) => {
-    const error = admit(ownerUserId);
-    return error === undefined ? undefined : requestBudgetResponse(error);
+    const refusal = admit(ownerUserId);
+    return refusal === undefined ? undefined : ownerRefusalResponse(refusal);
   });
 
 /**
@@ -318,7 +350,7 @@ export const servicePrincipalMiddleware = (
           Effect.provideService(CurrentPrincipal, principal),
           Effect.provideService(
             RequestOwnerAdmission,
-            keyIndex === undefined ? () => undefined : ownerAdmission(keyIndex),
+            keyIndex === undefined ? admitEveryOwner : ownerAdmission(keyIndex),
           ),
         );
       };
@@ -360,10 +392,12 @@ export const servicePrincipalMiddleware = (
         );
       }
       if (!principals.enabled) return yield* as({ kind: "open" }, "open");
-      // CORS preflight carries no credential by design; the cors middleware answers it.
-      if (request.method === "OPTIONS") return yield* app;
-      if (isPublicPath(pathname)) return yield* app;
-      if (isSignedWebhook(request.method, pathname)) return yield* app;
+      // CORS preflight carries no credential by design; the cors middleware answers it. Public
+      // paths and signed webhooks belong to no owner, so no owner budget is counted for them.
+      const ungated = app.pipe(Effect.provideService(RequestOwnerAdmission, admitEveryOwner));
+      if (request.method === "OPTIONS") return yield* ungated;
+      if (isPublicPath(pathname)) return yield* ungated;
+      if (isSignedWebhook(request.method, pathname)) return yield* ungated;
       const secret = bearerSecretOf({
         authorization: request.headers["authorization"],
         // A query string ends up in proxy and access logs. It is read only where a client cannot

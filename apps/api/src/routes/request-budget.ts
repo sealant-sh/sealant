@@ -3,7 +3,7 @@ import { Effect, Layer, SchemaAST } from "effect";
 import { HttpServerRequest } from "effect/http";
 import type { HttpApiEndpoint } from "effect/http-api";
 
-import { RequestOwnerAdmission, requestBudgetResponse } from "../services/service-principals.js";
+import { ownerRefusalResponse, RequestOwnerAdmission } from "../services/service-principals.js";
 
 const declaresOwner = (ast: SchemaAST.AST): boolean =>
   SchemaAST.isObjects(ast) && ast.propertySignatures.some((field) => field.name === "ownerUserId");
@@ -46,8 +46,8 @@ export const RequestBudgetLive: Layer.Layer<RequestBudget> = Layer.succeed(
           ownerUserId = ownerField(yield* request.json.pipe(Effect.orElseSucceed(() => undefined)));
         }
       }
-      const error = (yield* RequestOwnerAdmission)(ownerUserId);
-      if (error !== undefined) return requestBudgetResponse(error);
+      const refusal = (yield* RequestOwnerAdmission)(ownerUserId);
+      if (refusal !== undefined) return ownerRefusalResponse(refusal);
       return yield* httpEffect;
     });
   },

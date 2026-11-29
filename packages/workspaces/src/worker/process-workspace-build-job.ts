@@ -116,6 +116,7 @@ import {
   withPinnedEgressPolicy,
 } from "./egress-proxy-launch.js";
 import {
+  fallingBackTo,
   WorkspaceBuildJobProcessingError,
   swallowingFailure as sharedSwallowingFailure,
   toWorkspaceBuildJobProcessingError,
@@ -1359,7 +1360,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       job.runId === null
         ? undefined
         : yield* Effect.suspend(() => attempts.getAttemptById(job.runId ?? "")).pipe(
-            Effect.catchCause(() => Effect.succeed(undefined)),
+            fallingBackTo(`Launch of run ${job.runId}: reading its attempt for labels`, undefined),
           );
     const workspaceRepo = yield* Effect.serviceOption(WorkspaceRepo);
     const workspaceRow =
@@ -1367,7 +1368,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         ? undefined
         : yield* Effect.suspend(() =>
             workspaceRepo.value.getWorkspaceByAttemptId(job.runId ?? ""),
-          ).pipe(Effect.catchCause(() => Effect.succeed(undefined)));
+          ).pipe(
+            fallingBackTo(
+              `Launch of run ${job.runId}: reading its workspace for labels`,
+              undefined,
+            ),
+          );
     const labelWorkspaceId = workspaceRow?.id;
     // A standby / bindable-mount workspace relaunches with its recorded binds (sealantd ADR-0014):
     // the daemon re-applies them before the harness starts, so a restart keeps its worktree.

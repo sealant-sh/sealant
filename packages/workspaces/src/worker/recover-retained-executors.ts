@@ -94,6 +94,7 @@ import {
   type DeletionTicket,
   type RecoveryTicket,
 } from "./capture-drain.js";
+import { fallingBackTo } from "./errors.js";
 import { asLaunchFollowUp } from "./launch-trace.js";
 
 export interface RecoveryBackoff {
@@ -198,7 +199,7 @@ const recoverCaptureToken = (
             return undefined;
           }
         }),
-        Effect.catchCause(() => Effect.succeed(undefined)),
+        fallingBackTo("Executor recovery: unsealing the capture token", undefined),
       );
 
 const DEFAULT_MAX_PER_TICK = 10;
@@ -240,7 +241,9 @@ export const recoverRetainedExecutorsEffect = Effect.fn(
     (row) =>
       runtimeInstances
         .getRuntimeInstanceByRunId(row.runId)
-        .pipe(Effect.catchCause(() => Effect.succeed(undefined))),
+        .pipe(
+          fallingBackTo(`Executor recovery · run ${row.runId}: reading its runtime`, undefined),
+        ),
     { concurrency: 8 },
   );
   const ordered = due
@@ -297,7 +300,7 @@ const recoveryAttempt = (options: RecoverRetainedExecutorsOptions, row: Workspac
           nextRecoveryAt: new Date(now() + nextRecoveryDelayMs(row.recoveryAttempts, backoff)),
         })
         .pipe(
-          Effect.catchCause(() => Effect.void),
+          fallingBackTo(`Executor recovery · run ${row.runId}: recording its attempt`, undefined),
           Effect.as("retained" as const),
         );
     return yield* recoverOne(options, row, bounds, claim).pipe(
@@ -446,7 +449,7 @@ const recoverOne = (
             "the runtime's inspection",
           ).pipe(
             Effect.map((result) => result.state),
-            Effect.catchCause(() => Effect.succeed("unknown" as const)),
+            fallingBackTo(`${prefix}: inspecting its runtime`, "unknown" as const),
           );
 
     // 1. Evidence first: an attestation or a discard may have arrived since it was retained.
@@ -647,7 +650,7 @@ const recoverOne = (
                       .getAttemptSnapshotByRunId(runId)
                       .pipe(Effect.map((found) => found?.blueprintPayload)),
                     attempt: repo.value.getAttemptById(runId),
-                  }).pipe(Effect.catchCause(() => Effect.succeed(undefined)))
+                  }).pipe(fallingBackTo(`${prefix}: reading its launch`, undefined))
                 : Effect.succeed(undefined),
             ),
           );
@@ -663,7 +666,7 @@ const recoverOne = (
           if (claimed.claimed) {
             if (restaged) {
               yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-                Effect.catchCause(() => Effect.void),
+                fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
               );
             }
             const why = `its recovery boot said there is nothing to save, but ${claimed.why}; its disk is kept until a final capture is verified or its owner discards it`;
@@ -677,7 +680,7 @@ const recoverOne = (
         // daemon's own words; exit 75 (not saved) never comes here.
         if (restaged) {
           yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-            Effect.catchCause(() => Effect.void),
+            fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
           );
         }
         yield* Effect.logWarning(
@@ -699,7 +702,7 @@ const recoverOne = (
       case "failed":
         if (restaged) {
           yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-            Effect.catchCause(() => Effect.void),
+            fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
           );
         }
         yield* Effect.logError(
@@ -737,7 +740,7 @@ const recoverOne = (
     if (restaged) {
       // The daemon read its token at boot (its control socket answered before this drain).
       yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-        Effect.catchCause(() => Effect.void),
+        fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
       );
     }
     if (outcome.kind === "drained") {

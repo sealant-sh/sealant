@@ -17,6 +17,7 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { admitEveryOwner, RequestOwnerAdmission } from "../services/service-principals.js";
 import { RequestBudgetLive } from "./request-budget.js";
 import { RequestRefusalLive } from "./request-refusal.js";
 
@@ -144,6 +145,8 @@ const serve = (refusal: Layer.Layer<RequestRefusal>) =>
       Layer.provide(stubs),
       Layer.provide(refusal),
       Layer.provide(RequestBudgetLive),
+      // Served without the authentication gate, so nothing installs an owner admission: admit all.
+      Layer.provide(Layer.succeed(RequestOwnerAdmission, admitEveryOwner)),
     ),
   );
 

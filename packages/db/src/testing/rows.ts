@@ -56,6 +56,7 @@ export const runRow = (overrides: Partial<Run> = {}): Run => ({
   changedFiles: null,
   changesReadFailedAt: null,
   recordDeletedAt: null,
+  idempotencyKey: null,
   startedAt: null,
   finishedAt: null,
   createdAt: new Date(0),
