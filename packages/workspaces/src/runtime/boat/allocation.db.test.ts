@@ -850,7 +850,7 @@ const test = async (
                 yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));
                 const adapter = new BoatRuntimeAdapter({
                   deploymentId: "test",
-                  runtime,
+                  services: yield* Effect.promise(() => runtime.context()),
                   now: () => clock.now,
                   ...(resourceGateway === undefined ? {} : { resourceGateway }),
                 });
@@ -6819,7 +6819,7 @@ describe.runIf(databaseUrl !== undefined).each([
         expect(unknown).toMatchObject({ code: "target-mismatch" });
         expect(isRemovalRefusal(unknown)).toBe(true);
         const foreign = await failure(
-          new BoatRuntimeAdapter({ deploymentId: "other", runtime: f.runtime }),
+          new BoatRuntimeAdapter({ deploymentId: "other", services: await f.runtime.context() }),
           target.sandboxId,
         );
         expect(foreign).toMatchObject({ code: "target-mismatch" });
@@ -6989,7 +6989,7 @@ describe.runIf(databaseUrl !== undefined).each([
         s.provider.beforeDeletion = () => release.promise;
         const bounded = new BoatRuntimeAdapter({
           deploymentId: "test",
-          runtime: f.runtime,
+          services: await f.runtime.context(),
           stopBoundMs: 300,
         });
         const started = Date.now();
@@ -7156,7 +7156,7 @@ const inspectFixture = async (s: AllocationFixture, inspectBoundMs?: number) => 
   const clock = { now: Date.parse("2026-11-10T00:00:00.000Z") };
   const adapter = new BoatRuntimeAdapter({
     deploymentId: "test",
-    runtime: f.runtime,
+    services: await f.runtime.context(),
     now: () => clock.now,
     ...(inspectBoundMs === undefined ? {} : { inspectBoundMs }),
   });
@@ -7525,7 +7525,10 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter inspect", () => {
     test(async (s) => {
       const f = await inspectFixture(s);
       try {
-        const other = new BoatRuntimeAdapter({ deploymentId: "other", runtime: f.runtime });
+        const other = new BoatRuntimeAdapter({
+          deploymentId: "other",
+          services: await f.runtime.context(),
+        });
         const read = f.reads();
         expect(await other.inspect({ resourceId: f.target.sandboxId })).toEqual({
           state: "running",
@@ -8904,7 +8907,10 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         });
         // Another deployment's adapter knows nothing of it.
         expect(
-          await new BoatRuntimeAdapter({ deploymentId: "other", runtime: f.runtime }).locate({
+          await new BoatRuntimeAdapter({
+            deploymentId: "other",
+            services: await f.runtime.context(),
+          }).locate({
             runId,
           }),
         ).toBeUndefined();

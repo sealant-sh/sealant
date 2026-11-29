@@ -57,7 +57,8 @@ import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
 import { Context, Effect, Exit, Layer, Result, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { assembleBoat, type BoatSnapshotBuilderFactory } from "./boat-assembly.js";
+import { assembleBoatFor } from "./boat-assembly.fixture.js";
+import type { BoatAssembly, BoatSnapshotBuilderFactory } from "./boat-assembly.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -232,15 +233,13 @@ interface Context {
   readonly deployments: { readonly a: string; readonly b: string };
   readonly builders: MadeBuilder[];
   readonly state: string;
-  readonly boat: NonNullable<Awaited<ReturnType<typeof assembleBoat>>>;
+  readonly boat: BoatAssembly;
   readonly repo: <A, E>(
     effect: Effect.Effect<A, E, BoatAccountRepo | BoatRunRepo | NativePublicationRepo>,
   ) => Promise<A>;
   readonly clientFor: BoatClientFactory;
   /** Assembles another worker's Boat on the same database, with these settings beside the cipher. */
-  readonly assemble: (
-    env: Record<string, string>,
-  ) => Promise<NonNullable<Awaited<ReturnType<typeof assembleBoat>>>>;
+  readonly assemble: (env: Record<string, string>) => Promise<BoatAssembly>;
   readonly owner: string;
   /**
    * One Boat run of an account with its VM in that account's Boat, as a launch leaves it: bound,
@@ -277,8 +276,7 @@ const withAccounts = async (
     const a = new RecordedBoat();
     const b = new RecordedBoat();
     const state = await mkdtemp(join(tmpdir(), "boat-accounts-"));
-    let boat: Context["boat"] | undefined;
-    const others: Context["boat"][] = [];
+    const closes: (() => Promise<void>)[] = [];
     try {
       const built = await Effect.runPromise(Layer.buildWithScope(makeSealantDBLayer(url), scope));
       const db = Context.get(built, SealantDB);
@@ -324,15 +322,13 @@ const withAccounts = async (
       const accountB = await store("Organization B", KEY_B);
       const builders: MadeBuilder[] = [];
       const assembleWith = async (env: Record<string, string>) => {
-        const assembled = await assembleBoat({
+        const { boat: assembled, close } = await assembleBoatFor(db, cipher, {
           env: parseWorkerEnv({
             SEALANT_CREDENTIALS_KEY: Buffer.alloc(32, 7).toString("base64"),
             SEALANT_BOAT_STATE_DIRECTORY: state,
             DOCKER_RUNTIME_ENABLED: "false",
             ...env,
           }),
-          db,
-          credentialCipher: cipher,
           docker: undefined,
           snapshotBuilder: recordingBuilders(builders),
           clientFor,
@@ -347,17 +343,14 @@ const withAccounts = async (
           // Every call reads the key's revision: a rotation is seen at once.
           revisionCheckMs: 0,
         });
+        closes.push(close);
         if (assembled === undefined) throw new Error("Boat is not assembled");
         // The start-time pass that pins the install's own key, which the worker runs unawaited.
         await assembled.startup;
         return assembled;
       };
-      boat = await assembleWith(settings);
-      const assemble: Context["assemble"] = async (env) => {
-        const other = await assembleWith(env);
-        others.push(other);
-        return other;
-      };
+      const boat = await assembleWith(settings);
+      const assemble: Context["assemble"] = assembleWith;
       const owner = `usr_${randomUUID()}`;
       await Effect.runPromise(
         db.insert(user).values({ id: owner, email: `${owner}@example.invalid`, name: "accounts" }),
@@ -448,8 +441,7 @@ const withAccounts = async (
         seedRun,
       });
     } finally {
-      await boat?.dispose();
-      for (const other of others) await other.dispose();
+      for (const close of closes) await close();
       await Promise.all([fallback.close(), a.close(), b.close()]);
       await Effect.runPromise(Scope.close(scope, Exit.void));
       await rm(state, { recursive: true, force: true });
@@ -1066,7 +1058,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       run: (c: {
         readonly db: DB;
         readonly fake: FakeBoat;
-        readonly worker: NonNullable<Awaited<ReturnType<typeof assembleBoat>>>;
+        readonly worker: BoatAssembly;
         readonly faults: { crashes: number; gate?: Promise<void> };
         readonly store: (
           organization: string | null,
@@ -1131,7 +1123,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         setup.prepare?.(fake);
         await fake.start();
         const state = await mkdtemp(join(tmpdir(), "boat-wallet-"));
-        let worker: NonNullable<Awaited<ReturnType<typeof assembleBoat>>> | undefined;
+        let close: (() => Promise<void>) | undefined;
         try {
           const built = await Effect.runPromise(
             Layer.buildWithScope(makeSealantDBLayer(url), scope),
@@ -1158,15 +1150,13 @@ describe.skipIf(DATABASE_URL === undefined)(
                 ? {}
                 : { organization: options.organization }),
             });
-          worker = await assembleBoat({
+          const made = await assembleBoatFor(db, cipher, {
             env: parseWorkerEnv({
               SEALANT_CREDENTIALS_KEY: Buffer.alloc(32, 7).toString("base64"),
               SEALANT_BOAT_STATE_DIRECTORY: state,
               DOCKER_RUNTIME_ENABLED: "false",
               ...setup.settings,
             }),
-            db,
-            credentialCipher: cipher,
             docker: undefined,
             snapshotBuilder: walletBuilders(faults),
             clientFor,
@@ -1189,8 +1179,9 @@ describe.skipIf(DATABASE_URL === undefined)(
                   : { organization: options.organization }),
               }),
           });
-          if (worker === undefined) throw new Error("Boat is not assembled");
-          const assembled = worker;
+          close = made.close;
+          const assembled = made.boat;
+          if (assembled === undefined) throw new Error("Boat is not assembled");
           await assembled.startup;
           const owner = `usr_${randomUUID()}`;
           await Effect.runPromise(
@@ -1406,7 +1397,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             },
           });
         } finally {
-          await worker?.dispose();
+          await close?.();
           await fake.stop();
           await Effect.runPromise(Scope.close(scope, Exit.void));
           await rm(state, { recursive: true, force: true });
