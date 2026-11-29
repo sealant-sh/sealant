@@ -34,8 +34,11 @@ own branch, gone with the branch at its squash merge, so `sync` names the squash
 (the worker runtime rebuild, 2026-11-29): `process-workspace-stop.ts` lost its Promise wrapper (the
 worker calls `processWorkspaceStopEffect` directly), and `process-workspace-build-job.ts` hands the
 launch the fiber's `AbortSignal` in its hooks, which `BoatRuntimeAdapter` does not read; no guard,
-order or covered column changed, so no model change. Run with tlx at the commit `docs/formal/tlx.sh`
-pins, which gives TLC's verdicts and counts on every case ("The checker" below).
+order or covered column changed, so no model change. Read again at `059c35a3` (SLNT-1440,
+2026-11-29): `BoatRuntimeAdapter` now reads that signal, and an abort is `LCrash`; the worker builds
+Boat on its layer graph with the same statements in the same order; no model change ("Covered hunks
+read without a model change"). Run with tlx at the commit `docs/formal/tlx.sh` pins, which gives
+TLC's verdicts and counts on every case ("The checker" below).
 
 ## The two promises
 
@@ -286,6 +289,19 @@ which gives P2-B its form without a stall.
   the process's observers. Spans and links are neither a statement nor a Boat call, and no guard,
   order or Boat answer changed. No action moved. With SLNT-1397's hunks above, every covered hunk
   since `e71c0dcd` is read, so `sync` moves to `393ff282`.
+- SLNT-1440 (Boat on the worker's layer graph), `adapter.ts` and `boat-assembly.ts`: the adapter
+  runs on a `Context` of its account's owners instead of a `ManagedRuntime`, and the assembly builds
+  those owners, the tunnel carrier and the catalogs in scopes of the worker's graph over its one
+  pool; the statements and Boat calls are the same, in the same order. `launch` now honours its
+  hooks' `AbortSignal`: an abort interrupts the step in flight (VM preparation, readiness, the
+  control read) and starts no later one. That is `LCrash`: the launch ends between two steps, a
+  request it sent may still reach Boat (`create` is never aborted), and its lease goes as a crash's
+  does (`LeaseLapses`); the VM sweep and convergence then settle the run as they do after a crash.
+  `inspect` now throws a defect and passes an interruption through instead of answering `running`;
+  either ends the inspection between `IGet` and `IObserveWrite`, as its own timeout already could,
+  and every caller takes a failed inspection for one that observed nothing. `sweepKeyProofs` reads
+  the same `BoatKeyProofRepo`, built once instead of per pass. No guard, order or Boat answer
+  changed; no action moved. `sync` moves to `059c35a3`.
 
 ## Each property fails on a broken variant
 
