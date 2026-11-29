@@ -36,12 +36,13 @@ import {
 } from "@sealant/db";
 import { TelemetryQuery } from "@sealant/telemetry";
 import {
+  type DaemonAddress,
+  DaemonConnections,
+  type DaemonRpc,
   SealantControlError,
-  SealantRuntime,
   sealantTargetForRuntimeInstance,
   PROCESS_USER_CAPABILITY,
   type ProcessUserChannel,
-  type SealantSession as DaemonConnection,
   type SealantTarget,
 } from "@sealant/workspaces";
 import { Effect, Stream } from "effect";
@@ -225,6 +226,20 @@ export const requireSession = Effect.fnUntraced(function* (
 export const resolveDaemonTarget = (workspaceId: string) =>
   resolveDaemonInstance(workspaceId).pipe(Effect.map((resolved) => resolved?.target));
 
+/** The workspace's live daemon as `DaemonConnections` reaches it; undefined as for the target. */
+export const resolveDaemonAddress = (workspaceId: string) =>
+  resolveDaemonInstance(workspaceId).pipe(Effect.map(daemonAddressOf));
+
+/** A resolved executor's daemon address, when this process can reach it. */
+export const daemonAddressOf = (
+  resolved:
+    | { readonly instance: { readonly runId: string }; readonly target: SealantTarget | undefined }
+    | undefined,
+): DaemonAddress | undefined =>
+  resolved?.target === undefined
+    ? undefined
+    : { instance: resolved.instance.runId, target: resolved.target };
+
 /**
  * The workspace's ready executor and how to reach its daemon (`target` undefined when this process
  * has no way to); `undefined` when there is no ready executor.
@@ -254,19 +269,14 @@ export const resolveDaemonInstance = Effect.fnUntraced(function* (workspaceId: s
   };
 });
 
-/** Run `f` over a short-lived daemon connection (scoped: the bridge is torn down after). */
-const withDaemon = <A, E>(
-  target: SealantTarget,
-  f: (daemon: DaemonConnection) => Effect.Effect<A, E>,
-) =>
+/**
+ * Run `f` over a pooled connection to the daemon (`DaemonConnections`). Sessions are daemon-owned,
+ * so no call here needs a connection of its own: each is one request and its answer.
+ */
+const withDaemon = <A, E>(address: DaemonAddress, f: (daemon: DaemonRpc) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const runtime = yield* SealantRuntime;
-    return yield* Effect.scoped(
-      Effect.gen(function* () {
-        const daemon = yield* runtime.connect(target);
-        return yield* f(daemon);
-      }),
-    );
+    const connections = yield* DaemonConnections;
+    return yield* connections.withSession(address, f);
   });
 
 const isDaemonSessionGone = (error: unknown): boolean =>
@@ -285,11 +295,12 @@ type OpenedLeader =
   | { readonly kind: "unknown"; readonly reason: string };
 
 /**
- * The leader the daemon opened for `runId` (its sessions carry the run as `executionId`), asked on
- * a fresh connection: how an open whose answer was lost learns whether it happened.
+ * The leader the daemon opened for `runId` (its sessions carry the run as `executionId`), asked
+ * again (a connection that broke on the open is not reused): how an open whose answer was lost
+ * learns whether it happened.
  */
-const findOpenedLeader = (target: SealantTarget, runId: string) =>
-  withDaemon(target, (daemon) => daemon.listSessions).pipe(
+const findOpenedLeader = (address: DaemonAddress, runId: string) =>
+  withDaemon(address, (daemon) => daemon.listSessions).pipe(
     Effect.map((listed): OpenedLeader => {
       const leader = listed.find((summary) => summary.executionId === runId);
       return leader === undefined
@@ -580,8 +591,8 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
       return yield* new SessionBadGatewayError({ message: verdict.message });
     }
   }
-  const target = resolved?.target;
-  if (target === undefined) {
+  const address = daemonAddressOf(resolved);
+  if (address === undefined) {
     return yield* new SessionConflictError({
       message: "The workspace has no ready runtime to host a session.",
     });
@@ -654,7 +665,7 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
 
   yield* waitForRecorder(runId, sessionId);
 
-  const opened = yield* withDaemon(target, (daemon) =>
+  const opened = yield* withDaemon(address, (daemon) =>
     Effect.gen(function* () {
       // A session as a user: the daemon this connection reached is asked again, whatever the
       // kept answer said, so a daemon without `exec.user` (which would ignore `user` and open
@@ -691,7 +702,7 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
         { discard: true },
       ).pipe(Effect.ignore, Effect.andThen(Effect.fail(new SessionBadGatewayError({ message }))));
       if (error instanceof SealantControlError) return settle;
-      return findOpenedLeader(target, runId).pipe(
+      return findOpenedLeader(address, runId).pipe(
         Effect.flatMap((found) => {
           if (found.kind === "found") return Effect.succeed(found.leader);
           if (found.kind === "absent") return settle;
@@ -854,7 +865,7 @@ const withLiveSession = <A, E>(
     readonly requiredScope: AccessTokenScope;
   },
   f: (
-    daemon: DaemonConnection,
+    daemon: DaemonRpc,
     session: WorkspaceSession & { daemonSessionId: string; daemonProcessId: string },
   ) => Effect.Effect<A, E>,
 ) =>
@@ -871,14 +882,14 @@ const withLiveSession = <A, E>(
         message: `Session ${session.id} is not running (status: ${session.status}).`,
       });
     }
-    const target = yield* resolveDaemonTarget(session.workspaceId);
-    if (target === undefined) {
+    const address = yield* resolveDaemonAddress(session.workspaceId);
+    if (address === undefined) {
       yield* reconcileSession(session).pipe(Effect.ignore);
       return yield* new SessionConflictError({
         message: "The workspace runtime is not available.",
       });
     }
-    return yield* withDaemon(target, (daemon) =>
+    return yield* withDaemon(address, (daemon) =>
       f(daemon, { ...session, daemonSessionId, daemonProcessId }),
     ).pipe(
       Effect.catchIf(isDaemonSessionGone, () =>
@@ -987,12 +998,12 @@ export const closeSession = Effect.fn("sealant.session.close")(function* (input:
     return yield* sessionWithHighWater(session);
   }
 
-  const target = yield* resolveDaemonTarget(session.workspaceId);
+  const address = yield* resolveDaemonAddress(session.workspaceId);
   // An open whose answer was lost left no daemon ids: the leader, if it runs, is found by its run
   // and recorded first, so it is stopped here and its exit is recognised below.
   let current = session;
-  if (target !== undefined && current.daemonSessionId === null) {
-    const found = yield* findOpenedLeader(target, current.runId);
+  if (address !== undefined && current.daemonSessionId === null) {
+    const found = yield* findOpenedLeader(address, current.runId);
     // The daemon cannot say whether a leader runs: nothing is settled, so the session keeps
     // recording and a later close can still find and stop it.
     if (found.kind === "unknown") {
@@ -1013,9 +1024,9 @@ export const closeSession = Effect.fn("sealant.session.close")(function* (input:
       current = recorded ?? current;
     }
   }
-  if (target !== undefined && current.daemonSessionId !== null) {
+  if (address !== undefined && current.daemonSessionId !== null) {
     const daemonSessionId = current.daemonSessionId;
-    yield* withDaemon(target, (daemon) => daemon.closeSession(daemonSessionId)).pipe(
+    yield* withDaemon(address, (daemon) => daemon.closeSession(daemonSessionId)).pipe(
       // Already gone daemon-side is success for a close.
       Effect.catchIf(isDaemonSessionGone, () => Effect.void),
       Effect.mapError(

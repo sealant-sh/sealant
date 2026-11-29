@@ -10,12 +10,14 @@ export * from "./run-telemetry.js";
 export * from "./ingester.js";
 export * from "./redelivery.js";
 export * from "./retention.js";
+export type { CommandOutput } from "./command-output.js";
 export {
   captureRun,
   type ClaimedRun,
   DAEMON_CONNECT_RETRY,
   ExecLaunchFailedError,
   executeExecRun,
+  type ExecRunAnswer,
   ExecRunNotCreatedError,
   ExecRunUnreadableError,
   ExecRunUnsettledError,

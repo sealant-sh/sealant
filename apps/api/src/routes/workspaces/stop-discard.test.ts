@@ -27,6 +27,7 @@ import {
   runtimeInstanceRow,
   workspaceRow,
 } from "@sealant/db/testing/rows";
+import { DaemonConnections } from "@sealant/workspaces";
 import { Effect, Layer, Logger } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -163,6 +164,8 @@ const harness = (
         return Promise.resolve();
       },
     }),
+    // A stop asks nothing of the daemon; it only lets its pooled connections go.
+    Layer.mock(DaemonConnections, { evict: () => Effect.void }),
   );
   const stop = (
     payload: {

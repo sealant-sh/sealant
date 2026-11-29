@@ -1,11 +1,13 @@
 /**
- * An exec run in its request (`execWorkspaceInRequest`): after `execWorkspace`'s admission the run
- * is created, claimed and recorded inside the request, never queued, and the settled run comes
- * back. Its checks have their own bound; its budget covers the run: past it no further command is
- * sent and the run fails. Driven against the telemetry package's scripted workspace and typed
- * repositories. A service key is configured before the dynamic import because runtime-env parses
- * process.env at module load.
+ * An exec run in its request (`execWorkspaceInRequest`, `POST /v1/workspaces/:id/exec-sync`):
+ * after `execWorkspace`'s admission the run is created, claimed and recorded inside the request,
+ * never queued, and the settled run comes back with what each command printed. Its checks have
+ * their own bound; its budget covers the run: past it no further command is sent and the run
+ * fails. Driven against the telemetry package's scripted workspace and typed repositories, and
+ * served through the contract's own two endpoints. A service key is configured before the dynamic
+ * import because runtime-env parses process.env at module load.
  */
+import { WorkspacesGroup } from "@sealant/api-contracts";
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
   FAKE_WORKSPACE_ID,
@@ -14,8 +16,10 @@ import {
   fakeWorkspaceRepos,
   isChangesReading,
 } from "@sealant/telemetry/testing";
-import { Duration, Effect, Layer, Result } from "effect";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { Deferred, Duration, Effect, Layer, Result } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { HttpApi, HttpApiBuilder, HttpApiGroup } from "effect/http-api";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 process.env["SEALANT_SERVICE_KEYS"] = "svc-test";
 
@@ -56,7 +60,7 @@ const world = (
           .pipe(Effect.provide(layer)),
       ),
     );
-  return { ...exec, run };
+  return { ...exec, layer, run };
 };
 
 describe("an exec run in its request", () => {
@@ -64,8 +68,8 @@ describe("an exec run in its request", () => {
     const w = world();
     const answered = await w.run(["3", "0"]);
     if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
-    expect(answered.success).toMatchObject({ status: "completed", exitCode: 0 });
-    const runId = answered.success.runId;
+    expect(answered.success.run).toMatchObject({ status: "completed", exitCode: 0 });
+    const runId = answered.success.run.runId;
     expect(
       w.sent
         .filter((exec) => exec.executionId === runId && !isChangesReading(exec))
@@ -77,8 +81,8 @@ describe("an exec run in its request", () => {
     const w = world();
     const answered = await w.run(["hang", "0"], { budget: "150 millis", syncBack: "50 millis" });
     if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
-    const runId = answered.success.runId;
-    expect(answered.success).toMatchObject({
+    const runId = answered.success.run.runId;
+    expect(answered.success.run).toMatchObject({
       status: "failed",
       errorMessage: `Run ${runId} ran past its budget: no further command was sent, and one already started may still be running.`,
     });
@@ -154,5 +158,148 @@ describe("the credential sync-back after an exec in its request", () => {
     const answered = await w.run(["0"], undefined, await moduleWithKey(undefined));
     expect(Result.isSuccess(answered)).toBe(true);
     expect(w.steps).not.toContain("sync-back");
+  });
+});
+
+/** The contract's two exec-sync endpoints, served over `world`'s layer as the API serves them. */
+const ExecSyncApi = HttpApi.make("execSync").add(
+  HttpApiGroup.make("workspaces")
+    .add(WorkspacesGroup.endpoints.execWorkspaceSync)
+    .add(WorkspacesGroup.endpoints.execWorkspaceSyncAsUser)
+    .prefix("/v1/workspaces"),
+);
+
+const disposers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await Promise.all(disposers.splice(0).map((dispose) => dispose()));
+});
+
+const served = (w: ReturnType<typeof world>) => {
+  const handlers = HttpApiBuilder.group(ExecSyncApi, "workspaces", (handle) =>
+    handle
+      .handle("execWorkspaceSync", ({ params, payload }) =>
+        workspacesModule.execWorkspaceInRequest({ workspaceId: params.workspaceId, payload }),
+      )
+      .handle("execWorkspaceSyncAsUser", ({ params, payload }) =>
+        workspacesModule.execWorkspaceInRequest({
+          workspaceId: params.workspaceId,
+          payload,
+          asUser: true,
+        }),
+      ),
+  );
+  const { handler, dispose } = HttpRouter.toWebHandler(
+    HttpApiBuilder.layer(ExecSyncApi).pipe(
+      Layer.provide(handlers),
+      HttpRouter.provideRequest(w.layer),
+      Layer.provide(HttpServer.layerServices),
+    ),
+    { disableLogger: true },
+  );
+  disposers.push(dispose);
+  return async (route: "exec-sync" | "exec-sync-as-user", body: unknown, signal?: AbortSignal) => {
+    const response = await handler(
+      new Request(`http://localhost/v1/workspaces/${FAKE_WORKSPACE_ID}/${route}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+        ...(signal === undefined ? {} : { signal }),
+      }),
+    );
+    return { status: response.status, body: (await response.json()) as unknown };
+  };
+};
+
+const commands = (args: readonly string[]) =>
+  args.map((arg) => ({ executable: "check", args: [arg] }));
+
+describe("POST /v1/workspaces/:id/exec-sync", () => {
+  it("answers in the one request with the settled run and what each command printed", async () => {
+    const w = world({ prints: true });
+    const answer = await served(w)("exec-sync", {
+      ownerUserId: OWNER,
+      commands: commands(["2", "0"]),
+    });
+    expect(answer).toMatchObject({
+      status: 200,
+      body: {
+        run: { status: "completed", exitCode: 0, harnessId: "exec" },
+        results: [
+          { exitCode: 2, stdout: "2", stderr: "2 on stderr", truncated: false },
+          { exitCode: 0, stdout: "0", stderr: "0 on stderr", truncated: false },
+        ],
+      },
+    });
+    // Created, claimed and settled here: no queue, no worker, no poll.
+    expect(w.steps.slice(0, 3)).toEqual(["create", "claim", "completed"]);
+  });
+
+  it("refuses a user on /exec-sync, as /exec does, and runs nothing", async () => {
+    const w = world();
+    const answer = await served(w)("exec-sync", {
+      ownerUserId: OWNER,
+      commands: commands(["0"]),
+      user: "mend-40001",
+    });
+    expect(answer).toMatchObject({
+      status: 409,
+      body: { _tag: "WorkspaceConflictError", code: "user-unsupported" },
+    });
+    expect(w.steps).toEqual([]);
+  });
+
+  it("refuses a user out of range on /exec-sync-as-user before anything runs", async () => {
+    const w = world();
+    const answer = await served(w)("exec-sync-as-user", {
+      ownerUserId: OWNER,
+      commands: commands(["0"]),
+      user: "root",
+    });
+    expect(answer).toMatchObject({
+      status: 409,
+      body: { _tag: "WorkspaceConflictError", code: "user-unsupported" },
+    });
+    expect(w.steps).toEqual([]);
+  });
+
+  it("answers 404 to another owner, and runs nothing", async () => {
+    const w = world();
+    const answer = await served(w)("exec-sync", {
+      ownerUserId: "usr_mallory",
+      commands: commands(["0"]),
+    });
+    expect(answer).toMatchObject({ status: 404, body: { _tag: "WorkspaceNotFoundError" } });
+    expect(w.steps).toEqual([]);
+  });
+
+  it("fails the run when its client goes away, and sends no further command", async () => {
+    const w = world();
+    const client = new AbortController();
+    const answered = served(w)(
+      "exec-sync",
+      { ownerUserId: OWNER, commands: commands(["hang", "0"]) },
+      client.signal,
+    ).catch(() => "abandoned");
+    await Effect.runPromise(Deferred.await(w.hanging));
+    client.abort();
+    await answered;
+    await vi.waitFor(() => expect(w.row()?.status).toBe("failed"));
+    const runId = w.row()?.id ?? "";
+    expect(w.row()?.errorMessage).toBe(
+      `Run ${runId} was interrupted before it completed: no further command was sent, and one already started may still be running.`,
+    );
+    expect(w.sent.filter((exec) => !isChangesReading(exec)).map((exec) => exec.args)).toEqual([
+      ["hang"],
+    ]);
+  });
+
+  it("answers 409 when no executor is ready, before any run exists", async () => {
+    const w = world({ ready: false });
+    const answer = await served(w)("exec-sync", { ownerUserId: OWNER, commands: commands(["0"]) });
+    expect(answer).toMatchObject({
+      status: 409,
+      body: { _tag: "WorkspaceConflictError", code: "workspace-not-running" },
+    });
+    expect(w.steps).toEqual([]);
   });
 });

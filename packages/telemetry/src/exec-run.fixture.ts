@@ -3,7 +3,8 @@
  * sink, and a run repository that keeps one run's row. A command's first argument says how the
  * daemon answers it: an exit code, `hang` (it never exits), `lost` (the exec's answer is lost) or
  * `refused` (the daemon refuses it, error 3). Every other exec (the changes reading, a sync-back
- * read) exits with `readExitCode`. A call nothing scripts dies, naming itself.
+ * read) exits with `readExitCode`. A call nothing scripts dies, naming itself. With `prints`, a
+ * command prints its first argument to stdout and `<argument> on stderr` to stderr before it exits.
  */
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import {
@@ -24,6 +25,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstanceRepoService,
 } from "@sealant/db";
+import { StreamKind } from "@sealant/runtime-client";
 import {
   type Capabilities,
   CapabilitiesSchema,
@@ -81,6 +83,35 @@ export const capabilitiesReport = (supports: readonly string[]): Capabilities =>
 /** The daemon's answer to an exec it started. */
 export const execAccepted = (processId: string, pid: number): ExecAccepted =>
   create(ExecAcceptedSchema, { processId, pid });
+
+/** One chunk a process printed, as the daemon reports it. */
+export const printedEvent = (
+  processId: string,
+  stream: "stdout" | "stderr",
+  text: string,
+  executionId?: string,
+): EventEnvelope =>
+  create(EventEnvelopeSchema, {
+    schemaVersion: 1,
+    eventId: `evt_${processId}_${stream}`,
+    runtimeId: "rt_1",
+    sequence: 1n,
+    observedAt: 1n,
+    monotonicTimestamp: 1n,
+    captureMethod: 1,
+    confidence: 1,
+    processId,
+    ...(executionId === undefined ? {} : { executionId }),
+    payload: {
+      case: "ioChunk",
+      value: {
+        stream: stream === "stdout" ? StreamKind.STDOUT : StreamKind.STDERR,
+        byteCount: BigInt(Buffer.byteLength(text)),
+        streamOffset: 0n,
+        content: new TextEncoder().encode(text),
+      },
+    },
+  });
 
 /** The daemon's `processExited` for one process. */
 export const exitedEvent = (
@@ -147,6 +178,8 @@ export interface FakeExecWorldOptions {
   readonly failRead?: boolean;
   /** The credential sync-back's first read: answers (nothing to sync) or never answers. */
   readonly syncBack?: "answers" | "hangs";
+  /** A run's command prints before it exits (see the module comment). */
+  readonly prints?: boolean;
 }
 
 export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
@@ -206,7 +239,14 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
           Stream.flatMap(() => Stream.never),
         );
       }
-      return Stream.make(exitedEvent(processId, Number(outcome), last?.executionId));
+      const exited = exitedEvent(processId, Number(outcome), last?.executionId);
+      if (options.prints !== true || last === undefined || isRead(last)) return Stream.make(exited);
+      const said = last.args?.[0] ?? "";
+      return Stream.make(
+        printedEvent(processId, "stdout", said, last.executionId),
+        printedEvent(processId, "stderr", `${said} on stderr`, last.executionId),
+        exited,
+      );
     }),
     writeStdin: unscripted("writeStdin"),
     closeStdin: unscripted("closeStdin"),
