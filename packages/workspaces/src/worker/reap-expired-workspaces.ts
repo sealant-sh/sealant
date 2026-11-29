@@ -1,27 +1,18 @@
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
-  ConnectedAccountRepoLive,
-  SealantDB,
-  WorkspaceAttemptRepoLive,
   WorkspaceRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive } from "../sealantd/runtime.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
 import type { CaptureDrainLedger, CaptureDrainSettings } from "./capture-drain.js";
 import { asLaunchFollowUp } from "./launch-trace.js";
 import { processWorkspaceStopEffect, type WorkspaceStopOutcome } from "./process-workspace-stop.js";
 
 export interface ReapExpiredWorkspacesOptions {
-  readonly db: DB;
   readonly runtimeAdapters: readonly RuntimeAdapterLifecycle[];
   /** Upper bound on workspaces stopped per tick, so a sweep can't run unbounded. Defaults to 5. */
   readonly maxReapsPerTick?: number;
@@ -88,7 +79,7 @@ const reapTrace = (instance: WorkspaceRuntimeInstance, reason: string) =>
     "sealant.reap.reason": reason,
   });
 
-export const reapExpiredWorkspacesEffect = (options: Omit<ReapExpiredWorkspacesOptions, "db">) => {
+export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOptions) => {
   const { maxReapsPerTick, runtimeAdapters, credentialCipher, targetOptions } = options;
   const maxReaps = maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK;
   const drainFor = (label: string) =>
@@ -204,28 +195,4 @@ export const reapExpiredWorkspacesEffect = (options: Omit<ReapExpiredWorkspacesO
 
     return reaped;
   });
-};
-
-export const reapExpiredWorkspaces = async (
-  options: ReapExpiredWorkspacesOptions,
-): Promise<number> => {
-  const { db, ...effectOptions } = options;
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    // The shared stop path's pre-teardown credential sync-back needs the attempt snapshot (for
-    // the blueprint refs), the connected-account repo, and the docker exec bridge.
-    WorkspaceAttemptRepoLive,
-    ConnectedAccountRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-
-  // Each executor the sweep acts on is a trace of its own, linked to its launch; the sweep's own
-  // reads start none (`mayStartTrace`).
-  return Effect.runPromise(
-    withProcessObservers(
-      reapExpiredWorkspacesEffect(effectOptions).pipe(
-        Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-      ),
-    ),
-  );
 };

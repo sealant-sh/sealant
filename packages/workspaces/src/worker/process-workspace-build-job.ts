@@ -1513,7 +1513,9 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     }
     if (yield* Deferred.isDone(abandon)) return yield* abandonedLaunch;
     const runtimeLaunchResult = yield* Effect.tryPromise({
-      try: () =>
+      // The fiber's signal: when the launch is abandoned (the race below) or the worker shuts
+      // down, the adapter stops waiting instead of booting on behind a launch nobody awaits.
+      try: (signal) =>
         prepared.launch(
           {
             blueprint: spec,
@@ -1549,10 +1551,11 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
             // runtime it can be found by (a capture executor is retained from its start).
           },
           job.runId === null
-            ? {}
+            ? { signal }
             : {
                 onStarted: recordReadyIdentity(job.runId),
                 onReady: recordReadyIdentity(job.runId),
+                signal,
               },
         ),
       catch: toWorkspaceBuildJobProcessingError,

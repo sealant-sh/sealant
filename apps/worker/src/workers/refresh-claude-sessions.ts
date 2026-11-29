@@ -28,22 +28,13 @@ import {
   resolveClaudeCodeExecutable,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
-  SealantDB,
-  WorkspaceCredentialHomeRepoLive,
-  CredentialPlacementRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
-  type ConnectedAccount,
-  type DB,
-} from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistClaudeCredentialsIfNewer,
   pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Effect, Layer, Predicate } from "effect";
+import { Clock, Effect, Predicate } from "effect";
 
 /** How often the sweeper scans for stale session credentials. */
 export const CLAUDE_SESSION_REFRESH_INTERVAL_MS = 15 * 60 * 1_000;
@@ -277,46 +268,24 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
 });
 
 export interface RefreshClaudeSessionCredentialsOptions {
-  readonly db: DB;
   readonly credentialCipher: CredentialCipherService;
   /** How the push reaches running workspaces (the worker's own target derivation). */
   readonly targetOptions?: SealantTargetDerivationOptions;
 }
 
 /**
- * Concurrency guard: one sweep at a time per worker process. A refresh must never run twice
- * concurrently for the same account — concurrent rotations of one session can brick it — and
- * within a sweep the accounts are processed strictly sequentially.
- */
-let sweepInProgress = false;
-
-/**
  * One sweeper tick: scan active claude credentials-json accounts and refresh every stale one.
  * Returns the number of accounts refreshed. Never rejects on per-account trouble (warnings only);
  * only infrastructure failures (db unreachable) reject, which the caller logs.
  */
-export const refreshClaudeSessionCredentials = async (
-  options: RefreshClaudeSessionCredentialsOptions,
-): Promise<number> => {
-  if (sweepInProgress) {
-    return 0;
-  }
-  sweepInProgress = true;
-
-  const dataAccessLayer = Layer.mergeAll(
-    ConnectedAccountRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceCredentialHomeRepoLive,
-    CredentialPlacementRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
-
-  const program = Effect.gen(function* () {
+export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.claude_refresh_sweep")(
+  function* (options: RefreshClaudeSessionCredentialsOptions) {
     const accounts = yield* ConnectedAccountRepo;
     const candidates = yield* accounts.listActiveByProviderKind({
       provider: "claude",
       kind: "credentials-json",
     });
-    const now = Date.now();
+    const now = yield* Clock.currentTimeMillis;
 
     let refreshed = 0;
     for (const account of candidates) {
@@ -349,13 +318,7 @@ export const refreshClaudeSessionCredentials = async (
       }
     }
     return refreshed;
-  });
-
-  try {
-    return await Effect.runPromise(program.pipe(Effect.provide(dataAccessLayer)));
-  } finally {
-    sweepInProgress = false;
-  }
-};
+  },
+);
 
 export { refreshOneAccount as refreshClaudeSessionAccount };

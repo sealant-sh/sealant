@@ -35,7 +35,7 @@ Consumes/provides chain:
 Service 1 (DB) -> Service 2 (Repos) -> Service 5 (HTTP impl)
                            \-> Service 3 (Capability) -/
 Service 4 (HTTP contract) -----------------------------> Service 5 (HTTP impl)
-Service 5 (HTTP impl) ---------------------------------> Runtime bootstrap (apps/api/src/index.ts)
+Service 5 (HTTP impl) ---------------------------------> Runtime bootstrap (apps/api/src/server.ts)
 ```
 
 If a new route can be explained with this same five-service chain, the wiring is correct for this
@@ -128,7 +128,7 @@ const GitHubHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "github", (hand
 });
 ```
 
-Runtime composition (`apps/api/src/index.ts`) provides layers bottom-up:
+Runtime composition (`apps/api/src/server.ts`) provides layers bottom-up:
 
 ```ts
 const databaseClientLayer = SealantDBLive.pipe(
@@ -180,7 +180,7 @@ const runnable = program.pipe(Effect.provide(makeSealantDBLayer(databaseUrl)));
 `packages/db/src/layers.ts` then bundles repository layers into convenience aggregates —
 `GitHubDataAccessLive` for the GitHub-only surface, `ControlPlaneDataAccessLive` as the "most
 repositories" default most of `apps/api` provides. Neither constructs `SealantDB` itself; the app
-boundary (`apps/api/src/index.ts`) provides it.
+boundary (`apps/api/src/server.ts`) provides it.
 
 ## Error strategy
 
@@ -209,7 +209,7 @@ multiple runtimes (HTTP + worker + scheduled job, for example).
 3. Define HTTP schemas/errors/endpoints in `packages/api-contracts`.
 4. Implement domain behavior in `apps/api/src/routes/<domain>/<domain>.module.ts`.
 5. Bind handlers in `apps/api/src/routes/<domain>/<domain>.http-api.ts`.
-6. Provide the required layers in `apps/api/src/index.ts`.
+6. Provide the required layers in `apps/api/src/server.ts` (`RequestServicesLayer`).
 7. Add tests for success paths and error mapping.
 
 ## What to avoid
@@ -223,7 +223,7 @@ multiple runtimes (HTTP + worker + scheduled job, for example).
 
 ## Reference
 
-- `apps/api/src/index.ts` — layer composition and server bootstrap.
+- `apps/api/src/server.ts` — layer composition (`ServerLayer`); `apps/api/src/index.ts` launches it.
 - `packages/db/src/client.ts`, `packages/db/src/layers.ts`, and `packages/db/src/repositories/*.ts`.
 - `packages/api-contracts/src/core-api/control-plane.ts`.
 - Effect patterns generally: the home repo's `effect` skill, which `AGENTS.md` points to.

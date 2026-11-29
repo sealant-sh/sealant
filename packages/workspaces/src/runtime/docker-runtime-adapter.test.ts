@@ -2,11 +2,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Deferred, Effect, Fiber } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { cidr, cidrContains } from "./cidr.js";
 import { parseDockerEgressPolicy } from "./docker-egress.js";
-import { DockerRuntimeAdapter, STOP_GRACE_LABEL } from "./docker-runtime-adapter.js";
+import {
+  createDockerCommandRunner,
+  DockerRuntimeAdapter,
+  STOP_GRACE_LABEL,
+} from "./docker-runtime-adapter.js";
 import { LaunchRetainedError } from "./launch-retention.js";
 import {
   isRemovalRefusal,
@@ -887,6 +892,75 @@ describe("DockerRuntimeAdapter", () => {
       "-S",
       "/run/sealant/control.sock",
     ]);
+  });
+
+  it("stops waiting for readiness as soon as the fiber that launched is interrupted", async () => {
+    const probing = Deferred.makeUnsafe<void>();
+    const commandRunner = vi.fn<
+      (command: string, args: Array<string>) => Promise<{ stdout: string; stderr: string }>
+    >(async (_command, args) => {
+      if (args[0] === "run") return { stdout: "container-id-slow\n", stderr: "" };
+      if (args[0] === "exec") {
+        Deferred.doneUnsafe(probing, Effect.void);
+        throw new Error("test: control socket not present yet");
+      }
+      if (args[0] === "logs") return { stdout: "", stderr: "" };
+      return {
+        stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
+        stderr: "",
+      };
+    });
+    const adapter = new DockerRuntimeAdapter({
+      commandRunner,
+      runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      // Far past the test's own bound: only the interruption can end the wait in time.
+      readinessTimeoutMs: 120_000,
+    });
+
+    let launching: Promise<unknown> | undefined;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.tryPromise({
+            try: (signal) => {
+              launching = adapter.launch(createLaunchInput(), { signal });
+              return launching;
+            },
+            catch: (cause) => cause,
+          }),
+        );
+        yield* Deferred.await(probing);
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+
+    await expect(launching).rejects.toThrow(/readiness wait was abandoned/);
+    const probes = commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec").length;
+    // The launch's readiness poll is every 250 ms: the wait ended within a probe or two.
+    expect(probes).toBeLessThanOrEqual(2);
+  });
+
+  it("kills a docker command when the fiber that ran it is interrupted", async () => {
+    const runner = createDockerCommandRunner("/nonexistent/docker.sock");
+    let running: Promise<unknown> | undefined;
+    const started = Date.now();
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const fiber = yield* Effect.forkChild(
+          Effect.tryPromise({
+            try: (signal) => {
+              running = runner("sleep", ["30"], { signal });
+              return running;
+            },
+            catch: (cause) => cause,
+          }),
+        );
+        yield* Effect.sleep("50 millis");
+        yield* Fiber.interrupt(fiber);
+      }),
+    );
+    await expect(running).rejects.toMatchObject({ name: "AbortError" });
+    expect(Date.now() - started).toBeLessThan(5_000);
   });
 
   it("fails launch and force-removes the container when the control socket never becomes ready", async () => {

@@ -1,18 +1,11 @@
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
-  ConnectedAccountRepoLive,
-  SealantDB,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
   type WorkspaceRuntimeInstanceStopReason,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
-import { Effect, Layer, Schedule, type Tracer } from "effect";
+import { Effect, Schedule } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -24,7 +17,6 @@ import {
   type LaunchMaterialStager,
 } from "../runtime/launch-material.js";
 import { isRemovalPending, type RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -125,16 +117,6 @@ export interface ProcessWorkspaceStopEffectOptions {
   readonly launchMaterialStager?: LaunchMaterialStager;
   /** Drain a capture-sourced workspace's queue before the runtime goes away. */
   readonly captureDrain?: WorkspaceStopCaptureDrain;
-}
-
-export interface ProcessWorkspaceStopOptions extends ProcessWorkspaceStopEffectOptions {
-  readonly db: DB;
-  /**
-   * The delivery's span (`sealant.job.process`) when a stop job runs this: the stop is traced
-   * beneath it, so it joins the trace of the request that asked for it. Absent (a stop the worker
-   * decides on itself), the stop is a trace of its own, `sealant.workspace.stop`.
-   */
-  readonly parentSpan?: Tracer.AnySpan;
 }
 
 export class WorkspaceStopProcessingError extends Error {
@@ -748,34 +730,3 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
   yield* finishStop;
   return stopOutcome("stopped");
 });
-
-export const processWorkspaceStop = async (
-  options: ProcessWorkspaceStopOptions,
-): Promise<WorkspaceStopOutcome> => {
-  const { db, parentSpan, ...effectOptions } = options;
-
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    // The pre-stop credential sync-back re-derives the blueprint from the attempt snapshot and
-    // persists rotated session files through the connected-account repo over the exec bridge.
-    WorkspaceAttemptRepoLive,
-    ConnectedAccountRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-
-  const program = processWorkspaceStopEffect(effectOptions).pipe(
-    Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-  );
-  return Effect.runPromise(
-    withProcessObservers(
-      parentSpan === undefined
-        ? program.pipe(
-            Effect.withSpan("sealant.workspace.stop", {
-              root: true,
-              attributes: { "sealant.run_id": options.runId },
-            }),
-          )
-        : Effect.withParentSpan(program, parentSpan),
-    ),
-  );
-};

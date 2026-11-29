@@ -55,27 +55,19 @@
  */
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
-  ConnectedAccountRepoLive,
   LAUNCH_RETAINED_ERROR_CODE,
-  SealantDB,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
   type WorkspaceCaptureDrain,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
-import { Deferred, Effect, Exit, Fiber, Layer, Option, Semaphore } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive, type CaptureFlushReport } from "../sealantd/runtime.js";
+import { type CaptureFlushReport } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -946,29 +938,3 @@ const driveOne = (
       },
     });
   });
-
-export interface PreserveBeforeDeadlineRunOptions extends PreserveBeforeDeadlineOptions {
-  readonly db: DB;
-}
-
-export const preserveBeforeDeadline = (
-  options: PreserveBeforeDeadlineRunOptions,
-): Promise<number> => {
-  const { db, ...effectOptions } = options;
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceAttemptRepoLive,
-    ConnectedAccountRepoLive,
-    WorkspaceCaptureDrainRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-  // Each executor the sweep acts on is a trace of its own, linked to its launch; the sweep's own
-  // reads start none (`mayStartTrace`).
-  return Effect.runPromise(
-    withProcessObservers(
-      preserveBeforeDeadlineEffect(effectOptions).pipe(
-        Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-      ),
-    ),
-  );
-};

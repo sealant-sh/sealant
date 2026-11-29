@@ -7,24 +7,14 @@
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
-  type DB,
   type RunExecClaim,
   RunRepo,
-  RunRepoLive,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  SealantDB,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
 import {
   DAEMON_CONNECT_RETRY,
-  InlineByteaArtifactStoreLive,
-  PostgresTelemetrySinkLive,
   produceExecRun,
   produceHarnessRun,
   recordConflictMessage,
@@ -44,13 +34,12 @@ import {
   type RunDotfilesApply,
   type RunExecCommand,
   SealantRuntime,
-  SealantRuntimeControlLive,
   describeUnaddressableRuntimeInstance,
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Cause, Duration, Effect, identity, Layer, Result, type Tracer } from "effect";
+import { Cause, Duration, Effect, Result, type Tracer } from "effect";
 
 /** How long `dotfiles.apply` may take to answer: the clone and the apply, not the bootstrap. */
 const DOTFILES_APPLY_TIMEOUT = Duration.minutes(10);
@@ -75,7 +64,6 @@ export interface ProcessRunExecJobOptions {
   readonly checkedExecutorRunId?: string;
   /** For tests: how the user is checked again on another executor (default: the live channel). */
   readonly processUserChannel?: ProcessUserChannel;
-  readonly db: DB;
   /**
    * Decrypt/encrypt for connected-account credentials; undefined when SEALANT_CREDENTIALS_KEY is
    * not configured. Only exercised by the best-effort credential sync-backs (codex auth.json,
@@ -303,7 +291,7 @@ export const runExecClaimAction = (
 
 /** The Effect pipeline: claim the run, resolve container, exec+capture, diff, mark terminal. */
 export const processRunExecJobEffect = (
-  options: Omit<ProcessRunExecJobOptions, "db">,
+  options: ProcessRunExecJobOptions,
 ): Effect.Effect<
   void,
   unknown,
@@ -414,29 +402,3 @@ export const processRunExecJobEffect = (
       produce,
     );
   });
-
-/** Thin Promise boundary used by the worker: builds the data-access + runtime + sink layers once. */
-export const processRunExecJob = (options: ProcessRunExecJobOptions): Promise<void> => {
-  const dbLayer = Layer.succeed(SealantDB, options.db);
-  const dataAccessLayer = Layer.mergeAll(
-    RunRepoLive,
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceAttemptRepoLive,
-    ConnectedAccountRepoLive,
-  ).pipe(Layer.provide(dbLayer));
-  const artifactLayer = InlineByteaArtifactStoreLive.pipe(Layer.provide(dbLayer));
-  const sinkLayer = PostgresTelemetrySinkLive.pipe(
-    Layer.provide(Layer.mergeAll(dbLayer, artifactLayer)),
-  );
-  const appLayer = Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive, sinkLayer);
-
-  return Effect.runPromise(
-    withProcessObservers(
-      processRunExecJobEffect(options).pipe(
-        Effect.provide(appLayer),
-        options.parentSpan === undefined ? identity : Effect.withParentSpan(options.parentSpan),
-      ),
-    ),
-  );
-};

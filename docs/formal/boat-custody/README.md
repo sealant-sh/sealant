@@ -30,9 +30,12 @@ passes the worker's `daemonTelemetry` config to `BoatRuntimeAdapter` and `BoatAc
 and `adapter.ts` calls `withLaunchTelemetry` on launch input before building `bootEnv`; no guard,
 order or covered column changed, so no model change. `f86ab004` was a commit of that pull request's
 own branch, gone with the branch at its squash merge, so `sync` names the squash commit on main,
-`99e025de`, whose covered files are the same byte for byte (SLNT-1424). Run with tlx at the commit
-`docs/formal/tlx.sh` pins, which gives TLC's verdicts and counts on every case ("The checker"
-below).
+`99e025de`, whose covered files are the same byte for byte (SLNT-1424). Read again at `4f2d4d3c`
+(the worker runtime rebuild, 2026-11-29): `process-workspace-stop.ts` lost its Promise wrapper (the
+worker calls `processWorkspaceStopEffect` directly), and `process-workspace-build-job.ts` hands the
+launch the fiber's `AbortSignal` in its hooks, which `BoatRuntimeAdapter` does not read; no guard,
+order or covered column changed, so no model change. Run with tlx at the commit `docs/formal/tlx.sh`
+pins, which gives TLC's verdicts and counts on every case ("The checker" below).
 
 ## The two promises
 

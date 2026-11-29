@@ -3,18 +3,19 @@
  * (`telemetry-ingest.ts`), leased so that of several workers one records each run, and started by
  * the control-plane events (`run.status`) rather than a poll.
  *
- * This is the worker's composition root for it: one Postgres pool, shared by the repositories, the
- * leases and the events LISTEN, and the runtime this worker reaches runs through (Docker,
- * Kubernetes, Cloudflare, or Boat through the hosted control relay the workspace worker hands it).
+ * It runs on the worker root's one Postgres pool (the repositories, the leases and the events
+ * LISTEN), and reaches runs the way the workspace worker does: Docker, Kubernetes, Cloudflare, or
+ * Boat through the hosted control relay the assembly holds. Without that relay a Boat session would
+ * never record (VM 131 run 6).
  */
-import * as PgClient from "@effect/sql-pg/PgClient";
+import type * as PgClient from "@effect/sql-pg/PgClient";
 import {
   ControlPlaneEventBusLayer,
-  RunRepoLive,
-  SealantDBLive,
+  type RunRepo,
+  type SealantDB,
   TelemetryIngestLeasesLayer,
-  WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
+  type WorkspaceRepo,
+  type WorkspaceRuntimeInstanceRepo,
 } from "@sealant/db";
 import {
   ExecutionRunResolverLive,
@@ -22,68 +23,45 @@ import {
   PostgresTelemetrySinkLive,
   TelemetryIngesterLive,
 } from "@sealant/telemetry";
-import type { WorkerEnv } from "@sealant/validators/env";
-import {
-  SealantRuntimeControlLive,
-  targetDerivationOptionsFromEnv,
-  type SealantTargetDerivationOptions,
-} from "@sealant/workspaces";
-import { Layer, ManagedRuntime, Redacted } from "effect";
-import type { SqlError } from "effect/sql/SqlError";
+import { SealantRuntimeControlLive } from "@sealant/workspaces";
+import { Effect, Layer } from "effect";
 
 import * as TelemetryIngest from "./telemetry-ingest.js";
+import { WorkspaceAssembly } from "./workspaces.js";
 
-/** What this worker cannot derive from its environment: the workspace worker's Boat control. */
-export interface TelemetryWorkerOptions {
-  readonly boatConnectMaterial?: SealantTargetDerivationOptions["boatConnectMaterial"];
-}
-
-/**
- * Starts the telemetry worker and returns its shutdown handle, in `startWorkspaceWorker`'s shape so
- * `startWorkers` can compose it. Resolves once the worker runs; `stop` interrupts every ingester,
- * releasing its lease, before the pool closes.
- */
-export const startTelemetryWorker = async (
-  env: WorkerEnv,
-  options: TelemetryWorkerOptions = {},
-) => {
-  const targetOptions: SealantTargetDerivationOptions = {
-    ...targetDerivationOptionsFromEnv(env),
-    ...(options.boatConnectMaterial === undefined
-      ? {}
-      : { boatConnectMaterial: options.boatConnectMaterial }),
-  };
-  const PgLayer = PgClient.layer({ url: Redacted.make(env.DATABASE_URL) });
-  const DbLayer = SealantDBLive.pipe(Layer.provide(PgLayer));
-  const ReposLayer = Layer.mergeAll(
-    RunRepoLive,
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    TelemetryIngestLeasesLayer.layer,
-  ).pipe(Layer.provide(DbLayer));
-  const ArtifactsLayer = InlineByteaArtifactStoreLive.pipe(Layer.provide(DbLayer));
-  const IngesterLayer = TelemetryIngesterLive.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        SealantRuntimeControlLive,
-        PostgresTelemetrySinkLive.pipe(Layer.provide(Layer.mergeAll(DbLayer, ArtifactsLayer))),
-        ExecutionRunResolverLive.pipe(Layer.provide(DbLayer)),
-      ),
+const IngesterLayer = TelemetryIngesterLive.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      SealantRuntimeControlLive,
+      PostgresTelemetrySinkLive.pipe(Layer.provide(InlineByteaArtifactStoreLive)),
+      ExecutionRunResolverLive,
     ),
-  );
-  const TelemetryWorkerLayer: Layer.Layer<never, SqlError> = TelemetryIngest.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        IngesterLayer,
-        ReposLayer,
-        TelemetryIngest.layerRunTargets(targetOptions).pipe(Layer.provide(ReposLayer)),
-        ControlPlaneEventBusLayer.layer.pipe(Layer.provide(PgLayer)),
-      ),
-    ),
-  );
+  ),
+);
 
-  const runtime = ManagedRuntime.make(TelemetryWorkerLayer);
-  // Builds the layer, which starts the worker, and fails the start if it cannot.
-  await runtime.context();
-  return { stop: () => runtime.dispose() };
-};
+/** Run targets reached with the assembly's exec target options (Boat's control relay included). */
+const RunTargetsLayer = Layer.unwrap(
+  Effect.map(WorkspaceAssembly, (assembly) =>
+    TelemetryIngest.layerRunTargets(assembly.targetOptions),
+  ),
+);
+
+export const layer: Layer.Layer<
+  never,
+  never,
+  | SealantDB
+  | PgClient.PgClient
+  | WorkspaceAssembly
+  | RunRepo
+  | WorkspaceRepo
+  | WorkspaceRuntimeInstanceRepo
+> = TelemetryIngest.layer.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      IngesterLayer,
+      RunTargetsLayer,
+      TelemetryIngestLeasesLayer.layer,
+      ControlPlaneEventBusLayer.layer,
+    ),
+  ),
+);

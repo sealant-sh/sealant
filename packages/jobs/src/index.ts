@@ -26,3 +26,13 @@ export {
 } from "./service.js";
 
 export { JobFailure, toJobFailure } from "./failure.js";
+
+export {
+  consumeScoped,
+  JobQueue,
+  JobQueueConsumerStartError,
+  type JobQueueOptions,
+  JobQueueStartError,
+  layer as jobQueueLayer,
+  layerConfig as jobQueueLayerConfig,
+} from "./layer.js";

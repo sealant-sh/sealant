@@ -41,9 +41,11 @@
     "zod-openapi": "^4.2.4"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@sealant/sdk": "workspace:*",
     "@sealant/typescript": "workspace:*",
     "@types/ws": "catalog:",
-    "dotenv-cli": "catalog:"
+    "dotenv-cli": "catalog:",
+    "vitest": "catalog:"
   }
 }

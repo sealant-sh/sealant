@@ -50,18 +50,12 @@ import type { CredentialCipherService } from "@sealant/credentials";
  * same claim rather than waiting behind a sweep already running.
  */
 import {
-  SealantDB,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
   type WorkspaceCaptureDrain,
 } from "@sealant/db";
-import { withProcessObservers } from "@sealant/observability";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Option } from "effect";
 import { z } from "zod";
 
 import {
@@ -84,7 +78,6 @@ import {
   type RuntimeAdapterLifecycle,
   type RuntimeAdapterRecoverResult,
 } from "../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -790,27 +783,3 @@ const recoverOne = (
       moving ? backoff.baseMs : nextRecoveryDelayMs(row.recoveryAttempts, backoff),
     );
   });
-
-export interface RecoverRetainedExecutorsRunOptions extends RecoverRetainedExecutorsOptions {
-  readonly db: DB;
-}
-
-export const recoverRetainedExecutors = (
-  options: RecoverRetainedExecutorsRunOptions,
-): Promise<ReadonlyMap<string, RecoveryOutcome>> => {
-  const { db, ...effectOptions } = options;
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceCaptureDrainRepoLive,
-    WorkspaceAttemptRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-  // Each executor the sweep acts on is a trace of its own, linked to its launch; the sweep's own
-  // reads start none (`mayStartTrace`).
-  return Effect.runPromise(
-    withProcessObservers(
-      recoverRetainedExecutorsEffect(effectOptions).pipe(
-        Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-      ),
-    ),
-  );
-};
