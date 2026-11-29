@@ -257,7 +257,7 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes cross-node workspace", () => {
           const sessions = yield* second.listSessions;
           expect(sessions.map((s) => s.sessionId)).toContain(opened.sessionId);
           const seen = yield* second.followSessionOutput(opened.sessionId, 0n).pipe(
-            Stream.filter((record) => record._tag === "Output"),
+            Stream.filter((record) => record.kind === "output"),
             Stream.map((record) => Buffer.from(record.data).toString()),
             Stream.scan(
               () => "",

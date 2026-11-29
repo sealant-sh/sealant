@@ -1250,12 +1250,12 @@ export interface SealantSessionOutputWindow {
 /** One element of a followed session output journal: a record, or the session's end. */
 export type SealantSessionOutput =
   | {
-      readonly _tag: "Output";
+      readonly kind: "output";
       /** The record's journal sequence: contiguous from 0 for the session's life. */
       readonly sequence: bigint;
       readonly data: Uint8Array;
     }
-  | ({ readonly _tag: "Exited" } & SealantSessionExit);
+  | ({ readonly kind: "exited" } & SealantSessionExit);
 
 /**
  * A live, connected control session against one sealantd instance. All methods are
@@ -1588,7 +1588,7 @@ const followSessionOutput = (
         Stream.zipWithIndex,
         Stream.map(([data, index]) => ({ sequence: cursor + BigInt(index), data })),
         Stream.filter((record) => record.sequence >= fromSequence),
-        Stream.map((record): SealantSessionOutput => ({ _tag: "Output", ...record })),
+        Stream.map((record): SealantSessionOutput => ({ kind: "output", ...record })),
       );
       // The iterator ends on the daemon's StreamEnd, a local teardown or a lost connection; only
       // an End with no error says the leader exited with every record sent.
@@ -1600,7 +1600,7 @@ const followSessionOutput = (
           }
           if (close.end.error !== undefined) return Effect.fail(cut(close.end.error));
           return Effect.succeed<SealantSessionOutput>({
-            _tag: "Exited",
+            kind: "exited",
             ...(close.end.exitCode === undefined ? {} : { exitCode: close.end.exitCode }),
             ...(close.end.signal === undefined ? {} : { signal: close.end.signal }),
           });

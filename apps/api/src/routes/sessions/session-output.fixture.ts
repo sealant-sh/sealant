@@ -85,14 +85,14 @@ export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSes
       const replay = Stream.fromIterable(
         journal.records.flatMap((text, index): SealantSessionOutput[] => {
           const sequence = journal.firstAvailable + BigInt(index);
-          return sequence < from ? [] : [{ _tag: "Output", sequence, data: encoder.encode(text) }];
+          return sequence < from ? [] : [{ kind: "output", sequence, data: encoder.encode(text) }];
         }),
       );
       const rest =
         journal.live !== undefined
-          ? Stream.fromQueue(journal.live).pipe(Stream.takeUntil((item) => item._tag === "Exited"))
+          ? Stream.fromQueue(journal.live).pipe(Stream.takeUntil((item) => item.kind === "exited"))
           : journal.exit !== undefined
-            ? Stream.succeed<SealantSessionOutput>({ _tag: "Exited", ...journal.exit })
+            ? Stream.succeed<SealantSessionOutput>({ kind: "exited", ...journal.exit })
             : Stream.never;
       return Stream.concat(replay, rest);
     },

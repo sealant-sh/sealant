@@ -51,7 +51,7 @@ const encoder = new TextEncoder();
 
 const sseFrame = (item: SessionOutputItem): Uint8Array =>
   encoder.encode(
-    item._tag === "Output"
+    item.kind === "output"
       ? `event: output\nid: ${item.sequence}\ndata: ${Buffer.from(item.data).toString("base64")}\n\n`
       : `event: end\ndata: ${JSON.stringify(item.ended)}\n\n`,
   );
@@ -64,7 +64,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
   (request) =>
     Effect.gen(function* () {
       const admission = yield* admitSessionRoute(request, "session:read");
-      if (admission._tag === "Refused") return admission.response;
+      if (admission.kind === "refused") return admission.response;
       const { session, url } = admission;
 
       const journal = url.searchParams.has("fromSequence");

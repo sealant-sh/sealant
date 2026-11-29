@@ -78,7 +78,11 @@ const attach = async (
   sockets.push(socket);
   const frames: Frame[] = [];
   socket.on("message", (data, isBinary) => {
-    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+    const bytes = Buffer.isBuffer(data)
+      ? data
+      : Array.isArray(data)
+        ? Buffer.concat(data)
+        : Buffer.from(data);
     frames.push(isBinary ? { binary: bytes.toString() } : { text: JSON.parse(bytes.toString()) });
   });
   const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
@@ -102,7 +106,7 @@ const liveJournal = (records: ReadonlyArray<string>) => {
   return {
     journal: { firstAvailable: 0n, records, live },
     exit: (exitCode: number) =>
-      Effect.runSync(Queue.offer(live, { _tag: "Exited", exitCode }).pipe(Effect.asVoid)),
+      Effect.runSync(Queue.offer(live, { kind: "exited", exitCode }).pipe(Effect.asVoid)),
   };
 };
 

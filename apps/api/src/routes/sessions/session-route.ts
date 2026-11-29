@@ -17,16 +17,16 @@ import { admitRawRequest } from "../../services/service-principals.js";
 import { authorize, requireSession, type SessionPrincipal } from "./sessions.module.js";
 
 export type SessionRouteAdmission =
-  | { readonly _tag: "Refused"; readonly response: HttpServerResponse.HttpServerResponse }
+  | { readonly kind: "refused"; readonly response: HttpServerResponse.HttpServerResponse }
   | {
-      readonly _tag: "Admitted";
+      readonly kind: "admitted";
       readonly session: WorkspaceSession;
       readonly principal: SessionPrincipal;
       readonly url: URL;
     };
 
 const refused = (status: number, message: string): SessionRouteAdmission => ({
-  _tag: "Refused",
+  kind: "refused",
   response: HttpServerResponse.text(message, { status }),
 });
 
@@ -54,7 +54,7 @@ export const admitSessionRoute = Effect.fnUntraced(function* (
   const ownerUserId = url.searchParams.get("ownerUserId") ?? undefined;
   const budgetRefusal = yield* admitRawRequest(ownerUserId);
   if (budgetRefusal !== undefined) {
-    return { _tag: "Refused", response: budgetRefusal } satisfies SessionRouteAdmission;
+    return { kind: "refused", response: budgetRefusal } satisfies SessionRouteAdmission;
   }
 
   const params = yield* HttpRouter.params;
@@ -72,7 +72,7 @@ export const admitSessionRoute = Effect.fnUntraced(function* (
     Effect.flatMap((principal) =>
       Effect.map(
         requireSession(sessionId, principal),
-        (session): SessionRouteAdmission => ({ _tag: "Admitted", session, principal, url }),
+        (session): SessionRouteAdmission => ({ kind: "admitted", session, principal, url }),
       ),
     ),
     Effect.catch((error) => Effect.succeed(refused(statusOf(error), error.message))),

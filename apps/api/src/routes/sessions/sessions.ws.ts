@@ -59,7 +59,7 @@ const toSocketFrames = <E, R>(
     Stream.mapAccum(
       () => Option.none<bigint>(),
       (next, item): readonly [Option.Option<bigint>, ReadonlyArray<string | Uint8Array>] => {
-        if (item._tag === "End") return [next, [textFrame({ t: "end", ...item.ended })]];
+        if (item.kind === "end") return [next, [textFrame({ t: "end", ...item.ended })]];
         const frames =
           Option.isSome(next) && next.value === item.sequence
             ? [item.data]
@@ -75,7 +75,7 @@ export const SessionAttachRoute = HttpRouter.add(
   (request) =>
     Effect.gen(function* () {
       const admission = yield* admitSessionRoute(request, "session:read");
-      if (admission._tag === "Refused") return admission.response;
+      if (admission.kind === "refused") return admission.response;
       const { session, principal, url } = admission;
 
       const from = parseCursor(

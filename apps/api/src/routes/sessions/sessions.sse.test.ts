@@ -6,7 +6,6 @@
  * body that stops without one means the stream was cut and the client reconnects. The service key
  * is set before the dynamic import because runtime-env parses process.env at module load.
  */
-import { Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -33,10 +32,9 @@ afterEach(async () => {
 });
 
 const read = async (served: Served, query: string) => {
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- drops the route's Request<"Error", …> markers, which HttpRouter.serve answers (as index.ts does).
   const routes = SessionOutputStreamRoute.pipe(
     HttpRouter.provideRequest(sessionOutputServices(served)),
-  ) as Layer.Layer<never, never, HttpRouter.HttpRouter>;
+  );
   const { handler, dispose } = HttpRouter.toWebHandler(routes);
   disposers.push(dispose);
   const response = await handler(

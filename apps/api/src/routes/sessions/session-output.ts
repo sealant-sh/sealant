@@ -38,8 +38,8 @@ import { reconcileSession, resolveDaemonTarget } from "./sessions.module.js";
 
 /** One element of a session's output: a chunk with its sequence, or the session's end. */
 export type SessionOutputItem =
-  | { readonly _tag: "Output"; readonly sequence: bigint; readonly data: Uint8Array }
-  | { readonly _tag: "End"; readonly ended: SessionEnded };
+  | { readonly kind: "output"; readonly sequence: bigint; readonly data: Uint8Array }
+  | { readonly kind: "end"; readonly ended: SessionEnded };
 
 /**
  * The output stopped before the session ended: the daemon or the store could not be read, or the
@@ -83,13 +83,13 @@ const cutBy = (reason: string) => (cause: unknown) =>
   });
 
 const output = (sequence: bigint, data: Uint8Array): SessionOutputItem => ({
-  _tag: "Output",
+  kind: "output",
   sequence,
   data,
 });
 
 const exited = (exit: SealantSessionExit): SessionOutputItem => ({
-  _tag: "End",
+  kind: "end",
   ended: {
     status: "exited",
     ...(exit.exitCode === undefined ? {} : { exitCode: exit.exitCode }),
@@ -108,7 +108,7 @@ const settledOrCut = (session: WorkspaceSession): SessionOutput =>
       Effect.map((reconciled) =>
         reconciled.status === "exited" || reconciled.status === "failed"
           ? Stream.succeed<SessionOutputItem>({
-              _tag: "End",
+              kind: "end",
               ended: {
                 status: reconciled.status,
                 ...(reconciled.exitCode === null ? {} : { exitCode: reconciled.exitCode }),
@@ -245,7 +245,7 @@ export const journalOutput = (
         .followSessionOutput(daemonSessionId, from >= first ? from : first)
         .pipe(
           Stream.map((record) =>
-            record._tag === "Output" ? output(record.sequence, record.data) : exited(record),
+            record.kind === "output" ? output(record.sequence, record.data) : exited(record),
           ),
           Stream.mapError(cutBy("the session's output journal stopped")),
         );
@@ -257,8 +257,8 @@ export const journalOutput = (
 interface JournalProgress {
   readonly next: bigint;
   readonly ended: Option.Option<
-    | { readonly _tag: "Exited"; readonly exit: SealantSessionExit }
-    | { readonly _tag: "Cut"; readonly reason: string }
+    | { readonly kind: "exited"; readonly exit: SealantSessionExit }
+    | { readonly kind: "cut"; readonly reason: string }
   >;
 }
 
@@ -325,15 +325,15 @@ export const recordedOutput = (
       yield* daemon.value.followSessionOutput(daemonSessionId, window.value.nextSequence).pipe(
         Stream.runForEach((record) =>
           SubscriptionRef.update(progress, (current) =>
-            record._tag === "Output"
+            record.kind === "output"
               ? { ...current, next: record.sequence + 1n }
-              : { ...current, ended: Option.some({ _tag: "Exited" as const, exit: record }) },
+              : { ...current, ended: Option.some({ kind: "exited" as const, exit: record }) },
           ),
         ),
         Effect.catch((error) =>
           SubscriptionRef.update(progress, (current) => ({
             ...current,
-            ended: Option.some({ _tag: "Cut" as const, reason: error.message }),
+            ended: Option.some({ kind: "cut" as const, reason: error.message }),
           })),
         ),
         Effect.forkScoped,
@@ -387,7 +387,7 @@ export const recordedOutput = (
           }
           if (Option.isSome(journal.ended)) {
             const ended = journal.ended.value;
-            if (ended._tag === "Cut") return yield* new SessionOutputCut({ reason: ended.reason });
+            if (ended.kind === "cut") return yield* new SessionOutputCut({ reason: ended.reason });
             return [[exited(ended.exit)], Option.none()] as const;
           }
           // Caught up: wait for the journal to move.
