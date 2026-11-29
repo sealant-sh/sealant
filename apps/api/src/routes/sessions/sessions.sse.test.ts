@@ -6,6 +6,7 @@
  * body that stops without one means the stream was cut and the client reconnects. The service key
  * is set before the dynamic import because runtime-env parses process.env at module load.
  */
+import { Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -24,6 +25,8 @@ const SERVICE_KEY = "sse-end-frame-service-key";
 process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionOutputStreamRoute } = await import("./sessions.sse.js");
+const { admitEveryOwner, RequestOwnerAdmission } =
+  await import("../../services/service-principals.js");
 
 let disposers: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -32,8 +35,14 @@ afterEach(async () => {
 });
 
 const read = async (served: Served, query: string) => {
+  // Served without the authentication gate, so nothing installs an owner admission: admit all.
   const routes = SessionOutputStreamRoute.pipe(
-    HttpRouter.provideRequest(sessionOutputServices(served)),
+    HttpRouter.provideRequest(
+      Layer.merge(
+        sessionOutputServices(served),
+        Layer.succeed(RequestOwnerAdmission, admitEveryOwner),
+      ),
+    ),
   );
   const { handler, dispose } = HttpRouter.toWebHandler(routes);
   disposers.push(dispose);
