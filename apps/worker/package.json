@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "catalog:",
+    "@effect/sql-pg": "catalog:",
     "@openai/codex": "catalog:",
     "@sealant/api-contracts": "workspace:*",
     "@sealant/credentials": "workspace:*",
@@ -26,7 +27,9 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@sealant/typescript": "workspace:*",
-    "dotenv-cli": "catalog:"
+    "dotenv-cli": "catalog:",
+    "vitest": "catalog:"
   }
 }

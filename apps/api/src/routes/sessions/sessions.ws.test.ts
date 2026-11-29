@@ -1,0 +1,191 @@
+/**
+ * The attach socket over a real server: for a `pipe` session (an agent speaking a protocol over
+ * stdio) and a `pty` session alike, it streams the daemon's output journal from the requested
+ * sequence, forwards input and signals, resizes only a terminal, ends with an explicit `end` frame
+ * and a clean close when the session exits, and lets a `session:read` token watch but not type.
+ * The service key is set before the dynamic import because runtime-env parses process.env at
+ * module load.
+ */
+import { createServer, type Server } from "node:http";
+
+import { NodeHttpServer } from "@effect/platform-node";
+import type { SealantSessionOutput } from "@sealant/workspaces";
+import { Effect, Exit, Layer, Queue, Scope } from "effect";
+import { HttpRouter } from "effect/http";
+import { afterEach, describe, expect, it } from "vitest";
+import { WebSocket } from "ws";
+
+import {
+  daemonCalls,
+  OWNER,
+  session,
+  sessionOutputServices,
+  SESSION_ID,
+  tokenSecret,
+  type DaemonCalls,
+  type Served,
+} from "./session-output.fixture.js";
+
+const SERVICE_KEY = "ws-attach-service-key";
+process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
+
+const { SessionAttachRoute } = await import("./sessions.ws.js");
+
+let sockets: WebSocket[] = [];
+let closers: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  // Clients first: a server closes once every handler has, and a handler lives with its socket.
+  await Promise.all(
+    sockets.splice(0).map(
+      (socket) =>
+        new Promise<void>((resolve) => {
+          if (socket.readyState === WebSocket.CLOSED) return resolve();
+          socket.once("close", () => resolve());
+          socket.close();
+        }),
+    ),
+  );
+  await Promise.all(closers.map((close) => close()));
+  closers = [];
+});
+
+const serve = async (served: Served) => {
+  let server: Server | undefined;
+  const layer = HttpRouter.serve(
+    SessionAttachRoute.pipe(HttpRouter.provideRequest(sessionOutputServices(served))),
+  ).pipe(Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })));
+  const scope = Effect.runSync(Scope.make());
+  await Effect.runPromise(Layer.buildWithScope(layer, scope));
+  closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const address = server?.address();
+  if (typeof address !== "object" || address === null) throw new Error("expected a TCP address");
+  return `ws://127.0.0.1:${address.port}`;
+};
+
+/** A text frame as JSON, a binary frame as its text. */
+type Frame = { readonly text: unknown } | { readonly binary: string };
+
+const attach = async (
+  baseUrl: string,
+  query: string,
+  headers: Record<string, string> = { authorization: `Bearer ${SERVICE_KEY}` },
+) => {
+  const socket = new WebSocket(
+    `${baseUrl}/v1/sessions/${SESSION_ID}/attach?${query}&ownerUserId=${OWNER}`,
+    "sealant.attach.v1",
+    { headers },
+  );
+  sockets.push(socket);
+  const frames: Frame[] = [];
+  socket.on("message", (data, isBinary) => {
+    const bytes = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+    frames.push(isBinary ? { binary: bytes.toString() } : { text: JSON.parse(bytes.toString()) });
+  });
+  const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", () => resolve());
+    socket.once("error", reject);
+  });
+  return { socket, frames, closed };
+};
+
+const eventually = async (condition: () => boolean) => {
+  const deadline = Date.now() + 3_000;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("condition not met within 3 s");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+const liveJournal = (records: ReadonlyArray<string>) => {
+  const live = Effect.runSync(Queue.unbounded<SealantSessionOutput>());
+  return {
+    journal: { firstAvailable: 0n, records, live },
+    exit: (exitCode: number) =>
+      Effect.runSync(Queue.offer(live, { _tag: "Exited", exitCode }).pipe(Effect.asVoid)),
+  };
+};
+
+const drive = (socket: WebSocket) => ({
+  type: (text: string) => socket.send(Buffer.from(text), { binary: true }),
+  control: (frame: object) => socket.send(JSON.stringify(frame)),
+});
+
+describe("the session attach socket", () => {
+  it("drives a pipe session: output, stdin and signals through, resize refused, then end", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal, exit } = liveJournal(['{"ready":true}\n']);
+    const baseUrl = await serve({ session: session({ mode: "pipe" }), journal, calls });
+    const { socket, frames, closed } = await attach(baseUrl, "from=0");
+    const { type, control } = drive(socket);
+
+    type('{"prompt":"hi"}\n');
+    control({ t: "signal", signal: 2 });
+    control({ t: "resize", cols: 100, rows: 40 });
+    await eventually(() => calls.input.length === 1 && calls.signals.length === 1);
+    await eventually(() => frames.some((frame) => "text" in frame && isError(frame.text)));
+    exit(0);
+
+    expect(await closed).toBe(1000);
+    expect(calls).toEqual({
+      input: ['{"prompt":"hi"}\n'],
+      resizes: [],
+      signals: [["proc_1", 2]],
+    });
+    expect(frames).toEqual([
+      { text: { t: "seq", sequence: "0" } },
+      { binary: '{"ready":true}\n' },
+      { text: { t: "error", message: "A pipe-mode session has no terminal to resize." } },
+      { text: { t: "end", status: "exited", exitCode: 0 } },
+    ]);
+  });
+
+  it("drives a pty session: keystrokes, resize and signals through, then end", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal, exit } = liveJournal(["$ "]);
+    const baseUrl = await serve({ session: session({ mode: "pty" }), journal, calls });
+    const { socket, frames, closed } = await attach(baseUrl, "from=0");
+    const { type, control } = drive(socket);
+
+    type("ls\r");
+    control({ t: "resize", cols: 100, rows: 40 });
+    control({ t: "signal", signal: 15 });
+    await eventually(() => calls.resizes.length === 1 && calls.signals.length === 1);
+    exit(143);
+
+    expect(await closed).toBe(1000);
+    expect(calls).toEqual({ input: ["ls\r"], resizes: [[100, 40]], signals: [["proc_1", 15]] });
+    expect(frames.at(-1)).toEqual({ text: { t: "end", status: "exited", exitCode: 143 } });
+  });
+
+  it("resumes from the requested journal sequence", async () => {
+    const { journal } = liveJournal(["a", "b", "c"]);
+    const baseUrl = await serve({ session: session(), journal });
+    const { frames } = await attach(baseUrl, "fromSequence=2");
+
+    await eventually(() => frames.length === 2);
+    expect(frames).toEqual([{ text: { t: "seq", sequence: "2" } }, { binary: "c" }]);
+  });
+
+  it("lets a session:read token watch, and refuses its input and signals", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal } = liveJournal(["$ "]);
+    const baseUrl = await serve({ session: session(), journal, calls });
+    const { socket, frames } = await attach(baseUrl, "from=0", {
+      authorization: `Bearer ${tokenSecret(["session:read"])}`,
+    });
+    const { type, control } = drive(socket);
+
+    type("rm -rf /\r");
+    control({ t: "signal", signal: 9 });
+    await eventually(
+      () => frames.filter((frame) => "text" in frame && isError(frame.text)).length === 2,
+    );
+
+    expect(frames.slice(0, 2)).toEqual([{ text: { t: "seq", sequence: "0" } }, { binary: "$ " }]);
+    expect(calls).toEqual({ input: [], resizes: [], signals: [] });
+  });
+});
+
+const isError = (frame: unknown): boolean =>
+  typeof frame === "object" && frame !== null && "t" in frame && frame.t === "error";

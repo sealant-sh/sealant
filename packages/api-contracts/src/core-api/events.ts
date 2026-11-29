@@ -7,7 +7,8 @@
  * record through the API. It carries no output, no secrets and nothing a read would not show its
  * owner. `run.status` and `session.status` carry the status the record now holds.
  * `workspace.status` carries none: a workspace's status is resolved from its launch, image build
- * and runtime records together, so the event says only that one of them moved.
+ * and runtime records together, so the event says only that one of them moved. `run.recording`
+ * says a run's record started: what the run does from then on is recorded.
  *
  * `resync` says events may have been missed: re-read whatever you are waiting on.
  *
@@ -51,6 +52,20 @@ export const runStatusEventSchema = Schema.Struct({
 });
 export type RunStatusEvent = typeof runStatusEventSchema.Type;
 
+/**
+ * The run's record started: a recorder is connected to the run's runtime, and what it does from
+ * now on is recorded. Sent once for each runtime a run is recorded from.
+ */
+export const runRecordingEventSchema = Schema.Struct({
+  type: Schema.Literal("run.recording"),
+  runId: NonEmptyString,
+  workspaceId: NonEmptyString,
+  ownerUserId: PersonId,
+  /** ISO-8601: when the record started. */
+  updatedAt: Schema.String,
+});
+export type RunRecordingEvent = typeof runRecordingEventSchema.Type;
+
 /** The session's status changed to `status`; `exitCode` once its process exited with one. */
 export const sessionStatusEventSchema = Schema.Struct({
   type: Schema.Literal("session.status"),
@@ -79,6 +94,7 @@ export type ResyncEvent = typeof resyncEventSchema.Type;
 export const ownedControlPlaneEventSchema = Schema.Union([
   workspaceStatusEventSchema,
   runStatusEventSchema,
+  runRecordingEventSchema,
   sessionStatusEventSchema,
 ]);
 export type OwnedControlPlaneEvent = typeof ownedControlPlaneEventSchema.Type;
@@ -86,6 +102,7 @@ export type OwnedControlPlaneEvent = typeof ownedControlPlaneEventSchema.Type;
 export const controlPlaneEventSchema = Schema.Union([
   workspaceStatusEventSchema,
   runStatusEventSchema,
+  runRecordingEventSchema,
   sessionStatusEventSchema,
   resyncEventSchema,
 ]);

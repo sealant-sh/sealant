@@ -291,6 +291,71 @@ export const sessionOutputResponseSchema = Schema.Struct({
 });
 export type SessionOutputResponse = typeof sessionOutputResponseSchema.Type;
 
+/**
+ * How a session ended: the `end` event's data on the output stream and the `end` frame on the
+ * attach socket.
+ */
+export const sessionEndedSchema = Schema.Struct({
+  status: Schema.Literals(["exited", "failed"]),
+  exitCode: Schema.optional(Schema.Int),
+  exitSignal: Schema.optional(Schema.Int),
+});
+export type SessionEnded = typeof sessionEndedSchema.Type;
+
+/**
+ * The attach socket, `GET /v1/sessions/:sessionId/attach` (subprotocol `sealant.attach.v1`), for a
+ * `pty` or a `pipe` session. `?from=` (or `?fromSequence=`, the output stream's name for the same
+ * cursor; default 0) is a journal sequence: sealantd numbers a session's output records from 0.
+ *
+ * Server to client, a binary frame is one output record, replay then live. Text frames are JSON:
+ * `seq` before the first binary frame and before any that does not follow the one before; `error`
+ * when a client frame is refused, with the socket left open; and `end`, the last frame before a
+ * clean close, once the session has exited or failed. A close without `end` means the output was
+ * cut: attach again from the last sequence + 1.
+ *
+ * Client to server, a binary frame is input: keystrokes for a `pty` session, stdin for a `pipe`
+ * one. Text frames are JSON `resize` (a `pty` session only) and `signal`. Input takes
+ * `session:input`; a token with only `session:read` watches.
+ */
+export const sessionAttachResizeFrameSchema = Schema.Struct({
+  t: Schema.Literal("resize"),
+  cols: Schema.Int.check(Schema.isGreaterThan(0)),
+  rows: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+export const sessionAttachSignalFrameSchema = Schema.Struct({
+  t: Schema.Literal("signal"),
+  /** POSIX signal number (e.g. 2 = SIGINT, 15 = SIGTERM), sent to the session's leader. */
+  signal: Schema.Int.check(Schema.isGreaterThan(0)),
+});
+/** A text frame a client sends on the attach socket. */
+export const sessionAttachClientFrameSchema = Schema.Union([
+  sessionAttachResizeFrameSchema,
+  sessionAttachSignalFrameSchema,
+]);
+export type SessionAttachClientFrame = typeof sessionAttachClientFrameSchema.Type;
+
+/** The journal sequence (decimal string) of the binary frame that follows. */
+export const sessionAttachSeqFrameSchema = Schema.Struct({
+  t: Schema.Literal("seq"),
+  sequence: NonEmptyString,
+});
+/** A client frame was refused; nothing happened, and the socket stays open. */
+export const sessionAttachErrorFrameSchema = Schema.Struct({
+  t: Schema.Literal("error"),
+  message: Schema.String,
+});
+export const sessionAttachEndFrameSchema = Schema.Struct({
+  t: Schema.Literal("end"),
+  ...sessionEndedSchema.fields,
+});
+/** A text frame the server sends on the attach socket. */
+export const sessionAttachServerFrameSchema = Schema.Union([
+  sessionAttachSeqFrameSchema,
+  sessionAttachErrorFrameSchema,
+  sessionAttachEndFrameSchema,
+]);
+export type SessionAttachServerFrame = typeof sessionAttachServerFrameSchema.Type;
+
 export class SessionBadRequestError extends Schema.TaggedError<SessionBadRequestError>()(
   "SessionBadRequestError",
   { message: Schema.String },

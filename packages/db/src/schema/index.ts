@@ -223,6 +223,8 @@ export {
   telemetryEpochCloseReasonValues,
   type TelemetryEvent,
   telemetryEvents,
+  type TelemetryIngestLease,
+  telemetryIngestLeases,
   type TelemetryLossSpan,
   type TelemetryLossSpanDetectedVia,
   telemetryLossSpanDetectedViaValues,

@@ -7,6 +7,7 @@
  * configured before the dynamic imports because runtime-env parses process.env at module load.
  */
 import {
+  ControlPlaneEventBusLayer,
   AccessTokenRepo,
   ConnectedAccountRepo,
   RunRepo,
@@ -302,6 +303,7 @@ describe("a process as a Linux user", () => {
         ),
       ),
       Layer.succeed(TelemetryQuery, fakeService({})),
+      ControlPlaneEventBusLayer.layerMemory,
       Layer.succeed(
         WorkspaceAttemptRepo,
         fakeService({
@@ -536,6 +538,7 @@ describe("a session as a user, on the connection that opens it", () => {
         }),
       ),
       Layer.succeed(TelemetryQuery, fakeService({ hasEpoch: () => Effect.succeed(true) })),
+      ControlPlaneEventBusLayer.layerMemory,
       DaemonConnections.layer.pipe(
         Layer.provideMerge(
           Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(daemon) })),

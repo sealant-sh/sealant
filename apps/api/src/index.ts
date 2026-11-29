@@ -234,6 +234,8 @@ export const requestDependenciesLayer = Layer.mergeAll(
   CodexInferenceEngineLive,
   // Resource instances run on this process's Docker host (or refuse by the runtime's name).
   ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
+  // Session creation waits on the recorder's `run.recording` event.
+  controlPlaneEventBusLayer,
 ).pipe(Layer.provideMerge(databaseLayer));
 
 /**

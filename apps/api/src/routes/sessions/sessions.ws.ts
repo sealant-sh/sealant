@@ -1,180 +1,222 @@
 /**
- * Live session terminal as a WebSocket — `GET /v1/sessions/:sessionId/attach`.
+ * A live session as a WebSocket — `GET /v1/sessions/:sessionId/attach`, for `pty` and `pipe`
+ * sessions alike.
  *
- * The DATA PLANE for interactive terminals. The request/response verbs (input,
- * resize, signal) each pay auth + DB + a short-lived daemon connection per
- * call — correct for control-plane actions, hopeless for keystrokes. This
- * route authenticates ONCE at the upgrade, opens ONE daemon control connection
- * for the socket's lifetime, attaches the daemon's reliable output channel
- * (`attachSession`: byte-exact replay from `?from=`, then live output), and
- * pumps frames both ways until either side closes. No per-event auth, no
- * per-event connections, no journal polling.
+ * The DATA PLANE for terminals and for agents that speak a protocol over stdio. The
+ * request/response verbs (input, resize, signal) each pay auth + DB + a short-lived daemon
+ * connection per call — correct for control-plane actions, hopeless for keystrokes. This route
+ * authenticates ONCE at the upgrade, opens ONE daemon control connection for the socket's
+ * lifetime, follows the session's output journal on it (`session-output.ts`: replay from `from`,
+ * then live, with a cursor older than the daemon's retained journal read from the run's record
+ * first), and pumps frames both ways until either side closes.
  *
- * Wire protocol (subprotocol `sealant.attach.v1`):
- *   server → client   binary frame = PTY output bytes (replay, then live)
- *   server → client   text frame   = JSON `{"t":"end","status":...,"exitCode":...}` then close
- *   client → server   binary frame = PTY input bytes (written to the held connection)
- *   client → server   text frame   = JSON `{"t":"resize","cols":n,"rows":n}` | `{"t":"signal","signal":n}`
+ * The wire protocol (subprotocol `sealant.attach.v1`) is `sessionAttachClientFrameSchema` and
+ * `sessionAttachServerFrameSchema` in `@sealant/api-contracts`:
+ *   server → client   binary frame = one output record (journal replay, then live)
+ *   server → client   text frame   = `{"t":"seq","sequence":"n"}`, the next binary frame's sequence
+ *                                    | `{"t":"error","message":...}`, a refused client frame
+ *                                    | `{"t":"end","status":...,"exitCode":...}`, then close 1000
+ *   client → server   binary frame = input: PTY keystrokes, or a pipe session's stdin
+ *   client → server   text frame   = `{"t":"resize","cols":n,"rows":n}` | `{"t":"signal","signal":n}`
  *
- * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else
- * `?token=` for a browser `WebSocket`, which cannot send headers, and SDKs
- * that predate the header. Scope: `session:input`
- * — the socket accepts input, so it carries the stricter of the two session
- * scopes. Registered as a RAW route (HttpApi cannot express an upgrade).
+ * A close without `end` (1011) means the output was cut and the session may still run: attach
+ * again from the last sequence + 1. A settled session still attaches: its output, then `end`.
+ *
+ * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else `?token=` for a browser
+ * `WebSocket`, which cannot send headers, and SDKs that predate the header. `session:read` opens
+ * the socket; input, resize and signal take `session:input` as well, and are refused frame by
+ * frame without it. Registered as a RAW route (HttpApi cannot express an upgrade).
  */
 import {
-  RequestRefusedError,
-  SessionBadRequestError,
-  SessionForbiddenError,
-  SessionNotFoundError,
-  SessionUnauthorizedError,
+  sessionAttachClientFrameSchema,
+  type SessionAttachClientFrame,
+  type SessionAttachServerFrame,
 } from "@sealant/api-contracts";
 import { linkedToRequest, requestOpened } from "@sealant/observability";
-import { SealantRuntime } from "@sealant/workspaces";
-import { Effect, Fiber, FiberSet, Predicate } from "effect";
+import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
+import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
-import { admitRawRequest } from "../../services/service-principals.js";
-import { authorize, requireSession, resolveDaemonTarget } from "./sessions.module.js";
+import { connectToSessionDaemon, journalOutput, type SessionOutputItem } from "./session-output.js";
+import { admitSessionRoute, mayDriveSession, parseCursor } from "./session-route.js";
+import { resolveDaemonTarget } from "./sessions.module.js";
+
+const decodeClientFrame = Schema.decodeUnknownOption(
+  Schema.fromJsonString(sessionAttachClientFrameSchema),
+);
+
+const textFrame = (frame: SessionAttachServerFrame): string => JSON.stringify(frame);
+
+/**
+ * The socket frames for the session's output: each record as a binary frame, a `seq` frame before
+ * the first and before any record that does not follow the one before, and `end`.
+ */
+const toSocketFrames = <E, R>(
+  output: Stream.Stream<SessionOutputItem, E, R>,
+): Stream.Stream<string | Uint8Array, E, R> =>
+  output.pipe(
+    Stream.mapAccum(
+      () => Option.none<bigint>(),
+      (next, item): readonly [Option.Option<bigint>, ReadonlyArray<string | Uint8Array>] => {
+        if (item._tag === "End") return [next, [textFrame({ t: "end", ...item.ended })]];
+        const frames =
+          Option.isSome(next) && next.value === item.sequence
+            ? [item.data]
+            : [textFrame({ t: "seq", sequence: item.sequence.toString() }), item.data];
+        return [Option.some(item.sequence + 1n), frames];
+      },
+    ),
+  );
 
 export const SessionAttachRoute = HttpRouter.add(
   "GET",
   "/v1/sessions/:sessionId/attach",
   (request) =>
     Effect.gen(function* () {
-      const budgetRefusal = yield* admitRawRequest(
-        new URL(request.url, "http://localhost").searchParams.get("ownerUserId") ?? undefined,
-      );
-      if (budgetRefusal !== undefined) return budgetRefusal;
+      const admission = yield* admitSessionRoute(request, "session:read");
+      if (admission._tag === "Refused") return admission.response;
+      const { session, principal, url } = admission;
 
-      const params = yield* HttpRouter.params;
-      const sessionId = params["sessionId"];
-      if (sessionId === undefined) {
-        return HttpServerResponse.text("missing sessionId", { status: 400 });
-      }
-      const url = new URL(request.url, "http://localhost");
-      const fromRaw = url.searchParams.get("from") ?? undefined;
-      const ownerUserId = url.searchParams.get("ownerUserId") ?? undefined;
-      let from: bigint;
-      try {
-        from = fromRaw === undefined ? 0n : BigInt(fromRaw);
-      } catch {
+      const from = parseCursor(
+        url.searchParams.get(url.searchParams.has("fromSequence") ? "fromSequence" : "from"),
+      );
+      if (from === null) {
         return HttpServerResponse.text("from must be a decimal integer", { status: 400 });
       }
-
-      // The header first; browser WebSocket clients (and older SDKs) send the bearer as `?token=`.
-      const headerAuth = request.headers["authorization"];
-      const queryToken = url.searchParams.get("token");
-      const authorization =
-        headerAuth ?? (queryToken === null ? undefined : `Bearer ${queryToken}`);
-      const outcome = yield* authorize({
-        headers: authorization === undefined ? {} : { authorization },
-        requiredScope: "session:input",
-        assertedOwnerUserId: ownerUserId,
-      }).pipe(
-        Effect.flatMap((principal) => requireSession(sessionId, principal)),
-        Effect.map((session) => ({ ok: true as const, session })),
-        Effect.catch((error) =>
-          Effect.succeed({
-            ok: false as const,
-            status:
-              error instanceof SessionUnauthorizedError
-                ? 401
-                : error instanceof SessionForbiddenError
-                  ? 403
-                  : error instanceof SessionNotFoundError
-                    ? 404
-                    : error instanceof SessionBadRequestError ||
-                        error instanceof RequestRefusedError
-                      ? 400
-                      : 500,
-            message: error.message,
-          }),
-        ),
-      );
-      if (!outcome.ok) {
-        return HttpServerResponse.text(outcome.message, { status: outcome.status });
-      }
-      // Daemon verbs address the DAEMON's session id, not the control plane's.
-      const daemonSessionId = outcome.session.daemonSessionId;
-      if (outcome.session.status !== "running" || daemonSessionId === null) {
+      const settled = session.status === "exited" || session.status === "failed";
+      const daemonSessionId = session.daemonSessionId;
+      if (!settled && (session.status !== "running" || daemonSessionId === null)) {
         return HttpServerResponse.text(
-          `Session ${sessionId} is not running (status: ${outcome.session.status}).`,
+          `Session ${session.id} is not running (status: ${session.status}).`,
           { status: 409 },
         );
       }
-
-      const target = yield* resolveDaemonTarget(outcome.session.workspaceId).pipe(
-        Effect.catch(() => Effect.succeed(undefined)),
-      );
-      if (target === undefined) {
+      // A live session needs its daemon for input; a settled one replays from wherever its output
+      // still is.
+      const resolved = settled
+        ? Result.succeed(undefined)
+        : yield* Effect.result(resolveDaemonTarget(session.workspaceId));
+      if (Result.isFailure(resolved)) {
+        return HttpServerResponse.text(resolved.failure.message, { status: 500 });
+      }
+      const target = resolved.success;
+      if (!settled && target === undefined) {
         return HttpServerResponse.text("The workspace runtime is not available.", {
           status: 409,
         });
       }
-
       const runtime = yield* SealantRuntime;
+      const drives = !settled && mayDriveSession(principal);
 
-      // Everything below is scoped to this handler fiber: the client closing
-      // the socket interrupts it (NodeHttpServer wires that), and unwinding
-      // the scope tears down the daemon connection + its attach channel.
+      // Everything below is scoped to this handler fiber: the client closing the socket
+      // interrupts it (NodeHttpServer wires that), and unwinding the scope tears down the daemon
+      // connection and its attachment.
       yield* Effect.scoped(
         Effect.gen(function* () {
           const socket = yield* request.upgrade;
-          const daemon = yield* runtime.connect(target);
-          const channel = yield* daemon.attachSession(daemonSessionId, { fromSequence: from });
           const { write } = yield* socket.writer;
-          // The attach is set up: the request's span ends here, with the upgrade, the connect and
-          // the attach beneath it. The socket's life is not the request's: each input frame's
-          // daemon call is a short trace of its own, linked to the attach.
+          const connected =
+            target === undefined
+              ? yield* connectToSessionDaemon(session).pipe(
+                  Effect.catch(() => Effect.succeed(Option.none<SealantSession>())),
+                )
+              : yield* runtime.connect(target).pipe(Effect.option);
+          if (!settled && Option.isNone(connected)) {
+            yield* write(new Socket.CloseEvent(1011, "the session's daemon cannot be reached"));
+            return;
+          }
+          // The attach is set up: the request's span ends here, with the upgrade and the connect
+          // beneath it. The socket's life is not the request's: each input frame's daemon call is
+          // a short trace of its own, linked to the attach.
           const opened = yield* requestOpened(101);
           yield* Effect.gen(function* () {
-            // Daemon → client: drain the reliable channel into binary WS frames.
-            // On channel end (session settled or daemon gone) send the terminal
-            // text frame and close the socket, which ends the read loop below.
-            const iterator = channel[Symbol.asyncIterator]();
-            const pumpOutput = Effect.gen(function* () {
-              for (;;) {
-                const next = yield* Effect.promise(() => iterator.next());
-                if (next.done === true) {
-                  break;
-                }
-                yield* write(next.value);
-              }
-              yield* write(JSON.stringify({ t: "end" }));
-              yield* write(new Socket.CloseEvent(1000, "session settled"));
-            }).pipe(Effect.ignore);
-            const outputFiber = yield* Effect.forkScoped(pumpOutput);
+            // Daemon → client. The output ends with `end` and a clean close, or is cut and closes
+            // without `end`, which ends the read loop below either way.
+            yield* toSocketFrames(journalOutput(session, from ?? 0n, connected)).pipe(
+              Stream.runForEach(write),
+              Effect.matchCauseEffect({
+                onSuccess: () => write(new Socket.CloseEvent(1000, "session settled")),
+                onFailure: (cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.void
+                    : Effect.logWarning("session attach output was cut").pipe(
+                        Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
+                        Effect.andThen(
+                          write(new Socket.CloseEvent(1011, "session output interrupted")),
+                        ),
+                      ),
+              }),
+              Effect.ignore,
+              Effect.forkScoped,
+            );
 
-            // Client → server: binary = PTY input on the HELD connection; text =
-            // control JSON. Completes when either side closes the socket.
-            const { pull } = yield* socket.reader;
+            // Client → server, on the held connection.
+            const loggedInputFailure = yield* Ref.make(false);
+            const refuse = (message: string) =>
+              write(textFrame({ t: "error", message })).pipe(Effect.ignore);
+            const onDaemon = (
+              operation: string,
+              call: (
+                daemon: SealantSession,
+                daemonSessionId: string,
+              ) => Effect.Effect<void, unknown>,
+            ): Effect.Effect<void> => {
+              if (!drives || Option.isNone(connected) || daemonSessionId === null) {
+                return refuse(
+                  settled
+                    ? `The session has ${session.status}; it takes no ${operation}.`
+                    : `This token lacks the session:input scope; it cannot send ${operation}.`,
+                );
+              }
+              return call(connected.value, daemonSessionId).pipe(
+                Effect.catch((error) =>
+                  Effect.gen(function* () {
+                    yield* refuse(`The daemon refused the ${operation}.`);
+                    if (yield* Ref.getAndSet(loggedInputFailure, true)) return;
+                    yield* Effect.logWarning(
+                      "session attach: the daemon refused a client frame",
+                    ).pipe(
+                      Effect.annotateLogs({
+                        sessionId: session.id,
+                        operation,
+                        error: String(error),
+                      }),
+                    );
+                  }),
+                ),
+              );
+            };
+            const onControl = (frame: SessionAttachClientFrame): Effect.Effect<void> => {
+              if (frame.t === "signal") {
+                const processId = session.daemonProcessId;
+                return onDaemon("signal", (daemon) =>
+                  processId === null
+                    ? Effect.fail("the session has no leader process")
+                    : daemon.signalProcess(processId, frame.signal),
+                );
+              }
+              if (session.mode === "pipe") {
+                return refuse("A pipe-mode session has no terminal to resize.");
+              }
+              return onDaemon("resize", (daemon, id) =>
+                daemon.resizePty(id, frame.cols, frame.rows),
+              );
+            };
             const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
               if (typeof data !== "string") {
-                return daemon.writeSessionInput(daemonSessionId, data).pipe(Effect.ignore);
+                return onDaemon("input", (daemon, id) => daemon.writeSessionInput(id, data));
               }
-              let frame: unknown;
-              try {
-                frame = JSON.parse(data);
-              } catch {
-                return Effect.void;
-              }
-              if (
-                Predicate.isObject(frame) &&
-                frame["t"] === "resize" &&
-                typeof frame["cols"] === "number" &&
-                typeof frame["rows"] === "number"
-              ) {
-                return daemon
-                  .resizePty(daemonSessionId, frame["cols"], frame["rows"])
-                  .pipe(Effect.ignore);
-              }
-              return Effect.void;
+              return Option.match(decodeClientFrame(data), {
+                onNone: () => refuse("Unknown control frame: expected resize or signal."),
+                onSome: onControl,
+              });
             };
+
             // A frame's daemon call runs on its own fiber, started in frame order, so a slow
             // round trip never holds back the frames behind it. Every close, clean or not, fails
-            // the pull, which ends the loop.
+            // the pull, which ends the loop and, with the scope, the output.
+            const { pull } = yield* socket.reader;
             const inFlight = yield* FiberSet.make();
             const runFrame = FiberSet.run(inFlight, { startImmediately: true });
             yield* pull.pipe(
@@ -184,7 +226,6 @@ export const SessionAttachRoute = HttpRouter.add(
               Effect.forever,
               Effect.ignore,
             );
-            yield* Fiber.interrupt(outputFiber);
           }).pipe(linkedToRequest(opened));
         }),
       );
