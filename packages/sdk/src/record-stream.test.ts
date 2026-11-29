@@ -7,12 +7,12 @@ import type { Run as WireRun, TimelineEntry as WireTimelineEntry } from "@sealan
 import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
-import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
+import type { ControlPlaneClient } from "./effect/api-client.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeRunRecord } from "./facade/record.js";
 import { SealantTimeoutError } from "./index.js";
 import { resolveInternalConfig } from "./internal/config.js";
+import { stubRuntime } from "./stub-runtime.fixture.js";
 
 const wireRun = (status: WireRun["status"]): WireRun => ({
   runId: "run_1",
@@ -63,11 +63,7 @@ const makeRun = (options: { readonly polls: number; readonly clockStepMs: number
   };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- stubs only the run reads the stream calls; the derived client is far wider.
   const client = { runs } as unknown as ControlPlaneClient;
-  const runtime: SdkRuntime = {
-    run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
-      Effect.runPromise(Effect.provideService(effect, SealantApiClient, client)),
-    dispose: () => Promise.resolve(),
-  };
+  const runtime = stubRuntime(client);
   const ctx: SdkContext = {
     runtime,
     config: resolveInternalConfig({ baseUrl: "http://stub.invalid" }),

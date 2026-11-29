@@ -1,22 +1,92 @@
 /**
- * @sealant/sdk/effect — the Effect-native core of the SDK, for consumers that are Effect end-to-end.
+ * @sealant/sdk/effect — the SDK for Effect programs: services, layers and typed errors, with no
+ * Promise in the way.
  *
- * The Promise facade (`@sealant/sdk`) is a thin wrapper over what this subpath exports directly:
+ *   import { Effect, Layer } from "effect"
+ *   import { ActingOwner, SealantConfig, SealantLayer, Workspaces } from "@sealant/sdk/effect"
  *
- *   - `SealantApiClient` + `sealantApiClientLayer` — the contract-derived control-plane client as an
- *     Effect service. The client is generated from the `@sealant/api-contracts` `HttpApi`, so its
- *     request/response types and tagged error channel are the contract's, by construction.
- *   - The operation effects (`createWorkspaceOp`, `createRunOp`, `getRunTimelineOp`, …) — one per
- *     contract endpoint, returning WIRE types on a typed error channel.
- *   - `makeSdkRuntime` — the managed runtime the facade itself runs on, for consumers who want the
- *     memoized layer build + `SealantError` mapping without hand-rolling a scope.
- *   - The tagged contract errors (`WorkspaceNotFoundError`, `RunNotFoundError`, …) so failures can be
- *     matched with `Effect.catchTag` instead of string-matching a squashed `SealantError`.
+ *   const ready = Effect.gen(function* () {
+ *     const workspaces = yield* Workspaces
+ *     return yield* workspaces.waitReady("ws_123")
+ *   }).pipe(Effect.provideService(ActingOwner, "usr_alice"))
  *
- * Errors: effects composed from this subpath fail with the TYPED contract errors (plus Effect HTTP
- * client/schema errors) — nothing is squashed. The plain `SealantError` classes only enter play via
- * `makeSdkRuntime`, which maps the typed channel at the Promise boundary exactly like the facade.
+ *   ready.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfig.layerFromEnv))))
+ *
+ *   - Services: `Workspaces`, `Runs`, `Sessions` (with `attach`, a scoped duplex socket that
+ *     resumes across cuts) and `SealantEvents` (the control plane's push channel). Every wait is
+ *     woken by events, not a timer.
+ *   - Context: `SealantConfig` (where the control plane is, the API key as `Redacted`),
+ *     `ActingOwner` (who a call acts for, per fiber: one layer serves every user) and
+ *     `RequestPriority`.
+ *   - Layers: `SealantLayer` (fetch and the global `WebSocket` provided; needs `SealantConfig`)
+ *     and `SealantLayerNoInfra` (bring your own `HttpClient` and `WebSocketConstructor`), and each
+ *     service's own `layer` and `layerNoDeps`.
+ *   - Errors: every failure is a `Schema.TaggedError` — the contract's (`WorkspaceNotFoundError`,
+ *     …) and the SDK's (`SealantTransportError`, `SealantWaitTimeoutError`, …) — for
+ *     `Effect.catchTag`.
+ *
+ * Below the services: `SealantApiClient`, the client derived from `@sealant/api-contracts`, and
+ * one operation effect per contract endpoint (`createWorkspaceOp`, …), in wire types.
  */
+
+// Configuration and per-fiber context.
+export { DEFAULT_OWNER_USER_ID, DEFAULT_REGISTRY_ID, SealantConfig } from "./config.js";
+export type { SealantConfigOptions, SealantConfigShape } from "./config.js";
+export { ActingOwner, currentOwner, RequestPriority } from "./context.js";
+export type { RequestPriorityLevel } from "./context.js";
+
+// The SDK's own errors (the contract's are re-exported below).
+export {
+  SealantStreamRefusedError,
+  SealantTransportError,
+  SealantWaitTimeoutError,
+  SessionAttachError,
+  SessionEndedError,
+  WorkspaceSettledError,
+} from "./errors.js";
+export type { SealantSdkError, Transported } from "./errors.js";
+export type { EndpointError } from "./endpoint.js";
+
+// The services, each with its layers as a namespace (`WorkspacesLayer.layer`, `.layerNoDeps`).
+export { SealantEvents } from "./events/service.js";
+export type { EventFilter, SealantEventsShape, WakeOptions, Wakeups } from "./events/service.js";
+export * as SealantEventsLayer from "./events/layer.js";
+export { Workspaces } from "./workspaces/service.js";
+export type {
+  ExecAsUserOptions,
+  ExecOptions,
+  WaitReadyOptions,
+  WaitStoppedOptions,
+  WorkspaceReadError,
+  WorkspacesShape,
+} from "./workspaces/service.js";
+export * as WorkspacesLayer from "./workspaces/layer.js";
+export { Runs } from "./runs/service.js";
+export type {
+  RunReadError,
+  RunsShape,
+  StreamOptions as RunStreamOptions,
+  TimelineOptions,
+  TimelineReadError,
+  WaitOptions as RunWaitOptions,
+} from "./runs/service.js";
+export * as RunsLayer from "./runs/layer.js";
+export { Sessions } from "./sessions/service.js";
+export type {
+  AttachedSession,
+  AttachOptions,
+  OutputOptions as SessionOutputOptions,
+  SessionOutputChunk,
+  SessionReadError,
+  SessionSignal,
+  SessionsShape,
+} from "./sessions/service.js";
+export * as SessionsLayer from "./sessions/layer.js";
+
+// The composed layers.
+export { SealantLayer, SealantLayerNoInfra } from "./layer.js";
+export type { SealantServices } from "./layer.js";
+export { WebSocketConstructorLayer } from "./websocket.js";
 
 // The contract-derived client service + layer.
 export { SealantApiClient, sealantApiClientLayer } from "./api-client.js";
@@ -37,7 +107,7 @@ export type { HttpRetryPolicy, RetryTransientEffectOptions } from "./retry-middl
 export * from "./operations.js";
 
 // The managed runtime the Promise facade runs on.
-export { makeSdkRuntime } from "./runtime.js";
+export { makeSdkRuntime, sdkLayer } from "./runtime.js";
 export type { SdkRuntime, SdkServices } from "./runtime.js";
 
 // Trace continuation: the caller's trace an SDK call continues (see `captureCallerTrace`).
@@ -48,10 +118,19 @@ export type { CallerTrace } from "./trace.js";
 export { resolveInternalConfig } from "../internal/config.js";
 export type { SealantHostLocalConfig, SealantInternalConfig } from "../internal/config.js";
 
-// The typed contract errors carried on the client's failure channel (workspaces + runs +
+// The typed contract errors carried on the client's failure channel (workspaces, runs, sessions,
 // inference — the groups the operations above call). Re-exported so Effect consumers don't need to
 // depend on the contracts package directly to `Effect.catchTag` a failure.
 export {
+  BudgetExceededError,
+  RequestRefusedError,
+  SessionBadGatewayError,
+  SessionBadRequestError,
+  SessionConflictError,
+  SessionForbiddenError,
+  SessionInternalServerError,
+  SessionNotFoundError,
+  SessionUnauthorizedError,
   isRateLimitedContractError,
   isRetryableContractError,
   isTransientContractError,

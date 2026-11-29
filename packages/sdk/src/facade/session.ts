@@ -9,8 +9,9 @@
  * `from: lastChunk.sequence + 1n` resumes with no gap after any disconnect.
  */
 import type { SessionWire } from "@sealant/api-contracts";
-import { Predicate } from "effect";
+import { Deferred, Effect, Option, Stream } from "effect";
 
+import { SealantConfig } from "../effect/config.js";
 import {
   closeSessionOp,
   getSessionOp,
@@ -19,125 +20,118 @@ import {
   sendSessionInputOp,
   signalSessionOp,
 } from "../effect/operations.js";
+import type { SdkServices } from "../effect/runtime.js";
+import { attachSession } from "../effect/sessions/attach.js";
+import type { AttachedSession } from "../effect/sessions/service.js";
 import { traceHeaders, type CallerTrace } from "../effect/trace.js";
 import { SealantBudgetExceededError } from "../errors.js";
 import { resolveRequestPriority } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
 import { pause } from "../internal/pause.js";
-import { openControlPlaneWebSocket } from "../internal/websocket.js";
 import type {
   InteractiveSession,
   InteractiveSessionStatus,
   RequestPriority,
   SessionAttachment,
   SessionAttachOptions,
+  SessionExit,
   SessionOutputChunk,
 } from "../types.js";
-import { bindPolling, type Polling, type SdkContext } from "./context.js";
+import { bindPolling, captureTrace, type Polling, type SdkContext } from "./context.js";
 
 /**
- * Open the held-WebSocket terminal attachment (the data plane). One socket:
- * binary frames are PTY bytes in both directions, text frames are control
- * JSON (`{"t":"resize",...}` up, `{"t":"end"}` down). Auth rides the connect —
- * `?ownerUserId=` in the URL, the API key as the upgrade's `Authorization`
- * header (a service principal needs the owner assertion *and* its key) — and
- * never repeats per event.
+ * The held-WebSocket attachment (the data plane), over the Effect SDK's attach: one socket, binary
+ * frames are bytes both ways, text frames are control JSON (`resize`, `signal` up; `seq`, `error`,
+ * `end` down). The owner rides the URL (`?ownerUserId=`; a service principal needs it *alongside*
+ * its key) and the API key the upgrade's `Authorization` header, never the URL. A socket closed
+ * without `end` is reopened from the record after the last one received.
+ *
+ * The attachment is one call held on the runtime until `close()` (or the client's `close()`); its
+ * frames are sent in order, one at a time.
  */
-const openAttachment = (
+const openAttachment = async (
   ctx: SdkContext,
   sessionId: string,
   options: SessionAttachOptions | undefined,
 ): Promise<SessionAttachment> => {
-  const config = ctx.config;
-  const url = new URL(`/v1/sessions/${sessionId}/attach`, config.baseUrl);
-  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-  url.searchParams.set("from", (options?.from ?? 0n).toString());
-  // The owner assertion rides the URL; a service principal needs it *alongside* its key, which
-  // rides the upgrade's Authorization header and never the URL.
-  url.searchParams.set("ownerUserId", config.hostLocal.ownerUserId);
-
-  return new Promise((resolve, reject) => {
-    const ws = openControlPlaneWebSocket(url, config.apiKey);
-    ws.binaryType = "arraybuffer";
-
-    // Push-queue bridging WS message events to the pull-based async iterable.
-    const pending: Uint8Array[] = [];
-    let wake: (() => void) | undefined;
-    let finished = false;
-    const closedResolver = Promise.withResolvers<"end" | "closed">();
-    const closed = closedResolver.promise;
-    const finish = (reason: "end" | "closed") => {
-      if (finished) {
-        return;
-      }
-      finished = true;
-      closedResolver.resolve(reason);
-      wake?.();
-    };
-
-    ws.addEventListener("message", (event) => {
-      if (typeof event.data === "string") {
-        try {
-          const frame: unknown = JSON.parse(event.data);
-          if (Predicate.isObject(frame) && frame["t"] === "end") {
-            finish("end");
-          }
-        } catch {
-          // Unknown text frame — ignore.
-        }
-        return;
-      }
-      // binaryType is "arraybuffer", so every binary frame arrives as an ArrayBuffer.
-      if (event.data instanceof ArrayBuffer) pending.push(new Uint8Array(event.data));
-      wake?.();
-    });
-    ws.addEventListener("close", () => finish("closed"));
-
-    const output: AsyncIterable<Uint8Array> = {
-      [Symbol.asyncIterator]: () => ({
-        next: async (): Promise<IteratorResult<Uint8Array>> => {
-          for (;;) {
-            const chunk = pending.shift();
-            if (chunk !== undefined) {
-              return { done: false, value: chunk };
-            }
-            if (finished) {
-              return { done: true, value: undefined };
-            }
-            await new Promise<void>((r) => {
-              wake = r;
-            });
-            wake = undefined;
-          }
-        },
+  const trace = captureTrace(ctx);
+  const opened = Promise.withResolvers<AttachedSession>();
+  const detach = Deferred.makeUnsafe<void>();
+  // The attachment lives in one call held on the runtime until `close()`: the client's `close()`
+  // interrupts it too, closing the socket.
+  const held = ctx.runtime.run(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const config = yield* SealantConfig;
+        const attached = yield* attachSession({
+          baseUrl: config.baseUrl,
+          sessionId,
+          ownerUserId: ctx.config.hostLocal.ownerUserId,
+          fromSequence: options?.from ?? 0n,
+          token: Option.getOrUndefined(config.apiKey),
+        });
+        opened.resolve(attached);
+        yield* Deferred.await(detach);
       }),
-    };
-
-    const attachment: SessionAttachment = {
-      send: (input) => {
-        const bytes = typeof input === "string" ? new TextEncoder().encode(input) : input;
-        // Copy into a plain ArrayBuffer-backed view (WebSocket.send rejects SharedArrayBuffer views).
-        ws.send(new Uint8Array(bytes).buffer);
-      },
-      resize: (cols, rows) => {
-        ws.send(JSON.stringify({ t: "resize", cols, rows }));
-      },
-      output,
-      closed,
-      close: () => {
-        finish("closed");
-        ws.close();
-      },
-    };
-
-    ws.addEventListener("open", () => resolve(attachment), { once: true });
-    ws.addEventListener(
-      "error",
-      () => reject(new Error(`session attach failed: could not connect to ${url.host}`)),
-      { once: true },
-    );
+    ),
+    trace,
+  );
+  const closed = Promise.withResolvers<"end" | "closed">();
+  const exit = Promise.withResolvers<SessionExit | null>();
+  // Settled once the attachment's scope closed: by `close()`, the client's `close()`, or a failure.
+  const released = held.then(
+    () => undefined,
+    (error: unknown) => {
+      opened.reject(error);
+      return undefined;
+    },
+  );
+  void released.then(() => {
+    exit.resolve(null);
+    closed.resolve("closed");
+    return undefined;
   });
+  const attached = await opened.promise;
+
+  void ctx.runtime.run(attached.exit, NO_TRACE).then(
+    (ended) => {
+      exit.resolve({
+        status: ended.status,
+        ...(ended.exitCode === undefined ? {} : { exitCode: ended.exitCode }),
+        ...(ended.exitSignal === undefined ? {} : { exitSignal: ended.exitSignal }),
+      });
+      closed.resolve("end");
+      return undefined;
+    },
+    () => undefined,
+  );
+
+  // One frame at a time, in the order they were sent: a later keystroke never overtakes one that
+  // waits for a reconnect.
+  let detached = false;
+  let sending: Promise<unknown> = Promise.resolve();
+  const enqueue = (frame: Effect.Effect<void, unknown, SdkServices>) => {
+    if (detached) return;
+    sending = sending.then(() => ctx.runtime.run(frame, NO_TRACE)).catch(() => undefined);
+  };
+
+  return {
+    send: (input) => enqueue(attached.write(input)),
+    resize: (cols, rows) => enqueue(attached.resize(cols, rows)),
+    signal: (signal) => enqueue(attached.signal(signal)),
+    output: ctx.runtime.iterate(attached.output.pipe(Stream.map((chunk) => chunk.data))),
+    closed: closed.promise,
+    exit: exit.promise,
+    close: () => {
+      if (detached) return;
+      detached = true;
+      Deferred.doneUnsafe(detach, Effect.void);
+    },
+  };
 };
+
+/** A call made in no caller's trace: the attachment's frames and its end. */
+const NO_TRACE: CallerTrace = { parent: undefined, tracer: undefined, tracestate: undefined };
 
 const OUTPUT_POLL_INTERVAL_MS = 250;
 

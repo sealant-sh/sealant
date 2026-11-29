@@ -14,12 +14,12 @@ import type {
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
-import type { SdkRuntime, SdkServices } from "./effect/runtime.js";
+import type { ControlPlaneClient } from "./effect/api-client.js";
 import { SealantError } from "./errors.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace } from "./facade/workspace.js";
 import { resolveInternalConfig } from "./internal/config.js";
+import { stubRuntime } from "./stub-runtime.fixture.js";
 
 const wireRun = (status: WireRun["status"], overrides: Partial<WireRun> = {}): WireRun => ({
   runId: "run_dots",
@@ -87,11 +87,7 @@ const makeStub = (script: {
     },
   } as unknown as ControlPlaneClient;
   const ctx: SdkContext = {
-    runtime: {
-      run: <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> =>
-        Effect.runPromise(Effect.provideService(effect, SealantApiClient, client)),
-      dispose: () => Promise.resolve(),
-    } satisfies SdkRuntime,
+    runtime: stubRuntime(client),
     config: resolveInternalConfig({ baseUrl: "http://stub.invalid", ownerUserId: "usr_owner" }),
   };
   const workspace = makeWorkspace(ctx, { id: "ws_1", name: "t", status: "ready" });

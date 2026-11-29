@@ -15,6 +15,8 @@
  *   await run.record.replay()
  */
 export { Sealant } from "./client.js";
+// The Effect SDK (`@sealant/sdk/effect`), for a Promise-first app that also composes Effects.
+export * as SealantEffect from "./effect/index.js";
 export { antigravity, claudeCode, codex, customHarness, opencode, pi } from "./harness.js";
 export {
   ForwardDialError,

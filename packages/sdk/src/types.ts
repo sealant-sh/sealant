@@ -1291,6 +1291,23 @@ export interface WorkspaceExecResult {
   readonly run: Run;
 }
 
+/**
+ * The settled result of `workspace.execSync()`: the command ran in the request, and its output is
+ * bounded (64 KiB of each stream). The exit code is a datum, as for `exec()`.
+ */
+export interface WorkspaceExecSyncResult {
+  /** Exit code of the command; `null` when its exit was not seen (the run says why). */
+  readonly exitCode: number | null;
+  /** The first 64 KiB of its stdout, decoded as UTF-8. */
+  readonly stdout: string;
+  /** The first 64 KiB of its stderr, decoded as UTF-8. */
+  readonly stderr: string;
+  /** Some output is not here: past the bound, or held back; `run.record` has all of it. */
+  readonly truncated: boolean;
+  /** The run this exec was recorded as. */
+  readonly run: Run;
+}
+
 /** A live, disposable development environment around a real repository. */
 export interface Workspace {
   readonly id: string;
@@ -1354,6 +1371,16 @@ export interface Workspace {
    * run record like any other process. `argv[0]` is the executable, the rest its arguments.
    */
   exec(argv: readonly string[], options?: WorkspaceExecOptions): Promise<WorkspaceExecResult>;
+  /**
+   * `exec()` answered in one request: the control plane runs the command and answers once its
+   * run settled, with its exit code and the first 64 KiB of its stdout and stderr. For short
+   * commands (`git status`, a probe); a command held past the request's budget fails the run.
+   * Rejects with code `exec_failed` when the run did not complete, as `exec()` does.
+   */
+  execSync(
+    argv: readonly string[],
+    options?: WorkspaceExecOptions,
+  ): Promise<WorkspaceExecSyncResult>;
   /**
    * Point a standby working directory, or a bindable extra mount, at one subdirectory of its root
    * (sealantd ADR-0014). Synchronous: resolves once the daemon applied it. Returns every live
@@ -2571,23 +2598,37 @@ export interface InteractiveSession {
 
 /** Options for {@link InteractiveSession.attach}. */
 export interface SessionAttachOptions {
-  /** Replay output from this sequence (inclusive; default `0n` = full history). */
+  /** Replay output from this journal sequence (inclusive; default `0n` = full history). */
   readonly from?: bigint;
 }
 
+/** How a session ended: the control plane's `end` frame. */
+export interface SessionExit {
+  readonly status: "exited" | "failed";
+  readonly exitCode?: number;
+  /** The signal that ended the leader, when one did. */
+  readonly exitSignal?: number;
+}
+
 /**
- * A live terminal attachment — one WebSocket, held until `close()` or the
- * session settles. Not durable: reattach by calling `attach` again.
+ * A live attachment to a `pty` or `pipe` session: one WebSocket, held until `close()` or the
+ * session ends. A socket closed without the session's end (a deploy, a dropped connection) is
+ * reopened from the record after the last one received, so `output` carries every record once, in
+ * order; input sent meanwhile is delivered once it is back.
  */
 export interface SessionAttachment {
-  /** Write keystrokes onto the held socket (no request/response round-trip). */
+  /** Input onto the held socket: keystrokes for a `pty` session, stdin for a `pipe` one. In order. */
   send(input: string | Uint8Array): void;
-  /** Resize the PTY over the held socket. */
+  /** Resize the PTY over the held socket (a `pipe` session has none). */
   resize(cols: number, rows: number): void;
-  /** Output bytes: recorded replay from `from`, then live, until settle/close. */
+  /** Deliver a POSIX signal to the session's leader (e.g. 2 = SIGINT) over the held socket. */
+  signal(signal: number): void;
+  /** Output bytes: recorded replay from `from`, then live, until the session ends or `close()`. */
   readonly output: AsyncIterable<Uint8Array>;
   /** Resolves when the attachment ends: session settled (`"end"`) or the socket closed. */
   readonly closed: Promise<"end" | "closed">;
+  /** How the session ended, or `null` when the attachment ended first. */
+  readonly exit: Promise<SessionExit | null>;
   /** Drop the attachment (the session keeps running). */
   close(): void;
 }

@@ -1,6 +1,7 @@
 /**
- * The `Workspace` facade — a live, disposable environment as the SDK exposes it. `status()`/`ready()`/
- * `events()` poll the control-plane workspace endpoint; `harness.run()`/`harness.start()` are the
+ * The `Workspace` facade — a live, disposable environment as the SDK exposes it. `ready()`, `stop()`
+ * and `events()` run the Effect SDK's waits (`effect/workspaces/wait.ts`), woken by the workspace's
+ * events; `status()` and the other reads are one request each; `harness.run()`/`harness.start()` are the
  * server-side execution paths (filled in by the run-execution module). `harness.session()` and the
  * lifecycle verbs are typed now and reject until their endpoints land (Phase 3).
  */
@@ -14,9 +15,12 @@ import type {
   WorkspaceCredentialHome as WireWorkspaceCredentialHome,
   WorkspaceDetails as WireWorkspaceDetails,
 } from "@sealant/api-contracts";
-import { sessionArgvIssue, WORKSPACE_GATEWAY_UNAVAILABLE_CODE } from "@sealant/api-contracts";
+import { sessionArgvIssue } from "@sealant/api-contracts";
+import { Effect, Stream } from "effect";
 
 import { applyDotfiles } from "../effect/apply-dotfiles.js";
+import { SealantWaitTimeoutError, WorkspaceSettledError } from "../effect/errors.js";
+import { SealantEvents } from "../effect/events/service.js";
 import { execWorkspace } from "../effect/exec-workspace.js";
 import {
   applyWorkspaceNetworkPolicyOp,
@@ -41,8 +45,8 @@ import {
   releaseWorkspaceCredentialsOp,
   stopWorkspaceOp,
 } from "../effect/operations.js";
-import { READ_RETRY_BUDGET_MS, retryWorkspaceRead } from "../effect/read-retry.js";
 import { withCallerTrace } from "../effect/trace.js";
+import { awaitReady, awaitStopped, workspaceChanges } from "../effect/workspaces/wait.js";
 import {
   SealantApiError,
   SealantBoatError,
@@ -51,12 +55,19 @@ import {
   SealantNotImplementedError,
 } from "../errors.js";
 import { specHarnessId } from "../internal/blueprint.js";
-import { elapsed } from "../internal/clock.js";
 import { mapAccountRef } from "../internal/credentials.js";
 import { parseTtlSeconds } from "../internal/duration.js";
 import { requireCredentialPlacements } from "../internal/features.js";
 import { requireValidNetworkPolicy } from "../internal/network-policy.js";
 import { requireProcessUser } from "../internal/process-user.js";
+import {
+  describeWorkspacePhase,
+  READY_TIMEOUT_MS,
+  readyFailureCode,
+  samePhaseStep,
+  STOP_TIMEOUT_MS,
+  toWorkspacePhase,
+} from "../internal/workspace-phase.js";
 import type {
   CredentialPlacementLogin,
   Harness,
@@ -85,9 +96,17 @@ import type {
   WorkspaceStopOptions,
   WorkspaceStopResult,
 } from "../types.js";
-import { bindRun, captureTrace, type SdkContext } from "./context.js";
+import { captureTrace, type SdkContext } from "./context.js";
+import { execWorkspaceSync } from "./exec-sync.js";
 import { type ForwardEndpoint, openForward, openForwardV2 } from "./forward.js";
 import { makeInteractiveSession } from "./session.js";
+
+export {
+  describeWorkspacePhase,
+  IMAGE_BUILD_STALL_GUARD_MS,
+  READY_TIMEOUT_MS,
+  toWorkspacePhase,
+} from "../internal/workspace-phase.js";
 
 export interface WorkspaceInit {
   readonly id: string;
@@ -118,47 +137,6 @@ export const toRuntimeInfo = (runtime: WireWorkspaceRuntime): WorkspaceRuntimeIn
   ...(runtime.controlScope === undefined ? {} : { controlScope: runtime.controlScope }),
   deadline: runtime.deadline ?? null,
 });
-
-// Terminal statuses a workspace can never leave: ready()/events() fail fast (or end the stream)
-// on these instead of polling out their deadline. "stopped" is terminal too — a TTL expiry or a
-// concurrent stop while ready() polls must surface immediately, not as a 10-minute timeout.
-// "retained" too: the executor ended and is kept for recovery; it never becomes ready.
-const FAILED_STATUSES = new Set<WorkspaceStatus>(["failed", "cancelled", "stopped", "retained"]);
-const OWNER_MAP_REFUSAL_CODES = new Set(["owner-map-unsupported", "owner-map-unverified"]);
-
-const readyFailureCode = (code: string | undefined): string => {
-  if (code === "image-build-stalled") return "workspace_image_build_stalled";
-  if (code === "image-build-timeout") return "workspace_image_build_timeout";
-  if (code !== undefined && OWNER_MAP_REFUSAL_CODES.has(code)) return code;
-  // A Boat deployment with no resource gateway refused a workspace that may be linked to
-  // resources (created without `resources: "none"`).
-  if (code === WORKSPACE_GATEWAY_UNAVAILABLE_CODE) return code;
-  return "workspace_not_ready";
-};
-
-const READY_POLL_INTERVAL_MS = 2_000;
-/**
- * `ready()` looks again soon, then less often: a Docker launch is ready in about four seconds, and
- * a fixed 2 s interval answered up to 2 s after it was (1 s on average) on every launch.
- */
-const READY_FIRST_POLL_MS = 100;
-const READY_MAX_POLL_MS = 1_000;
-/** `ready()`'s default readiness bound: the launch outside an image build (queued, booting). */
-export const READY_TIMEOUT_MS = 10 * 60 * 1_000;
-/**
- * `ready()` gives up on an image build that reported no new progress for this long, or for the
- * control plane's own stall bound plus `IMAGE_BUILD_STALL_GRACE_MS`, whichever is longer. The
- * control plane fails a stalled build itself; this covers a worker that died mid-build and was
- * never replaced. A build that never reported progress (a builder that reports none, a worker
- * that died before its first write) is given up on this long after it started, unless the caller
- * set `imageBuildTimeoutMs`.
- */
-export const IMAGE_BUILD_STALL_GUARD_MS = 20 * 60 * 1_000;
-const IMAGE_BUILD_STALL_GRACE_MS = 5 * 60 * 1_000;
-const STOP_POLL_INTERVAL_MS = 1_000;
-const STOP_TIMEOUT_MS = 60 * 1_000;
-
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
  * The `harness.run()`/`harness.start()` implementations are injected by the run-execution module to
@@ -265,69 +243,9 @@ const toCaptureOrigin = (origin: CaptureExecutorOrigin): WorkspaceCaptureOrigin 
 });
 
 /** The wire's launch phase. */
-type WirePhase = NonNullable<WireWorkspaceDetails["phase"]>;
 
 /** The wire's published image. */
 type WirePublishedImage = NonNullable<WireWorkspaceDetails["publishedImage"]>;
-
-/** Wire → public launch phase. */
-export const toWorkspacePhase = (phase: WirePhase): WorkspacePhase => ({
-  name: phase.name,
-  ...(phase.since === undefined ? {} : { since: phase.since }),
-  ...(phase.imageBuild === undefined
-    ? {}
-    : {
-        imageBuild: {
-          ...(phase.imageBuild.step === undefined ? {} : { step: phase.imageBuild.step }),
-          ...(phase.imageBuild.steps === undefined ? {} : { steps: phase.imageBuild.steps }),
-          ...(phase.imageBuild.stepName === undefined
-            ? {}
-            : { stepName: phase.imageBuild.stepName }),
-          progressAt: phase.imageBuild.progressAt,
-          ...(phase.imageBuild.stallTimeoutMs === undefined
-            ? {}
-            : { stallTimeoutMs: phase.imageBuild.stallTimeoutMs }),
-        },
-      }),
-});
-
-/** `Building the workspace image (step 2/12: RUN apt-get …)`, `Booting the workspace`. */
-export const describeWorkspacePhase = (phase: WorkspacePhase): string => {
-  switch (phase.name) {
-    case "queued":
-      return "Waiting for a worker to take the launch";
-    case "boot":
-      return "Booting the workspace";
-    case "image-build": {
-      const build = phase.imageBuild;
-      if (build?.step === undefined || build.steps === undefined) {
-        return "Building the workspace image";
-      }
-      return `Building the workspace image (step ${String(build.step)}/${String(build.steps)}${
-        build.stepName === undefined ? "" : `: ${build.stepName}`
-      })`;
-    }
-  }
-};
-
-/** `at step 2/12 (RUN apt-get …)`, or `before its first step`. */
-const describeBuildStep = (phase: WorkspacePhase | undefined): string => {
-  const build = phase?.imageBuild;
-  if (build?.step === undefined || build.steps === undefined) return "before its first step";
-  return `at step ${String(build.step)}/${String(build.steps)}${
-    build.stepName === undefined ? "" : ` (${build.stepName})`
-  }`;
-};
-
-/** Two phases name the same place in the launch (same phase, same build step). */
-const samePhaseStep = (a: WorkspacePhase | undefined, b: WorkspacePhase | undefined): boolean =>
-  a?.name === b?.name &&
-  a?.imageBuild?.step === b?.imageBuild?.step &&
-  a?.imageBuild?.steps === b?.imageBuild?.steps;
-
-/** `12 min`, `90 s`. */
-const formatWait = (ms: number): string =>
-  ms >= 120_000 ? `${String(Math.round(ms / 60_000))} min` : `${String(Math.round(ms / 1000))} s`;
 
 /** Wire → public published image. */
 export const toWorkspaceImage = (image: WirePublishedImage): WorkspaceImage => ({
@@ -475,6 +393,12 @@ const olderControlPlaneRefusal = (
     cause: error,
   });
 };
+
+/** What `events()` last reported. */
+interface LastSeen {
+  readonly status: WorkspaceStatus | undefined;
+  readonly phase: WorkspacePhase | undefined;
+}
 
 export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace => {
   const endpoint: ForwardEndpoint = {
@@ -698,7 +622,7 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
     },
 
     ready: async (options?: WorkspaceReadyOptions) => {
-      // Every poll, and a give-up stop, continues the trace ready() was called in.
+      // Every read, and a give-up stop, continues the trace ready() was called in.
       const trace = captureTrace(ctx);
       // Bounded by phase: the readiness bound is spent only outside an image build (queued,
       // booting), so a first launch on a new image is not failed by a slow package mirror. The
@@ -716,15 +640,6 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
           });
         }
       }
-      const startedAt = elapsed();
-      let buildMs = 0;
-      let lastPollAt = startedAt;
-      let building = false;
-      // The build's last reported output, and when THIS client saw it change: the stall guard
-      // runs on the client's own clock, never on the control plane's timestamps.
-      let progressAt: string | undefined;
-      let progressSeenAt = startedAt;
-      let wait = READY_FIRST_POLL_MS;
 
       /** Give up on the launch: stop it when this handle created it, then throw. */
       const giveUp = async (message: string, code: string): Promise<never> => {
@@ -746,115 +661,53 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
         );
       };
 
-      const readDeadline = (): number => {
-        const now = elapsed();
-        if (building) {
-          const buildRoom =
-            imageBuildTimeoutMs === undefined
-              ? READ_RETRY_BUDGET_MS
-              : Math.max(0, imageBuildTimeoutMs - (buildMs + (now - lastPollAt)));
-          return now + buildRoom;
-        }
-        return now + Math.max(0, readyTimeoutMs - (now - startedAt - buildMs));
-      };
-
-      for (;;) {
-        const details: WorkspaceDetails = await ctx.runtime.run(
-          retryWorkspaceRead(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId), {
-            workspaceId: init.id,
-            deadline: readDeadline(),
+      const ownerUserId = ctx.config.hostLocal.ownerUserId;
+      const outcome = await ctx.runtime.run(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const events = yield* SealantEvents;
+            const wakeups = yield* events.watch({ ownerUserId, workspaceId: init.id });
+            return yield* awaitReady(wakeups, {
+              workspaceId: init.id,
+              ownerUserId,
+              readyTimeoutMs,
+              imageBuildTimeoutMs,
+            });
           }),
-          trace,
-        );
-        const now = elapsed();
-        // The time since the last look was spent building when the last look saw a build.
-        if (building) buildMs += now - lastPollAt;
-        lastPollAt = now;
-        // Gate on the coarse "ready" status, which the control plane now emits ONLY after the
-        // in-workspace daemon's control socket is accepting (readiness probe in the launch path).
-        // This is honest: when ready() resolves, harness.run() can connect without racing the socket.
-        if (details.status === "ready") {
-          if (launch !== undefined) {
-            launch = {
-              ...launch,
-              ...(details.runtime === undefined ? {} : { runtime: toRuntimeInfo(details.runtime) }),
-              ...(details.publishedImage === undefined
-                ? {}
-                : { image: toWorkspaceImage(details.publishedImage) }),
-              ...(details.publication === undefined ? {} : { publication: details.publication }),
-              ...(details.processUser === undefined ? {} : { processUser: details.processUser }),
-            };
-          }
-          return workspace;
-        }
-        if (FAILED_STATUSES.has(details.status)) {
-          const reason = details.error === undefined ? "" : `: ${details.error.message}`;
-          const message = `Workspace ${init.id} reached terminal status "${details.status}" before becoming ready${reason}`;
-          const code = readyFailureCode(details.error?.code);
-          // Boat refused (or did not answer) the call that failed it: why, in a closed set.
-          if (details.error?.boat !== undefined)
-            throw new SealantBoatError(message, details.error.boat, { code });
-          throw new SealantError(message, { code });
-        }
-
-        const phase = details.phase === undefined ? undefined : toWorkspacePhase(details.phase);
-        const wasBuilding = building;
-        building = phase?.name === "image-build";
-        if (building) {
-          // The stall clock runs from when this client first saw the build, and restarts each
-          // time the build reports new progress. A reclaimed build reports none until its new
-          // worker writes: that does not restart it, so workers that keep dying before their first
-          // write are given up on too.
-          if (!wasBuilding) {
-            progressAt = undefined;
-            progressSeenAt = now;
-          }
-          const reported = phase?.imageBuild?.progressAt;
-          if (reported !== undefined && reported !== progressAt) {
-            progressAt = reported;
-            progressSeenAt = now;
-          }
-          if (imageBuildTimeoutMs !== undefined && buildMs > imageBuildTimeoutMs) {
-            await giveUp(
-              `The image build for workspace ${init.id} took longer than ${formatWait(imageBuildTimeoutMs)} (imageBuildTimeoutMs); it was ${describeBuildStep(phase)}.`,
-              "workspace_image_build_timeout",
-            );
-          }
-          // A build that reports progress is given up on once it stops (past the control plane's
-          // own stall bound, which should have failed it). One that never reported any (a builder
-          // that reports none, or a worker that died before its first write) is given up on after
-          // IMAGE_BUILD_STALL_GUARD_MS, unless the caller bounded the build itself.
-          const stallBoundMs =
-            progressAt === undefined
-              ? imageBuildTimeoutMs === undefined
-                ? IMAGE_BUILD_STALL_GUARD_MS
-                : undefined
-              : Math.max(
-                  IMAGE_BUILD_STALL_GUARD_MS,
-                  (phase?.imageBuild?.stallTimeoutMs ?? 0) + IMAGE_BUILD_STALL_GRACE_MS,
-                );
-          if (stallBoundMs !== undefined && now - progressSeenAt > stallBoundMs) {
-            await giveUp(
-              progressAt === undefined
-                ? `The image build for workspace ${init.id} reported no progress in the ${formatWait(now - progressSeenAt)} since it started (its builder reports none, or its worker stopped); pass imageBuildTimeoutMs to wait longer for a builder that reports none.`
-                : `The image build for workspace ${init.id} reported no progress for ${formatWait(now - progressSeenAt)}; it was ${describeBuildStep(phase)}.`,
-              "workspace_image_build_stalled",
-            );
-          }
-        } else {
-          progressAt = undefined;
-          if (now - startedAt - buildMs > readyTimeoutMs) {
-            await giveUp(
-              `Timed out waiting for workspace ${init.id} to become ready${
-                phase === undefined ? "" : ` (${describeWorkspacePhase(phase).toLowerCase()})`
-              }.`,
-              "workspace_ready_timeout",
-            );
-          }
-        }
-        await delay(wait);
-        wait = Math.min(wait * 2, READY_MAX_POLL_MS);
+        ).pipe(
+          // The two outcomes the facade reports itself: a bound that ran out (after its stop
+          // request) and a launch that settled where it never will be ready.
+          Effect.catchTags({
+            SealantWaitTimeoutError: (error) => Effect.succeed(error),
+            WorkspaceSettledError: (error) => Effect.succeed(error),
+          }),
+        ),
+        trace,
+      );
+      if (outcome instanceof SealantWaitTimeoutError) {
+        return giveUp(outcome.message, outcome.code);
       }
+      if (outcome instanceof WorkspaceSettledError) {
+        const code = readyFailureCode(outcome.error?.code);
+        // Boat refused (or did not answer) the call that failed it: why, in a closed set.
+        if (outcome.error?.boat !== undefined) {
+          throw new SealantBoatError(outcome.message, outcome.error.boat, { code });
+        }
+        throw new SealantError(outcome.message, { code });
+      }
+      const details = outcome;
+      if (launch !== undefined) {
+        launch = {
+          ...launch,
+          ...(details.runtime === undefined ? {} : { runtime: toRuntimeInfo(details.runtime) }),
+          ...(details.publishedImage === undefined
+            ? {}
+            : { image: toWorkspaceImage(details.publishedImage) }),
+          ...(details.publication === undefined ? {} : { publication: details.publication }),
+          ...(details.processUser === undefined ? {} : { processUser: details.processUser }),
+        };
+      }
+      return workspace;
     },
 
     harness,
@@ -868,6 +721,13 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
       const user = options?.user;
       if (user !== undefined) await withCallerTrace(trace, () => requireProcessUser(ctx, user));
       return execWorkspace(ctx, init, argv, options, trace);
+    },
+
+    execSync: async (argv, options) => {
+      const trace = captureTrace(ctx);
+      const user = options?.user;
+      if (user !== undefined) await withCallerTrace(trace, () => requireProcessUser(ctx, user));
+      return execWorkspaceSync(ctx, init.id, argv, options, trace);
     },
 
     bind: async (options) => {
@@ -929,54 +789,46 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
       },
     },
 
-    // Poll-backed lifecycle stream: emit a coarse event on each status transition until the workspace
-    // reaches a terminal/ready state. Swaps to SSE over Postgres LISTEN/NOTIFY in Stage 5 (same shape).
-    events: () => {
-      // Captured when events() is called: the generator's body first runs on the first next().
-      const run = bindRun(ctx);
-      async function* iterate(): AsyncGenerator<WorkspaceEvent> {
-        let lastStatus: WorkspaceStatus | undefined;
-        let lastPhase: WorkspacePhase | undefined;
-        // The stream ends with the launch; this bounds it on a launch that never settles. It
-        // follows a build as long as the build is moving, like ready().
-        let deadline = elapsed() + READY_TIMEOUT_MS;
-        for (;;) {
-          const details = await run(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId));
-          if (details.status !== lastStatus) {
-            lastStatus = details.status;
-            yield {
-              type: `status.${details.status}`,
-              occurredAt: new Date().toISOString(),
-              message: `Workspace status: ${details.status}`,
-            };
-          }
-          const phase = details.phase === undefined ? undefined : toWorkspacePhase(details.phase);
-          if (phase !== undefined && !samePhaseStep(phase, lastPhase)) {
-            yield {
-              type: `phase.${phase.name}`,
-              occurredAt: new Date().toISOString(),
-              message: describeWorkspacePhase(phase),
-              phase,
-            };
-          }
-          if (
-            phase?.name === "image-build" &&
-            phase.imageBuild?.progressAt !== lastPhase?.imageBuild?.progressAt
-          ) {
-            deadline = elapsed() + Math.max(READY_TIMEOUT_MS, IMAGE_BUILD_STALL_GUARD_MS);
-          }
-          lastPhase = phase;
-          if (details.status === "ready" || FAILED_STATUSES.has(details.status)) {
-            return;
-          }
-          if (elapsed() > deadline) {
-            return;
-          }
-          await delay(READY_POLL_INTERVAL_MS);
-        }
-      }
-      return iterate();
-    },
+    // A coarse event on each status change and launch step, read when the workspace's events say
+    // it moved (or on a short poll from a control plane without them), until it is ready or
+    // settled.
+    events: () =>
+      ctx.runtime.iterate(
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const events = yield* SealantEvents;
+            const ownerUserId = ctx.config.hostLocal.ownerUserId;
+            const wakeups = yield* events.watch({ ownerUserId, workspaceId: init.id });
+            return workspaceChanges(wakeups, getWorkspaceOp(init.id, ownerUserId));
+          }),
+        ).pipe(
+          Stream.mapAccum(
+            (): LastSeen => ({ status: undefined, phase: undefined }),
+            (last, details): readonly [LastSeen, ReadonlyArray<WorkspaceEvent>] => {
+              const phase =
+                details.phase === undefined ? undefined : toWorkspacePhase(details.phase);
+              const occurredAt = new Date().toISOString();
+              const emitted: WorkspaceEvent[] = [];
+              if (details.status !== last.status) {
+                emitted.push({
+                  type: `status.${details.status}`,
+                  occurredAt,
+                  message: `Workspace status: ${details.status}`,
+                });
+              }
+              if (phase !== undefined && !samePhaseStep(phase, last.phase)) {
+                emitted.push({
+                  type: `phase.${phase.name}`,
+                  occurredAt,
+                  message: describeWorkspacePhase(phase),
+                  phase,
+                });
+              }
+              return [{ status: details.status, phase }, emitted];
+            },
+          ),
+        ),
+      ),
 
     // BLOCKING stop: the control plane accepts the stop (202) and the worker tears the runtime
     // down — after draining a capture-sourced workspace's unsaved captures, which can take
@@ -1023,62 +875,58 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
               },
             };
 
-      const deadline = elapsed() + STOP_TIMEOUT_MS;
-      for (;;) {
-        const details: WorkspaceDetails = await ctx.runtime
-          .run(
-            retryWorkspaceRead(getWorkspaceOp(init.id, ctx.config.hostLocal.ownerUserId), {
-              workspaceId: init.id,
-              deadline,
+      const keptForRecovery = (details: WorkspaceDetails): boolean =>
+        details.status === "retained" &&
+        options?.discardUnsaved !== true &&
+        accepted.completion?.outcome !== "accepted" &&
+        details.captureDrain !== undefined;
+      const observed = await ctx.runtime
+        .run(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const events = yield* SealantEvents;
+              const wakeups = yield* events.watch({ ownerUserId, workspaceId: init.id });
+              return yield* awaitStopped(wakeups, {
+                workspaceId: init.id,
+                ownerUserId,
+                timeoutMs: STOP_TIMEOUT_MS,
+                kept: keptForRecovery,
+              });
             }),
-            trace,
-          )
-          .catch((error: unknown) => {
-            if (error instanceof SealantBudgetExceededError) {
-              throw new SealantError(
-                `A stop for workspace ${init.id} was accepted, but a follow-up request reached its budget. Read the workspace again to observe its status.`,
-                { code: "workspace_stop_observation_refused", cause: error },
-              );
-            }
-            throw error;
-          });
-        // `cancelled`: a stop before the image was built cancelled the launch; `failed` with no
-        // runtime: the build failed. Either way no runtime ever ran.
-        if (
-          details.status === "stopped" ||
-          details.status === "cancelled" ||
-          (details.status === "failed" && details.runtime === undefined)
-        ) {
-          return { state: "stopped", ...completion };
-        }
-        if (
-          details.status === "retained" &&
-          options?.discardUnsaved !== true &&
-          accepted.completion?.outcome !== "accepted" &&
-          details.captureDrain !== undefined
-        ) {
-          // Observed: the executor ended and is kept for recovery; this stop does not remove it
-          // (only a discard or an accepted completion would), so there is nothing to wait for.
-          const capture = await withCallerTrace(trace, readCaptureStatus).catch(() => undefined);
-          return {
-            state: "kept",
-            drain: toCaptureDrain(details.captureDrain),
-            ...(capture === undefined ? {} : { capture }),
-            ...completion,
-          };
-        }
-        if (elapsed() > deadline) {
-          const drain =
-            details.captureDrain === undefined ? undefined : toCaptureDrain(details.captureDrain);
-          const capture = await withCallerTrace(trace, readCaptureStatus).catch(() => undefined);
-          const extras = { ...(capture === undefined ? {} : { capture }), ...completion };
-          if (drain !== undefined && (drain.state === "draining" || drain.state === "kept")) {
-            return { state: drain.state, drain, ...extras };
+          ),
+          trace,
+        )
+        .catch((error: unknown) => {
+          if (error instanceof SealantBudgetExceededError) {
+            throw new SealantError(
+              `A stop for workspace ${init.id} was accepted, but a follow-up request reached its budget. Read the workspace again to observe its status.`,
+              { code: "workspace_stop_observation_refused", cause: error },
+            );
           }
-          return { state: "requested", ...(drain === undefined ? {} : { drain }), ...extras };
-        }
-        await delay(STOP_POLL_INTERVAL_MS);
+          throw error;
+        });
+      // `cancelled`: a stop before the image was built cancelled the launch; `failed` with no
+      // runtime: the build failed. Either way no runtime ever ran.
+      if (observed.kind === "stopped") return { state: "stopped", ...completion };
+      const { details } = observed;
+      const capture = await withCallerTrace(trace, readCaptureStatus).catch(() => undefined);
+      if (observed.kind === "kept" && details.captureDrain !== undefined) {
+        // Observed: the executor ended and is kept for recovery; this stop does not remove it
+        // (only a discard or an accepted completion would), so there is nothing to wait for.
+        return {
+          state: "kept",
+          drain: toCaptureDrain(details.captureDrain),
+          ...(capture === undefined ? {} : { capture }),
+          ...completion,
+        };
       }
+      const drain =
+        details.captureDrain === undefined ? undefined : toCaptureDrain(details.captureDrain);
+      const extras = { ...(capture === undefined ? {} : { capture }), ...completion };
+      if (drain !== undefined && (drain.state === "draining" || drain.state === "kept")) {
+        return { state: drain.state, drain, ...extras };
+      }
+      return { state: "requested", ...(drain === undefined ? {} : { drain }), ...extras };
     },
 
     // The drain and retention as last observed, from the workspace read: nothing is stopped.

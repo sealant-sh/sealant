@@ -54,6 +54,7 @@ import { makeSdkRuntime, type SdkRuntime } from "./effect/runtime.js";
 import { withCallerTrace } from "./effect/trace.js";
 import { SealantBudgetExceededError, SealantError } from "./errors.js";
 import { captureTrace, type SdkContext } from "./facade/context.js";
+import { execWorkspaceSync } from "./facade/exec-sync.js";
 import { makeRun } from "./facade/run.js";
 import {
   makeWorkspace,
@@ -73,7 +74,7 @@ import {
 } from "./internal/features.js";
 import { imageSpecKey } from "./internal/image-key.js";
 import { buildInferenceRespondRequest, mapInferenceResponse } from "./internal/inference.js";
-import { requireSshUser } from "./internal/process-user.js";
+import { requireProcessUser, requireSshUser } from "./internal/process-user.js";
 import { mapSshKey, mapWorkspaceSshInfo } from "./internal/ssh.js";
 import { makeScopes, type ScopesNamespace } from "./scopes.js";
 import type {
@@ -90,6 +91,8 @@ import type {
   SshKeysNamespace,
   Workspace,
   WorkspaceCreateState,
+  WorkspaceExecOptions,
+  WorkspaceExecSyncResult,
   WorkspaceImageInspection,
   WorkspaceRuntimes,
   WorkspaceSshNamespace,
@@ -178,6 +181,22 @@ export class Sealant {
 
   /** Workspace lifecycle: create, fetch, and list live environments. */
   readonly workspaces = {
+    /**
+     * `workspace.execSync()` by the workspace's id, with no read of the workspace first: one
+     * command run in one request, answered with its exit code and bounded output.
+     */
+    execSync: async (
+      workspaceId: string,
+      argv: readonly string[],
+      options?: WorkspaceExecOptions,
+    ): Promise<WorkspaceExecSyncResult> => {
+      const trace = captureTrace(this.#ctx);
+      const user = options?.user;
+      if (user !== undefined) {
+        await withCallerTrace(trace, () => requireProcessUser(this.#ctx, user));
+      }
+      return execWorkspaceSync(this.#ctx, workspaceId, argv, options, trace);
+    },
     create: async (options: CreateOptions): Promise<Workspace> => {
       // Every request create makes, readiness polls included, continues the caller's trace.
       const trace = captureTrace(this.#ctx);
@@ -599,9 +618,17 @@ export class Sealant {
     },
   };
 
-  /** Release resources held by the client (the Effect runtime scope: DB pool, daemon connections). */
+  /**
+   * Release what the client holds: interrupt every call still running (a `ready()`, a `wait()`, a
+   * stream) and close its HTTP client and event subscriptions. Calls made after it fail.
+   */
   async close(): Promise<void> {
     await this.#runtime.dispose();
+  }
+
+  /** {@link close}, by the name an Effect `ManagedRuntime` uses. */
+  dispose(): Promise<void> {
+    return this.close();
   }
 
   [Symbol.asyncDispose](): Promise<void> {

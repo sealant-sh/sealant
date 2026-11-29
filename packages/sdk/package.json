@@ -43,8 +43,10 @@
   "devDependencies": {
     "@effect/vitest": "catalog:",
     "@sealant/typescript": "workspace:*",
+    "@types/ws": "catalog:",
     "effect": "catalog:",
-    "vitest": "catalog:"
+    "vitest": "catalog:",
+    "ws": "catalog:"
   },
   "peerDependencies": {
     "effect": "^4.0.5"

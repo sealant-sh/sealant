@@ -1,96 +1,117 @@
 /**
- * The SDK runtime — the Effect-core boundary the Promise facade runs against.
+ * The SDK runtime: the one bridge from the Promise facade to the Effect services.
  *
- * The app `Layer` is built ONCE into a process-lifetime `Scope`, lazily and memoized. It provides a
- * single service — `SealantApiClient`, the contract-derived control-plane client — so the SDK is a
- * THIN HTTP CLIENT: every operation (create/run/read) is an HTTP call to `baseUrl`. Run execution and
- * telemetry ingest moved SERVER-SIDE (the worker), so the SDK no longer opens a Postgres pool, spawns
- * docker, or writes telemetry. Every operation surfaces a plain `SealantError` (the typed Effect
- * failure is squashed and mapped here). `dispose()` closes the scope (the HTTP client) and is idempotent.
+ * A `ManagedRuntime` over the SDK's layer, built lazily on the first call and once: the contract
+ * client, the events channel and the services, over a fetch `HttpClient` (the configured `fetch`,
+ * else the global one) and the global `WebSocket`. Every facade call runs one effect on it and
+ * surfaces a plain `SealantError` (the typed failure is squashed and mapped here). A call given an
+ * `AbortSignal` is interrupted when it aborts. `dispose()` interrupts every call still running,
+ * then releases the layer.
  */
-import { Cause, Context, Effect, Exit, Layer, Scope } from "effect";
+import { Cause, type Context, type Effect, Exit, Layer, ManagedRuntime, Stream } from "effect";
+import type { Socket } from "effect/socket";
 
 import type { SealantInternalConfig } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
-import { SealantApiClient, sealantApiClientLayer } from "./api-client.js";
+import { fetchHttpClientFrom, HostRequestPriority, sealantConfigFrom } from "./api-client.js";
+import type { SealantApiClient } from "./api-client.js";
+import type { SealantConfig } from "./config.js";
+import type { SealantEvents } from "./events/service.js";
+import { SealantLayerNoInfra, type SealantServices } from "./layer.js";
 import { captureCallerTrace, continueCallerTrace, type CallerTrace } from "./trace.js";
+import { WebSocketConstructorLayer } from "./websocket.js";
 
-/** Services the SDK runtime provides to operation effects. */
-export type SdkServices = SealantApiClient;
+/**
+ * Services the facade's effects may require: the contract client, the events channel the waits
+ * are woken by, the config they read the owner from, and the attach socket's constructor.
+ */
+export type SdkServices =
+  | SealantApiClient
+  | SealantEvents
+  | SealantConfig
+  | Socket.WebSocketConstructor;
 
 export interface SdkRuntime {
   /**
    * Provide the app context and run an operation effect, surfacing plain `SealantError`s. The
    * effect continues `trace` when given, else the caller's trace captured when `run` is called
-   * (see `captureCallerTrace`).
+   * (see `captureCallerTrace`), and is interrupted when `signal` aborts.
    */
-  readonly run: <A, E>(effect: Effect.Effect<A, E, SdkServices>, trace?: CallerTrace) => Promise<A>;
-  /** Dispose the runtime scope (the HTTP client). Idempotent. */
+  readonly run: <A, E>(
+    effect: Effect.Effect<A, E, SdkServices>,
+    trace?: CallerTrace,
+    signal?: AbortSignal,
+  ) => Promise<A>;
+  /**
+   * The stream as an async iterable on the runtime, failing with plain `SealantError`s. Breaking
+   * out of the loop interrupts the stream.
+   */
+  readonly iterate: <A, E>(stream: Stream.Stream<A, E, SdkServices>) => AsyncIterable<A>;
+  /** Interrupt every call still running and release the layer. Idempotent. */
   readonly dispose: () => Promise<void>;
 }
 
-interface BuiltRuntime {
-  readonly context: Context.Context<SdkServices>;
-  readonly scope: Scope.Closeable;
-}
+/** The SDK's layer over the facade's resolved config, with its config in the context too. */
+export const sdkLayer = (
+  config: SealantInternalConfig,
+): Layer.Layer<SealantServices | SdkServices> =>
+  SealantLayerNoInfra.pipe(
+    Layer.provide([
+      fetchHttpClientFrom(config),
+      Layer.succeed(HostRequestPriority, config.requestPriority),
+    ]),
+    Layer.provideMerge(Layer.merge(sealantConfigFrom(config), WebSocketConstructorLayer)),
+  );
 
-// A single service: the contract-derived HTTP client. No DB pool, no docker-exec, no telemetry sink.
-const makeAppLayer = (config: SealantInternalConfig) => sealantApiClientLayer(config);
+/**
+ * `stream` as an async iterable over the context `context` resolves (a runtime's, built on the
+ * first `next`), its failures mapped to plain `SealantError`s.
+ */
+export const iterateOn = <A, E, R>(
+  context: () => Promise<Context.Context<R>>,
+  stream: Stream.Stream<A, E, R>,
+): AsyncIterable<A> => ({
+  [Symbol.asyncIterator]: () => {
+    let iterator: AsyncIterator<A> | undefined;
+    const started = async (): Promise<AsyncIterator<A>> => {
+      iterator ??= Stream.toAsyncIterableWith(
+        stream.pipe(Stream.mapError(toSealantError)),
+        await context(),
+      )[Symbol.asyncIterator]();
+      return iterator;
+    };
+    return {
+      next: async () => (await started()).next(),
+      return: async () =>
+        iterator?.return === undefined
+          ? { done: true, value: undefined }
+          : iterator.return(undefined),
+    };
+  },
+});
 
 export const makeSdkRuntime = (config: SealantInternalConfig): SdkRuntime => {
-  const appLayer = makeAppLayer(config);
-  let built: Promise<BuiltRuntime> | undefined;
-
-  const build = (): Promise<BuiltRuntime> => {
-    if (built === undefined) {
-      built = Effect.runPromiseExit(
-        Effect.gen(function* () {
-          const scope = yield* Scope.make();
-          const context = yield* Layer.buildWithScope(appLayer, scope);
-          // The layer provides a superset of SdkServices; narrow to the surfaced services.
-          return { context, scope } satisfies BuiltRuntime;
-        }),
-      ).then((exit) => {
-        if (Exit.isSuccess(exit)) {
-          return exit.value;
-        }
-        // The layer's error channel is non-`never` (e.g. SqlError: the DB pool can fail to construct),
-        // so route a build failure through the SAME funnel as operations instead of leaking a raw
-        // Effect/SQL error out of the public Promise API. Reset memoization so a transient first-build
-        // failure (DB momentarily down) can be retried instead of poisoning the runtime forever.
-        built = undefined;
-        throw toSealantError(Cause.squash(exit.cause));
-      });
-    }
-    return built;
-  };
+  const runtime = ManagedRuntime.make(sdkLayer(config));
 
   const runTraced = async <A, E>(
     effect: Effect.Effect<A, E, SdkServices>,
     trace: CallerTrace | undefined,
+    signal: AbortSignal | undefined,
   ): Promise<A> => {
-    const { context } = await build();
-    const provided = Effect.provide(effect, context).pipe(continueCallerTrace(trace));
-    const exit = await Effect.runPromiseExit(provided);
-    if (Exit.isSuccess(exit)) {
-      return exit.value;
-    }
+    const exit = await runtime.runPromiseExit(
+      effect.pipe(continueCallerTrace(trace)),
+      signal === undefined ? undefined : { signal },
+    );
+    if (Exit.isSuccess(exit)) return exit.value;
     // Squash the Cause to its underlying failure/defect value, then map to a plain error.
     throw toSealantError(Cause.squash(exit.cause));
   };
 
   return {
     // Captured before the first `await`, while a calling Effect fiber is still current.
-    run: <A, E>(effect: Effect.Effect<A, E, SdkServices>, trace?: CallerTrace) =>
-      runTraced(effect, trace ?? captureCallerTrace(config.traceContext)),
-    dispose: async () => {
-      if (built === undefined) {
-        return;
-      }
-      const current = built;
-      built = undefined;
-      const { scope } = await current;
-      await Effect.runPromise(Scope.close(scope, Exit.succeed(undefined)));
-    },
+    run: (effect, trace, signal) =>
+      runTraced(effect, trace ?? captureCallerTrace(config.traceContext), signal),
+    iterate: (stream) => iterateOn(runtime.context, stream),
+    dispose: () => runtime.dispose(),
   };
 };

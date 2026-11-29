@@ -1,0 +1,133 @@
+/**
+ * `Sessions`: interactive `pty` and `pipe` sessions as Effects. The request/response verbs
+ * (`write`, `resize`, `signal`) suit a control action; a terminal or a process that speaks a
+ * protocol over stdio attaches instead (`attach`): one held socket, both ways, that survives a cut.
+ */
+import type {
+  CreateSessionAsUserRequest,
+  CreateSessionRequest,
+  ListSessionsQuery,
+  ListSessionsResponse,
+  SessionEnded,
+  SessionWire,
+} from "@sealant/api-contracts";
+import { Context, type Effect, type Redacted, type Scope, type Stream } from "effect";
+
+import type { EndpointError } from "../endpoint.js";
+import type {
+  SealantStreamRefusedError,
+  SealantTransportError,
+  SessionAttachError,
+  SessionEndedError,
+} from "../errors.js";
+
+/** One output record of a session: its journal sequence and its bytes, exactly as recorded. */
+export interface SessionOutputChunk {
+  readonly sequence: bigint;
+  readonly data: Uint8Array;
+}
+
+/** A POSIX signal number: 2 is `SIGINT`, 15 `SIGTERM`. */
+export type SessionSignal = number;
+
+type Owned<T> = Omit<T, "ownerUserId">;
+
+export interface OutputOptions {
+  /** The first journal sequence to read (inclusive). Default 0: the session's whole output. */
+  readonly fromSequence?: bigint | undefined;
+}
+
+export interface AttachOptions {
+  /** The first journal sequence to replay (inclusive). Default 0: the session's whole output. */
+  readonly fromSequence?: bigint | undefined;
+  /** Whose session. Default: `ActingOwner`, else the configured owner. */
+  readonly ownerUserId?: string | undefined;
+  /**
+   * Attach with this access token instead of the configured key: `session:read` watches, and
+   * `session:input` as well lets `write`, `resize` and `signal` through.
+   */
+  readonly accessToken?: Redacted.Redacted | undefined;
+}
+
+/**
+ * A session attached over one WebSocket, for as long as the scope it was attached in. A socket
+ * closed without the session's `end` frame (a deploy, a dropped connection) is reopened from the
+ * sequence after the last one received, so `output` carries every record once, in order, across
+ * cuts. Input sent while the socket is reopening waits for it.
+ */
+export interface AttachedSession {
+  readonly sessionId: string;
+  /**
+   * Output records: the replay from `fromSequence`, then live, ending when the session ends. One
+   * consumer: each record is delivered once.
+   */
+  readonly output: Stream.Stream<SessionOutputChunk, SessionAttachError>;
+  /** Keystrokes for a `pty` session, stdin for a `pipe` one. A string is sent as UTF-8. */
+  readonly write: (
+    data: Uint8Array | string,
+  ) => Effect.Effect<void, SessionEndedError | SessionAttachError>;
+  /** Resizes a `pty` session's terminal; the control plane refuses it for a `pipe` session. */
+  readonly resize: (
+    cols: number,
+    rows: number,
+  ) => Effect.Effect<void, SessionEndedError | SessionAttachError>;
+  /** Delivers a signal to the session's leader. */
+  readonly signal: (
+    signal: SessionSignal,
+  ) => Effect.Effect<void, SessionEndedError | SessionAttachError>;
+  /**
+   * How the session ended, once the control plane says it did (its `end` frame). Fails with
+   * `SessionAttachError` when the socket could not be kept open.
+   */
+  readonly exit: Effect.Effect<SessionEnded, SessionAttachError>;
+}
+
+export type SessionReadError = EndpointError<"sessions", "getSession">;
+
+export interface SessionsShape {
+  readonly open: (
+    request: Owned<CreateSessionRequest>,
+  ) => Effect.Effect<SessionWire, EndpointError<"sessions", "createSession">>;
+  /** Opens a session whose leader runs as a Linux user (see `workspaceProcessUserSchema`). */
+  readonly openAsUser: (
+    request: Owned<CreateSessionAsUserRequest>,
+  ) => Effect.Effect<SessionWire, EndpointError<"sessions", "createSessionAsUser">>;
+  readonly get: (sessionId: string) => Effect.Effect<SessionWire, SessionReadError>;
+  readonly list: (
+    query?: Owned<ListSessionsQuery>,
+  ) => Effect.Effect<ListSessionsResponse, EndpointError<"sessions", "listSessions">>;
+  /** Sends input in one request. */
+  readonly write: (
+    sessionId: string,
+    data: Uint8Array | string,
+  ) => Effect.Effect<void, EndpointError<"sessions", "sendSessionInput">>;
+  readonly resize: (
+    sessionId: string,
+    cols: number,
+    rows: number,
+  ) => Effect.Effect<void, EndpointError<"sessions", "resizeSession">>;
+  readonly signal: (
+    sessionId: string,
+    signal: SessionSignal,
+  ) => Effect.Effect<void, EndpointError<"sessions", "signalSession">>;
+  /** Hangs up the session; answers once the control plane has asked it to end. */
+  readonly close: (
+    sessionId: string,
+  ) => Effect.Effect<SessionWire, EndpointError<"sessions", "closeSession">>;
+  /**
+   * Output over the session's SSE stream: from `fromSequence`, then live, ending at the session's
+   * `end`. A body cut without `end` is reopened from the next sequence, with backoff; after ten
+   * cuts in a row with nothing received, the stream fails with the last.
+   */
+  readonly output: (
+    sessionId: string,
+    options?: OutputOptions,
+  ) => Stream.Stream<SessionOutputChunk, SealantStreamRefusedError | SealantTransportError>;
+  /** Attaches over the socket for the scope's lifetime (see {@link AttachedSession}). */
+  readonly attach: (
+    sessionId: string,
+    options?: AttachOptions,
+  ) => Effect.Effect<AttachedSession, SessionAttachError, Scope.Scope>;
+}
+
+export class Sessions extends Context.Service<Sessions, SessionsShape>()("@sealant/sdk/Sessions") {}
