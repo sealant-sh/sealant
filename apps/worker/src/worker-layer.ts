@@ -6,10 +6,12 @@
  * layer is released before it.
  *
  * 1. The workers: every job consumer stops fetching at once and waits for its delivery in hand,
- *    every sweep is interrupted, and the telemetry recorder releases its leases.
- * 2. The workspace assembly: the Boat runtimes are disposed, now that nothing in flight uses them.
- * 3. The repositories, then the pool and the job queue (pg-boss stops gracefully).
- * 4. The observers flush what is left (bounded), last, so every step above is exported.
+ *    every sweep (Boat's included) is interrupted, and the telemetry recorder releases its leases.
+ * 2. The workspace assembly: the stops it started for failed Boat launches are interrupted.
+ * 3. Boat: every account's Boat owners, then the tunnel carrier, now that nothing in flight uses
+ *    them (bounded); then the resource host it runs gateways on.
+ * 4. The repositories, then the pool and the job queue (pg-boss stops gracefully).
+ * 5. The observers flush what is left (bounded), last, so every step above is exported.
  */
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { CredentialCipherError } from "@sealant/credentials";
@@ -31,6 +33,8 @@ import type { SqlError } from "effect/sql/SqlError";
 
 import * as DataAccess from "./data-access.js";
 import * as Settings from "./settings.js";
+import * as Boat from "./workers/boat-assembly.js";
+import * as ResourceHost from "./workers/resource-host.js";
 import * as Telemetry from "./workers/telemetry.js";
 import * as Workspaces from "./workers/workspaces.js";
 
@@ -98,15 +102,17 @@ const StartupLog = Layer.effectDiscard(
  * The root's shape, for its build test: each tier provided to everything above it, so each is
  * released only after everything that depends on it. Production calls it once, below.
  */
-export const composeWorker = <EW, RW, A, EA, RA, D, ED, RD, I, EI, RI, EO>(parts: {
+export const composeWorker = <EW, RW, A, EA, RA, B, EB, RB, D, ED, RD, I, EI, RI, EO>(parts: {
   readonly workers: Layer.Layer<never, EW, RW>;
   readonly assembly: Layer.Layer<A, EA, RA>;
+  readonly boat: Layer.Layer<B, EB, RB>;
   readonly dataAccess: Layer.Layer<D, ED, RD>;
   readonly infrastructure: Layer.Layer<I, EI, RI>;
   readonly observability: Layer.Layer<never, EO>;
 }) =>
   parts.workers.pipe(
     Layer.provide(parts.assembly),
+    Layer.provide(parts.boat),
     Layer.provide(parts.dataAccess),
     Layer.provide(parts.infrastructure),
     Layer.provide(parts.observability),
@@ -120,6 +126,7 @@ export type WorkerStartupError =
   | JobQueueStartError
   | JobQueueConsumerStartError
   | Settings.WorkerConfigError
+  | Boat.BoatAssemblyError
   | Workspaces.WorkspaceAssemblyError;
 
 export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWorker({
@@ -130,6 +137,8 @@ export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWo
     Telemetry.layer,
   ),
   assembly: Workspaces.layer,
+  // Boat runs its resource gateway on the worker's resource host, which the assembly uses too.
+  boat: Boat.layer.pipe(Layer.provideMerge(ResourceHost.layer)),
   dataAccess: DataAccess.layer,
   infrastructure: Infrastructure,
   observability: ObservabilityLayer,

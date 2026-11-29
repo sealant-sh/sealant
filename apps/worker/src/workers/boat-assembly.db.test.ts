@@ -14,7 +14,8 @@ import {
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { assembleBoat, type BoatResourceDockerHost } from "./boat-assembly.js";
+import { assembleBoatFor } from "./boat-assembly.fixture.js";
+import type { BoatAssembly, BoatResourceDockerHost } from "./boat-assembly.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -79,35 +80,33 @@ const refused = () =>
 describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgres)", () => {
   let db: DB;
   let state: string;
-  const assembled: NonNullable<Awaited<ReturnType<typeof assembleBoat>>>[] = [];
+  const closes: (() => Promise<void>)[] = [];
 
   beforeAll(async () => {
     db = await createSealantDB(DATABASE_URL ?? "");
     state = await mkdtemp(join(tmpdir(), "boat-assembly-"));
   });
   afterAll(async () => {
-    for (const boat of assembled) await boat.dispose();
+    for (const close of closes) await close();
     await rm(state, { recursive: true, force: true });
   });
 
   const assemble = async (
     settings: Record<string, string>,
     docker: BoatResourceDockerHost | undefined,
-  ) => {
+  ): Promise<BoatAssembly | undefined> => {
     // The same parse the worker's start runs: a refused environment never reaches the assembly.
     const env = parseWorkerEnv(settings);
     // No Boat answers here: every client is refused, so nothing reaches Boat's real API (the
     // worker checks the install's own key at start to find its wallet).
-    const boat = await assembleBoat({
+    const { boat, close } = await assembleBoatFor(db, cipher, {
       env,
-      db,
-      credentialCipher: cipher,
       docker,
       snapshotBuilder,
       clientFor: refused,
       keyClientFor: refused,
     });
-    if (boat !== undefined) assembled.push(boat);
+    closes.push(close);
     return boat;
   };
   const builder = () => ({

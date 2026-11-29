@@ -8,42 +8,46 @@ class Pool extends Context.Service<Pool, true>()("@sealant/worker/test/Pool") {}
 class Queue extends Context.Service<Queue, true>()("@sealant/worker/test/Queue") {}
 class Repos extends Context.Service<Repos, true>()("@sealant/worker/test/Repos") {}
 class Boat extends Context.Service<Boat, true>()("@sealant/worker/test/Boat") {}
+class Assembly extends Context.Service<Assembly, true>()("@sealant/worker/test/Assembly") {}
 
-const resource = <I, S>(
-  events: Ref.Ref<ReadonlyArray<string>>,
-  tag: Context.Key<I, S>,
-  value: S,
-  released: string,
-) =>
+type Events = Ref.Ref<ReadonlyArray<string>>;
+const record = (events: Events, event: string) => Ref.update(events, (all) => [...all, event]);
+
+const resource = <I, S>(events: Events, tag: Context.Key<I, S>, value: S, released: string) =>
   Layer.effect(
     tag,
-    Effect.acquireRelease(Effect.succeed(value), () =>
-      Ref.update(events, (all) => [...all, released]),
-    ),
+    Effect.acquireRelease(Effect.succeed(value), () => record(events, released)),
   );
 
 /** A consumer whose release stops fetching, then waits for the delivery in hand, as `offWork` does. */
-const consumer = (
-  events: Ref.Ref<ReadonlyArray<string>>,
-  name: string,
-  inFlight: Deferred.Deferred<void>,
-) =>
+const consumer = (events: Events, name: string, inFlight: Deferred.Deferred<void>) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
-      yield* Boat;
+      yield* Assembly;
       yield* Queue;
       yield* Effect.acquireRelease(Effect.void, () =>
-        Ref.update(events, (all) => [...all, `${name} stops fetching`]).pipe(
+        record(events, `${name} stops fetching`).pipe(
           Effect.andThen(Deferred.await(inFlight)),
-          Effect.andThen(Ref.update(events, (all) => [...all, `${name} drained`])),
+          Effect.andThen(record(events, `${name} drained`)),
         ),
+      );
+    }),
+  );
+
+/** A sweep forked in its layer's scope, as `sweep` does: interrupted when the layer goes. */
+const sweep = (events: Events) =>
+  Layer.effectDiscard(
+    Effect.gen(function* () {
+      yield* Assembly;
+      yield* Effect.forkScoped(
+        Effect.never.pipe(Effect.onInterrupt(() => record(events, "sweep interrupted"))),
       );
     }),
   );
 
 describe("the worker root", () => {
   it.effect(
-    "stops every consumer fetching at once, then disposes Boat only once every handler drained, then closes the pool and queue",
+    "stops every consumer fetching and every sweep at once, releases the assembly once every handler drained, then Boat, then the pool and queue",
     () =>
       Effect.gen(function* () {
         const events = yield* Ref.make<ReadonlyArray<string>>([]);
@@ -54,12 +58,21 @@ describe("the worker root", () => {
           workers: Layer.mergeAll(
             consumer(events, "lifecycle", lifecycle),
             consumer(events, "build", build),
+            sweep(events),
           ),
           assembly: Layer.effect(
+            Assembly,
+            Effect.flatMap(Boat, () =>
+              Effect.acquireRelease(Effect.succeed(true as const), () =>
+                record(events, "assembly released"),
+              ),
+            ),
+          ),
+          boat: Layer.effect(
             Boat,
             Effect.flatMap(Repos, () =>
               Effect.acquireRelease(Effect.succeed(true as const), () =>
-                Ref.update(events, (all) => [...all, "boat disposed"]),
+                record(events, "boat released"),
               ),
             ),
           ),
@@ -69,7 +82,7 @@ describe("the worker root", () => {
             resource(events, Queue, true as const, "queue closed"),
           ),
           observability: Layer.effectDiscard(
-            Effect.addFinalizer(() => Ref.update(events, (all) => [...all, "observers flushed"])),
+            Effect.addFinalizer(() => record(events, "observers flushed")),
           ),
         });
 
@@ -82,26 +95,30 @@ describe("the worker root", () => {
 
         // SIGTERM: the root's scope closes. A slow lifecycle stop drains last.
         const shutdown = yield* Effect.forkChild(Scope.close(scope, Exit.void));
-        yield* Effect.yieldNow;
-        // Siblings release in parallel: both stop fetching before either has drained.
+        yield* Effect.repeat(Effect.yieldNow, { times: 10 });
+        // Siblings release in parallel: both stop fetching, and the sweep is interrupted, before
+        // either consumer has drained.
         expect((yield* Ref.get(events)).toSorted()).toEqual([
           "build stops fetching",
           "lifecycle stops fetching",
+          "sweep interrupted",
         ]);
 
         yield* Deferred.succeed(build, undefined);
-        yield* Effect.yieldNow;
-        expect(yield* Ref.get(events)).not.toContain("boat disposed");
+        yield* Effect.repeat(Effect.yieldNow, { times: 10 });
+        // A handler still in flight keeps the assembly, and so Boat, which it reaches.
+        expect(yield* Ref.get(events)).not.toContain("assembly released");
+        expect(yield* Ref.get(events)).not.toContain("boat released");
 
         yield* Deferred.succeed(lifecycle, undefined);
         yield* Fiber.join(shutdown);
 
         const order = yield* Ref.get(events);
-        expect(order.slice(2, 4)).toEqual(["build drained", "lifecycle drained"]);
-        expect(order[4]).toBe("boat disposed");
+        expect(order.slice(3, 5)).toEqual(["build drained", "lifecycle drained"]);
+        expect(order.slice(5, 7)).toEqual(["assembly released", "boat released"]);
         // The pool and the queue close together, after Boat; the observers flush last.
-        expect(order.slice(5, 7).toSorted()).toEqual(["pool closed", "queue closed"]);
-        expect(order[7]).toBe("observers flushed");
+        expect(order.slice(7, 9).toSorted()).toEqual(["pool closed", "queue closed"]);
+        expect(order[9]).toBe("observers flushed");
       }),
   );
 });

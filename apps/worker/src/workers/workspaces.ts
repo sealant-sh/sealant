@@ -3,11 +3,12 @@
  * the queue, and the sweeps that converge what the consumers left. Each is a layer of the worker's
  * root (`worker-layer.ts`), so their lifecycles are their scopes:
  *
- * - {@link WorkspaceAssembly} builds the runtime adapters and the Boat assembly; its scope
- *   disposes the Boat runtimes.
+ * - {@link WorkspaceAssembly} builds the runtime adapters over the worker's resource host
+ *   (`resource-host.ts`) and its Boat (`boat-assembly.ts`), two layers below it.
  * - {@link ConsumersLayer} and {@link SweepsLayer} depend on it, so they are released first: every
  *   consumer stops fetching at once and waits for the delivery in hand, and every sweep is
- *   interrupted, before Boat goes (a handler in flight reaches Boat for launches, stops and drains).
+ *   interrupted, before the assembly goes, and Boat only after it (a handler in flight reaches Boat
+ *   for launches, stops and drains).
  */
 import { randomUUID } from "node:crypto";
 
@@ -16,7 +17,6 @@ import {
   type DB,
   ResourceDomainRepo,
   ResourceInstanceRepo,
-  type ResourceWorkspaceLink,
   SealantDB,
   WorkspaceEgressRepo,
 } from "@sealant/db";
@@ -63,7 +63,6 @@ import {
   databaseHostVmDiskRecords,
   DEFAULT_CAPTURE_DRAIN_SETTINGS,
   dockerDaemonImagePlatform,
-  DockerResourceRuntime,
   DockerRuntimeAdapter,
   EGRESS_PROXY_HEARTBEAT_MS,
   formatMemoryBytes,
@@ -72,7 +71,6 @@ import {
   HostVmStorage,
   K3sRuntimeAdapter,
   K8sRuntimeAdapter,
-  KubernetesCallerRuntime,
   kubernetesBuildConfigFromEnv,
   kubernetesRuntimeConfigFromEnv,
   KubernetesWorkspaceImageBuilder,
@@ -87,7 +85,6 @@ import {
   parseDockerMemoryPolicy,
   parseDockerRegistryMirrors,
   parseDockerVolumeMappings,
-  parseResourceCallers,
   parseWorkspaceMirrorContainers,
   type PlacementSweepBackoff,
   preserveBeforeDeadlineEffect,
@@ -104,8 +101,6 @@ import {
   reconcileRuntimeExitsEffect,
   recoverRetainedExecutorsEffect,
   type RegistryClient,
-  repositorySubnets,
-  resourceSubnetPools,
   runBuildkitCommand,
   type RuntimeAdapterId,
   type RuntimeAdapterLifecycle,
@@ -138,7 +133,7 @@ import {
 
 import type { WorkerServices } from "../data-access.js";
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
-import { assembleBoat, type BoatWorkerStack } from "./boat-assembly.js";
+import { type BoatAssembly, BoatWorker, type BoatWorkerStack } from "./boat-assembly.js";
 import { processRunExecJobEffect } from "./process-run-exec-job.js";
 import {
   ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS,
@@ -152,6 +147,7 @@ import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
+import { ResourceHost } from "./resource-host.js";
 import { fromPromise, observedPass, sweep } from "./sweep.js";
 
 // Build scratch older than this is a leftover, never a build in flight.
@@ -196,8 +192,6 @@ const assemblyStep = <A>(message: string, run: () => Promise<A>) =>
         ? new WorkspaceAssemblyError({ message: cause.message, cause })
         : new WorkspaceAssemblyError({ message, cause }),
   });
-
-type BoatAssembly = NonNullable<Awaited<ReturnType<typeof assembleBoat>>>;
 
 /** A stop's options without the drain, which each caller sets with its own budget and label. */
 type StopOptions = Omit<ProcessWorkspaceStopEffectOptions, "captureDrain">;
@@ -308,6 +302,8 @@ const makeAssembly: Effect.Effect<
   | ResourceInstanceRepo
   | ResourceDomainRepo
   | WorkerServices
+  | BoatWorker
+  | ResourceHost
   | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
@@ -490,94 +486,25 @@ const makeAssembly: Effect.Effect<
             }),
         });
 
-  // Resource instances (Mend ADR 0019) run on this Docker host: the adapter tells their reach about
-  // every executor it launches and removes, and a sweep below keeps them at their rows.
-  let boatResourceReach: (() => Promise<readonly ResourceWorkspaceLink[]>) | undefined;
-  const resourceAssembly = !(
-    (env.DEFAULT_RUNTIME_ADAPTER === "docker" && env.DOCKER_RUNTIME_ENABLED) ||
-    env.DEFAULT_RUNTIME_ADAPTER === "k8s" ||
-    env.DEFAULT_RUNTIME_ADAPTER === "k3s"
-  )
-    ? undefined
-    : yield* Effect.gen(function* () {
-        const budgets = yield* ResourceDomainRepo;
-        const callers = parseResourceCallers(env.SEALANT_RESOURCE_CALLERS);
-        const host =
-          env.DEFAULT_RUNTIME_ADAPTER === "k8s" || env.DEFAULT_RUNTIME_ADAPTER === "k3s"
-            ? {
-                runtime: new KubernetesCallerRuntime({
-                  namespace: env.SEALANT_RESOURCE_K8S_NAMESPACE,
-                  callers,
-                  networkPolicyEnforced: env.SEALANT_RESOURCE_K8S_NETWORK_POLICY,
-                  ...(credentialCipher === undefined ? {} : { cipher: credentialCipher }),
-                  ...(env.SEALANT_RESOURCE_K8S_KUBECONFIG === undefined
-                    ? {}
-                    : { kubeconfigPath: env.SEALANT_RESOURCE_K8S_KUBECONFIG }),
-                }),
-                subnets: undefined,
-              }
-            : (() => {
-                const subnets = repositorySubnets(
-                  resourceInstances,
-                  resourceSubnetPools({
-                    reach: env.SEALANT_RESOURCE_REACH_SUBNETS,
-                    egress: env.SEALANT_RESOURCE_EGRESS_SUBNETS,
-                  }),
-                );
-                return {
-                  subnets,
-                  runtime: new DockerResourceRuntime({
-                    callers,
-                    subnets,
-                    dockerSocketPath: env.DOCKER_SOCKET_PATH,
-                    ...(credentialCipher === undefined ? {} : { cipher: credentialCipher }),
-                    ...(env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE === undefined
-                      ? {}
-                      : { callerGuardImage: env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE }),
-                    ...(env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE === undefined
-                      ? {}
-                      : { guardImage: env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE }),
-                  }),
-                };
-              })();
-        return {
-          runtime: host.runtime,
-          subnets: host.subnets,
-          reconciler: makeResourceReconciler({
-            repo: resourceInstances,
-            budgets,
-            runtime: host.runtime,
-            externalReach: async () => (boatResourceReach === undefined ? [] : boatResourceReach()),
-          }),
-        };
-      });
-  const resourceReconciler = resourceAssembly?.reconciler;
+  // What this worker runs for Boat, from its settings (`boat-assembly.ts`): the adapter where the
+  // state directory is set, with a resource gateway or without one, with an env key or stored keys
+  // only. It is a layer below this one: released after every consumer and sweep that reaches it,
+  // which depend on this layer.
+  const boat = Option.getOrUndefined(yield* BoatWorker);
 
-  // What this worker runs for Boat, from its settings (`assembleBoat`): the adapter where the state
-  // directory is set, with a resource gateway or without one, with an env key or stored keys only.
-  // Its runtimes are disposed when this layer's scope closes, after every consumer and sweep that
-  // reaches them has stopped (they are released first: they depend on this layer).
-  const boat = yield* Effect.acquireRelease(
-    assemblyStep("Boat could not be assembled from this worker's settings.", () =>
-      assembleBoat({
-        env,
-        db,
-        credentialCipher,
-        docker: resourceAssembly,
-        ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
-      }),
-    ),
-    (assembled) =>
-      assembled === undefined
-        ? Effect.void
-        : Effect.promise(() => assembled.dispose()).pipe(
-            Effect.timeout("30 seconds"),
-            Effect.catchCause((cause) =>
-              Effect.logError("Boat runtimes did not dispose cleanly", cause),
-            ),
-          ),
-  );
-  boatResourceReach = boat?.reach;
+  // Resource instances (Mend ADR 0019) run on this worker's resource host: the adapter tells their
+  // reach about every executor it launches and removes, and a sweep below keeps them at their
+  // rows. Boat runs of every account reach them through this worker's gateway too.
+  const resourceHost = Option.getOrUndefined(yield* ResourceHost);
+  const resourceReconciler =
+    resourceHost === undefined
+      ? undefined
+      : makeResourceReconciler({
+          repo: resourceInstances,
+          budgets: yield* ResourceDomainRepo,
+          runtime: resourceHost.runtime,
+          externalReach: async () => (boat?.reach === undefined ? [] : boat.reach()),
+        });
 
   const targetOptions = {
     ...baseTargetOptions,
@@ -914,7 +841,7 @@ const makeAssembly: Effect.Effect<
 export const layer: Layer.Layer<
   WorkspaceAssembly,
   WorkspaceAssemblyError,
-  WorkerSettings | WorkerCredentialCipher | SealantDB | WorkerServices
+  WorkerSettings | WorkerCredentialCipher | SealantDB | WorkerServices | BoatWorker | ResourceHost
 > = Layer.effect(WorkspaceAssembly, makeAssembly);
 
 // ---------------------------------------------------------------------------------------------

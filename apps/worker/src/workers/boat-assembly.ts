@@ -1,7 +1,7 @@
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 
-import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
+import { CredentialCipher } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   BoatAccountRepoLive,
@@ -18,7 +18,6 @@ import {
   type BoatCreateWallet,
   type BoatWalletOwner,
   type BoatWalletResolution,
-  type DB,
   type ResourceWorkspaceLink,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
@@ -34,7 +33,6 @@ import {
   BoatResourcesHost,
   BoatRuntimeAdapter,
   BoatSnapshotBuilder,
-  BoatTunnelCarrier,
   BoatVm,
   DockerBoatTunnel,
   boatAccountCatalog,
@@ -52,6 +50,7 @@ import {
   boatSnapshotNameSchema,
   boatVmWorkerLayer,
   checkBoatKey,
+  daemonSentryConfigFromEnv,
   installBoatApi,
   installBuildApi,
   installWalletApi,
@@ -88,7 +87,10 @@ import {
   type ResourceRuntime,
   type ResourceSubnets,
 } from "@sealant/workspaces";
-import { Effect, Layer, ManagedRuntime, Result } from "effect";
+import { Context, Duration, Effect, Exit, Layer, Option, Result, Schema, Scope } from "effect";
+
+import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
+import { ResourceHost } from "./resource-host.js";
 
 /** The Boat settings of the worker's environment that decide what this worker does for Boat. */
 export type BoatWorkerEnv = Pick<
@@ -249,12 +251,87 @@ interface Stack extends BoatWorkerStack {
     | (() => Promise<{ readonly checked: number; readonly unopened: readonly string[] }>)
     | undefined;
   readonly applyLink: ((runId: string) => Promise<BoatResourcesOutcome>) | undefined;
-  readonly dispose: () => Promise<void>;
 }
+
+/** The worker's Boat settings could not be assembled into what it runs (a refusal, not a blip). */
+export class BoatAssemblyError extends Schema.TaggedError<BoatAssemblyError>()(
+  "BoatAssemblyError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
+
+/**
+ * The repositories the assembly reads itself (which account a run, a VM or an image belongs to,
+ * the install's wallet, the full checks), and the ones each account's adapter reads, built once
+ * over the worker's pool. Each account's Boat owners bring their own.
+ */
+const AssemblyRepos = Layer.mergeAll(
+  BoatAccountRepoLive,
+  BoatKeyProofRepoLive,
+  BoatRunRepoLive,
+  NativePublicationRepoLive,
+  WorkspaceCaptureDrainRepoLive,
+  WorkspaceRuntimeInstanceRepoLive,
+);
+
+/** What the assembly runs its own reads on, and builds every account's Boat owners over. */
+type AssemblyServices = SealantDB | CredentialCipher | Layer.Success<typeof AssemblyRepos>;
+
+/** What the assembly needs of the worker's graph: its database, its cipher and a scope to own. */
+export type BoatAssemblyRequirements =
+  | SealantDB
+  | CredentialCipher
+  | WorkerCredentialCipher
+  | Scope.Scope;
+
+/**
+ * One account's Boat owners, on a worker that launches or holds a gateway. Its adapter runs on
+ * them and on the assembly's repositories (`BoatAdapterServices`).
+ */
+type StackServices =
+  | Exclude<BoatAdapterServices, Layer.Success<typeof AssemblyRepos>>
+  | BoatResources
+  | BoatControlMaterial
+  | BoatConvergence;
+
+/** The per-account values one account's Boat owners are built from. */
+const accountValues = (provider: BoatAccountProvider) =>
+  Layer.succeed(BoatAllocationProvider, {
+    deploymentId: provider.deploymentId,
+    ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
+    api: provider.api,
+  });
+
+/**
+ * Builds `layer` in a scope of its own under `parent`, which releases it when `parent` closes. A
+ * build that fails releases what it had built.
+ */
+const buildIn = <ROut, E, RIn>(
+  parent: Scope.Scope,
+  layer: Layer.Layer<ROut, E, RIn>,
+): Effect.Effect<
+  { readonly scope: Scope.Closeable; readonly built: Context.Context<ROut> },
+  E,
+  RIn
+> =>
+  Effect.gen(function* () {
+    const owned = yield* Scope.fork(parent, "sequential");
+    const built = yield* Layer.buildWithScope(layer, owned).pipe(
+      Effect.onError((cause) => Scope.close(owned, Exit.failCause(cause))),
+    );
+    return { scope: owned, built };
+  });
 
 /**
  * What this worker runs for Boat, from its settings, or `undefined` when Boat is off for it: no
  * Boat key, no state directory and no resource gateway.
+ *
+ * Everything it builds is built in the caller's scope, over the worker's own database, cipher and
+ * observers: the repositories it reads, the tunnel carrier, and each account's Boat owners (each in
+ * a scope of its own under it). Closing that scope releases them in the reverse order they were
+ * built: every account's owners (its image catalogs first), then the tunnel carrier. The caller
+ * closes it only after every consumer and sweep that reaches Boat has stopped, so nothing in flight
+ * loses them; a call that arrives after it closed builds into a closed scope, and what it built is
+ * released at once.
  *
  * Every Boat account of the install (the default one, from the env key, and each stored one) gets
  * its own copy of the Boat owners below, built on that account's client and deployment label: a
@@ -277,10 +354,10 @@ interface Stack extends BoatWorkerStack {
  * - With the gateway and no builder it launches nothing and owns Boat's sweeps for its gateway.
  * - With the Boat key alone it resolves its runs' creates (the VM sweep) and nothing else.
  */
-export const assembleBoat = async (input: {
+// Untraced: the context it captures for later calls must hold no span of its own, or every Boat
+// call the worker makes from then on would be a child of the worker's start.
+export const makeBoatAssembly = Effect.fnUntraced(function* (input: {
   readonly env: BoatWorkerEnv;
-  readonly db: DB;
-  readonly credentialCipher: CredentialCipherService | undefined;
   /** The worker's Docker resource host, where it has one. */
   readonly docker: BoatResourceDockerHost | undefined;
   /** Where workspace daemons report telemetry, when configured on the worker. */
@@ -301,29 +378,62 @@ export const assembleBoat = async (input: {
     credential: BoatSecret,
     options?: { readonly organization?: string },
   ) => BoatResult<BoatKeyProofClient>;
-}) => {
-  const { env, db, credentialCipher } = input;
+}) {
+  const { env } = input;
+  const db = yield* SealantDB;
+  const scope = yield* Scope.Scope;
   const envAccount = boatProviderFromEnv(env);
-  const gateway = boatGatewayHost(env, input.docker);
+  const gateway = yield* Effect.try({
+    try: () => boatGatewayHost(env, input.docker),
+    catch: (cause) =>
+      new BoatAssemblyError({
+        message: cause instanceof Error ? cause.message : "Boat's gateway settings are refused.",
+        cause,
+      }),
+  });
   // Boat serves launches where its state directory is set, the way MicroVM does where its build
   // role is: the worker's env schema then holds the cipher beside it.
   const stateDirectory = env.SEALANT_BOAT_STATE_DIRECTORY;
   const launches = stateDirectory !== undefined;
   if (envAccount === undefined && !launches && gateway === undefined) return undefined;
+  const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
   if (credentialCipher === undefined)
-    throw new Error("Boat reconciliation configuration is incomplete.");
+    return yield* new BoatAssemblyError({
+      message: "Boat reconciliation configuration is incomplete.",
+    });
   const allocationsOnly = gateway === undefined && !launches;
   const names =
     envAccount === undefined
       ? undefined
-      : await boatInstallNames(
-          {
-            deploymentId: envAccount.deploymentId,
-            builderOwner: env.SEALANT_BOAT_BUILDER_OWNER,
-            withBuilder: launches,
-          },
-          db,
-        );
+      : yield* Effect.tryPromise({
+          try: () =>
+            boatInstallNames(
+              {
+                deploymentId: envAccount.deploymentId,
+                builderOwner: env.SEALANT_BOAT_BUILDER_OWNER,
+                withBuilder: launches,
+              },
+              db,
+            ),
+          catch: (cause) =>
+            new BoatAssemblyError({
+              message: "The install's Boat names could not be read.",
+              cause,
+            }),
+        });
+
+  /**
+   * The worker's own services (its pool, its cipher, its observers) and the repositories above,
+   * built once in this scope: every Boat read, sweep and adapter call runs on them.
+   */
+  const repos = yield* Layer.buildWithScope(AssemblyRepos, scope);
+  const context: Context.Context<AssemblyServices> = Context.merge(
+    yield* Effect.context<SealantDB | CredentialCipher>(),
+    repos,
+  );
+  /** Runs one effect on the assembly's services: the bridge for the Promise-shaped callers. */
+  const runAssembly = Effect.runPromiseWith(context);
+
   // The install's own key names the wallet `boat_install` holds for it on every request; none
   // until the resolve pass below has found it.
   const defaultProvider =
@@ -355,18 +465,10 @@ export const assembleBoat = async (input: {
     ...(input.clientFor === undefined ? {} : { clientFor: input.clientFor }),
     ...(input.revisionCheckMs === undefined ? {} : { revisionCheckMs: input.revisionCheckMs }),
   });
-  const Infra = Layer.mergeAll(
-    Layer.succeed(SealantDB, db),
-    Layer.succeed(CredentialCipher, credentialCipher),
-  );
-  const accountRepo = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
-    Effect.runPromise(
-      effect.pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, db)),
-    );
   /** The wallet an account creates in now (the install's own key's: `null`). */
   const createWallet = async (accountId: BoatAccountId): Promise<BoatCreateWallet> => {
     if (accountId === null) {
-      const stored = await accountRepo(
+      const stored = await runAssembly(
         Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
       );
       return createBoatWalletOf(stored?.organization ?? null, stored?.keyKind ?? null);
@@ -387,16 +489,15 @@ export const assembleBoat = async (input: {
     });
     return opened.ok ? opened.value : undefined;
   };
-  /** The repositories the routing reads: which account a run, a VM or an image belongs to. */
-  const repos = ManagedRuntime.make(
-    Layer.mergeAll(BoatRunRepoLive, NativePublicationRepoLive).pipe(Layer.provide(Infra)),
-  );
   // One carrier per run in this process, shared by every account's Boat owners. It opens nothing
-  // until a run with a tunnel asks; a deployment with no gateway never asks.
+  // until a run with a tunnel asks; a deployment with no gateway never asks. Built before any
+  // account's owners, so it is released after all of them.
   const carriers = allocationsOnly
     ? undefined
-    : ManagedRuntime.make(makeBoatTunnelCarrierLayer({ log: (message) => console.log(message) }));
-  const carrier = await carriers?.runPromise(BoatTunnelCarrier);
+    : yield* Layer.buildWithScope(
+        makeBoatTunnelCarrierLayer({ log: (message) => console.log(message) }),
+        scope,
+      );
   const makeBuilder = input.snapshotBuilder ?? packagedSnapshotBuilder();
 
   /** Where an account's build journals live: the default account's where they always were. */
@@ -407,25 +508,21 @@ export const assembleBoat = async (input: {
         ? join(stateDirectory, "native-builds")
         : join(stateDirectory, "boat-accounts", accountId, "native-builds");
 
-  const build = async (provider: BoatAccountProvider): Promise<Stack> => {
+  /** One account's Boat owners, each built once per process in a scope of its own. */
+  const buildStack = Effect.fnUntraced(function* (provider: BoatAccountProvider) {
     const { accountId, deploymentId, api } = provider;
-    const Provider = Layer.succeed(BoatAllocationProvider, {
-      deploymentId,
-      ...(accountId === null ? {} : { accountId }),
-      api,
-    });
-    const Base = Layer.merge(Infra, Provider);
+    const Provider = accountValues(provider);
     const cursors: Stack["cursors"] = {};
-    if (allocationsOnly || carrier === undefined) {
-      const runtime = ManagedRuntime.make(boatVmWorkerLayer.pipe(Layer.provide(Base)));
-      return {
+    if (allocationsOnly || carriers === undefined) {
+      const { built } = yield* buildIn(scope, boatVmWorkerLayer.pipe(Layer.provide(Provider)));
+      const runVm = Effect.runPromiseWith(Context.merge(context, built));
+      const stack: Stack = {
         accountId,
         deploymentId,
         adapter: undefined,
         control: undefined,
         catalog: async () => undefined,
-        reconcileAllocations: (page) =>
-          runtime.runPromise(Effect.flatMap(BoatVm, (vms) => vms.reconcile(page))),
+        reconcileAllocations: (page) => runVm(Effect.flatMap(BoatVm, (vms) => vms.reconcile(page))),
         reconcileConvergence: undefined,
         reconcileResources: undefined,
         reconcileCatalog: undefined,
@@ -437,67 +534,57 @@ export const assembleBoat = async (input: {
         verifyBearers: undefined,
         applyLink: undefined,
         cursors,
-        dispose: () => runtime.dispose(),
       };
+      return stack;
     }
     const Host = Layer.succeed(BoatResourcesHost, {
       deploymentId,
       ...(gateway === undefined ? {} : { gateway }),
     });
     const Resources = boatResourcesLayer.pipe(Layer.provide(boatSealedExecutionLayer));
-    const Repos = Layer.mergeAll(
-      BoatRunRepoLive,
-      WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
-    ).pipe(Layer.provide(Infra));
-    const WorkerLayer: Layer.Layer<
-      BoatAdapterServices | BoatResources | BoatControlMaterial | BoatConvergence | CredentialCipher
-    > = Layer.mergeAll(
-      boatVmWorkerLayer,
-      Resources,
-      boatReadinessWorkerLayer,
-      // What stays Boat's own: the no-VM cases, the cleanup after absence, the nudge.
-      boatConvergenceWorkerLayer,
-      // The adapter's `stop`: the one deletion. Presence is read by the VM owner above.
-      boatRemovalWorkerLayer,
-      boatSealedExecutionLayer,
-      boatControlMaterialLayer,
-    ).pipe(
-      Layer.provideMerge(Repos),
-      Layer.provideMerge(
-        Layer.mergeAll(
-          Base,
-          Host,
-          Layer.succeed(BoatTunnelCarrier, carrier),
-          Layer.succeed(BoatRemovalProvider, { api }),
+    const StackLayer: Layer.Layer<StackServices, never, SealantDB | CredentialCipher> =
+      Layer.mergeAll(
+        boatVmWorkerLayer,
+        Resources,
+        boatReadinessWorkerLayer,
+        // What stays Boat's own: the no-VM cases, the cleanup after absence, the nudge.
+        boatConvergenceWorkerLayer,
+        // The adapter's `stop`: the one deletion. Presence is read by the VM owner above.
+        boatRemovalWorkerLayer,
+        boatSealedExecutionLayer,
+        boatControlMaterialLayer,
+      ).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Provider,
+            Host,
+            Layer.succeedContext(carriers),
+            Layer.succeed(BoatRemovalProvider, { api }),
+          ),
         ),
-      ),
-    );
-    const runtime = ManagedRuntime.make(WorkerLayer);
+      );
+    const { scope: stackScope, built } = yield* buildIn(scope, StackLayer);
+    const services = Context.merge(context, built);
+    const runStack = Effect.runPromiseWith(services);
     // One adapter per account: every stop, inspection and recovery of a Boat run goes through
     // the shared paths with its account's, on a worker that launches Boat workspaces and on one
     // that only holds their gateway (whose tunnels no other worker can release).
     const adapter = new BoatRuntimeAdapter({
       deploymentId,
       ...(accountId === null ? {} : { accountId }),
-      runtime,
+      services,
       resourceGateway: gateway !== undefined,
       ...(input.daemonTelemetry === undefined ? {} : { daemonTelemetry: input.daemonTelemetry }),
     });
-    const control = await runtime.runPromise(BoatControlMaterial);
+    const control = Context.get(built, BoatControlMaterial);
     // The account's image catalog and builder, made on first use: a stored account builds its
     // images in its own Boat account on its first launch, and never before.
     const journals = journalDirectory(accountId);
     // One catalog per wallet, its builder's client naming that wallet on every request: it builds,
     // verifies and removes only images recorded there. `catalogOf` is the one of the wallet the
-    // account creates in now; `catalogIn` any other, for the images recorded in it.
-    const catalogs = new Map<
-      string,
-      Promise<{
-        readonly service: BoatNativeCatalogService;
-        readonly runtime: ManagedRuntime.ManagedRuntime<BoatNativeCatalog, never>;
-      }>
-    >();
+    // account creates in now; `catalogIn` any other, for the images recorded in it. Each is built
+    // in a scope under the account's, released with it.
+    const catalogs = new Map<string, Promise<BoatNativeCatalogService>>();
     const catalogIn = async (wallet: string | null) => {
       const owner = provider.builderOwner;
       if (!launches || journals === undefined || owner === undefined)
@@ -509,13 +596,10 @@ export const assembleBoat = async (input: {
           const walletApi = walletClient(accountId, wallet);
           if (walletApi === undefined) throw new Error("The account's key cannot be opened.");
           const builder = await makeBuilder({ api: walletApi, journalDirectory: journals, owner });
-          const catalogRuntime = ManagedRuntime.make(
-            boatNativeCatalogLayer({ deploymentId, builder, wallet }).pipe(Layer.provide(Infra)),
+          const catalog = await runAssembly(
+            buildIn(stackScope, boatNativeCatalogLayer({ deploymentId, builder, wallet })),
           );
-          return {
-            service: await catalogRuntime.runPromise(BoatNativeCatalog),
-            runtime: catalogRuntime,
-          };
+          return Context.get(catalog.built, BoatNativeCatalog);
         })();
         catalogs.set(key, made);
         made.catch(() => {
@@ -523,7 +607,7 @@ export const assembleBoat = async (input: {
           if (catalogs.get(key) === made) catalogs.delete(key);
         });
       }
-      return (await made).service;
+      return made;
     };
     const catalogOf = async () => {
       if (!launches || journals === undefined || provider.builderOwner === undefined)
@@ -550,18 +634,18 @@ export const assembleBoat = async (input: {
               );
       if (buildApi === undefined) return;
       const builder = await makeBuilder({ api: buildApi, journalDirectory: journals, owner });
-      const catalogRuntime = ManagedRuntime.make(
-        boatNativeCatalogLayer({ deploymentId, builder, wallet: { build: publicationId } }).pipe(
-          Layer.provide(Infra),
+      // A catalog of its own for this one build, released as soon as the build is reconciled.
+      await runAssembly(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const service = yield* Layer.build(
+              boatNativeCatalogLayer({ deploymentId, builder, wallet: { build: publicationId } }),
+            ).pipe(Effect.map((catalog) => Context.get(catalog, BoatNativeCatalog)));
+            if (service.reconcilePublication !== undefined)
+              yield* service.reconcilePublication(publicationId);
+          }),
         ),
       );
-      try {
-        const service = await catalogRuntime.runPromise(BoatNativeCatalog);
-        if (service.reconcilePublication !== undefined)
-          await Effect.runPromise(service.reconcilePublication(publicationId));
-      } finally {
-        await catalogRuntime.dispose();
-      }
     };
     /** Whether this account ever built here: its journals exist. */
     const hasJournals = async () =>
@@ -570,7 +654,7 @@ export const assembleBoat = async (input: {
         () => true,
         () => false,
       ));
-    return {
+    const stack: Stack = {
       accountId,
       deploymentId,
       adapter,
@@ -579,13 +663,11 @@ export const assembleBoat = async (input: {
       catalogIn: launches && journals !== undefined ? catalogIn : undefined,
       reconcileBuild: launches && journals !== undefined ? reconcileBuild : undefined,
       reconcileAllocations: (page) =>
-        runtime.runPromise(Effect.flatMap(BoatVm, (vms) => vms.reconcile(page))),
+        runStack(Effect.flatMap(BoatVm, (vms) => vms.reconcile(page))),
       reconcileConvergence: (page) =>
-        runtime.runPromise(
-          Effect.flatMap(BoatConvergence, (convergence) => convergence.reconcile(page)),
-        ),
+        runStack(Effect.flatMap(BoatConvergence, (convergence) => convergence.reconcile(page))),
       reconcileResources: (page) =>
-        runtime.runPromise(Effect.flatMap(BoatResources, (resources) => resources.reconcile(page))),
+        runStack(Effect.flatMap(BoatResources, (resources) => resources.reconcile(page))),
       reconcileCatalog: !launches
         ? undefined
         : async () => {
@@ -595,7 +677,7 @@ export const assembleBoat = async (input: {
               return undefined;
             const service = await catalogOf();
             if (service === undefined) return undefined;
-            const report = await Effect.runPromise(
+            const report = await runAssembly(
               service.reconcile({
                 limit: 20,
                 ...(cursors.catalog === undefined ? {} : { after: cursors.catalog }),
@@ -614,7 +696,7 @@ export const assembleBoat = async (input: {
             const entries: NativeCatalogSweep["entries"][number][] = [];
             let after: string | undefined;
             for (let page = 0; page < RETENTION_PAGES; page++) {
-              const report = await Effect.runPromise(
+              const report = await runAssembly(
                 service.reap({
                   ...policy,
                   limit: RETENTION_PAGE,
@@ -630,40 +712,32 @@ export const assembleBoat = async (input: {
       reach:
         gateway === undefined
           ? undefined
-          : () =>
-              runtime.runPromise(Effect.flatMap(BoatResources, (resources) => resources.reach())),
+          : () => runStack(Effect.flatMap(BoatResources, (resources) => resources.reach())),
       reopenCarriers:
         gateway === undefined
           ? undefined
           : () =>
-              runtime.runPromise(
-                Effect.flatMap(BoatResources, (resources) => resources.reopenCarriers()),
-              ),
-      verifyBearers: () => runtime.runPromise(verifyBoatBearers(deploymentId)),
+              runStack(Effect.flatMap(BoatResources, (resources) => resources.reopenCarriers())),
+      verifyBearers: () => runStack(verifyBoatBearers(deploymentId)),
       applyLink: (runId) =>
-        runtime.runPromise(Effect.flatMap(BoatResources, (resources) => resources.apply(runId))),
+        runStack(Effect.flatMap(BoatResources, (resources) => resources.apply(runId))),
       cursors,
-      dispose: async () => {
-        await runtime.dispose();
-        for (const made of catalogs.values())
-          await made.then((each) => each.runtime.dispose()).catch(() => undefined);
-      },
     };
-  };
+    return stack;
+  });
 
   // The default account's owners are built at start, as they always were, where it has one.
   const fallback =
     defaultProvider === undefined
       ? undefined
-      : await build({
+      : yield* buildStack({
           accountId: null,
           deploymentId: defaultProvider.deploymentId,
           builderOwner: defaultProvider.builderOwner,
           api: defaultProvider.api,
-        });
+        }).pipe(Effect.provideContext(context));
+
   const stored = new Map<string, Promise<Stack | undefined>>();
-  /** The stacks of accounts removed while this worker ran: disposed at shutdown. */
-  const retired: Stack[] = [];
   /** The stack of an account, built once per process; `undefined` for one unknown or removed. */
   const stackOf = (accountId: BoatAccountId): Promise<Stack | undefined> => {
     if (accountId === null) return Promise.resolve(fallback);
@@ -671,7 +745,9 @@ export const assembleBoat = async (input: {
     if (stack === undefined) {
       stack = directory
         .provider(accountId)
-        .then((provider) => (provider === undefined ? undefined : build(provider)));
+        .then((provider) =>
+          provider === undefined ? undefined : runAssembly(buildStack(provider)),
+        );
       stored.set(accountId, stack);
       const pending = stack;
       // Nothing known of it yet (an unknown id, a store that failed): asked again next time.
@@ -685,12 +761,10 @@ export const assembleBoat = async (input: {
     }
     return stack;
   };
-  const runRepo = <A, E>(effect: Effect.Effect<A, E, BoatRunRepo | NativePublicationRepo>) =>
-    repos.runPromise(effect);
   /** The stack of the account a run was created under. */
   const ofRun = async (runId: string) => {
-    const run = await runRepo(Effect.flatMap(BoatRunRepo, (runs) => runs.get(runId)));
-    return run === undefined ? undefined : stackOf(run.accountId);
+    const found = await runAssembly(Effect.flatMap(BoatRunRepo, (runs) => runs.get(runId)));
+    return found === undefined ? undefined : stackOf(found.accountId);
   };
   const stacks: BoatAccountStacks = {
     fallback,
@@ -702,7 +776,7 @@ export const assembleBoat = async (input: {
     },
     ofRun,
     ofSandbox: async (sandboxId) => {
-      const found = await runRepo(
+      const found = await runAssembly(
         Effect.flatMap(BoatRunRepo, (runs) => runs.locateSandbox(sandboxId)),
       );
       const [only, other] = found;
@@ -731,7 +805,7 @@ export const assembleBoat = async (input: {
   // The default account's catalog is made at start, as it always was: its builder's runtime is
   // checked before the worker serves anything. Pins are the catalog repository's, any account's.
 
-  const publications = await repos.runPromise(NativePublicationRepo);
+  const publications = Context.get(repos, NativePublicationRepo);
   const registration = !launches
     ? undefined
     : {
@@ -754,7 +828,7 @@ export const assembleBoat = async (input: {
       const outcome = await (async () => {
         const stack = await stackOf(account.id);
         if (stack?.catalogIn === undefined) return "pending" as const;
-        const held = await runRepo(
+        const held = await runAssembly(
           Effect.flatMap(NativePublicationRepo, (catalog) =>
             catalog.heldByDeployment({ deploymentId: account.deploymentId, limit: 50 }),
           ),
@@ -767,7 +841,7 @@ export const assembleBoat = async (input: {
           }
           // Removed with requests that name the wallet it was made in. One sealant has not found
           // yet waits for the resolve pass; one Boat has in no wallet is reported, not removed.
-          const recorded = await runRepo(
+          const recorded = await runAssembly(
             Effect.flatMap(NativePublicationRepo, (catalog) =>
               catalog.wallet(record.ownership.publicationId),
             ),
@@ -778,22 +852,19 @@ export const assembleBoat = async (input: {
             continue;
           }
           const service = await stack.catalogIn(recorded.wallet);
-          const withdrawn = await Effect.runPromise(
-            Effect.result(service.withdraw(record.ownership)),
-          );
+          const withdrawn = await runAssembly(Effect.result(service.withdraw(record.ownership)));
           if (Result.isFailure(withdrawn)) remaining += 1;
         }
-        const unsettled = await runRepo(
+        const unsettled = await runAssembly(
           Effect.flatMap(BoatRunRepo, (runs) =>
             runs.listUnsettled({ deploymentId: account.deploymentId, limit: 1 }),
           ),
         );
         if (remaining > 0 || held.length === 50 || unsettled.length > 0) return "pending" as const;
         if ((await directory.finishRemoval(account.id)) === "held") return "pending" as const;
-        // A call that already holds the stack may still be finishing on it: it is disposed with
-        // the others at shutdown, never under that call.
+        // A call that already holds the stack may still be finishing on it: its owners are
+        // released with the others at shutdown, never under that call.
         stored.delete(account.id);
-        retired.push(stack);
         return "removed" as const;
       })().catch(() => "pending" as const);
       report.push({ accountId: account.id, outcome });
@@ -832,7 +903,7 @@ export const assembleBoat = async (input: {
       const outcome = await (async () => {
         // Builds not finished in a wallet the account no longer names (a change of wallet, or of
         // the install's setting, then a restart mid-build): each reconciled under its own wallet.
-        const builds = await accountRepo(
+        const builds = await runAssembly(
           Effect.flatMap(BoatAccountRepo, (repo) => repo.buildsElsewhere(owner)),
         );
         if (builds.length > 0) {
@@ -841,10 +912,10 @@ export const assembleBoat = async (input: {
             await (async () => {
               const service = await stack?.catalogIn?.(unfinished.wallet);
               if (service?.reconcilePublication !== undefined)
-                await Effect.runPromise(service.reconcilePublication(unfinished.publicationId));
+                await runAssembly(service.reconcilePublication(unfinished.publicationId));
             })().catch(() => undefined);
         }
-        const elsewhere = await accountRepo(
+        const elsewhere = await runAssembly(
           Effect.flatMap(BoatAccountRepo, (repo) => repo.imagesElsewhere(owner)),
         );
         if (elsewhere.length === 0) return undefined;
@@ -853,14 +924,12 @@ export const assembleBoat = async (input: {
         let removed = 0;
         let pending = 0;
         for (const image of elsewhere) {
-          const record = await runRepo(
+          const record = await runAssembly(
             Effect.flatMap(NativePublicationRepo, (catalog) => catalog.get(image.publicationId)),
           );
           if (record === undefined) continue;
           const service = await stack.catalogIn(image.wallet);
-          const withdrawn = await Effect.runPromise(
-            Effect.result(service.withdraw(record.ownership)),
-          );
+          const withdrawn = await runAssembly(Effect.result(service.withdraw(record.ownership)));
           if (Result.isFailure(withdrawn)) pending += 1;
           else removed += 1;
         }
@@ -976,7 +1045,7 @@ export const assembleBoat = async (input: {
       })),
     ];
     const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
-      accountRepo(
+      runAssembly(
         Effect.flatMap(BoatAccountRepo, (repo) => repo.resolveWallets(owner, resolution)),
       );
     const nothing = { runs: [], images: [], proofs: [] } as const;
@@ -992,7 +1061,7 @@ export const assembleBoat = async (input: {
           current = { kind: "known", wallet: target.desired };
         }
         const unknownObjects = () =>
-          accountRepo(Effect.flatMap(BoatAccountRepo, (repo) => repo.unknownObjects(target.owner)));
+          runAssembly(Effect.flatMap(BoatAccountRepo, (repo) => repo.unknownObjects(target.owner)));
         let unknown = await unknownObjects();
         if (
           current.kind === "known" &&
@@ -1173,11 +1242,11 @@ export const assembleBoat = async (input: {
     // from then on is made there; nothing it made before waits.
     const desired = envAccount?.organization;
     if (desired !== undefined && fallback !== undefined) {
-      const applied = await accountRepo(
+      const applied = await runAssembly(
         Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
       );
       if (applied?.organization != null && applied.organization !== desired) {
-        const changed = await accountRepo(
+        const changed = await runAssembly(
           Effect.flatMap(BoatAccountRepo, (repo) =>
             repo.changeOrganization(
               { install: { deploymentId: fallback.deploymentId } },
@@ -1329,11 +1398,7 @@ export const assembleBoat = async (input: {
      * refused, still holds in Boat (its VM, its snapshot) is deleted with its account's key.
      */
     sweepKeyProofs: async (now?: Date) => {
-      const proofs = await Effect.runPromise(
-        Effect.gen(function* () {
-          return yield* BoatKeyProofRepo;
-        }).pipe(Effect.provide(BoatKeyProofRepoLive), Effect.provideService(SealantDB, db)),
-      );
+      const proofs = Context.get(repos, BoatKeyProofRepo);
       // Boat's real API only where no client factory is given at all (production).
       const open =
         input.proofClientFor ??
@@ -1418,7 +1483,7 @@ export const assembleBoat = async (input: {
       const installReady =
         launchReport.defaultAccount &&
         (await createWallet(null).catch(() => ({ kind: "unresolved" }) as const)).kind === "known";
-      await Effect.runPromise(
+      await runAssembly(
         Effect.flatMap(BoatAccountRepo, (repo) =>
           repo.reportLaunch({
             worker,
@@ -1426,7 +1491,7 @@ export const assembleBoat = async (input: {
             defaultAccount: installReady,
             ...(observedAt === undefined ? {} : { observedAt }),
           }),
-        ).pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, db)),
+        ),
       );
     },
     /**
@@ -1453,13 +1518,50 @@ export const assembleBoat = async (input: {
         },
         pass?.force === undefined ? {} : { force: pass.force },
       ),
-    dispose: async () => {
-      const built = await Promise.all(
-        [...stored.values()].map((stack) => stack.catch(() => undefined)),
-      );
-      for (const stack of [fallback, ...built, ...retired]) await stack?.dispose();
-      await carriers?.dispose();
-      await repos.dispose();
-    },
   };
-};
+});
+
+/** What {@link makeBoatAssembly} builds where Boat is on for the worker. */
+export type BoatAssembly = NonNullable<Effect.Success<ReturnType<typeof makeBoatAssembly>>>;
+
+/** What this worker runs for Boat (`makeBoatAssembly`), or none where Boat is off for it. */
+export class BoatWorker extends Context.Service<BoatWorker, Option.Option<BoatAssembly>>()(
+  "@sealant/worker/workers/boat-assembly/BoatWorker",
+) {}
+
+/** How long shutdown waits for Boat's owners (the tunnel carrier above all) to be released. */
+const BOAT_RELEASE_BOUND = Duration.seconds(30);
+
+/**
+ * Boat on the worker's graph. Everything the assembly builds lives in one scope this layer owns,
+ * closed when the layer is released, within {@link BOAT_RELEASE_BOUND}: what depends on Boat (the
+ * workspace assembly, and so every consumer and sweep) is released first, and the database and
+ * observers it runs on only after it.
+ */
+export const layer: Layer.Layer<
+  BoatWorker,
+  BoatAssemblyError,
+  WorkerSettings | ResourceHost | SealantDB | CredentialCipher | WorkerCredentialCipher
+> = Layer.effect(
+  BoatWorker,
+  Effect.gen(function* () {
+    const env = yield* WorkerSettings;
+    const docker = Option.getOrUndefined(yield* ResourceHost);
+    const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
+    const owned = yield* Scope.make("sequential");
+    yield* Effect.addFinalizer((exit) =>
+      Scope.close(owned, exit).pipe(
+        Effect.timeout(BOAT_RELEASE_BOUND),
+        Effect.catchCause((cause) =>
+          Effect.logError("Boat's owners were not released cleanly", cause),
+        ),
+      ),
+    );
+    const boat = yield* makeBoatAssembly({
+      env,
+      docker,
+      ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
+    }).pipe(Scope.provide(owned));
+    return Option.fromUndefinedOr(boat);
+  }),
+);

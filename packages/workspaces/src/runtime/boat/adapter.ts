@@ -8,7 +8,7 @@ import {
   nativeImageScopeSchema,
   type NativePublication,
 } from "@sealant/validators";
-import { Effect, Option, Redacted, Result, type ManagedRuntime } from "effect";
+import { Cause, type Context, Effect, Option, Redacted, Result } from "effect";
 import { z } from "zod";
 
 import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
@@ -170,7 +170,11 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       readonly deploymentId: string;
       /** The stored Boat account this adapter launches in; absent: the install's default one. */
       readonly accountId?: string | undefined;
-      readonly runtime: ManagedRuntime.ManagedRuntime<BoatAdapterServices, never>;
+      /**
+       * The account's Boat owners, built once in the worker's layer graph: every call of this
+       * adapter runs on them, with the worker's observers.
+       */
+      readonly services: Context.Context<BoatAdapterServices>;
       readonly control?: ControlChannel;
       /**
        * Whether this deployment has a resource gateway (default: it has). Without one, only a
@@ -189,6 +193,17 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     },
   ) {}
 
+  /**
+   * Runs one of the adapter's steps on its account's owners. With `signal`, aborting it interrupts
+   * the step: a launch its caller gave up stops waiting on Boat and starts no later step.
+   */
+  #run<A, E>(effect: Effect.Effect<A, E, BoatAdapterServices>, signal?: AbortSignal): Promise<A> {
+    return Effect.runPromiseWith(this.options.services)(
+      effect,
+      signal === undefined ? undefined : { signal },
+    );
+  }
+
   /** When `inspect` last read Boat for a VM and answered `running`, by VM id. This process only. */
   readonly #inspected = new Map<string, number>();
   /** When `recover` last answered that a VM holds nothing to save, by VM id. This process only. */
@@ -198,7 +213,16 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     return boatAdapterSupports(input, this.options.resourceGateway !== false);
   }
 
+  /**
+   * Launches one Boat workspace. `hooks.signal` aborts it: the step in flight is interrupted (the
+   * VM preparation's waits and retries, the readiness push and wait, the control read) and no later
+   * step starts. Nothing is removed here: what the launch already recorded is what a crash at that
+   * step leaves, and the run's ledger settles it. A create issued and not yet adopted is resolved
+   * by the VM sweep (it finds the VM by label, or replays under the same key); a VM on record whose
+   * run is no longer launching is stopped by Boat's convergence through the shared stop.
+   */
   async launch(raw: RuntimeLaunch<NativePublication>, hooks?: RuntimeAdapterLaunchHooks) {
+    const signal = hooks?.signal;
     let identity: RuntimeLaunchIdentity | undefined;
     let step: BoatLaunchDiagnostic["step"] = "prepare-launch";
     try {
@@ -254,7 +278,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       });
       const { deploymentId, accountId } = this.options;
       step = "prepare-allocation";
-      const target = await this.options.runtime.runPromise(
+      const target = await this.#run(
         Effect.gen(function* () {
           const instances = yield* WorkspaceRuntimeInstanceRepo;
           const instance = yield* instances.getRuntimeInstanceByRunId(runId);
@@ -280,18 +304,23 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
             ...(input.blueprint.runtime.resources === "none" ? { resources: "none" as const } : {}),
           });
         }),
+        signal,
       );
       identity = { adapter: "boat", resourceId: target.sandboxId, reference: runId };
       step = "report-started";
       await hooks?.onStarted?.(identity);
       step = "readiness";
-      await this.options.runtime.runPromise(
+      // Given up while its start was being reported: nothing is pushed to the VM's agent.
+      signal?.throwIfAborted();
+      await this.#run(
         Effect.flatMap(BoatReadiness, (ready) => ready.launch(target, material)),
+        signal,
       );
       step = "control";
       const control = Redacted.value(
-        await this.options.runtime.runPromise(
+        await this.#run(
           Effect.flatMap(BoatExecution, (execution) => execution.control(target)),
+          signal,
         ),
       );
       if (control.kind !== "websocket") throw new BoatAdapterError("target-mismatch");
@@ -304,6 +333,8 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         hooks,
         steps: async () => {
           step = "credentials";
+          // A launch its caller gave up writes nothing more into the workspace.
+          signal?.throwIfAborted();
           if (input.credentialFiles !== undefined && input.credentialFiles.length > 0)
             await (this.options.control ?? liveControlChannel).writeCredentialFiles(
               control,
@@ -342,9 +373,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
   }
 
   async locate(input: { readonly runId: string }): Promise<RuntimeLaunchIdentity | undefined> {
-    const run = await this.options.runtime.runPromise(
-      Effect.flatMap(BoatRunRepo, (repo) => repo.get(input.runId)),
-    );
+    const run = await this.#run(Effect.flatMap(BoatRunRepo, (repo) => repo.get(input.runId)));
     if (run?.deploymentId !== this.options.deploymentId) return undefined;
     if (run.sandboxId !== null)
       return { adapter: "boat", resourceId: run.sandboxId, reference: input.runId };
@@ -396,7 +425,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     const { deploymentId } = this.options;
     const now = this.options.now ?? Date.now;
     const saidNothingToSave = this.#nothingToSave;
-    const settled = await this.options.runtime.runPromise(
+    const settled = await this.#run(
       Effect.gen(function* () {
         const run = yield* (yield* BoatRunRepo)
           .getBySandbox({ deploymentId, sandboxId: input.resourceId })
@@ -475,7 +504,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
   async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
     const { deploymentId } = this.options;
     const sandboxId = input.resourceId;
-    const result = await this.options.runtime.runPromise(
+    const result = await this.#run(
       Effect.gen(function* () {
         const runs = yield* BoatRunRepo;
         const run = yield* runs.getBySandbox({ deploymentId, sandboxId });
@@ -607,7 +636,8 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    * secrets itself).
    */
   async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
-    const { deploymentId, runtime } = this.options;
+    const { deploymentId } = this.options;
+    const boundMs = this.options.inspectBoundMs ?? BOAT_INSPECT_BOUND_MS;
     const inspected = this.#inspected;
     const now = (this.options.now ?? Date.now)();
     const sandboxId = input.resourceId;
@@ -691,12 +721,32 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           return { state: "running", platformState } as const;
       }
     }).pipe(
-      Effect.timeoutOption(this.options.inspectBoundMs ?? BOAT_INSPECT_BOUND_MS),
-      Effect.map((result) => Option.getOrElse(result, () => running)),
-      // Unknown is never an exit and never absence.
-      Effect.catchCause(() => Effect.succeed(running)),
+      Effect.timeoutOption(boundMs),
+      Effect.flatMap((answer) =>
+        Option.isSome(answer)
+          ? Effect.succeed(answer.value)
+          : Effect.logWarning(
+              `Boat inspect · VM ${sandboxId}: no answer within ${String(boundMs)} ms; answering running.`,
+            ).pipe(Effect.as(running)),
+      ),
+      // Unknown is never an exit and never absence: a read of Boat, the agent or the database that
+      // failed answers `running`, and says so. A defect is a bug, not an answer: it is logged and
+      // thrown, and every caller takes a failed inspection for one that learned nothing. An
+      // interruption is the caller's, and passes through unanswered.
+      Effect.catchCause((cause) => {
+        if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+        if (Cause.hasDies(cause))
+          return Effect.logError(`Boat inspect · VM ${sandboxId}: the read broke.`, cause).pipe(
+            Effect.andThen(Effect.failCause(cause)),
+          );
+        return Effect.logWarning(
+          `Boat inspect · VM ${sandboxId}: Boat, its agent or the database could not be read; answering running.`,
+          cause,
+        ).pipe(Effect.as(running));
+      }),
+      Effect.annotateLogs({ sandboxId, deploymentId }),
     );
-    const result: RuntimeAdapterInspectResult = await runtime.runPromise(read);
+    const result: RuntimeAdapterInspectResult = await this.#run(read);
     // An ended answer is never remembered: the next call reads again.
     if (result.state !== "running") inspected.delete(sandboxId);
     return result;
