@@ -148,7 +148,6 @@ import {
   unknownWorkspacePackageIds,
   UnsupportedWorkspacePackageError,
   unsupportedWorkspacePackages,
-  type SealantRuntime,
   type CaptureFlushRequest,
   type DaemonAddress,
   DaemonConnections,

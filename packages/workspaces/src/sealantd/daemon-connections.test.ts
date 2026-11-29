@@ -36,7 +36,7 @@ const ADDRESS: DaemonAddress = {
 
 const unscripted = (call: string) => () => Effect.die(`unscripted call ${call}`);
 
-const fakeDaemon = Effect.gen(function* () {
+const fakeDaemon = Effect.sync(() => {
   const opened: FakeConnection[] = [];
   const gates = new Map<number, { arrived: number; open: Deferred.Deferred<void> }>();
   /** A `hang` call reached the daemon. */
@@ -125,7 +125,7 @@ const setup = Effect.gen(function* () {
   const context = yield* Layer.build(DaemonConnections.layer.pipe(Layer.provide(daemon.layer)));
   const connections = Context.get(context, DaemonConnections);
   const bind = (mountPath: string, address: DaemonAddress = ADDRESS) =>
-    connections.withSession(address, (daemon) => daemon.bindMount(mountPath, ""));
+    connections.withSession(address, (rpc) => rpc.bindMount(mountPath, ""));
   const open = () => daemon.opened.filter((connection) => !connection.closed);
   return { connections, bind, opened: daemon.opened, hanging: daemon.hanging, open };
 });
