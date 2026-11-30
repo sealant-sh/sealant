@@ -191,11 +191,13 @@ describe("the session output stream from a telemetry sequence", () => {
   });
 });
 
+/** Output the daemon sends live, after its journal's records. */
+const live = () => Effect.runSync(Queue.unbounded<SealantSessionOutput>());
+
 describe("a session output stream held open on a user access token", () => {
   const A = "slt_token_a";
   const B = "slt_token_b";
 
-  const live = () => Effect.runSync(Queue.unbounded<SealantSessionOutput>());
   const memoryBus = async () => {
     const scope = Effect.runSync(Scope.make());
     const context = await Effect.runPromise(
