@@ -35,10 +35,10 @@ import {
   TelemetryQueryInvariantError,
   type PayloadCase,
 } from "@sealant/telemetry";
-import { getHarnessIntegration } from "@sealant/workspaces";
+import { getHarnessIntegration, runExecDispatchOf } from "@sealant/workspaces";
 import { Context, Effect, Stream } from "effect";
 
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
 import { requireActiveRunRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { OWNER_REQUIRED_HINT, resolveOwnerScope, scopeAdmits } from "../../services/owner-scope.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
@@ -185,11 +185,16 @@ const isGatewayRecordedRun = (run: {
 
 /**
  * The run an earlier create with this key made, as this create's answer, or a refusal when that
- * run is in another workspace: a key names one create, and this request is not a retry of it.
+ * run is in another workspace: a key names one create, and this request is not a retry of it. A
+ * run still `queued` with a command is woken again: its dispatch committed with it, and the
+ * earlier create's wake-up may not have landed (the reaper would wake it later anyway).
  */
 const replayRun = (run: RunRecord, payload: CreateRunRequest, idempotencyKey: string) =>
   run.workspaceId === payload.workspaceId
-    ? Effect.succeed(mapRun(run))
+    ? (run.status === "queued" && run.command !== null && run.mode !== "interactive"
+        ? wakeDispatchedRun(run.id)
+        : Effect.void
+      ).pipe(Effect.as(mapRun(run)))
     : Effect.fail(
         new RunBadRequestError({
           message: `The idempotency key ${idempotencyKey} was used for a run in another workspace; create with a new key.`,
@@ -263,8 +268,14 @@ export const createRun = Effect.fn("sealant.run.create")(function* (
     return { executable: built.executable, args: [...built.args] };
   })();
 
+  const runId = `run_${randomUUID()}`;
+  // With a resolved command (explicit or server-constructed), the worker EXECUTES the run: its
+  // dispatch commits with the run, so the run is never `queued` with nothing to execute it. Absent
+  // any command, the run row is created but not executed (the legacy host-local caller-runs-it
+  // path).
+  const executes = resolvedCommand !== undefined && payload.mode !== "interactive";
   const input = {
-    id: `run_${randomUUID()}`,
+    id: runId,
     workspaceId: payload.workspaceId,
     ownerUserId: payload.ownerUserId,
     harnessId: payload.harnessId,
@@ -273,6 +284,14 @@ export const createRun = Effect.fn("sealant.run.create")(function* (
     ...(payload.attemptId === undefined ? {} : { attemptId: payload.attemptId }),
     ...(resolvedCommand === undefined ? {} : { command: resolvedCommand }),
     ...(payload.metadata === undefined ? {} : { metadata: { ...payload.metadata } }),
+    ...(executes
+      ? {
+          dispatch: runExecDispatchOf(
+            { runId, command: resolvedCommand },
+            yield* currentTraceCarrier,
+          ),
+        }
+      : {}),
   };
   // With a key, a create racing this one may have made the run first: answer that one.
   const created = yield* (
@@ -295,25 +314,7 @@ export const createRun = Effect.fn("sealant.run.create")(function* (
     return yield* replayRun(created.run, payload, idempotencyKey);
   }
   const run = created.run;
-
-  // With a resolved command (explicit or server-constructed), EXECUTE the run server-side:
-  // enqueue a run-exec job for the worker (it docker-execs the harness + ingests telemetry).
-  // Absent any command, the run row is created but not executed (the legacy host-local
-  // caller-runs-it path).
-  if (resolvedCommand !== undefined && payload.mode !== "interactive") {
-    const publisher = yield* RunExecPublisherService;
-    const requestTrace = yield* currentTraceCarrier;
-    yield* withRunInternalError(
-      Effect.tryPromise(() =>
-        publisher.publishRequested({
-          runId: run.id,
-          command: resolvedCommand,
-          trace: requestTrace,
-        }),
-      ),
-      "Failed to enqueue run execution.",
-    );
-  }
+  if (executes) yield* wakeDispatchedRun(run.id);
   return mapRun(run);
 });
 

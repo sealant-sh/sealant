@@ -1,13 +1,11 @@
 import { PackageResolutionCacheRepo } from "@sealant/db";
-import type { TraceCarrier } from "@sealant/observability";
+import { currentTraceCarrier, type TraceCarrier } from "@sealant/observability";
 import {
   publishBoatResourceLinkChanged,
-  publishRunExecRequested,
+  publishRunExecWakeUp,
   publishWorkspaceStopRequested,
   type PackageStandardizer,
   type RegistryClient,
-  type RunDotfilesApply,
-  type RunExecCommand,
   type WorkspaceStopReason,
 } from "@sealant/workspaces";
 import { Effect, Layer, Context } from "effect";
@@ -34,18 +32,12 @@ export class WorkspaceBuildJobPublisherService extends Context.Service<
 
 export interface RunExecPublisher {
   /**
-   * Exactly one framing per request: `command` (harness), `commands` (exec/check run) or `dotfiles`
-   * (a person's dotfiles applied as their user).
+   * Wakes a worker for a run whose dispatch committed with it (`RunRepo.createRun` with a
+   * `dispatch`). The run executes whether or not this lands: a lost wake-up only delays it until
+   * the worker's reaper wakes the dispatch again.
    */
-  readonly publishRequested: (input: {
+  readonly wake: (input: {
     readonly runId: string;
-    readonly command?: RunExecCommand;
-    readonly commands?: readonly RunExecCommand[];
-    readonly dotfiles?: RunDotfilesApply;
-    /** `commands` only: every command runs as this Linux user, checked by the API first. */
-    readonly user?: string;
-    /** With `user`: the executor (its launch run id) the user was checked against. */
-    readonly checkedExecutorRunId?: string;
     /** The request's trace, which the run's execution continues (`currentTraceCarrier`). */
     readonly trace?: TraceCarrier | undefined;
   }) => Promise<void>;
@@ -55,6 +47,25 @@ export class RunExecPublisherService extends Context.Service<
   RunExecPublisherService,
   RunExecPublisher
 >()("@sealant/api/RunExecPublisherService") {}
+
+/**
+ * Wakes a worker for a dispatched run, continuing the request's trace, and never fails the
+ * request: the run's dispatch is already committed, so a wake-up that does not land is logged and
+ * left to the worker's reaper, which wakes the dispatch again.
+ */
+export const wakeDispatchedRun = (runId: string) =>
+  Effect.gen(function* () {
+    const publisher = yield* RunExecPublisherService;
+    const trace = yield* currentTraceCarrier;
+    yield* Effect.tryPromise(() => publisher.wake({ runId, trace })).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(
+          "A run's wake-up was not published; the worker's reaper wakes its dispatch again",
+          error,
+        ).pipe(Effect.annotateLogs({ runId })),
+      ),
+    );
+  });
 
 export interface WorkspaceLifecyclePublisher {
   /** Enqueue a workspace stop (user stop, or the stop half of a restart) for the worker. */
@@ -114,8 +125,7 @@ export const WorkspaceBuildJobPublisherServiceLive = Layer.succeed(
 );
 
 export const RunExecPublisherServiceLive = Layer.succeed(RunExecPublisherService, {
-  publishRequested: ({ trace, ...input }) =>
-    publishRunExecRequested(env.DATABASE_URL, input, trace),
+  wake: ({ runId, trace }) => publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
 });
 
 export const WorkspaceLifecyclePublisherServiceLive = Layer.succeed(

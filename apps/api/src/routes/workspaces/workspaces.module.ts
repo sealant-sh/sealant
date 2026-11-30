@@ -163,6 +163,7 @@ import {
   resolveWorkspaceStatus,
   executorIsRetained as genericExecutorIsRetained,
   linkToLaunch,
+  runExecDispatchOf,
   withPinnedEgressPolicy,
   type WorkspaceSshGatewayConfig,
 } from "@sealant/workspaces";
@@ -173,7 +174,7 @@ import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gatewa
 import { env } from "../../runtime-env.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
 import {
-  RunExecPublisherService,
+  wakeDispatchedRun,
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
 } from "../../services/control-plane-capabilities.js";
@@ -3021,6 +3022,7 @@ export const execWorkspace = Effect.fn("sealant.workspace.exec")(function* (
       : (yield* requireReadyExecutor(workspace.id, user, input.processUserChannel)).asUserRun;
   const runs = yield* RunRepo;
   const runId = `run_${yield* randomId}`;
+  // The run and its dispatch commit together: the run is never `queued` with nothing to execute it.
   const run = yield* withInternalError(
     runs.createRun({
       id: runId,
@@ -3029,23 +3031,14 @@ export const execWorkspace = Effect.fn("sealant.workspace.exec")(function* (
       harnessId: execRunHarnessId,
       mode: "one-shot",
       ...(asUserRun === undefined ? {} : { processUser: asUserRun.user }),
+      dispatch: runExecDispatchOf(
+        { runId, commands: execCommands(input.payload), ...asUserRun },
+        yield* currentTraceCarrier,
+      ),
     }),
     "Failed to create the exec run.",
   );
-
-  const publisher = yield* RunExecPublisherService;
-  const requestTrace = yield* currentTraceCarrier;
-  yield* withInternalError(
-    Effect.tryPromise(() =>
-      publisher.publishRequested({
-        runId: run.id,
-        commands: execCommands(input.payload),
-        ...asUserRun,
-        trace: requestTrace,
-      }),
-    ),
-    "Failed to enqueue the exec run.",
-  );
+  yield* wakeDispatchedRun(run.id);
 
   return mapRun(run);
 });

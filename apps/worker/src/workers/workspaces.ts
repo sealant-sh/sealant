@@ -106,6 +106,7 @@ import {
   type RuntimeAdapterLifecycle,
   sweepCredentialPlacements,
   sweepEgressProxies,
+  publishRunExecWakeUp,
   sweepRunExecJobRows,
   sweepStaleBuildContexts,
   targetDerivationOptionsFromEnv,
@@ -134,7 +135,8 @@ import {
 import type { WorkerServices } from "../data-access.js";
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
 import { type BoatAssembly, BoatWorker, type BoatWorkerStack } from "./boat-assembly.js";
-import { processRunExecJobEffect } from "./process-run-exec-job.js";
+import { processRunExecDispatchEffect, processRunExecJobEffect } from "./process-run-exec-job.js";
+import { reapStrandedRunsEffect } from "./reap-stranded-runs.js";
 import {
   ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS,
   refreshAntigravitySessionCredentials,
@@ -156,6 +158,11 @@ const IMAGE_RETENTION_BOOT_DELAY = Duration.seconds(30);
 /** Run-record retention runs hourly, its first pass five minutes after boot. */
 const RECORD_RETENTION_BOOT_DELAY = Duration.minutes(5);
 const RECORD_RETENTION_INTERVAL = Duration.hours(1);
+/**
+ * The stranded-run reaper's pause between passes: well inside a run's lease (`RUN_EXEC_LEASE`), so
+ * a lost worker's run is failed within about a lease and a half of its last renewal.
+ */
+const STRANDED_RUN_REAPER_INTERVAL = Duration.seconds(30);
 /** The run-exec job sweep runs hourly, its first pass a minute after boot. */
 const RUN_EXEC_JOB_SWEEP_BOOT_DELAY = Duration.minutes(1);
 const RUN_EXEC_JOB_SWEEP_INTERVAL = Duration.hours(1);
@@ -896,12 +903,32 @@ const BuildConsumer = consumerLayer("workspace-build", (assembly, env, run) =>
 );
 
 // Run-exec consumer: execute harness runs and deterministic check runs server-side (docker-exec +
-// telemetry ingest), so the SDK can be a thin HTTP client. The API enqueues here when a run is
-// created with a `command` (harness framing) or via execWorkspace (`commands`, exec framing).
+// telemetry ingest), so the SDK can be a thin HTTP client. The API commits a run's dispatch with
+// the run when it is created with a `command` (harness framing), via execWorkspace (`commands`,
+// exec framing) or for dotfiles, then wakes a worker here; an older API's whole-command messages
+// are drained too.
 const RunExecConsumer = consumerLayer("run-exec", (assembly, env, run) =>
   consumeRunExecJobs({
     databaseUrl: env.DATABASE_URL,
     concurrency: env.RUN_EXEC_QUEUE_CONCURRENCY,
+    onWakeUp: ({ message, span }) =>
+      run(
+        processRunExecDispatchEffect({
+          runId: message.runId,
+          workerId: env.WORKER_ID,
+          ...(assembly.credentialCipher === undefined
+            ? {}
+            : { credentialCipher: assembly.credentialCipher }),
+          targetOptions: assembly.targetOptions,
+        }).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logError("Run exec dispatch failed", cause).pipe(
+              Effect.annotateLogs({ runId: message.runId }),
+            ),
+          ),
+          Effect.withParentSpan(span),
+        ),
+      ),
     onMessage: ({ message, span }) =>
       run(
         processRunExecJobEffect({
@@ -1088,6 +1115,26 @@ const RuntimeSweeps = sweepsLayer((assembly, env) =>
         firstAfter: env.WORKSPACE_BUILD_JOB_REAPER_INTERVAL_MS,
       },
       reapStaleWorkspaceBuildJobsEffect(buildOptions(assembly, env)),
+    );
+
+    // Stranded runs: a run whose worker was lost is failed (never started again), and a dispatch
+    // whose wake-up was lost is woken again. Its first pass at start, so a restarted worker
+    // settles what its last life left at once.
+    yield* sweep(
+      "stranded_run_reaper",
+      { every: STRANDED_RUN_REAPER_INTERVAL },
+      reapStrandedRunsEffect({
+        wake: (runId, trace) =>
+          fromPromise("stranded_run_wake", () =>
+            publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
+          ),
+      }).pipe(
+        Effect.tap((report) =>
+          report.workerLost + report.woken + report.neverClaimed > 0
+            ? Effect.logInfo("Stranded-run reaper").pipe(Effect.annotateLogs({ ...report }))
+            : Effect.void,
+        ),
+      ),
     );
 
     // Expiry reaper: stop live runtimes whose workspace TTL elapsed (and stranded containers whose

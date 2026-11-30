@@ -1,3 +1,4 @@
+import type { RunExecDispatchInput } from "@sealant/db";
 import {
   createJobQueueService,
   defineJobQueue,
@@ -6,10 +7,15 @@ import {
   type JobQueueConsumerMessage,
 } from "@sealant/jobs";
 /**
- * The workspace RUN-EXEC queue — mirrors the workspace-build queue, but for executing a harness run
- * server-side. The API enqueues a message when a run is created with a `command`; the worker consumes
- * it, docker-execs the harness in the workspace, ingests telemetry, and marks the run terminal. This is
- * what lets the SDK be a thin HTTP client (it no longer docker-execs or writes telemetry itself).
+ * The workspace RUN-EXEC pipeline: executing a harness, exec or dotfiles run server-side. The API
+ * creates the run with its dispatch (`run_exec_dispatches`, @sealant/db) in one transaction, then
+ * wakes a worker on the dispatch queue with the run's id alone. The worker claims the dispatch,
+ * which starts the run, execs in the workspace, ingests telemetry and marks the run terminal. A
+ * lost wake-up loses nothing: the worker's reaper wakes an unclaimed dispatch again.
+ *
+ * The two older queues (`workspace-run-exec`, `-as-user`) carried the whole command. Nothing
+ * publishes to them now; a worker still drains what an older API published there during a rolling
+ * deploy.
  */
 import type { TraceCarrier } from "@sealant/observability";
 
@@ -31,10 +37,20 @@ export const runExecAsUserQueueName = "workspace-run-exec-as-user";
 export const runExecAsUserDeadLetterQueueName = "workspace-run-exec-as-user.dlq";
 export const runExecAsUserRequestedMessageKind = "workspace.run-exec-as-user.requested";
 
+/** The queue that wakes a worker for a dispatched run; its message is the run's id alone. */
+export const runExecDispatchQueueName = "workspace-run-exec-dispatch";
+export const runExecDispatchMessageKind = "workspace.run-exec.dispatch";
+
+/** The dispatch kinds this worker reads: a dispatch of any other kind is left for one that does. */
+export const runExecDispatchKinds: readonly string[] = [
+  runExecRequestedMessageKind,
+  runExecAsUserRequestedMessageKind,
+];
+
 /**
- * One invocation the worker execs in the workspace. Its arguments live in the job row only until
- * the worker takes it (`deleteOnPickup`), and the run record keeps their count and lengths, never
- * the arguments themselves (`withholdProcessArgs` in @sealant/telemetry).
+ * One invocation the worker execs in the workspace. Its arguments live in the run's dispatch only
+ * until the worker claims it, and the run record keeps their count and lengths, never the
+ * arguments themselves (`withholdProcessArgs` in @sealant/telemetry).
  */
 export interface RunExecCommand {
   readonly executable: string;
@@ -101,6 +117,31 @@ export const runExecQueue = defineJobQueue(runExecQueueName, {
 export const runExecAsUserQueue = defineJobQueue(runExecAsUserQueueName, {
   activeTimeoutSeconds: 24 * 60 * 60,
 });
+
+/**
+ * The dispatch queue: a delivery executes its run, so the same window. One wake-up per run waits at
+ * a time (`collapseWaiting`, keyed by the run): the reaper's wake-up of a dispatch whose first one
+ * still waits in a backlog is dropped.
+ */
+export const runExecDispatchQueue = defineJobQueue(runExecDispatchQueueName, {
+  activeTimeoutSeconds: 24 * 60 * 60,
+  collapseWaiting: true,
+});
+
+/** A wake-up: the dispatched run to claim. */
+export interface RunExecWakeUpMessage {
+  readonly kind: typeof runExecDispatchMessageKind;
+  readonly runId: string;
+}
+
+export const parseRunExecWakeUpMessage = (input: unknown): RunExecWakeUpMessage => {
+  if (!isRecord(input) || input["kind"] !== runExecDispatchMessageKind) {
+    throw new Error("Invalid run-exec wake-up: unexpected kind.");
+  }
+  const runId = optionalString(input["runId"], "runId");
+  if (runId === undefined) throw new Error("Invalid run-exec wake-up: missing runId.");
+  return { kind: runExecDispatchMessageKind, runId };
+};
 
 const parseCommand = (command: unknown, label: string): RunExecCommand => {
   if (
@@ -348,15 +389,48 @@ export const runExecRequestEnvelope = (
   };
 };
 
-/** Publishes a run-exec request (called by the API: createRun with a command, or execWorkspace). */
-export const publishRunExecRequested = async (
-  databaseUrl: string,
+/**
+ * A run's dispatch, as `RunRepo.createRun` writes it with the run: the message a worker parses at
+ * its claim, checked as a queued message was (one framing, no secret env).
+ */
+export const runExecDispatchOf = (
   input: RunExecRequestInput,
-  /** The sender's trace, which the run's execution continues. */
+  /** The creating request's trace, which the run's execution continues. */
+  trace?: TraceCarrier,
+): RunExecDispatchInput => {
+  const { message } = runExecRequestEnvelope(input);
+  return {
+    kind: message.kind,
+    payload: message,
+    ...(trace === undefined ? {} : { trace }),
+  };
+};
+
+/** A claimed dispatch's payload, parsed by its kind as a queued message of that kind is. */
+export const parseRunExecDispatchPayload = (
+  kind: string,
+  payload: unknown,
+): RunExecRequestedMessage =>
+  kind === runExecAsUserRequestedMessageKind
+    ? parseRunExecAsUserRequestedMessage(payload)
+    : parseRunExecRequestedMessage(payload);
+
+/**
+ * Wakes a worker for a run whose dispatch is committed. A wake-up that is lost (a failed publish,
+ * an API that stopped first) loses nothing: the worker's reaper wakes the dispatch again.
+ */
+export const publishRunExecWakeUp = async (
+  databaseUrl: string,
+  runId: string,
   trace?: TraceCarrier,
 ): Promise<void> => {
-  const { queue, message } = runExecRequestEnvelope(input);
-  await createJobQueueService(databaseUrl).publishJson({ queue, message, trace });
+  const message: RunExecWakeUpMessage = { kind: runExecDispatchMessageKind, runId };
+  await createJobQueueService(databaseUrl).publishJson({
+    queue: runExecDispatchQueue,
+    message,
+    collapseKey: runId,
+    trace,
+  });
 };
 
 export type RunExecConsumerMessage = JobQueueConsumerMessage<RunExecRequestedMessage>;
@@ -364,7 +438,12 @@ export type RunExecConsumerMessage = JobQueueConsumerMessage<RunExecRequestedMes
 export interface ConsumeRunExecJobsOptions {
   readonly databaseUrl: string;
   readonly concurrency?: number;
-  /** Throwing fails the delivery (dead-lettered, never retried). */
+  /** A wake-up for a dispatched run. Throwing fails the delivery; the dispatch stays as it is. */
+  readonly onWakeUp: (message: JobQueueConsumerMessage<RunExecWakeUpMessage>) => Promise<void>;
+  /**
+   * A whole command an older API queued (the legacy queues). Throwing fails the delivery
+   * (dead-lettered, never retried).
+   */
   readonly onMessage: (message: RunExecConsumerMessage) => Promise<void>;
 }
 
@@ -396,33 +475,39 @@ export const sharedConcurrencyLimit = (permits: number) => {
 };
 
 /**
- * Consumes both run-exec queues (the legacy one and the as-user one) with one handler, under ONE
- * concurrency limit: `concurrency` runs at once across both, as with the single queue before. Each
- * queue may take up to that many jobs; a job taken while the limit is full waits its turn here.
+ * Consumes the dispatch queue and both older run-exec queues under ONE concurrency limit:
+ * `concurrency` runs at once across them. Each queue may take up to that many jobs; a job taken
+ * while the limit is full waits its turn here, before its run is claimed, so a run starts only when
+ * it has a slot.
  */
 export const consumeRunExecJobs = async (options: ConsumeRunExecJobsOptions) => {
   const jobs = createJobQueueService(options.databaseUrl);
   const limit = sharedConcurrencyLimit(options.concurrency ?? 1);
+  const concurrency = options.concurrency === undefined ? {} : { concurrency: options.concurrency };
   const onMessage = (message: RunExecConsumerMessage) => limit(() => options.onMessage(message));
-  const consume = (
+  const consumeLegacy = (
     queue: typeof runExecQueue,
     parseMessage: (input: unknown) => RunExecRequestedMessage,
   ) =>
     jobs.consumeJson({
       queue,
-      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      ...concurrency,
       parseMessage,
-      // A command's arguments can carry secrets (a token, a file's bytes), so the row holding them
-      // goes the moment the worker takes it. Nothing reads a run-exec job back, and nothing ever
-      // consumed its dead-letter copies; a run whose worker died stays `queued` or `running` either
-      // way (no reaper settles it today). `sweepRunExecJobRows` removes what a failed delete or an
-      // older worker left.
+      // An older API's message carries a command's arguments, which can carry secrets (a token, a
+      // file's bytes), so its row goes the moment the worker takes it. `sweepRunExecJobRows`
+      // removes what a failed delete or an older worker left.
       deleteOnPickup: true,
       onMessage,
     });
   const consumers = [
-    await consume(runExecQueue, parseRunExecRequestedMessage),
-    await consume(runExecAsUserQueue, parseRunExecAsUserRequestedMessage),
+    await jobs.consumeJson({
+      queue: runExecDispatchQueue,
+      ...concurrency,
+      parseMessage: parseRunExecWakeUpMessage,
+      onMessage: (message) => limit(() => options.onWakeUp(message)),
+    }),
+    await consumeLegacy(runExecQueue, parseRunExecRequestedMessage),
+    await consumeLegacy(runExecAsUserQueue, parseRunExecAsUserRequestedMessage),
   ];
   return {
     cancel: async () => {

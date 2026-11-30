@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
+  check,
   foreignKey,
   index,
   integer,
@@ -972,6 +973,61 @@ export const runs = pgTable(
   ],
 );
 
+/** A W3C trace context as a dispatch keeps it (`TraceCarrier` in @sealant/observability). */
+export interface RunExecDispatchTrace {
+  readonly traceparent: string;
+  readonly tracestate?: string | undefined;
+}
+
+// ---------------------------------------------------------------------------------------------
+// RUN-EXEC DISPATCHES — a run the worker executes, from its creation until it settles. Written in
+// the same transaction as its run, so a run that says `queued` always has its execution waiting
+// here. The row is the work: the queue message that wakes a worker carries only the run id.
+//
+// Unclaimed, it holds what the worker runs (`payload`: the command and its arguments, which the
+// run row never keeps). A worker claims it in the same transaction that moves its run to
+// `running`; the claim clears the payload, so arguments are kept only while nothing has started.
+// The claim holds a lease the worker renews while the run executes; a lease that lapses means the
+// worker is gone, and the worker's reaper fails the run (its outcome is unknown, and it is never
+// started again). The row is deleted when the run settles.
+// ---------------------------------------------------------------------------------------------
+export const runExecDispatches = pgTable(
+  "run_exec_dispatches",
+  {
+    runId: text("run_id")
+      .primaryKey()
+      .references(() => runs.id, { onDelete: "cascade" }),
+    // The message kind (`workspace.run-exec.requested`, `...-as-user.requested`): a worker claims
+    // only kinds it can read.
+    kind: text().notNull(),
+    payload: jsonb().$type<object>(),
+    trace: jsonb().$type<RunExecDispatchTrace>(),
+    // The claim: one worker's, made once. Null while unclaimed.
+    claimedBy: text("claimed_by"),
+    claimedAt: timestamp("claimed_at", { mode: "date", withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { mode: "date", withTimezone: true }),
+    // When a wake-up was last sent for it; the reaper sends another when an unclaimed one waits.
+    wokenAt: timestamp("woken_at", { mode: "date", withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    // Unclaimed rows carry the payload; a claimed row carries none, and holds a lease.
+    check(
+      "run_exec_dispatches_claim_shape",
+      sql`(${table.claimedBy} is null and ${table.claimedAt} is null and ${table.leaseExpiresAt} is null and ${table.payload} is not null)
+        or (${table.claimedBy} is not null and ${table.claimedAt} is not null and ${table.leaseExpiresAt} is not null and ${table.payload} is null)`,
+    ),
+    index("run_exec_dispatches_unclaimed_idx")
+      .on(table.wokenAt)
+      .where(sql`${table.claimedBy} is null`),
+    index("run_exec_dispatches_lease_idx")
+      .on(table.leaseExpiresAt)
+      .where(sql`${table.claimedBy} is not null`),
+  ],
+);
+
 // ---------------------------------------------------------------------------------------------
 // WORKSPACE SESSIONS — durable rows for interactive PTY sessions. The daemon owns the live PTY
 // (sessions survive control-connection drops); this row is the control plane's durable handle:
@@ -1196,6 +1252,8 @@ export type Run = typeof runs.$inferSelect;
 export type NewRun = typeof runs.$inferInsert;
 export type RunStatus = (typeof runStatusValues)[number];
 export type RunMode = (typeof runModeValues)[number];
+
+export type RunExecDispatch = typeof runExecDispatches.$inferSelect;
 
 export type WorkspaceSession = typeof workspaceSessions.$inferSelect;
 export type NewWorkspaceSession = typeof workspaceSessions.$inferInsert;

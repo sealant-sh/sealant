@@ -7,13 +7,16 @@
  */
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { Context, Effect, Layer, Schema } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
 
 import { SealantDB } from "../client.js";
 import {
+  runExecDispatches,
   runs,
   type NewRun,
   type Run,
   type RunExecCommandRecord,
+  type RunExecDispatchTrace,
   type RunFileChange,
   type RunMode,
   type RunStatus,
@@ -34,6 +37,21 @@ export interface CreateRunInput {
   readonly metadata?: Record<string, unknown>;
   /** The Linux user the run's processes start as (a login name or a uid); absent: the workspace's. */
   readonly processUser?: string;
+  /**
+   * The run's execution, for a run the worker executes: written in the same transaction as the run,
+   * so the run is never `queued` without it, and neither is written when either fails.
+   */
+  readonly dispatch?: RunExecDispatchInput;
+}
+
+/** What a worker executes for a run (`run_exec_dispatches`), as the run is created. */
+export interface RunExecDispatchInput {
+  /** The message kind; a worker claims only kinds it can read. */
+  readonly kind: string;
+  /** The message the worker parses at its claim; cleared once the run starts. */
+  readonly payload: object;
+  /** The creating request's trace, which the run's execution continues. */
+  readonly trace?: RunExecDispatchTrace | undefined;
 }
 
 /** A create that carries the caller's idempotency key (see `RunRepoService.createRunOnce`). */
@@ -225,33 +243,67 @@ export const RunRepoLive = Layer.effect(
       return run;
     });
 
+    /**
+     * `insert`, and with a dispatch the dispatch beside the run it made, in one transaction (joined
+     * when one is already open). An insert that made no run (an idempotent replay) writes none.
+     */
+    const withDispatch = <A extends Run | undefined, E>(
+      input: CreateRunInput,
+      insert: Effect.Effect<A, E>,
+    ): Effect.Effect<A, E | SqlError> => {
+      const dispatch = input.dispatch;
+      if (dispatch === undefined) return insert;
+      return db.transaction(() =>
+        Effect.gen(function* () {
+          const run = yield* insert;
+          if (run === undefined) return run;
+          yield* db.insert(runExecDispatches).values({
+            runId: run.id,
+            kind: dispatch.kind,
+            payload: dispatch.payload,
+            ...(dispatch.trace === undefined ? {} : { trace: dispatch.trace }),
+            wokenAt: run.createdAt,
+            createdAt: run.createdAt,
+          });
+          return run;
+        }),
+      );
+    };
+
     return {
       createRun: (input) =>
         withRunRepoError(
           "createRun",
-          Effect.gen(function* () {
-            const [run] = yield* db.insert(runs).values(newRun(input)).returning();
+          withDispatch(
+            input,
+            Effect.gen(function* () {
+              const [run] = yield* db.insert(runs).values(newRun(input)).returning();
 
-            if (run === undefined) {
-              return yield* new RunRepoInvariantError({
-                operation: "createRun",
-                message: "Failed to create run.",
-              });
-            }
+              if (run === undefined) {
+                return yield* new RunRepoInvariantError({
+                  operation: "createRun",
+                  message: "Failed to create run.",
+                });
+              }
 
-            return run;
-          }),
+              return run;
+            }),
+          ),
         ),
 
       createRunOnce: (input) =>
         withRunRepoError(
           "createRunOnce",
           Effect.gen(function* () {
-            const [created] = yield* db
-              .insert(runs)
-              .values({ ...newRun(input), idempotencyKey: input.idempotencyKey })
-              .onConflictDoNothing({ target: [runs.ownerUserId, runs.idempotencyKey] })
-              .returning();
+            const created = yield* withDispatch(
+              input,
+              db
+                .insert(runs)
+                .values({ ...newRun(input), idempotencyKey: input.idempotencyKey })
+                .onConflictDoNothing({ target: [runs.ownerUserId, runs.idempotencyKey] })
+                .returning()
+                .pipe(Effect.map(([run]) => run)),
+            );
             if (created !== undefined) {
               return { run: created, replayed: false };
             }
