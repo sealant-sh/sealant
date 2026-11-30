@@ -19,6 +19,8 @@ export {
   CONTROL_PLANE_EVENTS_CHANNEL,
   ControlPlaneEventBus,
   ControlPlaneEventBusTest,
+  type AccessTokenRevokedEvent,
+  type ControlPlaneBusEvent,
 } from "./control-plane-events/service.js";
 export * as ControlPlaneEventBusLayer from "./control-plane-events/layer.js";
 

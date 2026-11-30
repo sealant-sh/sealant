@@ -4,7 +4,11 @@ import { type Cause, Effect, Exit, Queue, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { layerMemory, makeWith } from "./layer.js";
-import { ControlPlaneEventBus, ControlPlaneEventBusTest } from "./service.js";
+import {
+  ControlPlaneEventBus,
+  ControlPlaneEventBusTest,
+  type ControlPlaneBusEvent,
+} from "./service.js";
 
 const runEvent: ControlPlaneEvent = {
   type: "run.status",
@@ -16,9 +20,9 @@ const runEvent: ControlPlaneEvent = {
 };
 
 /** Forks a subscriber into the test's scope; `next` answers its events one at a time. */
-const subscriber = (stream: Stream.Stream<ControlPlaneEvent>) =>
+const subscriber = (stream: Stream.Stream<ControlPlaneBusEvent>) =>
   Effect.gen(function* () {
-    const received = yield* Queue.unbounded<ControlPlaneEvent>();
+    const received = yield* Queue.unbounded<ControlPlaneBusEvent>();
     yield* stream.pipe(
       Stream.runForEach((event) => Queue.offer(received, event)),
       Effect.forkScoped,

@@ -1,8 +1,28 @@
-import type { ControlPlaneEvent } from "@sealant/api-contracts";
-import { Context, type Effect, type Scope, type Stream } from "effect";
+import { controlPlaneEventSchema, PersonId } from "@sealant/api-contracts";
+import { Context, type Effect, Schema, type Scope, type Stream } from "effect";
 
 /** The NOTIFY channel the control-plane event triggers send on (migration `control_plane_events`). */
 export const CONTROL_PLANE_EVENTS_CHANNEL = "sealant_control_plane_events";
+
+/**
+ * An access token was revoked (migration `access_token_revoked_event`): a connection admitted on it
+ * ends. Internal to the control plane, so `GET /v1/events` never sends it.
+ */
+export const accessTokenRevokedEventSchema = Schema.Struct({
+  type: Schema.Literal("access_token.revoked"),
+  tokenId: Schema.String.check(Schema.isNonEmpty()),
+  ownerUserId: PersonId,
+  /** ISO-8601: when the revocation was written. */
+  updatedAt: Schema.String,
+});
+export type AccessTokenRevokedEvent = typeof accessTokenRevokedEventSchema.Type;
+
+/** What the bus carries: the public control-plane events and the control plane's own. */
+export const controlPlaneBusEventSchema = Schema.Union([
+  ...controlPlaneEventSchema.members,
+  accessTokenRevokedEventSchema,
+]);
+export type ControlPlaneBusEvent = typeof controlPlaneBusEventSchema.Type;
 
 export interface Interface {
   /**
@@ -11,7 +31,7 @@ export interface Interface {
    * behind loses the oldest. The stream starts with `resync` `subscribed`, and carries `resync`
    * `listen-lost` and `listen-resumed` around any time the process was not listening.
    */
-  readonly subscribe: Effect.Effect<Stream.Stream<ControlPlaneEvent>, never, Scope.Scope>;
+  readonly subscribe: Effect.Effect<Stream.Stream<ControlPlaneBusEvent>, never, Scope.Scope>;
 }
 
 /**
@@ -27,7 +47,7 @@ export class ControlPlaneEventBusTest extends Context.Service<
   ControlPlaneEventBusTest,
   {
     /** Sends `event` to every subscriber, as a NOTIFY would. */
-    readonly publish: (event: ControlPlaneEvent) => Effect.Effect<void>;
+    readonly publish: (event: ControlPlaneBusEvent) => Effect.Effect<void>;
     /** How many subscriptions are open now. */
     readonly subscribers: Effect.Effect<number>;
   }

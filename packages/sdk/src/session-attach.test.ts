@@ -5,7 +5,7 @@
  */
 import { createServer, type ServerResponse } from "node:http";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
 
 import { Sealant } from "./index.js";
@@ -140,6 +140,65 @@ describe("session.attach()", () => {
     expect((await output.next()).done).toBe(true);
     await expect(attachment.exit).resolves.toEqual({ status: "exited", exitCode: 0 });
     await expect(attachment.closed).resolves.toBe("end");
+  });
+
+  it("settles on the session's end without close(), keeps the tail, and close() after is a no-op", async () => {
+    const { client, nextUpgrade } = await serve();
+    const session = await (await client.workspaces.get("ws_1")).sessions.get("ses_1");
+    const attachment = await session.attach();
+    const upgrade = await nextUpgrade(0);
+    const socketClosed = new Promise<number>((resolve) => upgrade.socket.on("close", resolve));
+    upgrade.socket.send(JSON.stringify({ t: "seq", sequence: "0" }));
+    upgrade.socket.send(Buffer.from("tail"));
+    // The server sends `end` and leaves the socket open: the client releases it.
+    upgrade.socket.send(JSON.stringify({ t: "end", status: "failed", exitSignal: 9 }));
+
+    await expect(attachment.exit).resolves.toEqual({ status: "failed", exitSignal: 9 });
+    await expect(attachment.closed).resolves.toBe("end");
+    await expect(socketClosed).resolves.toBe(1000);
+    const received: string[] = [];
+    for await (const chunk of attachment.output) received.push(new TextDecoder().decode(chunk));
+    expect(received).toEqual(["tail"]);
+    attachment.close();
+    attachment.close();
+  });
+
+  it("settles closed and exit and fails output after the tail once reconnects run out", async () => {
+    const { client, nextUpgrade } = await serve();
+    const session = await (await client.workspaces.get("ws_1")).sessions.get("ses_1");
+    const attachment = await session.attach();
+    const first = await nextUpgrade(0);
+    first.socket.send(JSON.stringify({ t: "seq", sequence: "0" }));
+    first.socket.send(Buffer.from("tail"));
+    const output = attachment.output[Symbol.asyncIterator]();
+    expect(new TextDecoder().decode((await output.next()).value)).toBe("tail");
+
+    // From here every socket is cut at once, with no record: the reconnect budget runs out. The
+    // backoff sleeps run on a fake clock; sockets still open on the real one.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const cutFrom = async (index: number): Promise<void> => {
+        (await nextUpgrade(index)).socket.close(1011);
+        return cutFrom(index + 1);
+      };
+      void cutFrom(1);
+      first.socket.close(1011);
+      let settled = false;
+      void Promise.all([attachment.closed, attachment.exit]).then(() => {
+        settled = true;
+      });
+      for (let turn = 0; turn < 5_000 && !settled; turn += 1) {
+        await new Promise((resolve) => setImmediate(resolve));
+        vi.advanceTimersByTime(25);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    await expect(attachment.closed).resolves.toBe("closed");
+    await expect(attachment.exit).resolves.toBeNull();
+    await expect(output.next()).rejects.toThrow(/cut 8 times in a row/);
+    attachment.close();
+    attachment.close();
   });
 
   it("closes the socket when the client closes", async () => {

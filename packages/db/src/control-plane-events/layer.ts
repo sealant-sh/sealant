@@ -1,10 +1,13 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { controlPlaneEventSchema } from "@sealant/api-contracts";
 import { Cause, Effect, Exit, Layer, Option, Schedule, Schema, type Scope, Stream } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { makeHub } from "./hub.js";
-import { CONTROL_PLANE_EVENTS_CHANNEL, ControlPlaneEventBus } from "./service.js";
+import {
+  CONTROL_PLANE_EVENTS_CHANNEL,
+  ControlPlaneEventBus,
+  controlPlaneBusEventSchema,
+} from "./service.js";
 
 /**
  * Between failed LISTENs: half a second, doubling to at most 30 seconds, jittered so the processes
@@ -19,7 +22,7 @@ const reconnect = Schedule.min([
 /** After a confirmed LISTEN is lost, the wait before the next, so one that drops at once can't spin. */
 const RELISTEN_AFTER = "1 second";
 
-const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(controlPlaneEventSchema));
+const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(controlPlaneBusEventSchema));
 
 /**
  * The bus over `open`, which LISTENs, succeeding once the LISTEN is confirmed with the payloads
