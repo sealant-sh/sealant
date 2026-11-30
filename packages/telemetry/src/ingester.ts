@@ -26,7 +26,17 @@ import {
   SPOOL_ACK_CAPABILITY,
   SPOOL_REPLAY_CAPABILITY,
 } from "@sealant/workspaces";
-import { Config, Context, Effect, Layer, Ref, Schedule, Stream, SubscriptionRef } from "effect";
+import {
+  Cause,
+  Config,
+  Context,
+  Effect,
+  Layer,
+  Ref,
+  Schedule,
+  Stream,
+  SubscriptionRef,
+} from "effect";
 import type * as Scope from "effect/Scope";
 
 import {
@@ -81,6 +91,12 @@ const takeSpooledEvents = (
       Effect.logWarning("telemetry: could not take the daemon's spooled events").pipe(
         Effect.annotateLogs({ error: error.message }),
       ),
+    ),
+    // Forked beside the live stream and never joined: a defect is said here or nowhere.
+    Effect.tapCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Effect.logError("telemetry: taking the daemon's spooled events failed", cause),
     ),
   );
 

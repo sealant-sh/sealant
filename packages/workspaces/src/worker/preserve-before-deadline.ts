@@ -63,6 +63,7 @@ import {
   type WorkspaceCaptureDrain,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
@@ -519,8 +520,15 @@ const driveReleasingPermit = <R>(input: {
       .withPermit(
         Effect.gen(function* () {
           const atMs = input.now();
+          // Joined below while the sweep waits; a drive that outlives the join is left running,
+          // so its failure is logged here, where it is seen whoever is still waiting.
           const fiber = yield* Effect.forkDetach(
-            input.drive(passed).pipe(Effect.ensuring(Deferred.succeed(signal, { kind: "ended" }))),
+            input
+              .drive(passed)
+              .pipe(
+                logFailure("Deadline preservation: a final drive failed"),
+                Effect.ensuring(Deferred.succeed(signal, { kind: "ended" })),
+              ),
           );
           started = { fiber, atMs };
           return yield* Deferred.await(signal);

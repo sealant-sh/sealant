@@ -4,6 +4,7 @@ import {
   ResourceInstanceKey,
 } from "@sealant/api-contracts";
 import { ResourceInstanceRepo } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { Effect, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
@@ -70,6 +71,7 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
           );
           yield* Effect.forkScoped(
             copy.pipe(
+              logFailure("stopped-volume backup failed"),
               Effect.catchCause(() =>
                 Effect.promise(() =>
                   channel.writable.abort(new Error("The stopped-volume backup failed.")),

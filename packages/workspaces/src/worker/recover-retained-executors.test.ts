@@ -4,6 +4,7 @@
  * a FINAL flush and only then removed; where it cannot (Kubernetes, MicroVM) it is reported and
  * stays retained; evidence that arrived since (an attestation) releases it without recovery.
  */
+import { CredentialCipherError } from "@sealant/credentials";
 import {
   WorkspaceAttemptRepo,
   WorkspaceCaptureDrainRepo,
@@ -175,7 +176,10 @@ const harness = (input: {
     decrypt: (sealed: string) =>
       sealed === "sealed:token"
         ? Effect.succeed(JSON.stringify({ SEALANT_CAPTURE_TOKEN: "mend-capture-token" }))
-        : Effect.die("cannot unseal"),
+        : // As the real cipher answers a seal under another key: a typed failure.
+          Effect.fail(
+            new CredentialCipherError({ operation: "decrypt", message: "cannot unseal" }),
+          ),
   };
   const adapter: RuntimeAdapter = {
     id: input.adapterId ?? "docker",

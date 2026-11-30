@@ -1,5 +1,16 @@
 import { controlPlaneEventSchema, type ControlPlaneEvent } from "@sealant/api-contracts";
-import { Deferred, Duration, Effect, Layer, Queue, Random, Ref, Schema, Stream } from "effect";
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Layer,
+  Queue,
+  Random,
+  Ref,
+  Schema,
+  Stream,
+} from "effect";
 import type { HttpClient } from "effect/http";
 
 import { SealantConfig } from "../config.js";
@@ -119,13 +130,20 @@ export const make: Effect.Effect<SealantEvents["Service"], never, SseClient | Se
 
       // A cut before the first subscription settles the wait for it too: the caller reads on its
       // poll until a reconnect subscribes, and that `subscribed` wakes it.
-      const onCut = Effect.andThen(Ref.set(pushed, false), Deferred.succeed(settled, undefined));
-      yield* follow(filter, { onCut }).pipe(
+      const unpushed = Effect.andThen(Ref.set(pushed, false), Deferred.succeed(settled, undefined));
+      yield* follow(filter, { onCut: unpushed }).pipe(
         Stream.runForEach(onEvent),
         // Refused (an older control plane, a key that may not read events): no push channel, so
         // every wait reads on its `poll`. Nothing to report: the wait still works.
-        Effect.catchTag("SealantStreamRefusedError", () =>
-          Effect.andThen(Ref.set(pushed, false), Deferred.succeed(settled, undefined)),
+        Effect.catchTag("SealantStreamRefusedError", () => unpushed),
+        // Anything else that ends the follower (a defect) leaves the waits on their `poll` too,
+        // never on a push channel that is gone. Logged, since nothing else will say so.
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.failCause(cause)
+            : Effect.logWarning("Sealant event push stopped; waits read on their poll", cause).pipe(
+                Effect.andThen(unpushed),
+              ),
         ),
         Effect.forkScoped,
       );

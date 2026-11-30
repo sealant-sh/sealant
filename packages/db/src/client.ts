@@ -4,8 +4,8 @@ import * as PgDrizzle from "drizzle-orm/effect-postgres";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Redacted from "effect/Redacted";
-import * as Scope from "effect/Scope";
 
 import { relations } from "./schema/relations.js";
 
@@ -37,18 +37,35 @@ export const makeSealantDBLayer = (databaseUrl: string) => {
   );
 };
 
-export const createSealantDB = async (databaseUrl: string): Promise<DB> => {
-  // The Postgres pool is a scoped resource of `PgClient.layer`. Extracting the DB through
-  // `Effect.provide(...)` + `runPromise` would close that scope as soon as the handle is returned,
-  // releasing the pool and breaking every later query/transaction ("Failed to acquire connection
-  // for transaction"). Build the layer into a scope that lives for the whole process instead, so
-  // the pool stays open for the lifetime of the returned handle.
-  const scope = await Effect.runPromise(Scope.make());
-  const context = await Effect.runPromise(
-    Layer.buildWithScope(makeSealantDBLayer(databaseUrl), scope),
-  );
-  return Context.get(context, SealantDB);
+/** A database handle that owns its connection pool until it is closed. */
+export interface SealantDBHandle extends AsyncDisposable {
+  readonly db: DB;
+  /** Closes the connection pool; later queries on `db` fail. Safe to call more than once. */
+  readonly close: () => Promise<void>;
+}
+
+/**
+ * Opens a database handle for code that is not Effect (a script, a framework's server context, a
+ * test), its pool held by a runtime the handle owns until `close` (or `await using`). Effect code
+ * provides {@link makeSealantDBLayer} instead.
+ */
+export const openSealantDB = async (databaseUrl: string): Promise<SealantDBHandle> => {
+  const runtime = ManagedRuntime.make(makeSealantDBLayer(databaseUrl));
+  const close = () => runtime.dispose();
+  const db = await runtime.runPromise(Effect.service(SealantDB)).catch(async (error: unknown) => {
+    await close();
+    throw error;
+  });
+  return { db, close, [Symbol.asyncDispose]: close };
 };
+
+/**
+ * A database handle for a host that keeps one for its whole life: its pool is never closed, so it
+ * lasts as long as the process. Anything that ends sooner opens one with {@link openSealantDB}
+ * and closes it.
+ */
+export const createSealantDB = async (databaseUrl: string): Promise<DB> =>
+  (await openSealantDB(databaseUrl)).db;
 
 export const createSealantDBFromEnv = async (
   input: Record<string, string | undefined> = process.env,

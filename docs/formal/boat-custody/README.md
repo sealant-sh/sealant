@@ -49,8 +49,14 @@ repositories, the same reads; `accounts.ts` and `key-proof.ts` run their store c
 process's observers (`runObservedPromise`); `workspace-runtime-instances.ts` changed its service id
 and `process-workspace-build-job.ts` records the launch identity on the job's own context;
 `process-workspace-stop.ts` hands the runtime calls the fiber's signal. No guard, order or covered
-column changed, so no model change. Run with tlx at the commit `docs/formal/tlx.sh` pins, which
-gives TLC's verdicts and counts on every case ("The checker" below).
+column changed, so no model change. Read again at `4cc62cbf` (2026-11-30): `removal.ts` gives up its
+deletion claim when the `DELETE` ends without Boat's answer by a defect or an interruption too, not
+only a typed failure, which is the unanswered `RDelete` going to `RLapse` the model already takes;
+`process-workspace-build-job.ts` records a launch that dies as failed (retained once its executor
+started) as it did a typed failure, and logs a dead heartbeat or deadline watch, which leaves the
+launch lease alone; no guard, order or covered column changed, so no model change. Run with tlx at
+the commit `docs/formal/tlx.sh` pins, which gives TLC's verdicts and counts on every case ("The
+checker" below).
 
 ## The two promises
 

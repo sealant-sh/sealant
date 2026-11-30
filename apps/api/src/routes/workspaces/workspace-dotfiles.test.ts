@@ -100,7 +100,7 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     readonly trace?: unknown;
   }> = [];
   const wakes: string[] = [];
-  let createFails = false;
+  let createFails: "fail" | "die" | "interrupt" | undefined;
   let wakeFails = false;
   const channel: DotfilesStageChannel = {
     stage: (_target, script, stdin) =>
@@ -137,7 +137,9 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
       fakeService<RunRepoService>({
         createRun: (input: CreateRunInput) =>
           Effect.suspend(() => {
-            if (createFails) {
+            if (createFails === "die") return Effect.die(new Error("connection reset"));
+            if (createFails === "interrupt") return Effect.interrupt;
+            if (createFails === "fail") {
               return Effect.fail(
                 new RunRepoUnexpectedError({
                   operation: "createRun",
@@ -224,8 +226,8 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     failedRuns,
     published,
     wakes,
-    failCreate: () => {
-      createFails = true;
+    failCreate: (how: "fail" | "die" | "interrupt" = "fail") => {
+      createFails = how;
     },
     failWake: () => {
       wakeFails = true;
@@ -362,6 +364,21 @@ describe("applyWorkspaceDotfiles", () => {
     expect(world.cleanups).toHaveLength(1);
     expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
   });
+
+  it.each([
+    ["a defect", "die"],
+    ["an interruption", "interrupt"],
+  ] as const)(
+    "removes the staged archives when creating the run ends in %s, not a typed failure",
+    async (_end, how) => {
+      const world = newWorld();
+      world.failCreate(how);
+      await expect(world.apply({ archives: [{ data: ARCHIVE }] })).rejects.toBeDefined();
+      expect(world.created).toEqual([]);
+      expect(world.cleanups).toHaveLength(1);
+      expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
+    },
+  );
 
   it("answers the queued run when its wake-up is lost: its dispatch committed with it", async () => {
     const world = newWorld();

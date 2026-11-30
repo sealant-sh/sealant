@@ -42,7 +42,7 @@ import {
   type WorkspaceLaunchCredentialInjection,
   workspaceCredentialHomeProviderValues,
 } from "@sealant/db";
-import { currentTraceCarrier, runObservedPromise } from "@sealant/observability";
+import { currentTraceCarrier, logFailure, runObservedPromise } from "@sealant/observability";
 import { type GitHubSourceIntegration } from "@sealant/source-integrations";
 import {
   nativeArtifactConsumerSchema,
@@ -57,6 +57,7 @@ import {
   type WorkspaceImageProbe,
 } from "@sealant/validators";
 import {
+  Cause,
   Clock,
   Deferred,
   Effect,
@@ -532,6 +533,20 @@ export const ownerMapLaunchRefusal = (
 
 const swallowingFailure = (operation: string) =>
   sharedSwallowingFailure("Workspace build job", operation);
+
+/**
+ * What a failure cleanup records for `cause`: its typed failure, or for a defect the error
+ * `defect` builds. The defect's own message is not recorded where the user reads it; the defect
+ * still propagates and is reported there. Undefined for an interruption alone.
+ */
+const failureOfCause = (
+  cause: Cause.Cause<WorkspaceBuildJobProcessingError>,
+  defect: () => Error,
+): WorkspaceBuildJobProcessingError | undefined => {
+  if (Cause.hasInterruptsOnly(cause)) return undefined;
+  const typed = Cause.findErrorOption(cause);
+  return Option.isSome(typed) ? typed.value : toWorkspaceBuildJobProcessingError(defect());
+};
 
 interface PlanHashReuse {
   readonly publishedImage: PublishedImage;
@@ -1170,7 +1185,11 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       found ??
       (yield* Effect.scoped(
         Effect.gen(function* () {
-          yield* Effect.forkScoped(heartbeat);
+          yield* Effect.forkScoped(
+            heartbeat.pipe(
+              logFailure(`Workspace build job ${job.id}: its build heartbeat stopped.`),
+            ),
+          );
           return yield* Effect.raceFirst(build, Deferred.await(claimLost).pipe(Effect.as(null)));
         }),
       ));
@@ -1204,7 +1223,18 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     });
   });
 
-  const built = yield* buildAndPublish.pipe(Effect.tapError(buildFailureCleanup));
+  // A defect is recorded as a failure too, so it never leaves the job claimed by a build that is
+  // gone. An interruption alone records nothing: the claim's lease lapses and the job is claimed
+  // again.
+  const built = yield* buildAndPublish.pipe(
+    Effect.onError((cause) => {
+      const error = failureOfCause(
+        cause,
+        () => new Error("The workspace build failed unexpectedly."),
+      );
+      return error === undefined ? Effect.void : buildFailureCleanup(error);
+    }),
+  );
   if (built === null) {
     // Another worker holds the job now (this claim's lease expired under the build): it builds and
     // launches the run; this worker launches nothing and records nothing over it.
@@ -1299,6 +1329,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                 );
               });
         }),
+        logFailure(`Workspace build job ${job.id}: its launch deadline watch stopped.`),
       ),
     );
     if (job.runId !== null) {
@@ -1438,7 +1469,9 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         cipher: options.credentialCipher,
         retry: options.recoveryCredentialRetry ?? DEFAULT_RECOVERY_CREDENTIAL_RETRY,
       }).pipe(
-        Effect.tapError(() =>
+        // Kept on any end but success, an interrupted or broken write too: the secret is the
+        // only copy of the credential until it is stored.
+        Effect.onError(() =>
           Effect.sync(() => {
             keepSealedSecret = true;
           }),
@@ -1690,7 +1723,16 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       },
     }),
     Effect.onInterrupt(() => retainOnInterrupt),
-    Effect.tapError(launchFailureCleanup),
+    // A defect is cleaned up as a failure: an executor that started is recorded retained, so the
+    // retained-launch sweep drains and stops it, never left running unrecorded.
+    Effect.onError((cause) => {
+      const identity = startedIdentity;
+      const error = failureOfCause(cause, () => {
+        const defect = new Error("The workspace launch failed unexpectedly.");
+        return identity === undefined ? defect : new LaunchRetainedError(identity, defect);
+      });
+      return error === undefined ? Effect.void : launchFailureCleanup(error);
+    }),
     // A successful boot has consumed only the secret file; stop owns the remaining dotfiles cleanup.
     // A failed/interrupted launch removes every staged artifact exactly once so retries restage from
     // the durable request instead of inheriting a partial directory.

@@ -36,7 +36,7 @@ import {
   type SessionAttachClientFrame,
   type SessionAttachServerFrame,
 } from "@sealant/api-contracts";
-import { linkedToRequest, requestOpened } from "@sealant/observability";
+import { linkedToRequest, logFailure, requestOpened } from "@sealant/observability";
 import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
 import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -172,6 +172,7 @@ export const SessionAttachRoute = HttpRouter.add(
                       ),
               }),
               Effect.ignore,
+              logFailure("session attach output stopped"),
               Effect.forkScoped,
             );
 
@@ -245,7 +246,11 @@ export const SessionAttachRoute = HttpRouter.add(
             const runFrame = FiberSet.run(inFlight, { startImmediately: true });
             yield* pull.pipe(
               Effect.flatMap((frames) =>
-                Effect.forEach(frames, (data) => runFrame(onFrame(data)), { discard: true }),
+                Effect.forEach(
+                  frames,
+                  (data) => runFrame(onFrame(data).pipe(logFailure("session attach frame failed"))),
+                  { discard: true },
+                ),
               ),
               Effect.forever,
               Effect.ignore,

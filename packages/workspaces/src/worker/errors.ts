@@ -68,38 +68,36 @@ export const workspaceBuildJobProcessingError = (input: {
 
 /**
  * Run a best-effort state update: never propagate its failure (so it cannot mask the originating
- * error), but log a warning so a failed status update is still observable instead of silent.
+ * error), but log it, a typed failure at warning and a defect at error, so a failed status update
+ * is still observable instead of silent. An interruption is never swallowed: it propagates.
  * Shared by the build-job and lifecycle pipelines; `pipelineName` prefixes the log line.
  */
 export const swallowingFailure =
   (pipelineName: string, operation: string) =>
   <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<void> =>
     effect.pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning(`${pipelineName} ${operation} failed; continuing.`, cause),
-      ),
       Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)(
+              `${pipelineName} ${operation} failed; continuing.`,
+              cause,
+            ),
+      ),
     );
 
 /**
  * Answer `fallback` when a best-effort read or cleanup fails, for a call whose caller has a
  * conservative answer to carry on with (an executor's state taken as `unknown`, a label left off).
- * A typed failure falls back quietly: it is one of the answers the caller planned for. A defect
- * falls back too, so one bug does not end the sweep, but is logged at error with `operation`, so
- * it is not lost. An interruption is never recovered from: it propagates.
+ * Only a typed failure falls back, quietly: it is one of the answers the caller planned for. A
+ * defect (a bug, or an outage behind an `orDie`) is not an answer: it propagates, logged at error
+ * with `operation`, and fails the pass or the attempt around it, as an interruption does.
  */
 export const fallingBackTo =
   <B>(operation: string, fallback: B) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | B, never, R> =>
     effect.pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.interrupt
-          : Cause.hasDies(cause)
-            ? Effect.logError(
-                `${operation} failed with a defect; carrying on without it.`,
-                cause,
-              ).pipe(Effect.as(fallback))
-            : Effect.succeed(fallback),
-      ),
+      Effect.tapDefect(() => Effect.logError(`${operation} failed with a defect.`)),
+      Effect.catch(() => Effect.succeed(fallback)),
     );

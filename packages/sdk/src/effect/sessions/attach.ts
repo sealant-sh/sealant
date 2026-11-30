@@ -26,7 +26,7 @@ import {
   type SessionEnded,
 } from "@sealant/api-contracts";
 import {
-  type Cause,
+  Cause,
   Deferred,
   Duration,
   Effect,
@@ -248,7 +248,17 @@ export const attachSession = (
         yield* Effect.sleep(yield* reconnectDelay(attempt));
       }
     });
-    yield* Effect.forkScoped(pump);
+    // A defect ends the pump without ending `output`, `exit` or `opened`: it fails all three, so
+    // nobody waits on an attachment whose socket is no longer read.
+    const failedUnexpectedly = (cause: Cause.Cause<never>) => {
+      if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+      const error = new SessionAttachError({
+        sessionId,
+        message: `The attachment to session ${sessionId} failed unexpectedly; attach again.`,
+      });
+      return Effect.andThen(Deferred.fail(opened, error), failWith(error));
+    };
+    yield* Effect.forkScoped(pump.pipe(Effect.catchCause(failedUnexpectedly)));
     yield* Deferred.await(opened);
 
     /** Sends a frame, or fails at once once the session has ended or the attachment failed. */

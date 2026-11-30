@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Logger } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { fallingBackTo } from "./errors.js";
+import { fallingBackTo, swallowingFailure } from "./errors.js";
 
 /** Runs `effect` and collects what it logged, as `level message`. */
 const runLogged = async <A>(effect: Effect.Effect<A>) => {
@@ -22,12 +22,12 @@ describe("fallingBackTo", () => {
     expect(lines).toEqual([]);
   });
 
-  it("answers the fallback for a defect, and logs it at error", async () => {
+  it("lets a defect through, logged at error, instead of answering the fallback", async () => {
     const { exit, lines } = await runLogged(
       Effect.die(new TypeError("a bug")).pipe(fallingBackTo("Reading it", "unknown")),
     );
-    expect(exit).toEqual(Exit.succeed("unknown"));
-    expect(lines).toEqual(["Error Reading it failed with a defect; carrying on without it."]);
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(lines).toEqual(["Error Reading it failed with a defect."]);
   });
 
   it("never recovers from an interruption it is handed", async () => {
@@ -40,6 +40,36 @@ describe("fallingBackTo", () => {
       }).pipe(fallingBackTo("Reading it", "unknown")),
     );
     expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+  });
+});
+
+describe("swallowingFailure", () => {
+  it("carries on past a typed failure, logged at warning", async () => {
+    const { exit, lines } = await runLogged(
+      Effect.fail("unreachable").pipe(swallowingFailure("Workspace stop", "status update")),
+    );
+    expect(exit).toEqual(Exit.void);
+    expect(lines).toEqual(["Warn Workspace stop status update failed; continuing."]);
+  });
+
+  it("carries on past a defect, logged at error", async () => {
+    const { exit, lines } = await runLogged(
+      Effect.die(new TypeError("a bug")).pipe(swallowingFailure("Workspace stop", "status update")),
+    );
+    expect(exit).toEqual(Exit.void);
+    expect(lines).toEqual(["Error Workspace stop status update failed; continuing."]);
+  });
+
+  it("never swallows an interruption it is handed", async () => {
+    const { exit, lines } = await runLogged(
+      Effect.gen(function* () {
+        const child = yield* Effect.forkChild(Effect.never);
+        yield* Fiber.interrupt(child);
+        return yield* Fiber.join(child);
+      }).pipe(swallowingFailure("Workspace stop", "status update")),
+    );
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(lines).toEqual([]);
   });
 });
 

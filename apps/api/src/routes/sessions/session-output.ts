@@ -32,7 +32,7 @@ import {
   type SealantSession,
   type SealantSessionExit,
 } from "@sealant/workspaces";
-import { Clock, Effect, Option, Schema, Stream, SubscriptionRef } from "effect";
+import { Cause, Clock, Effect, Option, Schema, Stream, SubscriptionRef } from "effect";
 
 import { reconcileSession, resolveDaemonTarget } from "./sessions.module.js";
 
@@ -373,12 +373,22 @@ export const recordedOutput = (
             return { ...current, ended: Option.some({ kind: "exited", exit: record }) };
           }),
         ),
-        Effect.catch((error) =>
-          SubscriptionRef.update(progress, (current) => ({
-            ...current,
-            ended: Option.some({ kind: "cut" as const, reason: error.message }),
-          })),
-        ),
+        // Whatever ends the follower, a defect too, ends the stream as cut: a reader waiting on
+        // `progress` is never left waiting on a follower that is gone.
+        Effect.catchCause((cause) => {
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          const error = Cause.findErrorOption(cause);
+          const cut = (reason: string) =>
+            SubscriptionRef.update(progress, (current) => ({
+              ...current,
+              ended: Option.some({ kind: "cut" as const, reason }),
+            }));
+          return Option.isSome(error)
+            ? cut(error.value.message)
+            : Effect.logError("session output follower failed", cause).pipe(
+                Effect.andThen(cut("the session's output follower failed")),
+              );
+        }),
         Effect.forkScoped,
       );
 
