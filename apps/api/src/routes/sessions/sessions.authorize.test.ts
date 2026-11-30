@@ -32,6 +32,7 @@ describe("session authorize without a credential", () => {
         Effect.provideService(AccessTokenRepo, {
           createToken: () => touched,
           getTokenByHash: () => touched,
+          getTokenById: () => touched,
           listTokens: () => touched,
           revokeToken: () => touched,
         }),
@@ -64,6 +65,7 @@ describe("session authorize for a resource domain", () => {
         Effect.provideService(AccessTokenRepo, {
           createToken: () => touched,
           getTokenByHash: () => touched,
+          getTokenById: () => touched,
           listTokens: () => touched,
           revokeToken: () => touched,
         }),

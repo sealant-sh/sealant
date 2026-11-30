@@ -27,6 +27,7 @@ export interface CreateAccessTokenInput {
 const accessTokenRepoOperationSchema = Schema.Literals([
   "createToken",
   "getTokenByHash",
+  "getTokenById",
   "listTokens",
   "revokeToken",
 ]);
@@ -85,6 +86,9 @@ export interface AccessTokenRepoService {
   readonly getTokenByHash: (
     tokenHash: string,
   ) => Effect.Effect<AccessToken | undefined, AccessTokenRepoError>;
+  readonly getTokenById: (
+    id: string,
+  ) => Effect.Effect<AccessToken | undefined, AccessTokenRepoError>;
   readonly listTokens: (
     ownerUserId: string,
   ) => Effect.Effect<readonly AccessToken[], AccessTokenRepoError>;
@@ -136,6 +140,19 @@ export const AccessTokenRepoLive = Layer.effect(
               .select()
               .from(accessTokens)
               .where(eq(accessTokens.tokenHash, tokenHash))
+              .limit(1);
+            return token;
+          }),
+        ),
+
+      getTokenById: (id) =>
+        withRepoError(
+          "getTokenById",
+          Effect.gen(function* () {
+            const [token] = yield* db
+              .select()
+              .from(accessTokens)
+              .where(eq(accessTokens.id, id))
               .limit(1);
             return token;
           }),

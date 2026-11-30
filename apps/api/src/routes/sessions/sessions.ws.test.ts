@@ -3,14 +3,17 @@
  * stdio) and a `pty` session alike, it streams the daemon's output journal from the requested
  * sequence, forwards input and signals, resizes only a terminal, ends with an explicit `end` frame
  * and a clean close when the session exits, and lets a `session:read` token watch but not type.
- * The service key is set before the dynamic import because runtime-env parses process.env at
+ * A socket held open on a user access token closes with 1008 when the token is revoked (on the
+ * bus's event, or at the standing recheck when the event is lost) or expires, and no other socket
+ * does. The service key is set before the dynamic import because runtime-env parses process.env at
  * module load.
  */
 import { createServer, type Server } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import { ControlPlaneEventBusLayer, ControlPlaneEventBusTest } from "@sealant/db";
 import type { SealantSessionOutput } from "@sealant/workspaces";
-import { Effect, Exit, Layer, Queue, Scope } from "effect";
+import { Context, Effect, Exit, Layer, Queue, Scope } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -22,8 +25,10 @@ import {
   sessionOutputServices,
   SESSION_ID,
   tokenSecret,
+  tokenStore,
   type DaemonCalls,
   type Served,
+  type TokenStore,
 } from "./session-output.fixture.js";
 
 const SERVICE_KEY = "ws-attach-service-key";
@@ -95,13 +100,49 @@ const attach = async (
         : Buffer.from(data);
     frames.push(isBinary ? { binary: bytes.toString() } : { text: JSON.parse(bytes.toString()) });
   });
-  const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
+  const ended = new Promise<{ readonly code: number; readonly reason: string }>((resolve) =>
+    socket.on("close", (code, reason) => resolve({ code, reason: reason.toString() })),
+  );
+  const closed = ended.then(({ code }) => code);
   await new Promise<void>((resolve, reject) => {
     socket.once("open", () => resolve());
     socket.once("error", reject);
   });
-  return { socket, frames, closed };
+  return { socket, frames, closed, ended };
 };
+
+/** A memory bus built once for the test, so it can announce a revocation as the database would. */
+const memoryBus = async () => {
+  const scope = Effect.runSync(Scope.make());
+  const context = await Effect.runPromise(
+    Layer.buildWithScope(ControlPlaneEventBusLayer.layerMemory, scope),
+  );
+  closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+  const control = Context.get(context, ControlPlaneEventBusTest);
+  return {
+    context,
+    announceRevoked: (tokenId: string) =>
+      Effect.runPromise(
+        control.publish({
+          type: "access_token.revoked",
+          tokenId,
+          ownerUserId: OWNER,
+          updatedAt: new Date().toISOString(),
+        }),
+      ),
+    subscribers: () => Effect.runPromise(control.subscribers),
+  };
+};
+
+/** Marks the token presented as `secret` revoked, as `revokeToken` would. */
+const revokeIn = (tokens: TokenStore, secret: string) => {
+  const token = tokens.get(secret);
+  if (token === undefined) throw new Error(`no token ${secret}`);
+  tokens.set(secret, { ...token, revokedAt: new Date() });
+  return token.id;
+};
+
+const bearer = (secret: string) => ({ authorization: `Bearer ${secret}` });
 
 const eventually = async (condition: () => boolean) => {
   const deadline = Date.now() + 3_000;
@@ -198,6 +239,78 @@ describe("the session attach socket", () => {
 
     expect(frames.slice(0, 2)).toEqual([{ text: { t: "seq", sequence: "0" } }, { binary: "$ " }]);
     expect(calls).toEqual({ input: [], resizes: [], signals: [] });
+  });
+});
+
+describe("a socket held open on a user access token", () => {
+  const A = "slt_token_a";
+  const B = "slt_token_b";
+  const both = ["session:read", "session:input"] as const;
+
+  it("closes its writer and reader on the token's revocation, and no other socket", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal } = liveJournal(["$ "]);
+    const bus = await memoryBus();
+    const tokens = tokenStore([
+      [A, "tok_a", both],
+      [B, "tok_b", both],
+    ]);
+    const baseUrl = await serve({ session: session(), journal, calls, tokens, bus: bus.context });
+    const writer = await attach(baseUrl, "from=0", bearer(A));
+    const reader = await attach(baseUrl, "from=0", bearer(A));
+    const other = await attach(baseUrl, "from=0", bearer(B));
+    const service = await attach(baseUrl, "from=0");
+    await eventually(() =>
+      [writer, reader, other, service].every(({ frames }) => frames.length === 2),
+    );
+    drive(writer.socket).type("before\r");
+    await eventually(() => calls.input.length === 1);
+
+    // One watch for each socket on a token: the service key's has none.
+    expect(await bus.subscribers()).toBe(3);
+    await bus.announceRevoked(revokeIn(tokens, A));
+    const revoked = { code: 1008, reason: "The access token was revoked." };
+    expect(await writer.ended).toEqual(revoked);
+    expect(await reader.ended).toEqual(revoked);
+    // Their watches ended with them.
+    let watching = 3;
+    await eventually(() => {
+      void bus.subscribers().then((count) => (watching = count));
+      return watching === 1;
+    });
+
+    // The other token's socket and the service key's still drive the session.
+    drive(other.socket).type("other\r");
+    drive(service.socket).type("service\r");
+    await eventually(() => calls.input.length === 3);
+    expect(calls.input).toEqual(["before\r", "other\r", "service\r"]);
+    expect([other.socket.readyState, service.socket.readyState]).toEqual([
+      WebSocket.OPEN,
+      WebSocket.OPEN,
+    ]);
+
+    // Reattaching with the revoked token is refused at the upgrade.
+    await expect(attach(baseUrl, "from=0", bearer(A))).rejects.toThrow(/401/);
+  });
+
+  it("closes at the standing recheck when the revocation event was lost", async () => {
+    const { journal } = liveJournal(["$ "]);
+    const tokens = tokenStore([[A, "tok_a", both]]);
+    const baseUrl = await serve({ session: session(), journal, tokens, recheckEvery: "50 millis" });
+    const { ended } = await attach(baseUrl, "from=0", bearer(A));
+
+    revokeIn(tokens, A);
+    expect(await ended).toEqual({ code: 1008, reason: "The access token was revoked." });
+  });
+
+  it("closes when the token expires", async () => {
+    const { journal } = liveJournal(["$ "]);
+    const tokens = tokenStore([[A, "tok_a", both, new Date(Date.now() + 300)]]);
+    const baseUrl = await serve({ session: session(), journal, tokens });
+    const { frames, ended } = await attach(baseUrl, "from=0", bearer(A));
+
+    expect(await ended).toEqual({ code: 1008, reason: "The access token has expired." });
+    expect(frames).toEqual([{ text: { t: "seq", sequence: "0" } }, { binary: "$ " }]);
   });
 });
 

@@ -18,9 +18,9 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 
-import type { ControlPlaneEvent } from "@sealant/api-contracts";
 import {
   ControlPlaneEventBus,
+  type ControlPlaneBusEvent,
   RunRepo,
   TelemetryIngestLeases,
   WorkspaceRepo,
@@ -205,7 +205,7 @@ export const make: Effect.Effect<
     yield* Effect.forEach(running, start, { discard: true });
   });
 
-  const onEvent = (event: ControlPlaneEvent): Effect.Effect<void, unknown> => {
+  const onEvent = (event: ControlPlaneBusEvent): Effect.Effect<void, unknown> => {
     if (event.type === "resync") return sweep;
     if (event.type !== "run.status") return Effect.void;
     if (event.status !== "running") return FiberMap.remove(ingests, event.runId);
@@ -221,8 +221,10 @@ export const make: Effect.Effect<
   };
 
   const events = yield* bus.subscribe;
-  const sweeps = Stream.tick(SWEEP_EVERY).pipe(Stream.map(() => Option.none<ControlPlaneEvent>()));
-  const handle = (trigger: Option.Option<ControlPlaneEvent>): Effect.Effect<void, unknown> =>
+  const sweeps = Stream.tick(SWEEP_EVERY).pipe(
+    Stream.map(() => Option.none<ControlPlaneBusEvent>()),
+  );
+  const handle = (trigger: Option.Option<ControlPlaneBusEvent>): Effect.Effect<void, unknown> =>
     Option.isNone(trigger) ? sweep : onEvent(trigger.value);
   yield* Stream.merge(events.pipe(Stream.map(Option.some)), sweeps).pipe(
     Stream.runForEach((trigger) =>

@@ -23,9 +23,13 @@
  *   output range endpoint do. The bytes come from the record, read when the daemon's journal says
  *   there is output the record does not show yet.
  *
- * Scope: `session:read`.
+ * Scope: `session:read`. A stream opened on a user access token ends once the token is revoked or
+ * expires (`access-token-standing.ts`), with `event: error` and `data: {"message":...}` and no
+ * `end`; reconnecting with it is then refused.
  */
 import {
+  AccessTokenRepo,
+  ControlPlaneEventBus,
   RunRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -37,6 +41,7 @@ import { SealantRuntime } from "@sealant/workspaces";
 import { Cause, Effect, Exit, References, Stream, Tracer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
+import { lapseMessage, untilTokenLapses, type TokenLapse } from "./access-token-standing.js";
 import {
   connectToSessionDaemon,
   journalOutput,
@@ -58,6 +63,9 @@ const sseFrame = (item: SessionOutputItem): Uint8Array =>
 
 const ssePing = encoder.encode(": ping\n\n");
 
+const sseLapse = (lapse: TokenLapse): Uint8Array =>
+  encoder.encode(`event: error\ndata: ${JSON.stringify({ message: lapseMessage(lapse) })}\n\n`);
+
 export const SessionOutputStreamRoute = HttpRouter.add(
   "GET",
   "/v1/sessions/:sessionId/output/stream",
@@ -65,7 +73,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
     Effect.gen(function* () {
       const admission = yield* admitSessionRoute(request, "session:read");
       if (admission.kind === "refused") return admission.response;
-      const { session, url } = admission;
+      const { session, principal, url } = admission;
 
       const journal = url.searchParams.has("fromSequence");
       const cursorParam = journal ? "fromSequence" : "from";
@@ -85,6 +93,8 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       // The response body is pulled after this handler returns, outside the request's Effect
       // context — capture the context now and provide it into the stream.
       const context = yield* Effect.context<
+        | AccessTokenRepo
+        | ControlPlaneEventBus
         | TelemetryQuery
         | SealantRuntime
         | RunRepo
@@ -100,16 +110,19 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       const opened = yield* requestOpened(200);
       const openedAt = Date.now();
       let framesSent = 0;
+      let lapsed = false;
       const endOutput = (exit: Exit.Exit<unknown, unknown>) =>
         Effect.withSpan(Effect.void, "sealant.session.end_output", {
           attributes: {
             "sealant.session_id": session.id,
             "sealant.output.cursor": cursorParam,
-            "sealant.output.outcome": Exit.isSuccess(exit)
-              ? "settled"
-              : Cause.hasInterruptsOnly(exit.cause)
-                ? "client_closed"
-                : "failed",
+            "sealant.output.outcome": lapsed
+              ? "token_lapsed"
+              : Exit.isSuccess(exit)
+                ? "settled"
+                : Cause.hasInterruptsOnly(exit.cause)
+                  ? "client_closed"
+                  : "failed",
             "sealant.output.frames_sent": framesSent,
             "sealant.output.open_ms": Date.now() - openedAt,
           },
@@ -129,7 +142,22 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         Stream.drop(1),
         Stream.map(() => ssePing),
       );
-      const body = Stream.merge(output, pings, { haltStrategy: "left" }).pipe(
+      const served = Stream.merge(output, pings, { haltStrategy: "left" });
+      // A token that lapses ends the body: its error frame, then nothing more.
+      const body = (
+        principal.token === undefined
+          ? served
+          : Stream.merge(
+              served,
+              Stream.fromEffect(untilTokenLapses(principal.token)).pipe(
+                Stream.map((lapse) => {
+                  lapsed = true;
+                  return sseLapse(lapse);
+                }),
+              ),
+              { haltStrategy: "either" },
+            )
+      ).pipe(
         Stream.tap(() =>
           Effect.sync(() => {
             framesSent += 1;

@@ -4,7 +4,8 @@
  * database; rows go under a fresh owner, removed at the end).
  *
  * It checks that each lifecycle write sends its event, decoded as the wire contract says, that a
- * write leaving the status alone sends nothing, and that a listen backend killed under the bus is
+ * write leaving the status alone sends nothing, that an access token's revocation sends
+ * `access_token.revoked` once, and that a listen backend killed under the bus is
  * told as `listen-lost` and `listen-resumed`, with events flowing again after it.
  *
  *   SEALANT_TEST_DATABASE_URL=postgresql://… pnpm exec vitest run src/control-plane-events
@@ -13,13 +14,13 @@ import { randomUUID } from "node:crypto";
 
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
-import type { ControlPlaneEvent } from "@sealant/api-contracts";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Queue, Redacted, Schedule, Stream } from "effect";
 
 import { SealantDB, SealantDBLive } from "../client.js";
 import { user } from "../schema/auth.js";
 import {
+  accessTokens,
   runs,
   workspaceAttempts,
   workspaceRunLinks,
@@ -28,7 +29,11 @@ import {
 } from "../schema/control-plane.js";
 import { workspaceRuntimeInstances } from "../schema/workspace-build-jobs.js";
 import * as ControlPlaneEventBusLayer from "./layer.js";
-import { CONTROL_PLANE_EVENTS_CHANNEL, ControlPlaneEventBus } from "./service.js";
+import {
+  CONTROL_PLANE_EVENTS_CHANNEL,
+  ControlPlaneEventBus,
+  type ControlPlaneBusEvent,
+} from "./service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -66,7 +71,7 @@ describe.skipIf(DATABASE_URL === undefined)("control-plane event triggers (Postg
         const sessionId = `sess_${id}`;
 
         // Only this owner's events and resyncs: other suites write to the same database.
-        const received = yield* Queue.unbounded<ControlPlaneEvent>();
+        const received = yield* Queue.unbounded<ControlPlaneBusEvent>();
         const payloadSizes: number[] = [];
         yield* Stream.unwrap(bus.subscribe).pipe(
           Stream.filter((event) => event.type === "resync" || event.ownerUserId === owner),
@@ -168,6 +173,30 @@ describe.skipIf(DATABASE_URL === undefined)("control-plane event triggers (Postg
           status: "exited",
           exitCode: 0,
         });
+
+        // A token's revocation is sent once: revoking it again, or any other write, sends nothing.
+        const tokenId = `tok_${id}`;
+        yield* db.insert(accessTokens).values({
+          id: tokenId,
+          ownerUserId: owner,
+          tokenHash: `hash_${id}`,
+          scopes: ["session:read"],
+        });
+        yield* db.update(accessTokens).set({ name: "renamed" }).where(eq(accessTokens.id, tokenId));
+        yield* db
+          .update(accessTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(accessTokens.id, tokenId));
+        expect(yield* nextChange).toEqual({
+          type: "access_token.revoked",
+          tokenId,
+          ownerUserId: owner,
+          updatedAt: expect.any(String),
+        });
+        yield* db
+          .update(accessTokens)
+          .set({ revokedAt: new Date() })
+          .where(eq(accessTokens.id, tokenId));
 
         // A write rolled back sends nothing: NOTIFY is delivered at COMMIT.
         yield* db

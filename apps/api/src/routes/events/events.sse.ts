@@ -91,7 +91,11 @@ export const ControlPlaneEventsRoute: Layer.Layer<
           }).pipe(linkedToRequest(opened));
 
         const events = Stream.unwrap(bus.subscribe).pipe(
-          Stream.filter((event) => controlPlaneEventMatches(query, event)),
+          // The control plane's own events (a token's revocation) are never sent.
+          Stream.filter(
+            (event): event is ControlPlaneEvent =>
+              event.type !== "access_token.revoked" && controlPlaneEventMatches(query, event),
+          ),
           Stream.zipWithIndex,
           Stream.map(([event, index]) => frame(index + 1, event)),
           Stream.tap(() =>

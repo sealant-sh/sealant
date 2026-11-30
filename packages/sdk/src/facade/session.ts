@@ -8,7 +8,7 @@
  * endpoint if the SSE transport is unavailable. The SSE `id` is the durable telemetry sequence, so
  * `from: lastChunk.sequence + 1n` resumes with no gap after any disconnect.
  */
-import type { SessionWire } from "@sealant/api-contracts";
+import type { SessionEnded, SessionWire } from "@sealant/api-contracts";
 import { Deferred, Effect, Option, Stream } from "effect";
 
 import { SealantConfig } from "../effect/config.js";
@@ -46,8 +46,11 @@ import { bindPolling, captureTrace, type Polling, type SdkContext } from "./cont
  * its key) and the API key the upgrade's `Authorization` header, never the URL. A socket closed
  * without `end` is reopened from the record after the last one received.
  *
- * The attachment is one call held on the runtime until `close()` (or the client's `close()`); its
- * frames are sent in order, one at a time.
+ * The attachment is one call held on the runtime until it ends, whichever way comes first: the
+ * session's `end`, the socket given up on (cut too many times in a row), `close()`, or the
+ * client's `close()`. Each releases the socket and settles `closed` and `exit` together; records
+ * already received stay in `output` for a consumer still draining it. Frames are sent in order,
+ * one at a time.
  */
 const openAttachment = async (
   ctx: SdkContext,
@@ -57,8 +60,7 @@ const openAttachment = async (
   const trace = captureTrace(ctx);
   const opened = Promise.withResolvers<AttachedSession>();
   const detach = Deferred.makeUnsafe<void>();
-  // The attachment lives in one call held on the runtime until `close()`: the client's `close()`
-  // interrupts it too, closing the socket.
+  // The session's end when it came first; `none` when the attachment ended without it.
   const held = ctx.runtime.run(
     Effect.scoped(
       Effect.gen(function* () {
@@ -71,44 +73,46 @@ const openAttachment = async (
           token: Option.getOrUndefined(config.apiKey),
         });
         opened.resolve(attached);
-        yield* Deferred.await(detach);
+        // An attachment that gave up fails `exit`; its error reaches the consumer through
+        // `output`, so here it only ends the attachment.
+        return yield* Effect.raceFirst(
+          Deferred.await(detach).pipe(Effect.as(Option.none<SessionEnded>())),
+          attached.exit.pipe(
+            Effect.map(Option.some),
+            Effect.orElseSucceed(() => Option.none<SessionEnded>()),
+          ),
+        );
       }),
     ),
     trace,
   );
   const closed = Promise.withResolvers<"end" | "closed">();
   const exit = Promise.withResolvers<SessionExit | null>();
-  // Settled once the attachment's scope closed: by `close()`, the client's `close()`, or a failure.
-  const released = held.then(
-    () => undefined,
-    (error: unknown) => {
-      opened.reject(error);
-      return undefined;
-    },
-  );
-  void released.then(() => {
-    exit.resolve(null);
-    closed.resolve("closed");
-    return undefined;
-  });
-  const attached = await opened.promise;
-
-  void ctx.runtime.run(attached.exit, NO_TRACE).then(
-    (ended) => {
-      exit.resolve({
-        status: ended.status,
-        ...(ended.exitCode === undefined ? {} : { exitCode: ended.exitCode }),
-        ...(ended.exitSignal === undefined ? {} : { exitSignal: ended.exitSignal }),
-      });
-      closed.resolve("end");
-      return undefined;
-    },
-    () => undefined,
-  );
-
   // One frame at a time, in the order they were sent: a later keystroke never overtakes one that
   // waits for a reconnect.
   let detached = false;
+  const settle = (ended: Option.Option<SessionEnded>) => {
+    detached = true;
+    if (Option.isSome(ended)) {
+      const { status, exitCode, exitSignal } = ended.value;
+      exit.resolve({
+        status,
+        ...(exitCode === undefined ? {} : { exitCode }),
+        ...(exitSignal === undefined ? {} : { exitSignal }),
+      });
+      closed.resolve("end");
+    } else {
+      exit.resolve(null);
+      closed.resolve("closed");
+    }
+  };
+  // Settled once the attachment's scope closed, however it ended.
+  void held.then(settle, (error: unknown) => {
+    opened.reject(error);
+    settle(Option.none());
+  });
+  const attached = await opened.promise;
+
   let sending: Promise<unknown> = Promise.resolve();
   const enqueue = (frame: Effect.Effect<void, unknown, SdkServices>) => {
     if (detached) return;

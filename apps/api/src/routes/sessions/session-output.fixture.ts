@@ -8,10 +8,13 @@ import { createHash } from "node:crypto";
 
 import {
   AccessTokenRepo,
+  ControlPlaneEventBus,
+  ControlPlaneEventBusLayer,
   RunRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
+  type AccessToken,
   type AccessTokenScope,
   type WorkspaceSession,
 } from "@sealant/db";
@@ -30,7 +33,9 @@ import {
   type SealantSessionExit,
   type SealantSessionOutput,
 } from "@sealant/workspaces";
-import { Effect, Layer, Option, Queue, Stream } from "effect";
+import { type Context, type Duration, Effect, Layer, Option, Queue, Stream } from "effect";
+
+import { AccessTokenRecheckEvery } from "./access-token-standing.js";
 
 export const OWNER = "usr_1";
 export const SESSION_ID = "sess_1";
@@ -166,8 +171,20 @@ const TOKEN_SCOPES: ReadonlyArray<readonly AccessTokenScope[]> = [
 
 const hashOf = (secret: string) => createHash("sha256").update(secret).digest("hex");
 
+/**
+ * User access tokens by the secret each is presented as. A test changes a row in place, as a
+ * revocation or another replica's write would, and the next lookup reads it.
+ */
+export type TokenStore = Map<string, AccessToken>;
+
 export interface Served {
   readonly session: WorkspaceSession;
+  /** The tokens the fake knows; without it, one per `TOKEN_SCOPES` entry, all `tok_1`. */
+  readonly tokens?: TokenStore;
+  /** The bus the routes subscribe to, built once so the test can publish on it; else a fresh one. */
+  readonly bus?: Context.Context<ControlPlaneEventBus>;
+  /** How often an open connection's token is read again; the default is the route's. */
+  readonly recheckEvery?: Duration.Input;
   /** The daemon's journal; none when the workspace has no ready runtime. */
   readonly journal?: FakeJournal;
   readonly calls?: DaemonCalls;
@@ -219,15 +236,50 @@ export const sessionOutputServices = (served: Served) =>
     ),
     Layer.succeed(
       AccessTokenRepo,
-      fakeService({
-        getTokenByHash: (hash: string) => {
-          const scopes = TOKEN_SCOPES.find((held) => hashOf(tokenSecret(held)) === hash);
-          return Effect.succeed(
-            scopes === undefined
-              ? undefined
-              : accessTokenRow({ ownerUserId: OWNER, scopes: [...scopes], tokenHash: hash }),
-          );
-        },
-      }),
+      served.tokens === undefined ? scopedTokens : storedTokens(served.tokens),
     ),
+    served.bus === undefined
+      ? ControlPlaneEventBusLayer.layerMemory
+      : Layer.succeedContext(served.bus),
+    served.recheckEvery === undefined
+      ? Layer.empty
+      : Layer.succeed(AccessTokenRecheckEvery, served.recheckEvery),
+  );
+
+const scopedTokens = fakeService<AccessTokenRepo["Service"]>({
+  getTokenByHash: (hash: string) => {
+    const scopes = TOKEN_SCOPES.find((held) => hashOf(tokenSecret(held)) === hash);
+    return Effect.succeed(
+      scopes === undefined
+        ? undefined
+        : accessTokenRow({ ownerUserId: OWNER, scopes: [...scopes], tokenHash: hash }),
+    );
+  },
+});
+
+const storedTokens = (tokens: TokenStore) =>
+  fakeService<AccessTokenRepo["Service"]>({
+    getTokenByHash: (hash: string) =>
+      Effect.sync(() => [...tokens.values()].find((token) => token.tokenHash === hash)),
+    getTokenById: (id: string) =>
+      Effect.sync(() => [...tokens.values()].find((token) => token.id === id)),
+  });
+
+/** A store of user access tokens of `OWNER`, each `[secret, id, scopes, expiresAt?]`. */
+export const tokenStore = (
+  entries: ReadonlyArray<
+    readonly [secret: string, id: string, scopes: readonly AccessTokenScope[], expiresAt?: Date]
+  >,
+): TokenStore =>
+  new Map(
+    entries.map(([secret, id, scopes, expiresAt]) => [
+      secret,
+      accessTokenRow({
+        id,
+        ownerUserId: OWNER,
+        scopes: [...scopes],
+        tokenHash: hashOf(secret),
+        expiresAt: expiresAt ?? null,
+      }),
+    ]),
   );

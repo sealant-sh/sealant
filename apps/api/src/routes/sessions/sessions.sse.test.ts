@@ -3,10 +3,14 @@
  * reads the run's record only for what the journal has rotated out, and hands over between the two
  * with no gap and no repeat. With `from` it serves the record, read when the journal shows new
  * output. Either ends with an explicit `end` frame when, and only when, the session has settled: a
- * body that stops without one means the stream was cut and the client reconnects. The service key
+ * body that stops without one means the stream was cut and the client reconnects. A stream held
+ * open on a user access token ends with an `error` frame when the token is revoked or expires, and
+ * a stream on another token goes on to its `end`. The service key
  * is set before the dynamic import because runtime-env parses process.env at module load.
  */
-import { Layer } from "effect";
+import { ControlPlaneEventBusLayer, ControlPlaneEventBusTest } from "@sealant/db";
+import type { SealantSessionOutput } from "@sealant/workspaces";
+import { Context, Effect, Exit, Layer, Queue, Scope } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -16,6 +20,7 @@ import {
   session,
   sessionOutputServices,
   SESSION_ID,
+  tokenStore,
   type FakeRecord,
   type RecordReads,
   type Served,
@@ -34,7 +39,7 @@ afterEach(async () => {
   disposers = [];
 });
 
-const read = async (served: Served, query: string) => {
+const read = async (served: Served, query: string, secret: string = SERVICE_KEY) => {
   // Served without the authentication gate, so nothing installs an owner admission: admit all.
   const routes = SessionOutputStreamRoute.pipe(
     HttpRouter.provideRequest(
@@ -49,7 +54,7 @@ const read = async (served: Served, query: string) => {
   const response = await handler(
     new Request(
       `http://localhost/v1/sessions/${SESSION_ID}/output/stream?${query}&ownerUserId=${OWNER}`,
-      { headers: { authorization: `Bearer ${SERVICE_KEY}` } },
+      { headers: { authorization: `Bearer ${secret}` } },
     ),
   );
   return { status: response.status, body: await response.text() };
@@ -183,5 +188,94 @@ describe("the session output stream from a telemetry sequence", () => {
 
     expect(status).toBe(200);
     expect(body).not.toContain("event: end");
+  });
+});
+
+/** Output the daemon sends live, after its journal's records. */
+const live = () => Effect.runSync(Queue.unbounded<SealantSessionOutput>());
+
+describe("a session output stream held open on a user access token", () => {
+  const A = "slt_token_a";
+  const B = "slt_token_b";
+
+  const memoryBus = async () => {
+    const scope = Effect.runSync(Scope.make());
+    const context = await Effect.runPromise(
+      Layer.buildWithScope(ControlPlaneEventBusLayer.layerMemory, scope),
+    );
+    disposers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
+    return { context, control: Context.get(context, ControlPlaneEventBusTest) };
+  };
+  const revoked = `event: error\ndata: ${JSON.stringify({ message: "The access token was revoked." })}\n\n`;
+
+  it("ends with an error frame on the token's revocation, and a stream on another token does not", async () => {
+    const { context, control } = await memoryBus();
+    const tokens = tokenStore([
+      [A, "tok_a", ["session:read"]],
+      [B, "tok_b", ["session:read"]],
+    ]);
+    const queue = live();
+    const served: Served = {
+      session: session(),
+      journal: { firstAvailable: 0n, records: ["a"], live: queue },
+      tokens,
+      bus: context,
+    };
+    const onA = read(served, "fromSequence=0", A);
+    const onB = read(served, "fromSequence=0", B);
+    while ((await Effect.runPromise(control.subscribers)) < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    const token = tokens.get(A);
+    if (token === undefined) throw new Error("no token A");
+    tokens.set(A, { ...token, revokedAt: new Date() });
+    await Effect.runPromise(
+      control.publish({
+        type: "access_token.revoked",
+        tokenId: "tok_a",
+        ownerUserId: OWNER,
+        updatedAt: new Date().toISOString(),
+      }),
+    );
+    expect((await onA).body).toBe(output(0, "a") + revoked);
+    expect(await Effect.runPromise(control.subscribers)).toBe(1);
+
+    // B's stream still runs: it serves the rest of the session and its end.
+    Effect.runSync(Queue.offer(queue, { kind: "output", sequence: 1n, data: Buffer.from("b") }));
+    Effect.runSync(Queue.offer(queue, { kind: "exited", exitCode: 0 }));
+    expect((await onB).body).toBe(
+      output(0, "a") + output(1, "b") + end({ status: "exited", exitCode: 0 }),
+    );
+  });
+
+  it("ends at the standing recheck when the revocation event was lost", async () => {
+    const tokens = tokenStore([[A, "tok_a", ["session:read"]]]);
+    const served: Served = {
+      session: session(),
+      journal: { firstAvailable: 0n, records: ["a"], live: live() },
+      tokens,
+      recheckEvery: "50 millis",
+    };
+    const onA = read(served, "fromSequence=0", A);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const token = tokens.get(A);
+    if (token === undefined) throw new Error("no token A");
+    tokens.set(A, { ...token, revokedAt: new Date() });
+
+    expect((await onA).body).toBe(output(0, "a") + revoked);
+  });
+
+  it("ends with an error frame when the token expires", async () => {
+    const served: Served = {
+      session: session(),
+      journal: { firstAvailable: 0n, records: ["a"], live: live() },
+      tokens: tokenStore([[A, "tok_a", ["session:read"], new Date(Date.now() + 300)]]),
+    };
+
+    expect((await read(served, "fromSequence=0", A)).body).toBe(
+      output(0, "a") +
+        `event: error\ndata: ${JSON.stringify({ message: "The access token has expired." })}\n\n`,
+    );
   });
 });

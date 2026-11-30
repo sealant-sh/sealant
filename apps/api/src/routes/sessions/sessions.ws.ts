@@ -25,7 +25,9 @@
  * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else `?token=` for a browser
  * `WebSocket`, which cannot send headers, and SDKs that predate the header. `session:read` opens
  * the socket; input, resize and signal take `session:input` as well, and are refused frame by
- * frame without it. Registered as a RAW route (HttpApi cannot express an upgrade).
+ * frame without it. A socket opened on a user access token is closed with 1008 once the token is
+ * revoked or expires (`access-token-standing.ts`); reattaching with it is then refused.
+ * Registered as a RAW route (HttpApi cannot express an upgrade).
  */
 import {
   sessionAttachClientFrameSchema,
@@ -38,6 +40,7 @@ import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "ef
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
+import { lapseMessage, untilTokenLapses } from "./access-token-standing.js";
 import { connectToSessionDaemon, journalOutput, type SessionOutputItem } from "./session-output.js";
 import { admitSessionRoute, mayDriveSession, parseCursor } from "./session-route.js";
 import { resolveDaemonTarget } from "./sessions.module.js";
@@ -130,7 +133,17 @@ export const SessionAttachRoute = HttpRouter.add(
           // beneath it. The socket's life is not the request's: each input frame's daemon call is
           // a short trace of its own, linked to the attach.
           const opened = yield* requestOpened(101);
-          yield* Effect.gen(function* () {
+          // A token that lapses ends the socket: the close wins the race below, and the scope
+          // takes the output and every frame in flight with it.
+          const lapsed =
+            principal.token === undefined
+              ? Effect.never
+              : untilTokenLapses(principal.token).pipe(
+                  Effect.flatMap((lapse) =>
+                    write(new Socket.CloseEvent(1008, lapseMessage(lapse))).pipe(Effect.ignore),
+                  ),
+                );
+          const attached = Effect.gen(function* () {
             // Daemon → client. The output ends with `end` and a clean close, or is cut and closes
             // without `end`, which ends the read loop below either way.
             yield* toSocketFrames(journalOutput(session, from ?? 0n, connected)).pipe(
@@ -226,7 +239,8 @@ export const SessionAttachRoute = HttpRouter.add(
               Effect.forever,
               Effect.ignore,
             );
-          }).pipe(linkedToRequest(opened));
+          });
+          yield* Effect.raceFirst(attached, lapsed).pipe(linkedToRequest(opened));
         }),
       );
 

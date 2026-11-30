@@ -111,8 +111,12 @@ export const attachSession = (
     );
     const writer = yield* socket.writer;
 
+    // `output` first: a holder that ends the attachment once `exit` settles closes the scope, and
+    // the scope's `Queue.end` must not beat the error to `output`.
     const failWith = (error: SessionAttachError) =>
-      Effect.all([Deferred.fail(exit, error), Queue.fail(output, error)], { discard: true });
+      Effect.uninterruptible(
+        Effect.all([Queue.fail(output, error), Deferred.fail(exit, error)], { discard: true }),
+      );
 
     /** One connection: frames until the session's `end` or the socket closes. */
     const connection: Effect.Effect<ConnectionEnd> = Effect.scoped(

@@ -78,6 +78,7 @@ import {
  * applies (ownerUserId in payload/query), matching the rest of the control plane.
  */
 import { currentWorkspaceRuntime } from "../workspaces/current-runtime.js";
+import type { AdmittedToken } from "./access-token-standing.js";
 
 // StreamKind numerics from the runtime protocol (avoid a runtime dep for constants).
 const STREAM_KIND_STDOUT = 2;
@@ -122,6 +123,8 @@ export interface SessionPrincipal {
   readonly workspaceId?: string;
   /** A user access token's scopes; absent for a service key or an open API, which hold them all. */
   readonly tokenScopes?: readonly AccessTokenScope[];
+  /** The user access token the caller presented; a connection held open on it ends when it lapses. */
+  readonly token?: AdmittedToken;
 }
 
 /**
@@ -197,6 +200,7 @@ export const authorize = (input: {
       ownerUserId: token.ownerUserId,
       ...(token.workspaceId === null ? {} : { workspaceId: token.workspaceId }),
       tokenScopes: token.scopes,
+      token: { id: token.id, expiresAt: token.expiresAt },
     } satisfies SessionPrincipal;
   }).pipe(Effect.map((principal): SessionPrincipal => principal));
 

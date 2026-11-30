@@ -3,7 +3,11 @@
  * bus's memory implementation standing in for the database's NOTIFYs.
  */
 import type { ControlPlaneEvent } from "@sealant/api-contracts";
-import { ControlPlaneEventBusLayer, ControlPlaneEventBusTest } from "@sealant/db";
+import {
+  ControlPlaneEventBusLayer,
+  ControlPlaneEventBusTest,
+  type ControlPlaneBusEvent,
+} from "@sealant/db";
 import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
@@ -37,7 +41,7 @@ const serve = async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));
   });
   return {
-    publish: (event: ControlPlaneEvent) => Effect.runPromise(control.publish(event)),
+    publish: (event: ControlPlaneBusEvent) => Effect.runPromise(control.publish(event)),
     subscribers: () => Effect.runPromise(control.subscribers),
     get: (query: string, headers: Record<string, string> = AUTH) =>
       handler(new Request(`http://localhost/v1/events${query}`, { headers })),
@@ -134,7 +138,7 @@ describe("GET /v1/events", () => {
     expect(await api.subscribers()).toBe(0);
   });
 
-  it("streams unbuffered, starting with `subscribed`, and sends an owner only its own events", async () => {
+  it("streams unbuffered, starting with `subscribed`, and sends an owner only its own events, never the control plane's", async () => {
     const api = await serve();
     const response = await api.get("?ownerUserId=user_a");
     expect(response.status).toBe(200);
@@ -147,6 +151,13 @@ describe("GET /v1/events", () => {
     expect(await b.next()).toEqual(subscribed);
 
     await api.publish(workspace("user_b", "ws_b"));
+    // The control plane's own event, a token's revocation, is never sent, even to its owner.
+    await api.publish({
+      type: "access_token.revoked",
+      tokenId: "tok_a",
+      ownerUserId: "user_a",
+      updatedAt: at,
+    });
     await api.publish(workspace("user_a", "ws_a"));
     expect(await a.next()).toEqual({
       event: "workspace.status",
