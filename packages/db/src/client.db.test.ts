@@ -5,24 +5,24 @@
  *   SEALANT_TEST_DATABASE_URL=postgresql://… pnpm exec vitest run src/client.db.test.ts
  */
 import { sql } from "drizzle-orm";
-import { Effect, Schema } from "effect";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { openSealantDB } from "./client.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
-const decodeCount = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({ count: Schema.String })));
-
 /** The sessions this database has open under `application`, read on a connection of its own. */
 const openSessions = async (application: string): Promise<number> => {
   await using admin = await openSealantDB(DATABASE_URL ?? "");
-  const rows = await Effect.runPromise(
-    admin.db.execute(
-      sql`SELECT count(*)::text AS count FROM pg_stat_activity WHERE application_name = ${application}`,
+  // `application` is this test's own name (pid and time), never outside input.
+  const [row] = await Effect.runPromise(
+    admin.db.execute<{ readonly n: number }>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity WHERE application_name = '${application}'`,
+      "objects",
     ),
   );
-  return Number(decodeCount(rows)[0]?.count ?? "0");
+  return row?.n ?? 0;
 };
 
 /** The test database's URL, with its sessions named `application`. */
