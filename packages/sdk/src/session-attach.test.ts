@@ -183,11 +183,12 @@ describe("session.attach()", () => {
       };
       void cutFrom(1);
       first.socket.close(1011);
-      let settled = false;
+      const state = { settled: false };
       void Promise.all([attachment.closed, attachment.exit]).then(() => {
-        settled = true;
+        state.settled = true;
+        return undefined;
       });
-      for (let turn = 0; turn < 5_000 && !settled; turn += 1) {
+      for (let turn = 0; turn < 5_000 && !state.settled; turn += 1) {
         await new Promise((resolve) => setImmediate(resolve));
         vi.advanceTimersByTime(25);
       }
