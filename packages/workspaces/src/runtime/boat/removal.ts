@@ -536,7 +536,8 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         return yield* call(() => provider.api.deleteSandbox(sandbox.data)).pipe(
           // The request ended without Boat's answer: the next call may ask again at once, after
           // reading the exact owned VM from Boat. A claim that could not be given up lapses.
-          Effect.tapError(() => runs.lapseDeletionClaim(claimed).pipe(Effect.ignore)),
+          // On any end without an answer, a defect or an interruption too.
+          Effect.onError(() => runs.lapseDeletionClaim(claimed).pipe(Effect.ignore)),
           Effect.flatMap((operation) => follow(claimed, operation, progress)),
           orAbsent(claimed),
         );

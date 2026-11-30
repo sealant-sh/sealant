@@ -16,6 +16,7 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
 } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import {
   DAEMON_CONNECT_RETRY,
   produceExecRun,
@@ -464,7 +465,9 @@ export const withDispatchLease = <A, E, R>(
         ),
       ),
     );
-    return yield* Effect.scoped(Effect.andThen(Effect.forkScoped(heartbeat), effect));
+    // A heartbeat that dies lets the lease lapse under a live run: said, not silent.
+    const observed = heartbeat.pipe(logFailure(`Run ${claim.runId}: its lease heartbeat stopped.`));
+    return yield* Effect.scoped(Effect.andThen(Effect.forkScoped(observed), effect));
   });
 
 export interface ProcessRunExecDispatchOptions extends Pick<

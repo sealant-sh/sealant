@@ -235,7 +235,8 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
         ),
       })
       .pipe(
-        Effect.tapError(() => removeStaged),
+        // Any end but a created run, a defect or a dropped request too, removes them.
+        Effect.onError(() => removeStaged),
         (self) => withInternalError(self, "Failed to create the dotfiles run."),
       );
     yield* wakeDispatchedRun(run.id);

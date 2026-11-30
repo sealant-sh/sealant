@@ -137,6 +137,29 @@ describe("SealantEvents.watch", () => {
     }),
   );
 
+  it.effect("when the push channel dies of a defect, settles at once and wakes on its poll", () =>
+    Effect.gen(function* () {
+      const plane = yield* scriptedControlPlane(
+        (request) =>
+          request.path === "/v1/events" ? Effect.die(new TypeError("a transport bug")) : undefined,
+        { events: false },
+      );
+      yield* Effect.gen(function* () {
+        const service = yield* SealantEvents;
+        // Settled by the follower's end, not by the subscribe wait running out.
+        const watching = yield* service.watch({ runId: "run_1" }).pipe(Effect.forkChild);
+        yield* TestClock.withLive(Effect.sleep("50 millis"));
+        const settled = watching.pollUnsafe();
+        expect(settled === undefined ? "still waiting" : "settled").toBe("settled");
+        const wakeups = yield* Fiber.join(watching);
+        expect(yield* wakeups.pushed).toBe(false);
+        const woken = yield* wakeups.next({ poll: "2 seconds" }).pipe(Effect.forkChild);
+        yield* TestClock.adjust("2 seconds");
+        yield* Fiber.join(woken);
+      }).pipe(Effect.scoped, eventsOver(plane));
+    }),
+  );
+
   it.effect("while changes are pushed, wakes on the next one and not on the poll", () =>
     Effect.gen(function* () {
       const plane = yield* scriptedControlPlane(() => undefined);

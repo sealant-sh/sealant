@@ -884,7 +884,7 @@ const make: Effect.Effect<
       const key = hostedKey(target);
       // A refusal (the VM's labels, Boat's failure) leaves control nothing of this target to reuse.
       const hosted = yield* io(() => transport.host(target), "host-agent").pipe(
-        Effect.tapError(() => Effect.sync(() => hostedAccess.delete(key))),
+        Effect.onError(() => Effect.sync(() => hostedAccess.delete(key))),
       );
       const at = yield* Clock.currentTimeMillis;
       hostedAccess.delete(key);

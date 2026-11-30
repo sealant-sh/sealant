@@ -38,7 +38,7 @@
  */
 import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
-import { Effect, Fiber, Predicate } from "effect";
+import { Cause, Effect, Fiber, Predicate } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
@@ -179,7 +179,18 @@ export const WorkspaceForwardRoute = HttpRouter.add(
               }
               yield* write(JSON.stringify({ t: "error", message: failed }));
               yield* write(new Socket.CloseEvent(1011, "forward failed"));
-            }).pipe(Effect.ignore);
+            }).pipe(
+              Effect.ignore,
+              // A defect would leave the client a socket that never closes: it is told and logged.
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.failCause(cause)
+                  : Effect.logError("workspace forward output stopped", cause).pipe(
+                      Effect.andThen(write(new Socket.CloseEvent(1011, "forward failed"))),
+                      Effect.ignore,
+                    ),
+              ),
+            );
             const outputFiber = yield* Effect.forkScoped(pumpOutput);
 
             // Client → workspace: binary = bytes to the port; text = control

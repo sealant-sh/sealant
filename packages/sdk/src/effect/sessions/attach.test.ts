@@ -231,6 +231,22 @@ describe("Sessions.attach", () => {
     }),
   );
 
+  it.live("fails the attachment, never leaving it hanging, when reading a frame breaks", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      // Past the wire schema, but no sequence: reading it breaks the read loop.
+      sendText(connection.socket, { t: "seq", sequence: "not-a-sequence" });
+
+      const error = yield* attached.exit.pipe(Effect.timeout("2 seconds"), Effect.flip);
+      expect(error).toBeInstanceOf(SessionAttachError);
+      const outputError = yield* attached.output.pipe(Stream.runDrain, Effect.flip);
+      expect(outputError).toBeInstanceOf(SessionAttachError);
+    }),
+  );
+
   it.live("fails the output of a reader that fell too far behind, and still resolves exit", () =>
     Effect.gen(function* () {
       const server = yield* serve;

@@ -156,10 +156,13 @@ That is the full stack, from Drizzle repository implementation to served HTTP ha
   `PgClient.layer(...)` provided underneath it for the actual connection.
 - `makeSealantDBLayer(databaseUrl)` — convenience wrapper that provides
   `PgClient.layer({ url: ... })` for you.
-- `createSealantDB(databaseUrl)` / `createSealantDBFromEnv(env)` — imperative escape hatches for
-  non-Effect call sites (migration scripts, seed scripts) that need a plain `DB` handle without
-  building a full Effect runtime. These build the layer into a process-lifetime `Scope` so the
-  connection pool doesn't close underneath the returned handle.
+- `openSealantDB(databaseUrl)` — the escape hatch for non-Effect call sites (scripts, tests, a
+  framework's server context) that need a plain `DB`. It answers `{ db, close }`, and is
+  `AsyncDisposable`: the handle owns its connection pool, and `close()` (or the end of an
+  `await using` block) closes it.
+- `createSealantDB(databaseUrl)` / `createSealantDBFromEnv(env)` — the same, for a host that keeps
+  one handle for its whole life: the pool is never closed. Anything that ends sooner uses
+  `openSealantDB` and closes it.
 
 Repository services (`packages/db/src/repositories/*.ts`) depend only on `SealantDB`, never on
 `PgClient` directly — that keeps the Postgres/pooling concern isolated to one place while repository

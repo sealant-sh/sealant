@@ -26,6 +26,7 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
 } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { TelemetryIngester } from "@sealant/telemetry";
 import {
   sealantTargetForRuntimeInstance,
@@ -236,6 +237,8 @@ export const make: Effect.Effect<
         ),
       ),
     ),
+    // A defect here ends the loop that picks which runs are recorded: said, not silent.
+    logFailure("telemetry worker stopped choosing which runs to record"),
     Effect.forkScoped,
   );
 });

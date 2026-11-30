@@ -13,6 +13,7 @@
  * attaches to a session's output or forwards a port opens a connection of its own with
  * `SealantRuntime.connect`.
  */
+import { logFailure } from "@sealant/observability";
 import {
   Cause,
   Context,
@@ -112,6 +113,7 @@ export class DaemonConnections extends Context.Service<
         yield* session.events.pipe(
           Stream.runDrain,
           Effect.ignore,
+          logFailure("daemon connection event drain failed"),
           Effect.ensuring(
             Effect.sync(() => {
               lost = true;

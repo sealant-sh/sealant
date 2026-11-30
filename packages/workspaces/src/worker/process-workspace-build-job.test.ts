@@ -1993,6 +1993,49 @@ describe("processWorkspaceBuildJobEffect", () => {
       },
     );
 
+    it.effect("records an executor kept when the launch dies after it became ready", () => {
+      const jobs = captureJob("job_died");
+      const attempts = workspaceAttemptRepoStub();
+      const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+      // The write recording it ready dies (a query behind an `orDie`), after the pending write and
+      // the one at readiness; the failed write after it lands.
+      let writes = 0;
+      runtimeInstances.upsertRuntimeInstance.mockImplementation(() =>
+        ++writes === 3
+          ? Effect.die(new Error("connection reset"))
+          : Effect.succeed(runtimeInstanceRow()),
+      );
+      const runtimeAdapter = createRuntimeAdapterStub("docker", {
+        launch: vi.fn(async (_input, hooks) => {
+          await hooks?.onReady?.(identity);
+          return { ...identity, status: "ready" as const };
+        }),
+      });
+
+      return Effect.gen(function* () {
+        const exit = yield* processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_died",
+            credentialCipher: fakeCredentialCipher,
+            runtimeAdapters: [runtimeAdapter],
+            compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+          }),
+        ).pipe(Effect.exit);
+
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+        const recorded = runtimeInstances.upsertRuntimeInstance.mock.calls.map(([input]) => input);
+        expect(recorded.at(-1)).toEqual(
+          expect.objectContaining({
+            runId: "run_job_died",
+            status: "failed",
+            errorCode: LAUNCH_RETAINED_ERROR_CODE,
+            ...identity,
+          }),
+        );
+        expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_job_died" });
+      }).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })));
+    });
+
     it.effect(
       "tells whoever stops retained launches once the executor is kept and its record written, and only then",
       () => {
@@ -3130,6 +3173,40 @@ describe("processWorkspaceBuildJobEffect", () => {
         // Fenced by the claim the build ran under (review 6 #8).
         claim: expect.objectContaining({ workerId: expect.any(String) }),
         errorMessage: "compile exploded",
+      });
+      expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_123" });
+    }).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })));
+  });
+
+  it.effect("marks a job as failed when the build dies, never leaving it claimed", () => {
+    const jobs = workspaceBuildJobRepoStub({
+      claimJobById: () =>
+        buildJobRow({
+          id: "job_123",
+          runId: "run_123",
+          repository: "sealant/workspaces/demo",
+          tag: "opencode",
+          requestPayload: createWorkspaceBuildSpec({ osFamily: "nix" }),
+        }),
+    });
+    // A query behind an `orDie` that loses its connection: a defect, not a typed failure.
+    jobs.markJobSucceeded.mockImplementation(() => Effect.die(new Error("connection reset")));
+    const attempts = workspaceAttemptRepoStub();
+    const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+
+    return Effect.gen(function* () {
+      const exit = yield* processWorkspaceBuildJobEffect(
+        baseOptions({
+          jobId: "job_123",
+          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+        }),
+      ).pipe(Effect.exit);
+
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      expect(jobs.markJobFailed).toHaveBeenCalledWith({
+        id: "job_123",
+        claim: expect.objectContaining({ workerId: expect.any(String) }),
+        errorMessage: "The workspace build failed unexpectedly.",
       });
       expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_123" });
     }).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })));

@@ -26,6 +26,7 @@ import {
   type JobQueueConsumer,
   type JobQueueConsumerStartError,
 } from "@sealant/jobs";
+import { logFailure } from "@sealant/observability";
 import { createGitHubSourceIntegration } from "@sealant/source-integrations";
 import { deleteExpiredRunRecords } from "@sealant/telemetry";
 import type { WorkerEnv } from "@sealant/validators/env";
@@ -601,6 +602,7 @@ const makeAssembly: Effect.Effect<
         ),
       ),
       Effect.catch((error) => Effect.logWarning("Workspace memory limits unreadable", error)),
+      logFailure("Workspace memory limits check failed"),
       Effect.forkScoped,
     );
     yield* fromPromise("docker_network_guard", () => adapter.prepareNetworkGuard()).pipe(
@@ -610,6 +612,7 @@ const makeAssembly: Effect.Effect<
         ),
       ),
       Effect.catch((error) => Effect.logError("Cloud metadata guard image unavailable", error)),
+      logFailure("Cloud metadata guard image check failed"),
       Effect.forkScoped,
     );
   }
@@ -1263,6 +1266,8 @@ const RecoverySweep = sweepsLayer((assembly, env) =>
       Effect.tap((runId) => Effect.sync(() => justRetained.add(runId))),
       Effect.andThen(ask),
       Effect.forever,
+      // Ends only on a defect, which leaves retained launches to the tick below: said, not silent.
+      logFailure("Workspace recovery stopped taking retained launches"),
       Effect.forkScoped,
     );
     yield* sweep(
