@@ -5,13 +5,14 @@
  * delivered, with nothing lost or repeated; closing the scope closes the socket.
  */
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Fiber, Layer, Queue, Redacted, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Layer, Queue, Redacted, Ref, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
 
 import { SealantConfig } from "../config.js";
 import { SessionAttachError, SessionEndedError } from "../errors.js";
 import { WebSocketConstructorLayer } from "../websocket.js";
+import { MAX_QUEUED_RECORDS } from "./attach.js";
 import * as SessionsLayer from "./layer.js";
 import { Sessions } from "./service.js";
 
@@ -191,6 +192,65 @@ describe("Sessions.attach", () => {
       const connection = yield* server.next;
       yield* Scope.close(scope, Exit.void);
       expect(yield* Effect.promise(() => connection.closed)).toBe(1000);
+    }),
+  );
+
+  it.live("marks the record after output the journal no longer held with where the gap began", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1", { fromSequence: 2n });
+      const connection = yield* server.next;
+      sendText(connection.socket, { t: "skipped", from: "2", to: "5" });
+      sendText(connection.socket, { t: "seq", sequence: "5" });
+      sendRecord(connection.socket, "f");
+      sendRecord(connection.socket, "g");
+      const chunks = yield* attached.output.pipe(Stream.take(2), Stream.runCollect);
+      expect(chunks.map((c) => [c.sequence, text(c.data), c.skippedFrom])).toEqual([
+        [5n, "f", 2n],
+        [6n, "g", undefined],
+      ]);
+    }),
+  );
+
+  it.live("gives up at once when the socket is closed for a revoked or expired credential", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      connection.socket.close(1008, "The access token was revoked.");
+
+      const error = yield* attached.exit.pipe(Effect.flip);
+      expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.closeCode).toBe(1008);
+      expect(error.message).toContain("The access token was revoked.");
+      // Not reopened: a reconnect would be refused every time.
+      yield* Effect.sleep("300 millis");
+      expect(yield* Queue.size(server.upgrades)).toBe(1);
+    }),
+  );
+
+  it.live("fails the output of a reader that fell too far behind, and still resolves exit", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      sendText(connection.socket, { t: "seq", sequence: "0" });
+      for (let index = 0; index <= MAX_QUEUED_RECORDS; index++) sendRecord(connection.socket, "x");
+      sendText(connection.socket, { t: "end", status: "exited", exitCode: 0 });
+      connection.socket.close(1000);
+
+      // Nobody read the output, and the end still arrives.
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+      const read = yield* Ref.make(0);
+      const error = yield* attached.output.pipe(
+        Stream.runForEach(() => Ref.update(read, (n) => n + 1)),
+        Effect.flip,
+      );
+      expect(error).toBeInstanceOf(SessionAttachError);
+      expect(yield* Ref.get(read)).toBe(MAX_QUEUED_RECORDS);
     }),
   );
 

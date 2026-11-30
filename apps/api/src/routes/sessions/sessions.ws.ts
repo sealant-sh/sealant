@@ -14,6 +14,8 @@
  * `sessionAttachServerFrameSchema` in `@sealant/api-contracts`:
  *   server → client   binary frame = one output record (journal replay, then live)
  *   server → client   text frame   = `{"t":"seq","sequence":"n"}`, the next binary frame's sequence
+ *                                    | `{"t":"skipped","from":"n","to":"m"}`, records n..m-1 are
+ *                                      gone from the journal
  *                                    | `{"t":"error","message":...}`, a refused client frame
  *                                    | `{"t":"end","status":...,"exitCode":...}`, then close 1000
  *   client → server   binary frame = input: PTY keystrokes, or a pipe session's stdin
@@ -53,7 +55,8 @@ const textFrame = (frame: SessionAttachServerFrame): string => JSON.stringify(fr
 
 /**
  * The socket frames for the session's output: each record as a binary frame, a `seq` frame before
- * the first and before any record that does not follow the one before, and `end`.
+ * the first and before any record that does not follow the one before, `skipped` for records
+ * that are gone, and `end`.
  */
 const toSocketFrames = <E, R>(
   output: Stream.Stream<SessionOutputItem, E, R>,
@@ -63,6 +66,14 @@ const toSocketFrames = <E, R>(
       () => Option.none<bigint>(),
       (next, item): readonly [Option.Option<bigint>, ReadonlyArray<string | Uint8Array>] => {
         if (item.kind === "end") return [next, [textFrame({ t: "end", ...item.ended })]];
+        if (item.kind === "skipped") {
+          const skipped = textFrame({
+            t: "skipped",
+            from: item.from.toString(),
+            to: item.to.toString(),
+          });
+          return [next, [skipped]];
+        }
         const frames =
           Option.isSome(next) && next.value === item.sequence
             ? [item.data]

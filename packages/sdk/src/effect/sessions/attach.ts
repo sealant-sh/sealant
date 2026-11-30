@@ -4,13 +4,21 @@
  * `sessionAttachClientFrameSchema` in `@sealant/api-contracts`:
  *
  *   server → client   binary = one output record; text `seq` = the next binary frame's sequence,
+ *                     `skipped` = records the journal no longer holds were passed over,
  *                     `error` = a client frame was refused, `end` = the session ended (then close)
  *   client → server   binary = input; text `resize` | `signal`
  *
  * One `Socket` dials a new WebSocket for each connection, its URL read when it dials: every
  * connection asks for the sequence after the last record delivered, so a socket closed without
- * `end` is reopened where it stopped, and a record replayed twice is dropped. The socket's writer
- * waits while it is reopening, so input sent across a cut is delivered once it is back.
+ * `end` is reopened where it stopped, and a record replayed twice is dropped. A record whose
+ * sequence is past the one asked for carries `skippedFrom`: the records between are gone. The
+ * socket's writer waits while it is reopening, so input sent across a cut is delivered once it is
+ * back. A close with 1008 (the credential was revoked or expired) is not reopened.
+ *
+ * `output` holds at most {@link MAX_QUEUED_RECORDS} unread records. The socket is read whether or
+ * not anyone reads `output`, so `end` always reaches `exit`; a reader that falls further behind
+ * gets an error on `output` instead of a process that grows without bound, and `exit`, `write`,
+ * `resize` and `signal` carry on.
  */
 import {
   sessionAttachServerFrameSchema,
@@ -39,6 +47,15 @@ import type { AttachedSession, SessionOutputChunk } from "./service.js";
 const decodeServerFrame = Schema.decodeUnknownOption(
   Schema.fromJsonString(sessionAttachServerFrameSchema),
 );
+
+/**
+ * The most output records `output` holds unread: room for sealantd's whole retained journal (two
+ * 16 MiB segments) replayed in 4 KiB reads with nobody reading yet.
+ */
+export const MAX_QUEUED_RECORDS = 8192;
+
+/** The close code the control plane ends a socket with once its credential no longer stands. */
+const POLICY_VIOLATION = 1008;
 
 /** Cuts in a row with no record received before the attachment gives up. */
 const MAX_RECONNECTS = 8;
@@ -79,10 +96,16 @@ const attachUrl = (target: AttachTarget, from: bigint): string => {
 /** How one connection ended: the session's `end`, or a close or failure without it. */
 type ConnectionEnd =
   | { readonly kind: "ended" }
-  | { readonly kind: "cut"; readonly closeCode: number | undefined };
+  | {
+      readonly kind: "cut";
+      readonly closeCode: number | undefined;
+      readonly closeReason: string | undefined;
+    };
 
-const closeCodeOf = (error: Socket.SocketError): number | undefined =>
-  error.reason instanceof Socket.SocketCloseError ? error.reason.code : undefined;
+const cutBy = (error: Socket.SocketError): ConnectionEnd =>
+  error.reason instanceof Socket.SocketCloseError
+    ? { kind: "cut", closeCode: error.reason.code, closeReason: error.reason.closeReason }
+    : { kind: "cut", closeCode: undefined, closeReason: undefined };
 
 export const attachSession = (
   target: AttachTarget,
@@ -92,9 +115,13 @@ export const attachSession = (
     // The next sequence the consumer has not been given: what a reconnect asks for.
     const next = yield* Ref.make(target.fromSequence);
     const cuts = yield* Ref.make(0);
-    // Unbounded, as the socket's own buffer is: a consumer that reads `exit` and not `output`
-    // must not keep the `end` frame from being read.
-    const output = yield* Queue.unbounded<SessionOutputChunk, SessionAttachError | Cause.Done>();
+    // Bounded, and never waited on: a consumer that reads `exit` and not `output` must not keep
+    // the `end` frame from being read. A record that finds it full fails `output` instead.
+    const output = yield* Queue.dropping<SessionOutputChunk, SessionAttachError | Cause.Done>(
+      MAX_QUEUED_RECORDS,
+    );
+    // Once `output` has failed for a reader that fell behind, records are no longer queued.
+    let overflowed = false;
     const exit = yield* Deferred.make<SessionEnded, SessionAttachError>();
     const opened = yield* Deferred.make<void, SessionAttachError>();
     // Closing the scope ends `output` for a consumer still reading it.
@@ -133,6 +160,8 @@ export const attachSession = (
               if (Option.isNone(decoded)) continue;
               const server = decoded.value;
               if (server.t === "seq") named = BigInt(server.sequence);
+              // The record after it comes with a `seq` past the one asked for, which says so.
+              else if (server.t === "skipped") continue;
               else if (server.t === "error") {
                 yield* Effect.logWarning(
                   "The control plane refused a frame on the attach socket",
@@ -149,17 +178,26 @@ export const attachSession = (
             named = undefined;
             // Replayed after a reconnect but already delivered: once is enough.
             if (sequence < wanted) continue;
-            yield* Queue.offer(output, { sequence, data: frame });
+            const chunk: SessionOutputChunk =
+              sequence > wanted
+                ? { sequence, data: frame, skippedFrom: wanted }
+                : { sequence, data: frame };
+            if (!overflowed && !(yield* Queue.offer(output, chunk))) {
+              overflowed = true;
+              yield* Queue.fail(
+                output,
+                new SessionAttachError({
+                  sessionId,
+                  message: `The reader of session ${sessionId}'s output fell more than ${String(MAX_QUEUED_RECORDS)} records behind; attach again from sequence ${String(wanted)}.`,
+                }),
+              );
+            }
             yield* Ref.set(next, sequence + 1n);
             yield* Ref.set(cuts, 0);
           }
         }
       }),
-    ).pipe(
-      Effect.catchTag("SocketError", (error) =>
-        Effect.succeed<ConnectionEnd>({ kind: "cut", closeCode: closeCodeOf(error) }),
-      ),
-    );
+    ).pipe(Effect.catchTag("SocketError", (error) => Effect.succeed(cutBy(error))));
 
     const pump: Effect.Effect<void> = Effect.gen(function* () {
       for (;;) {
@@ -179,6 +217,21 @@ export const attachSession = (
           });
           yield* Deferred.fail(opened, error);
           yield* failWith(error);
+          return;
+        }
+        if (ended.closeCode === POLICY_VIOLATION) {
+          // The credential was revoked or expired: reopening would be refused every time.
+          yield* failWith(
+            new SessionAttachError({
+              sessionId,
+              message: `The control plane closed the attach socket for session ${sessionId}: ${
+                ended.closeReason === undefined || ended.closeReason === ""
+                  ? "its credential no longer admits it"
+                  : ended.closeReason
+              }`,
+              closeCode: POLICY_VIOLATION,
+            }),
+          );
           return;
         }
         const attempt = yield* Ref.getAndUpdate(cuts, (n) => n + 1);

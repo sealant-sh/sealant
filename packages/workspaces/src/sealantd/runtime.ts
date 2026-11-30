@@ -50,6 +50,9 @@ import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect";
 import type * as Scope from "effect/Scope";
 import { WebSocket, createWebSocketStream } from "ws";
 
+import { countedEvents } from "./counted-events.js";
+import { journalRecords } from "./journal-records.js";
+
 export {
   FORWARD_BINDING_REFUSALS,
   FORWARD_CONNECT_REASONS,
@@ -58,6 +61,9 @@ export {
 } from "@sealant/runtime-protocol";
 
 export const FORWARD_OWNER_CAPABILITY = "forward.owner";
+/** A daemon that takes `events.replaySpooled` names this capability. */
+export const SPOOL_REPLAY_CAPABILITY = "events.spool-replay.v1";
+export { SPOOL_ACK_CAPABILITY } from "@sealant/runtime-client";
 
 // ---------------------------------------------------------------------------------------------
 // Targets
@@ -144,6 +150,9 @@ const sealantOperationSchema = Schema.Literals([
   "signalProcess",
   "shutdown",
   "events",
+  "replaySpooledEvents",
+  "claimSpooledEvents",
+  "ackSpooledEvents",
   "openSession",
   "closeSession",
   "resizePty",
@@ -212,9 +221,9 @@ export class SealantUnexpectedError extends Schema.TaggedError<SealantUnexpected
 
 /**
  * A followed session output journal stopped short of the session's end: the connection or the
- * attach channel went away, the daemon reported the attachment fell behind its retained journal,
- * or the journal rotated past the requested sequence while the attach was set up. Nothing after
- * the last record was lost from the journal; follow again from the next sequence.
+ * attach channel went away, or the daemon reported the attachment fell behind its retained
+ * journal. Nothing after the last record was lost from the journal; follow again from the next
+ * sequence.
  */
 export class SealantSessionOutputCut extends Schema.TaggedError<SealantSessionOutputCut>()(
   "SealantSessionOutputCut",
@@ -1235,13 +1244,25 @@ export interface SealantSessionOutputWindow {
   readonly exit?: SealantSessionExit;
 }
 
-/** One element of a followed session output journal: a record, or the session's end. */
+/**
+ * One element of a followed session output journal: a record, records the journal no longer
+ * held, or the session's end.
+ */
 export type SealantSessionOutput =
   | {
       readonly kind: "output";
-      /** The record's journal sequence: contiguous from 0 for the session's life. */
+      /** The record's journal sequence, as sealantd stamped it: from 0 for the session's life. */
       readonly sequence: bigint;
       readonly data: Uint8Array;
+    }
+  | {
+      /**
+       * The records from `from` up to before `to` were rotated out of the journal before they
+       * could be sent. The next record, if any, is `to`.
+       */
+      readonly kind: "skipped";
+      readonly from: bigint;
+      readonly to: bigint;
     }
   | ({ readonly kind: "exited" } & SealantSessionExit);
 
@@ -1294,17 +1315,16 @@ export interface SealantSession {
     sessionId: string,
   ) => Effect.Effect<SealantSessionOutputWindow, SealantError>;
   /**
-   * The session's output journal from `fromSequence`, record by record, each with its journal
-   * sequence: replay of what the journal holds, then live output, then one `Exited` once the
-   * leader exited and every record before it was sent. A record before `fromSequence` is never
-   * sent; one after the journal's end waits until it is written.
+   * The session's output journal from `fromSequence`, record by record, each with the journal
+   * sequence sealantd stamped on it: replay of what the journal holds, then live output, then one
+   * `Exited` once the leader exited and every record before it was sent. A record before
+   * `fromSequence` is never sent; one after the journal's end waits until it is written.
    *
-   * The stream fails with {@link SealantSessionOutputCut} when it stops short of `Exited` (the
-   * connection or the attachment went away, the journal rotated past the cursor) and never skips
-   * a record: following again from the next sequence resumes it. It fails at once when
-   * `fromSequence` is older than the journal's first record, which the caller reads from
-   * {@link SealantSession.sessionOutputWindow} first. The attachment lives on this connection and
-   * ends with the stream.
+   * Records the journal had rotated away before they were sent, whether before the first record
+   * (a `fromSequence` older than the journal) or between two, come as one `Skipped` naming them,
+   * never as a silent jump. The stream fails with {@link SealantSessionOutputCut} when it stops
+   * short of `Exited` (the connection or the attachment went away): following again from the next
+   * sequence resumes it. The attachment lives on this connection and ends with the stream.
    */
   readonly followSessionOutput: (
     sessionId: string,
@@ -1370,6 +1390,27 @@ export interface SealantSession {
    * ends the iterator on `client.close()`, which becomes normal stream completion here.
    */
   readonly events: Stream.Stream<EventEnvelope, SealantError>;
+  /**
+   * Has sealantd send this connection, through {@link SealantSession.events}, the spooled events
+   * no client received, and answers how many. sealantd counts them delivered once they are sent.
+   * Only a daemon whose capabilities name {@link SPOOL_REPLAY_CAPABILITY} knows the command.
+   */
+  readonly replaySpooledEvents: Effect.Effect<number, SealantError>;
+  /**
+   * {@link SealantSession.replaySpooledEvents}, except that sealantd keeps the events spooled, and
+   * sends them to no other connection, until this one calls
+   * {@link SealantSession.ackSpooledEvents}; a connection that closes first hands them back. Only
+   * a daemon whose capabilities name {@link SPOOL_ACK_CAPABILITY} knows the command.
+   */
+  readonly claimSpooledEvents: Effect.Effect<number, SealantError>;
+  /** The events this connection claimed are stored: sealantd may delete them. */
+  readonly ackSpooledEvents: Effect.Effect<void, SealantError>;
+  /**
+   * How many events {@link SealantSession.events} had yielded once every event sealantd sent this
+   * connection before the call had been yielded. Answers when the reader next finds no event
+   * waiting, so it waits for as long as nobody reads `events` or they never stop coming.
+   */
+  readonly eventsReadThrough: Effect.Effect<bigint>;
 }
 
 /** The runtime service: opens scoped sessions over whichever `SealantTransport` is provided. */
@@ -1537,12 +1578,9 @@ const readSessionOutputWindow = (
   );
 
 /**
- * `followSessionOutput`. The daemon's attach clamps its cursor into the journal and sends one data
- * frame per record, in order, from there, but the client's channel drops each frame's sequence.
- * So the cursor is made one the daemon will not clamp — no later than the journal's end, read just
- * before — and the window is read again after the attach: a first record still at or before the
- * cursor means it was not clamped up either (the journal's start only moves forward), so record
- * `i` is `cursor + i`. A journal that rotated past the cursor in between cuts the stream.
+ * `followSessionOutput`: one attach from `fromSequence`, its frames read with the sequence
+ * sealantd stamped on each (`channel.frames()`), so a record's sequence is the journal's own and a
+ * gap is seen rather than renumbered over.
  */
 const followSessionOutput = (
   client: SealantClient,
@@ -1553,31 +1591,14 @@ const followSessionOutput = (
   Stream.unwrap(
     Effect.gen(function* () {
       const cut = (reason: string) => new SealantSessionOutputCut({ sessionId, reason });
-      const before = yield* readSessionOutputWindow(client, connection, sessionId);
-      if (fromSequence < before.firstAvailableSequence) {
-        return yield* cut(
-          `sequence ${fromSequence} was rotated out of the journal, which starts at ${before.firstAvailableSequence}`,
-        );
-      }
-      const cursor = fromSequence < before.nextSequence ? fromSequence : before.nextSequence;
-      const { channel } = yield* withSealantError(
+      const { result, channel } = yield* withSealantError(
         connection,
         "attachSession",
-        Effect.tryPromise(() => client.attachSession(sessionId, { fromSequence: cursor })),
+        Effect.tryPromise(() => client.attachSession(sessionId, { fromSequence })),
       );
-      const after = yield* readSessionOutputWindow(client, connection, sessionId);
-      if (after.firstAvailableSequence > cursor) {
-        return yield* cut("the journal rotated past the cursor while the attach was set up");
-      }
-
-      const records = Stream.fromAsyncIterable(channel, (cause) =>
+      const records = Stream.fromAsyncIterable(channel.frames(), (cause) =>
         mapSealantError(connection, "attachSession", cause),
-      ).pipe(
-        Stream.zipWithIndex,
-        Stream.map(([data, index]) => ({ sequence: cursor + BigInt(index), data })),
-        Stream.filter((record) => record.sequence >= fromSequence),
-        Stream.map((record): SealantSessionOutput => ({ kind: "output", ...record })),
-      );
+      ).pipe(journalRecords(fromSequence, result.startSequence));
       // The iterator ends on the daemon's StreamEnd, a local teardown or a lost connection; only
       // an End with no error says the leader exited with every record sent.
       const end = Stream.fromEffect(
@@ -1599,7 +1620,11 @@ const followSessionOutput = (
   );
 
 /** Builds the per-connection session handle around a connected `SealantClient`. */
-const makeSession = (client: SealantClient, connection: ControlConnection): SealantSession => ({
+const makeSession = (
+  client: SealantClient,
+  connection: ControlConnection,
+  counted = countedEvents(client),
+): SealantSession => ({
   // `health`/`capabilities` are round-trip control requests that REJECT when the connection drops
   // (e.g. a flaky docker-exec bridge). Use `tryPromise` so the rejection lands on the typed
   // `SealantError` channel (retryable) — `Effect.promise` would turn it into a defect that escapes
@@ -1705,7 +1730,10 @@ const makeSession = (client: SealantClient, connection: ControlConnection): Seal
     ),
 
   closeSession: (sessionId) =>
-    requestAck(client, connection, "closeSession", { case: "closeSession", value: { sessionId } }),
+    requestAck(client, connection, "closeSession", {
+      case: "closeSession",
+      value: { sessionId },
+    }),
 
   resizePty: (sessionId, cols, rows) =>
     requestAck(client, connection, "resizePty", {
@@ -1882,9 +1910,29 @@ const makeSession = (client: SealantClient, connection: ControlConnection): Seal
   // `Stream.fromAsyncIterable` pulls one event per `next()` (the SDK iterator is the backpressure
   // boundary). Iterator exhaustion (after `client.close()`) is normal completion; any throw is
   // remapped to the typed channel.
-  events: Stream.fromAsyncIterable(client.events(), (cause) =>
+  events: Stream.fromAsyncIterable(counted.events, (cause) =>
     mapSealantError(connection, "events", cause),
   ),
+
+  replaySpooledEvents: withSealantError(
+    connection,
+    "replaySpooledEvents",
+    Effect.tryPromise(() => client.replaySpooledEvents()),
+  ),
+
+  claimSpooledEvents: withSealantError(
+    connection,
+    "claimSpooledEvents",
+    Effect.tryPromise(() => client.claimSpooledEvents()),
+  ),
+
+  ackSpooledEvents: withSealantError(
+    connection,
+    "ackSpooledEvents",
+    Effect.tryPromise(() => client.ackSpooledEvents()),
+  ),
+
+  eventsReadThrough: counted.readThrough,
 });
 
 /** Builds the runtime service around a resolved transport (captured once at layer construction). */

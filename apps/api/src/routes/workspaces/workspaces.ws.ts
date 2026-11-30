@@ -14,7 +14,11 @@
  *
  * Wire protocol:
  *   server → client   binary frame = bytes from the workspace port
- *   server → client   text frame   = JSON `{"t":"end"}` then close (remote closed)
+ *   server → client   text frame   = JSON `{"t":"end"}` then close 1000: the workspace side
+ *                     closed cleanly, every byte delivered
+ *                   | JSON `{"t":"error","message":...}` then close 1011: the forward failed
+ *                     (the target reset it, or the connection to the runtime was lost); bytes
+ *                     the workspace sent may be missing
  *   client → server   binary frame = bytes to the workspace port
  *   client → server   text frame   = JSON `{"t":"eof"}` — half-close: no more
  *                     outbound bytes, keep reading. WebSocket has no native
@@ -22,6 +26,8 @@
  *
  * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else
  * `?token=` (browser WebSocket cannot set headers; older SDKs sent it there).
+ * A socket opened on a user access token is closed with 1008 once the token is
+ * revoked or expires (`access-token-standing.ts`).
  * Scope: `workspace:exec` — a forward
  * reaches arbitrary in-workspace servers, the same trust as exec. The target
  * host is a CLOSED set: `127.0.0.1` (default) or `docker`, the
@@ -31,12 +37,13 @@
  * Registered as a RAW route (HttpApi cannot express an upgrade).
  */
 import { linkedToRequest, requestOpened } from "@sealant/observability";
-import { SealantRuntime } from "@sealant/workspaces";
+import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
 import { Effect, Fiber, Predicate } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
 import { admitRawRequest } from "../../services/service-principals.js";
+import { lapseMessage, untilTokenLapses } from "../sessions/access-token-standing.js";
 import { resolveDaemonTarget } from "../sessions/sessions.module.js";
 import { checkForward, type ForwardCheck, type ForwardCheckFailed } from "./forward-checks.js";
 
@@ -49,6 +56,23 @@ const STATUS: Record<ForwardCheck, number> = {
   "not-found": 404,
   "workspace-unreadable": 404,
   internal: 500,
+};
+
+/**
+ * Why a forward's channel stopped short of the workspace closing it: none for a clean end (the
+ * remote's `End` with no error), else what the client is told.
+ */
+const forwardFailure = (
+  close: Effect.Success<ReturnType<SealantSession["openForward"]>>["channel"]["closeCause"],
+  target: { readonly host: string; readonly port: number },
+): string | undefined => {
+  if (close?.kind === "remote") {
+    const error = close.end.error ?? "";
+    return error === ""
+      ? undefined
+      : `The connection to ${target.host}:${String(target.port)} inside the workspace failed: ${error}`;
+  }
+  return "The connection to the workspace runtime was lost.";
 };
 
 const refusal = (failure: ForwardCheckFailed, workspaceId: string) =>
@@ -81,6 +105,7 @@ export const WorkspaceForwardRoute = HttpRouter.add(
       }).pipe(Effect.catch((failure) => Effect.succeed(refusal(failure, workspaceId))));
       if (HttpServerResponse.isHttpServerResponse(checked)) return checked;
       const { port, host, protocol } = checked.target;
+      const token = checked.principal.token;
 
       const target = yield* resolveDaemonTarget(workspaceId).pipe(
         Effect.catch(() => Effect.succeed(undefined)),
@@ -134,15 +159,26 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             // proves the remote's last bytes were delivered.
             const iterator = forward.channel[Symbol.asyncIterator]();
             const pumpOutput = Effect.gen(function* () {
-              for (;;) {
-                const next = yield* Effect.promise(() => iterator.next());
-                if (next.done === true) {
-                  break;
+              const failed = yield* Effect.gen(function* () {
+                for (;;) {
+                  const next = yield* Effect.tryPromise(() => iterator.next());
+                  if (next.done === true) break;
+                  yield* write(next.value);
                 }
-                yield* write(next.value);
+                // The iterator ends on the remote's End and on a lost connection alike.
+                return forwardFailure(forward.channel.closeCause, { host, port });
+              }).pipe(
+                Effect.catchTag("UnknownError", () =>
+                  Effect.succeed(forwardFailure(forward.channel.closeCause, { host, port })),
+                ),
+              );
+              if (failed === undefined) {
+                yield* write(JSON.stringify({ t: "end" }));
+                yield* write(new Socket.CloseEvent(1000, "remote closed"));
+                return;
               }
-              yield* write(JSON.stringify({ t: "end" }));
-              yield* write(new Socket.CloseEvent(1000, "remote closed"));
+              yield* write(JSON.stringify({ t: "error", message: failed }));
+              yield* write(new Socket.CloseEvent(1011, "forward failed"));
             }).pipe(Effect.ignore);
             const outputFiber = yield* Effect.forkScoped(pumpOutput);
 
@@ -174,7 +210,22 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             // Clean client close: reap the forward now instead of waiting for
             // the connection teardown to do it.
             yield* daemon.closeForward(forward.channelId).pipe(Effect.ignore);
-          }).pipe(linkedToRequest(opened));
+          }).pipe(
+            // A token that lapses ends the socket: the close wins the race, and the scope takes
+            // the forward with it.
+            (relay) =>
+              token === undefined
+                ? relay
+                : Effect.raceFirst(
+                    relay,
+                    untilTokenLapses(token).pipe(
+                      Effect.flatMap((lapse) =>
+                        write(new Socket.CloseEvent(1008, lapseMessage(lapse))).pipe(Effect.ignore),
+                      ),
+                    ),
+                  ),
+            linkedToRequest(opened),
+          );
           return HttpServerResponse.empty();
         }),
       );

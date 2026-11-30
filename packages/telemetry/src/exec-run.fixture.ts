@@ -267,6 +267,10 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     captureReplan: unscripted("captureReplan"),
     dotfilesApply: unscripted("dotfilesApply"),
     shutdown: unscripted("shutdown"),
+    replaySpooledEvents: Effect.die("unscripted call replaySpooledEvents"),
+    claimSpooledEvents: Effect.die("unscripted call claimSpooledEvents"),
+    ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
+    eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
   };
 
   const sink: TelemetrySinkService = {

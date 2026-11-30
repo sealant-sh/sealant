@@ -6,6 +6,8 @@ import { Duplex } from "node:stream";
 import { NOT_A_PERSON, RESOURCE_DOMAIN_ID_PREFIX } from "@sealant/api-contracts";
 import {
   AccessTokenRepo,
+  ControlPlaneEventBusLayer,
+  ControlPlaneEventBusTest,
   WorkspaceRepo,
   WorkspaceRepoUnexpectedError,
   WorkspaceRuntimeInstanceRepo,
@@ -37,8 +39,9 @@ import {
   SealantTransport,
   TransportError,
 } from "@sealant/workspaces";
-import { Effect, Layer } from "effect";
+import { Context, Effect, Exit, Layer, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { WebSocket as WsClient } from "ws";
 
 import {
   asForwardService,
@@ -53,6 +56,11 @@ const DOMAIN = `${RESOURCE_DOMAIN_ID_PREFIX}6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b
 
 const OWNER = "usr_forward";
 const TOKEN_WITHOUT_EXEC = "slt_token_without_workspace_exec";
+const TOKEN_WITH_EXEC = "slt_token_with_workspace_exec";
+const TOKEN_WITH_EXEC_ID = "tok_forward_exec";
+const LEGACY_LOST_PORT = 7040;
+const LEGACY_ENDS_PORT = 7041;
+const LEGACY_OPEN_PORT = 7042;
 const ECHO_PORT = 7000;
 const SLOW_DIAL_PORT = 7010;
 const STALLED_PORT = 7020;
@@ -279,6 +287,59 @@ const sessions: Record<
 
 const capabilitiesAsked: string[] = [];
 
+/** The byte channel the legacy route reads, as the daemon client gives it. */
+type DaemonChannel = Effect.Success<ReturnType<SealantSession["openForward"]>>["channel"];
+
+/**
+ * A legacy forward's channel that sends `bytes`, then ends its iterator with `close` as its
+ * cause, as the client's channel does for a remote End and for a lost connection alike; with
+ * `close` undefined it stays open.
+ */
+const scriptedChannel = (bytes: string, close: DaemonChannel["closeCause"]): DaemonChannel => {
+  let closeCause: DaemonChannel["closeCause"];
+  return fakeService<DaemonChannel>({
+    get closeCause() {
+      return closeCause;
+    },
+    write: () => true,
+    end: () => {},
+    async *[Symbol.asyncIterator]() {
+      yield new TextEncoder().encode(bytes);
+      if (close === undefined) await new Promise(() => {});
+      closeCause = close;
+    },
+  });
+};
+
+const LEGACY_CHANNELS: Record<number, () => DaemonChannel> = {
+  [LEGACY_LOST_PORT]: () =>
+    scriptedChannel("partial", { kind: "error", error: new Error("connection closed") }),
+  [LEGACY_ENDS_PORT]: () =>
+    scriptedChannel("all of it", { kind: "remote", end: { $typeName: "sealant.v1.StreamEnd" } }),
+  [LEGACY_OPEN_PORT]: () => scriptedChannel("hello", undefined),
+};
+
+/** The process's event bus, in memory, so a test can announce a revocation. */
+const busScope = Effect.runSync(Scope.make());
+const busContext = await Effect.runPromise(
+  Layer.buildWithScope(ControlPlaneEventBusLayer.layerMemory, busScope),
+);
+const announceRevoked = (tokenId: string) =>
+  Effect.runPromise(
+    Context.get(busContext, ControlPlaneEventBusTest).publish({
+      type: "access_token.revoked",
+      tokenId,
+      ownerUserId: OWNER,
+      updatedAt: new Date().toISOString(),
+    }),
+  );
+const execToken = accessTokenRow({
+  id: TOKEN_WITH_EXEC_ID,
+  ownerUserId: OWNER,
+  workspaceId: null,
+  scopes: ["workspace:exec"],
+});
+
 const ownerSessionsAsked: Array<string | undefined> = [];
 
 let daemonConnects = 0;
@@ -358,8 +419,11 @@ const fakes = Layer.mergeAll(
                 revokedAt: null,
                 expiresAt: null,
               })
-            : undefined,
+            : hash === createHash("sha256").update(TOKEN_WITH_EXEC).digest("hex")
+              ? execToken
+              : undefined,
         ),
+      getTokenById: (id: string) => Effect.succeed(id === execToken.id ? execToken : undefined),
     }),
   ),
   Layer.succeed(
@@ -385,8 +449,13 @@ const fakes = Layer.mergeAll(
       connect: (target: SealantTarget) =>
         Effect.succeed(
           fakeService<SealantSession>({
-            openForward: (port: number) =>
-              Effect.fail(DAEMON_FAILURES[port]?.() ?? controlError(undefined)),
+            openForward: (port: number) => {
+              const channel = LEGACY_CHANNELS[port];
+              return channel === undefined
+                ? Effect.fail(DAEMON_FAILURES[port]?.() ?? controlError(undefined))
+                : Effect.succeed({ channelId: `ch_${port}`, channel: channel() });
+            },
+            closeForward: () => Effect.void,
             capabilities: Effect.sync(() => {
               const containerId = target.kind === "docker-exec" ? target.containerId : "";
               capabilitiesAsked.push(containerId);
@@ -451,13 +520,33 @@ const fakes = Layer.mergeAll(
 const serve = (options: {
   readonly release: "current" | "previous";
   readonly requestsPerMinute: number;
-}) => serveForwardRoutes({ services: fakes, ...options });
+}) => serveForwardRoutes({ services: fakes, bus: Layer.succeedContext(busContext), ...options });
 
 let core: ServedCore;
 beforeAll(async () => {
   core = await serve({ release: "current", requestsPerMinute: 10_000 });
 });
-afterAll(() => core.close());
+afterAll(async () => {
+  await core.close();
+  await Effect.runPromise(Scope.close(busScope, Exit.void));
+});
+
+/** A raw WebSocket client: every frame it received, and how the server closed it. */
+const openSocket = async (url: string, options: { protocol?: string; token?: string } = {}) => {
+  const socket = new WsClient(url, options.protocol === undefined ? [] : [options.protocol], {
+    headers: options.token === undefined ? {} : { authorization: `Bearer ${options.token}` },
+  });
+  const frames: Array<{ readonly binary: string } | { readonly text: unknown }> = [];
+  socket.on("message", (data: Buffer, isBinary: boolean) =>
+    frames.push(isBinary ? { binary: data.toString() } : { text: JSON.parse(data.toString()) }),
+  );
+  const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
+  await new Promise<void>((resolve, reject) => {
+    socket.once("open", () => resolve());
+    socket.once("error", reject);
+  });
+  return { socket, frames, closed };
+};
 
 const asService = (baseUrl: string) => asForwardService(baseUrl, OWNER);
 
@@ -728,6 +817,29 @@ describe("/forward/v2", () => {
 
 const progress = (bytes: number, frames: number) =>
   JSON.stringify({ t: "progress", bytes: String(bytes), frames: String(frames) });
+
+describe("a forward opened on a user access token", () => {
+  it("closes /forward/v2 with 1008 once the token is revoked", async () => {
+    const { frames, closed } = await openSocket(
+      forwardV2Url("wks_ready", `port=${ECHO_PORT}`).href,
+      { protocol: "sealant.forward.v2", token: TOKEN_WITH_EXEC },
+    );
+    await eventually(() =>
+      frames.some((frame) => "text" in frame && JSON.stringify(frame.text).includes('"ready"')),
+    );
+    await announceRevoked(TOKEN_WITH_EXEC_ID);
+    expect(await closed).toBe(1008);
+  });
+
+  it("closes the legacy /forward with 1008 once the token is revoked", async () => {
+    const { frames, closed } = await openSocket(
+      `${core.baseUrl.replace("http:", "ws:")}/v1/workspaces/wks_ready/forward?port=${LEGACY_OPEN_PORT}&token=${TOKEN_WITH_EXEC}`,
+    );
+    await eventually(() => frames.length === 1);
+    await announceRevoked(TOKEN_WITH_EXEC_ID);
+    expect(await closed).toBe(1008);
+  });
+});
 
 describe("/forward/v2 windows", () => {
   const WINDOW_BYTES = 256 * 1024;
@@ -1065,6 +1177,24 @@ describe("the legacy /forward route", () => {
       status: answer.status,
       body: answer.body,
     });
+  });
+
+  const legacyUrl = (port: number) =>
+    `${core.baseUrl.replace("http:", "ws:")}/v1/workspaces/wks_ready/forward?port=${port}&${asOwner}`;
+
+  it("ends with an end frame and 1000 when the workspace side closes cleanly", async () => {
+    const { frames, closed } = await openSocket(legacyUrl(LEGACY_ENDS_PORT));
+    expect(await closed).toBe(1000);
+    expect(frames).toEqual([{ binary: "all of it" }, { text: { t: "end" } }]);
+  });
+
+  it("says the forward failed, and closes 1011, when the runtime connection is lost", async () => {
+    const { frames, closed } = await openSocket(legacyUrl(LEGACY_LOST_PORT));
+    expect(await closed).toBe(1011);
+    expect(frames).toEqual([
+      { binary: "partial" },
+      { text: { t: "error", message: "The connection to the workspace runtime was lost." } },
+    ]);
   });
 
   it("still answers 401 from the gate without a credential", async () => {

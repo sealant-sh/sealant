@@ -36,9 +36,13 @@ import { Clock, Effect, Option, Schema, Stream, SubscriptionRef } from "effect";
 
 import { reconcileSession, resolveDaemonTarget } from "./sessions.module.js";
 
-/** One element of a session's output: a chunk with its sequence, or the session's end. */
+/**
+ * One element of a session's output: a chunk with its sequence, the sequences from `from` up to
+ * before `to` that are gone (journal numbering only), or the session's end.
+ */
 export type SessionOutputItem =
   | { readonly kind: "output"; readonly sequence: bigint; readonly data: Uint8Array }
+  | { readonly kind: "skipped"; readonly from: bigint; readonly to: bigint }
   | { readonly kind: "end"; readonly ended: SessionEnded };
 
 /**
@@ -202,13 +206,49 @@ const recordedJournal = (
   ).pipe(Stream.mapError(cutBy("could not read the session's record")));
 
 /**
+ * The output from `from` with every jump in its sequences named: a record the reader already
+ * passed is dropped, and the sequences missing before a record, or that the daemon reported gone,
+ * come as one `skipped` ahead of what follows them.
+ */
+const namingSkips =
+  (from: bigint) =>
+  <E, R>(items: Stream.Stream<SessionOutputItem, E, R>): Stream.Stream<SessionOutputItem, E, R> =>
+    items.pipe(
+      Stream.mapAccum(
+        () => from,
+        (expected, item): readonly [bigint, ReadonlyArray<SessionOutputItem>] => {
+          if (item.kind === "end") return [expected, [item]];
+          if (item.kind === "skipped") {
+            return item.to > expected
+              ? [item.to, [{ kind: "skipped", from: expected, to: item.to }]]
+              : [expected, []];
+          }
+          if (item.sequence < expected) return [expected, []];
+          return [
+            item.sequence + 1n,
+            item.sequence > expected
+              ? [{ kind: "skipped", from: expected, to: item.sequence }, item]
+              : [item],
+          ];
+        },
+      ),
+    );
+
+/**
  * The session's output in journal sequences from `from`, over `daemon` (none: the record alone).
  *
  * A cursor the journal has rotated past is read from the record up to the journal's first record,
  * unless the record lost events: then its numbering no longer matches the journal's, and the
- * output resumes at the journal's first record, its sequence saying how much was skipped.
+ * output resumes at the journal's first record after a `skipped` naming what is gone. Every other
+ * jump, such as a reader that fell behind the journal's rotation, is named the same way.
  */
 export const journalOutput = (
+  session: WorkspaceSession,
+  from: bigint,
+  daemon: Option.Option<SealantSession>,
+): SessionOutput => journalOutputUnnamed(session, from, daemon).pipe(namingSkips(from));
+
+const journalOutputUnnamed = (
   session: WorkspaceSession,
   from: bigint,
   daemon: Option.Option<SealantSession>,
@@ -244,9 +284,11 @@ export const journalOutput = (
       const live = daemon.value
         .followSessionOutput(daemonSessionId, from >= first ? from : first)
         .pipe(
-          Stream.map((record) =>
-            record.kind === "output" ? output(record.sequence, record.data) : exited(record),
-          ),
+          Stream.map((record): SessionOutputItem => {
+            if (record.kind === "output") return output(record.sequence, record.data);
+            if (record.kind === "skipped") return record;
+            return exited(record);
+          }),
           Stream.mapError(cutBy("the session's output journal stopped")),
         );
       return Stream.concat(cold, live);
@@ -324,11 +366,12 @@ export const recordedOutput = (
       // The follower lives as long as the stream: `unwrap` runs this in the stream's scope.
       yield* daemon.value.followSessionOutput(daemonSessionId, window.value.nextSequence).pipe(
         Stream.runForEach((record) =>
-          SubscriptionRef.update(progress, (current) =>
-            record.kind === "output"
-              ? { ...current, next: record.sequence + 1n }
-              : { ...current, ended: Option.some({ kind: "exited" as const, exit: record }) },
-          ),
+          SubscriptionRef.update(progress, (current): JournalProgress => {
+            if (record.kind === "output") return { ...current, next: record.sequence + 1n };
+            // Rotated away before the follower read them, but the journal reached past them.
+            if (record.kind === "skipped") return { ...current, next: record.to };
+            return { ...current, ended: Option.some({ kind: "exited", exit: record }) };
+          }),
         ),
         Effect.catch((error) =>
           SubscriptionRef.update(progress, (current) => ({
