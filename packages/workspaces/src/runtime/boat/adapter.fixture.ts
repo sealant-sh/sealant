@@ -28,7 +28,7 @@ const BUILD_ID = "44444444-4444-4444-8444-444444444444";
 export const BOOT_ID = "55555555-5555-4555-8555-555555555555";
 
 const runtimeIdentity = {
-  source: `ghcr.io/sealant-sh/sealantd-next:0.21.0-next.224@sha256:${HASH}`,
+  source: `ghcr.io/sealant-sh/sealantd-next:0.21.0-next.231@sha256:${HASH}`,
   platform: "linux/amd64" as const,
   manifest: HASH,
   sealantd: HASH,

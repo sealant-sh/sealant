@@ -1,4 +1,3 @@
-import { RuntimeState } from "@sealant/runtime-client";
 /**
  * TelemetryIngester — one `Effect.gen` Stream program per run. It owns a DEDICATED second
  * `SealantRuntime.connect` (never sharing execInWorkspace's single-consumer iterator) and drains the
@@ -7,16 +6,27 @@ import { RuntimeState } from "@sealant/runtime-client";
  *
  * Pipeline: events -> per-runtime gap detection + loss-span persist (tap) -> bound the unbounded
  * SDK queue (groupedWithin) -> normalize + attribute (an event whose execution id names a sibling
- * run is stored under THAT run) + idempotent appendBatch (mapEffect, retried) -> runDrain.
+ * run is stored under THAT run; a file change no execution claims under none) + idempotent
+ * appendBatch (mapEffect, retried) -> runDrain.
  * A finalizer closes the epoch and records `early_close` unless a clean terminal STOPPED was observed
  * (stream-end is SUSPICIOUS, never a clean EOF).
+ *
+ * Beside it, the events sealantd spooled while no recorder was connected are asked for on the same
+ * connection, so they arrive through the same pipeline. A daemon that names `events.spool-ack.v1`
+ * keeps them until this connection acknowledges them, which it does only once every event it had
+ * sent by then is stored; an older one that names `events.spool-replay.v1` counts them delivered
+ * once sent.
  */
+import { RuntimeState } from "@sealant/runtime-client";
 import {
   SealantRuntime,
   type SealantRuntimeService,
+  type SealantSession,
   type SealantTarget,
+  SPOOL_ACK_CAPABILITY,
+  SPOOL_REPLAY_CAPABILITY,
 } from "@sealant/workspaces";
-import { Config, Context, Effect, Layer, Ref, Schedule, Stream } from "effect";
+import { Config, Context, Effect, Layer, Ref, Schedule, Stream, SubscriptionRef } from "effect";
 import type * as Scope from "effect/Scope";
 
 import {
@@ -37,6 +47,42 @@ import type { GapDetectionState } from "./types.js";
 
 const BATCH_SIZE = 256;
 const BATCH_WINDOW = "250 millis";
+
+/** How a write to the database is tried again before the ingest gives it up. */
+const DATABASE_RETRY = Schedule.max([Schedule.exponential("100 millis"), Schedule.recurs(5)]);
+
+/**
+ * Asks sealantd for the events it spooled while no recorder was connected, and once it has sent
+ * them, waits until `stored` reaches every event the connection had yielded by then before
+ * acknowledging them. `stored` counts the events of `session.events` handled in order, stored or
+ * deliberately left out.
+ */
+const takeSpooledEvents = (
+  session: SealantSession,
+  stored: SubscriptionRef.SubscriptionRef<bigint>,
+) =>
+  Effect.gen(function* () {
+    const { supports } = yield* session.capabilities;
+    if (supports.includes(SPOOL_ACK_CAPABILITY)) {
+      const claimed = yield* session.claimSpooledEvents;
+      if (claimed === 0) return;
+      const sentThrough = yield* session.eventsReadThrough;
+      yield* SubscriptionRef.changes(stored).pipe(
+        Stream.filter((count) => count >= sentThrough),
+        Stream.runHead,
+      );
+      yield* session.ackSpooledEvents;
+    } else if (supports.includes(SPOOL_REPLAY_CAPABILITY)) {
+      yield* session.replaySpooledEvents;
+    }
+  }).pipe(
+    // The events stay spooled for the next recorder; the live stream is not held up for them.
+    Effect.catch((error) =>
+      Effect.logWarning("telemetry: could not take the daemon's spooled events").pipe(
+        Effect.annotateLogs({ error: error.message }),
+      ),
+    ),
+  );
 
 export interface TelemetryIngesterService {
   /** Ingest the full telemetry stream for `runId` from `target` until the connection ends. */
@@ -75,7 +121,9 @@ export const makeTelemetryIngester = (
 
         // Per-connection attribution cache: execution id -> attributed run id (or null = known
         // non-run). Safe to cache both ways for the connection's lifetime — clients create the run
-        // row BEFORE threading its id as an execution id, so an id's resolution never changes.
+        // row BEFORE threading its id as an execution id, so an id's resolution never changes. A
+        // lookup that failed answered nothing and is not cached: this batch's events fall back to
+        // the default run, and the next batch asks again.
         const attributionCache = new Map<string, string | null>();
         const resolveAttributions = (
           executionIds: ReadonlySet<string>,
@@ -83,13 +131,17 @@ export const makeTelemetryIngester = (
           Effect.gen(function* () {
             const unknown = new Set([...executionIds].filter((id) => !attributionCache.has(id)));
             if (unknown.size > 0) {
-              const resolved = yield* resolver.resolve({
-                defaultRunId: runId,
-                executionIds: unknown,
-              });
-              for (const id of unknown) {
-                attributionCache.set(id, resolved.get(id) ?? null);
-              }
+              yield* resolver.resolve({ defaultRunId: runId, executionIds: unknown }).pipe(
+                Effect.retry(DATABASE_RETRY),
+                Effect.map((answer) => {
+                  for (const id of unknown) attributionCache.set(id, answer.get(id) ?? null);
+                }),
+                Effect.catch((error) =>
+                  Effect.logWarning(
+                    "telemetry: execution-run attribution lookup failed; this batch falls back",
+                  ).pipe(Effect.annotateLogs({ error: error.message })),
+                ),
+              );
             }
             const resolutions = new Map<string, string>();
             for (const id of executionIds) {
@@ -107,6 +159,8 @@ export const makeTelemetryIngester = (
         // head of the stream predates this connection (live-tail protocol, no replay yet) and is
         // recorded as a sequence-gap loss span instead of silently starting mid-stream.
         const outputBudget = makeOutputBudgetState();
+        // How many of the connection's events the pipeline has handled, in order.
+        const stored = yield* SubscriptionRef.make(0n);
         const gapState: GapDetectionState = {
           lastSequenceByRuntime: new Map([[runtimeId, resume ?? 0n]]),
         };
@@ -139,25 +193,23 @@ export const makeTelemetryIngester = (
               }
               const normalized = budgeted.batch;
               const resolutions = yield* resolveAttributions(collectExecutionIds(normalized));
+              const { attributed } = attributeBatch(normalized, resolutions);
               // A conflict is the log's answer, not a fault to retry: the sink has stored the rest
               // of the batch and logged it, and one event must not end the runtime's recording.
-              return yield* sink
-                .appendBatch({ runId, runtimeId, batch: attributeBatch(normalized, resolutions) })
-                .pipe(
-                  Effect.retry({
-                    schedule: Schedule.max([
-                      Schedule.exponential("100 millis"),
-                      Schedule.recurs(5),
-                    ]),
-                    while: (error) => !(error instanceof TelemetrySinkConflictError),
-                  }),
-                  Effect.catchTag("TelemetrySinkConflictError", () => Effect.succeed([])),
-                );
+              yield* sink.appendBatch({ runId, runtimeId, batch: attributed }).pipe(
+                Effect.retry({
+                  schedule: DATABASE_RETRY,
+                  while: (error) => !(error instanceof TelemetrySinkConflictError),
+                }),
+                Effect.catchTag("TelemetrySinkConflictError", () => Effect.void),
+              );
+              yield* SubscriptionRef.update(stored, (count) => count + BigInt(batch.length));
             }),
           ),
           Stream.runDrain,
         );
 
+        yield* Effect.forkScoped(takeSpooledEvents(session, stored));
         yield* drain.pipe(
           Effect.ensuring(
             Effect.gen(function* () {

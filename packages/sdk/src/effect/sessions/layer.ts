@@ -132,13 +132,15 @@ export const make: Effect.Effect<
           ),
         );
 
+        // A chunk past the one asked for says the records between are gone.
         const deliver = (chunk: SessionOutputChunk) =>
           Effect.gen(function* () {
+            const wanted = yield* Ref.get(next);
             // Replayed after a reconnect but already delivered: once is enough.
-            if (chunk.sequence < (yield* Ref.get(next))) return false;
+            if (chunk.sequence < wanted) return Option.none<SessionOutputChunk>();
             yield* Ref.set(next, chunk.sequence + 1n);
             yield* Ref.set(cuts, 0);
-            return true;
+            return Option.some(chunk.sequence > wanted ? { ...chunk, skippedFrom: wanted } : chunk);
           });
 
         const following: Stream.Stream<
@@ -155,7 +157,9 @@ export const make: Effect.Effect<
               data: fromBase64(event.data),
             }),
           ),
-          Stream.filterEffect(deliver),
+          Stream.mapEffect(deliver),
+          Stream.filter(Option.isSome),
+          Stream.map((chunk) => chunk.value),
           Stream.catchTag("SealantTransportError", () => Stream.empty),
           Stream.concat(
             Stream.unwrap(Effect.map(Ref.get(ended), (done) => (done ? Stream.empty : reconnect))),

@@ -40,11 +40,11 @@ import {
 } from "./proxy-admin-client.js";
 
 /**
- * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.224's
+ * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.231's
  * multi-arch `egress-proxy-next`, pinned by digest.
  */
 export const DEFAULT_EGRESS_PROXY_IMAGE =
-  "ghcr.io/sealant-sh/egress-proxy-next:0.21.0-next.224@sha256:fe6fc1a243711ba9f6301e5f9665f756bec60cee32688e9f3a77c5cd993f0068";
+  "ghcr.io/sealant-sh/egress-proxy-next:0.21.0-next.231@sha256:3e1fb25fcd3006653fa1083dc882af81d45cd2e613d70c369256ad8e62d8ad36";
 
 /** The proxy image's user: the admin socket's directory is handed to it. */
 export const EGRESS_PROXY_UID = 65_532;

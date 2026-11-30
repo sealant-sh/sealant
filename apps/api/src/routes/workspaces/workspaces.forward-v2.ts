@@ -21,9 +21,11 @@ import {
 } from "@sealant/workspaces";
 import { Data, Effect, Option, Schema } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
+import { WebSocket } from "ws";
 
 import { bearerSecretOf, ForwardAdmission } from "../../services/service-principals.js";
 import { makeExecutorYesAnswers } from "../executor-answers.js";
+import { lapseMessage, untilTokenLapses } from "../sessions/access-token-standing.js";
 import {
   requireSession,
   resolveDaemonInstance,
@@ -246,7 +248,7 @@ const openForward = (request: HttpServerRequest.HttpServerRequest, workspaceId: 
       bound.kind === "session" && bound.daemonSessionId === owner?.daemonSessionId
         ? { kind: "session", session: owner.session }
         : { kind: "port" };
-    return { channel, binding };
+    return { channel, binding, token: principal.token };
   });
 
 export const WorkspaceForwardV2Route = HttpRouter.add(
@@ -284,15 +286,29 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
               ),
               Effect.matchEffect({
                 onFailure: (refusal) => refuseForward(socket, refusal),
-                onSuccess: ({ channel, binding }) =>
+                onSuccess: ({ channel, binding, token }) =>
                   Effect.gen(function* () {
                     socket.off("message", refuseDataBeforeReady);
                     // The forward is open: the request's span ends here, with the checks and the
                     // open beneath it, not when the socket closes. The relay is not the request's.
                     const opened = yield* requestOpened(101);
-                    yield* relayBoundedForward(socket, binding, channel).pipe(
-                      linkedToRequest(opened),
-                    );
+                    const relay = relayBoundedForward(socket, binding, channel);
+                    // A token that lapses ends the forward: the socket closes with 1008, as a
+                    // session's attach socket does, and the scope takes the daemon connection.
+                    const lapsed =
+                      token === undefined
+                        ? Effect.never
+                        : untilTokenLapses(token).pipe(
+                            Effect.flatMap((lapse) =>
+                              Effect.sync(() => {
+                                channel.destroy();
+                                if (socket.readyState === WebSocket.OPEN) {
+                                  socket.close(1008, lapseMessage(lapse));
+                                }
+                              }),
+                            ),
+                          );
+                    yield* Effect.raceFirst(relay, lapsed).pipe(linkedToRequest(opened));
                   }),
               }),
             ),

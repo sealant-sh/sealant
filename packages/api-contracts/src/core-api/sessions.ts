@@ -308,10 +308,12 @@ export type SessionEnded = typeof sessionEndedSchema.Type;
  * cursor; default 0) is a journal sequence: sealantd numbers a session's output records from 0.
  *
  * Server to client, a binary frame is one output record, replay then live. Text frames are JSON:
- * `seq` before the first binary frame and before any that does not follow the one before; `error`
- * when a client frame is refused, with the socket left open; and `end`, the last frame before a
- * clean close, once the session has exited or failed. A close without `end` means the output was
- * cut: attach again from the last sequence + 1.
+ * `seq` before the first binary frame and before any that does not follow the one before;
+ * `skipped` when records the journal no longer holds were passed over, before the record after
+ * them (a `from` older than the journal, or a reader that fell behind its rotation); `error` when a
+ * client frame is refused, with the socket left open; and `end`, the last frame before a clean
+ * close, once the session has exited or failed. A close without `end` means the output was cut:
+ * attach again from the last sequence + 1.
  *
  * Client to server, a binary frame is input: keystrokes for a `pty` session, stdin for a `pipe`
  * one. Text frames are JSON `resize` (a `pty` session only) and `signal`. Input takes
@@ -339,6 +341,15 @@ export const sessionAttachSeqFrameSchema = Schema.Struct({
   t: Schema.Literal("seq"),
   sequence: NonEmptyString,
 });
+/**
+ * The records from `from` up to before `to` (decimal strings) are gone: the session's output
+ * journal rotated them away before they could be sent. The next record, if any, is `to`.
+ */
+export const sessionAttachSkippedFrameSchema = Schema.Struct({
+  t: Schema.Literal("skipped"),
+  from: NonEmptyString,
+  to: NonEmptyString,
+});
 /** A client frame was refused; nothing happened, and the socket stays open. */
 export const sessionAttachErrorFrameSchema = Schema.Struct({
   t: Schema.Literal("error"),
@@ -351,6 +362,7 @@ export const sessionAttachEndFrameSchema = Schema.Struct({
 /** A text frame the server sends on the attach socket. */
 export const sessionAttachServerFrameSchema = Schema.Union([
   sessionAttachSeqFrameSchema,
+  sessionAttachSkippedFrameSchema,
   sessionAttachErrorFrameSchema,
   sessionAttachEndFrameSchema,
 ]);

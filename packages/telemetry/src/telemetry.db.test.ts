@@ -22,7 +22,11 @@ import {
   user,
 } from "@sealant/db";
 import { EventPriority, ExitReason, StreamKind } from "@sealant/runtime-client";
-import { EventEnvelopeSchema, HealthReportSchema } from "@sealant/runtime-protocol";
+import {
+  CapabilitiesSchema,
+  EventEnvelopeSchema,
+  HealthReportSchema,
+} from "@sealant/runtime-protocol";
 import type { EventEnvelope } from "@sealant/runtime-protocol";
 import {
   SealantRuntime,
@@ -134,7 +138,8 @@ const EVENTS: readonly EventEnvelope[] = [
 
 const stubSession: SealantSession = {
   health: Effect.succeed(create(HealthReportSchema, { runtimeId: RUNTIME_ID, state: 2 })),
-  capabilities: Effect.die("unused in test"),
+  // A daemon from before the spool: nothing is asked of it.
+  capabilities: Effect.succeed(create(CapabilitiesSchema, { runtimeId: RUNTIME_ID, supports: [] })),
   exec: () => Effect.die("unused in test"),
   writeStdin: () => Effect.die("unused in test"),
   bindMount: () => Effect.die("unused in test"),
@@ -155,6 +160,10 @@ const stubSession: SealantSession = {
   closeForward: () => Effect.die("unused in test"),
   shutdown: () => Effect.die("unused in test"),
   events: Stream.fromIterable(EVENTS),
+  replaySpooledEvents: Effect.die("unused in test"),
+  claimSpooledEvents: Effect.die("unused in test"),
+  ackSpooledEvents: Effect.die("unused in test"),
+  eventsReadThrough: Effect.die("unused in test"),
 };
 
 const stubRuntime: SealantRuntimeService = {
@@ -248,6 +257,14 @@ const ATTR_EVENTS: readonly EventEnvelope[] = [
   // Untagged daemon event: default run, the pre-attribution behavior.
   attrEvt(3n, undefined, {
     payload: { case: "runtimeHeartbeat", value: { state: 2 } },
+  }),
+  // A file change sealantd tied to no execution (several ran, or none): no run claims it.
+  attrEvt(4n, undefined, {
+    payload: { case: "fileChange", value: { kind: 2, path: "src/shared.ts", certain: true } },
+  }),
+  // A file change while the ssh run's execution ran alone: the ssh run's.
+  attrEvt(5n, attrSshRunId, {
+    payload: { case: "fileChange", value: { kind: 2, path: "src/ssh.ts", certain: true } },
   }),
 ];
 
@@ -493,6 +510,9 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(result.byEvent.get("evt_attr_2")).toBe(attrLaunchRunId);
       // Untagged -> default run.
       expect(result.byEvent.get("evt_attr_3")).toBe(attrLaunchRunId);
+      // An untagged file change stays unassigned: the default run's record does not hold it.
+      expect(result.byEvent.has("evt_attr_4")).toBe(false);
+      expect(result.byEvent.get("evt_attr_5")).toBe(attrSshRunId);
       // The ssh run's record reads back its own bytes.
       expect(result.sshScrollback).toBe("ssh\n");
     });

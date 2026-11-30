@@ -5,6 +5,8 @@
  * `text/event-stream` body).
  *
  * Wire shape per chunk:   `event: output` + `id: <sequence>` + `data: <base64>`
+ * Output that is gone:    `event: skipped` + `data: {"from":"n","to":"m"}` (journal sequences
+ *                         n..m-1, rotated out of the daemon's journal; `fromSequence` only)
  * Terminal event:         `event: end` + `data: {"status":...,"exitCode":...,"exitSignal":...}`
  * Keep-alive:             `: ping` comment every 15 s.
  *
@@ -54,12 +56,18 @@ const PING_EVERY = "15 seconds";
 
 const encoder = new TextEncoder();
 
-const sseFrame = (item: SessionOutputItem): Uint8Array =>
-  encoder.encode(
-    item.kind === "output"
-      ? `event: output\nid: ${item.sequence}\ndata: ${Buffer.from(item.data).toString("base64")}\n\n`
-      : `event: end\ndata: ${JSON.stringify(item.ended)}\n\n`,
-  );
+const sseText = (item: SessionOutputItem): string => {
+  switch (item.kind) {
+    case "output":
+      return `event: output\nid: ${item.sequence}\ndata: ${Buffer.from(item.data).toString("base64")}\n\n`;
+    case "skipped":
+      return `event: skipped\ndata: ${JSON.stringify({ from: item.from.toString(), to: item.to.toString() })}\n\n`;
+    case "end":
+      return `event: end\ndata: ${JSON.stringify(item.ended)}\n\n`;
+  }
+};
+
+const sseFrame = (item: SessionOutputItem): Uint8Array => encoder.encode(sseText(item));
 
 const ssePing = encoder.encode(": ping\n\n");
 

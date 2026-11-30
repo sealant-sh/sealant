@@ -63,6 +63,8 @@ const read = async (served: Served, query: string, secret: string = SERVICE_KEY)
 const output = (id: number, text: string) =>
   `event: output\nid: ${id}\ndata: ${Buffer.from(text).toString("base64")}\n\n`;
 const end = (ended: object) => `event: end\ndata: ${JSON.stringify(ended)}\n\n`;
+const skipped = (from: number, to: number) =>
+  `event: skipped\ndata: ${JSON.stringify({ from: String(from), to: String(to) })}\n\n`;
 
 describe("the session output stream from a journal sequence", () => {
   it("serves the daemon's journal and its end, reading nothing from the record", async () => {
@@ -106,7 +108,7 @@ describe("the session output stream from a journal sequence", () => {
     );
   });
 
-  it("resumes at the journal's first record when the record lost events, its id saying so", async () => {
+  it("names what is gone when the record lost events, then resumes at the journal's first record", async () => {
     const { body } = await read(
       {
         session: session(),
@@ -116,7 +118,29 @@ describe("the session output stream from a journal sequence", () => {
       "fromSequence=0",
     );
 
-    expect(body).toBe(output(2, "c") + end({ status: "exited", exitCode: 0 }));
+    expect(body).toBe(skipped(0, 2) + output(2, "c") + end({ status: "exited", exitCode: 0 }));
+  });
+
+  it("names output the journal rotated away while the stream read behind it, keeping each id", async () => {
+    const live = Effect.runSync(Queue.unbounded<SealantSessionOutput>());
+    Effect.runSync(
+      Queue.offerAll(live, [
+        { kind: "skipped", from: 1n, to: 5n },
+        { kind: "output", sequence: 5n, data: new TextEncoder().encode("f") },
+        { kind: "exited", exitCode: 0 },
+      ]),
+    );
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 0n, records: ["a"], live },
+      },
+      "fromSequence=0",
+    );
+
+    expect(body).toBe(
+      output(0, "a") + skipped(1, 5) + output(5, "f") + end({ status: "exited", exitCode: 0 }),
+    );
   });
 
   it("replays a settled session from its record once the daemon is gone, then ends", async () => {

@@ -25,6 +25,13 @@ import type {
 export interface SessionOutputChunk {
   readonly sequence: bigint;
   readonly data: Uint8Array;
+  /**
+   * Set when records before this one are gone: the session's output journal rotated away the
+   * records from `skippedFrom` up to before `sequence` before they could be sent (a
+   * `fromSequence` older than the journal, or a reader that fell behind it). Absent when this
+   * record follows the one before, or the sequence asked for.
+   */
+  readonly skippedFrom?: bigint;
 }
 
 /** A POSIX signal number: 2 is `SIGINT`, 15 `SIGTERM`. */
@@ -59,7 +66,9 @@ export interface AttachedSession {
   readonly sessionId: string;
   /**
    * Output records: the replay from `fromSequence`, then live, ending when the session ends. One
-   * consumer: each record is delivered once.
+   * consumer: each record is delivered once. It holds a bounded number of unread records and
+   * fails with `SessionAttachError` once its reader falls further behind; `exit` and input are
+   * not held up by a reader that is slow or gone.
    */
   readonly output: Stream.Stream<SessionOutputChunk, SessionAttachError>;
   /** Keystrokes for a `pty` session, stdin for a `pipe` one. A string is sent as UTF-8. */
@@ -77,7 +86,8 @@ export interface AttachedSession {
   ) => Effect.Effect<void, SessionEndedError | SessionAttachError>;
   /**
    * How the session ended, once the control plane says it did (its `end` frame). Fails with
-   * `SessionAttachError` when the socket could not be kept open.
+   * `SessionAttachError` when the socket could not be kept open, at once (close code 1008) when
+   * the control plane closed it because the credential was revoked or expired.
    */
   readonly exit: Effect.Effect<SessionEnded, SessionAttachError>;
 }

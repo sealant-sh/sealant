@@ -213,6 +213,32 @@ describe("the session attach socket", () => {
     expect(frames.at(-1)).toEqual({ text: { t: "end", status: "exited", exitCode: 143 } });
   });
 
+  it("names records the journal rotated away before the next record's sequence", async () => {
+    const live = Effect.runSync(Queue.unbounded<SealantSessionOutput>());
+    const baseUrl = await serve({
+      session: session(),
+      journal: { firstAvailable: 3n, records: ["d"], live },
+      record: () => ({ chunks: [], missingEvents: true }),
+    });
+    const { frames } = await attach(baseUrl, "from=1");
+    Effect.runSync(
+      Queue.offerAll(live, [
+        { kind: "skipped", from: 4n, to: 9n },
+        { kind: "output", sequence: 9n, data: new TextEncoder().encode("j") },
+      ]),
+    );
+
+    await eventually(() => frames.length === 6);
+    expect(frames).toEqual([
+      { text: { t: "skipped", from: "1", to: "3" } },
+      { text: { t: "seq", sequence: "3" } },
+      { binary: "d" },
+      { text: { t: "skipped", from: "4", to: "9" } },
+      { text: { t: "seq", sequence: "9" } },
+      { binary: "j" },
+    ]);
+  });
+
   it("resumes from the requested journal sequence", async () => {
     const { journal } = liveJournal(["a", "b", "c"]);
     const baseUrl = await serve({ session: session(), journal });

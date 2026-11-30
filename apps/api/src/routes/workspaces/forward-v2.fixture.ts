@@ -1,11 +1,13 @@
 import { createServer, type Server } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
-import type {
-  AccessTokenRepo,
-  WorkspaceRepo,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceSessionRepo,
+import {
+  type AccessTokenRepo,
+  type ControlPlaneEventBus,
+  ControlPlaneEventBusLayer,
+  type WorkspaceRepo,
+  type WorkspaceRuntimeInstanceRepo,
+  type WorkspaceSessionRepo,
 } from "@sealant/db";
 import type { ForwardEndpoint } from "@sealant/sdk/internal/forward";
 import type { SealantRuntime } from "@sealant/workspaces";
@@ -48,6 +50,8 @@ export const serveForwardRoutes = async (options: {
   >;
   readonly release: "current" | "previous";
   readonly requestsPerMinute: number;
+  /** The bus revocations arrive on; one in memory that announces nothing when not given. */
+  readonly bus?: Layer.Layer<ControlPlaneEventBus>;
 }): Promise<ServedCore> => {
   const [{ servicePrincipalMiddleware, makeServicePrincipals }, budgets, upgrade, v2, legacy] =
     await Promise.all([
@@ -61,7 +65,11 @@ export const serveForwardRoutes = async (options: {
     options.release === "current"
       ? Layer.mergeAll(legacy.WorkspaceForwardRoute, v2.WorkspaceForwardV2Route)
       : legacy.WorkspaceForwardRoute
-  ).pipe(HttpRouter.provideRequest(options.services));
+  ).pipe(
+    HttpRouter.provideRequest(
+      Layer.merge(options.services, options.bus ?? ControlPlaneEventBusLayer.layerMemory),
+    ),
+  );
   const gate = servicePrincipalMiddleware(makeServicePrincipals(FORWARD_SERVICE_KEY), undefined, {
     window: budgets.makeRateWindow(),
     requestsPerMinute: options.requestsPerMinute,

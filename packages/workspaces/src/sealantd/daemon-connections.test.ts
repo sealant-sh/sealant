@@ -95,6 +95,10 @@ const fakeDaemon = Effect.sync(() => {
     dotfilesApply: unscripted("dotfilesApply"),
     shutdown: unscripted("shutdown"),
     events: Stream.fromEffectDrain(Deferred.await(connection.hangUp)),
+    replaySpooledEvents: Effect.die("unscripted call replaySpooledEvents"),
+    claimSpooledEvents: Effect.die("unscripted call claimSpooledEvents"),
+    ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
+    eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
   });
 
   const runtime = SealantRuntime.of({

@@ -577,7 +577,10 @@ export const handleWebhook = Effect.fn("sealant.github.handle_webhook")(function
     "Failed to load existing webhook delivery.",
   );
 
-  if (existingDelivery !== undefined && existingDelivery.status !== "received") {
+  // A delivery already processed or ignored is answered as before: GitHub's redelivery of it
+  // changes nothing. One whose processing failed, or never finished, runs again: a redelivery is
+  // how GitHub retries it.
+  if (existingDelivery?.status === "processed" || existingDelivery?.status === "ignored") {
     return {
       deliveryId,
       status: existingDelivery.status,

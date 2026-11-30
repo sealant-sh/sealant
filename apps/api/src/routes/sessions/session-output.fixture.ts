@@ -28,7 +28,6 @@ import {
 import { TelemetryQuery } from "@sealant/telemetry";
 import {
   SealantRuntime,
-  SealantSessionOutputCut,
   type SealantSession,
   type SealantSessionExit,
   type SealantSessionOutput,
@@ -83,23 +82,27 @@ export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSes
         nextSequence: next,
         ...(journal.exit === undefined ? {} : { exit: journal.exit }),
       }),
-    followSessionOutput: (sessionId, from) => {
-      if (from < journal.firstAvailable) {
-        return Stream.fail(new SealantSessionOutputCut({ sessionId, reason: "rotated out" }));
-      }
+    followSessionOutput: (_sessionId, from) => {
+      // As sealantd's attach does, a cursor older than the journal starts at its first record,
+      // and the records before it are named gone.
+      const rotated: SealantSessionOutput[] =
+        from < journal.firstAvailable
+          ? [{ kind: "skipped", from, to: journal.firstAvailable }]
+          : [];
       const replay = Stream.fromIterable(
         journal.records.flatMap((text, index): SealantSessionOutput[] => {
           const sequence = journal.firstAvailable + BigInt(index);
           return sequence < from ? [] : [{ kind: "output", sequence, data: encoder.encode(text) }];
         }),
       );
+      const head = Stream.concat(Stream.fromIterable(rotated), replay);
       const rest =
         journal.live !== undefined
           ? Stream.fromQueue(journal.live).pipe(Stream.takeUntil((item) => item.kind === "exited"))
           : journal.exit !== undefined
             ? Stream.succeed<SealantSessionOutput>({ kind: "exited", ...journal.exit })
             : Stream.never;
-      return Stream.concat(replay, rest);
+      return Stream.concat(head, rest);
     },
     writeSessionInput: (_sessionId, data) =>
       Effect.sync(() => {

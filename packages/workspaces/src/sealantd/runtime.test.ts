@@ -42,6 +42,7 @@ import {
   SealantRuntimeLive,
   SealantTransport,
   TransportError,
+  type SealantSessionOutput,
   type SealantTransportService,
 } from "./runtime.js";
 
@@ -77,7 +78,7 @@ const daemonVersion = (() => {
       JSON.parse(readFileSync(new URL("../images/boat/runtime-pin.json", import.meta.url), "utf8")),
     );
   if (createHash("sha256").update(readFileSync(SEALANTD_BIN)).digest("hex") === pin.sealantd) {
-    // `ghcr.io/…/sealantd-next:0.21.0-next.224@sha256:…`: the first x.y.z is the tag's.
+    // `ghcr.io/…/sealantd-next:0.21.0-next.231@sha256:…`: the first x.y.z is the tag's.
     return versionIn(pin.source);
   }
   const printed = spawnSync(SEALANTD_BIN, ["--print-capabilities"], {
@@ -166,6 +167,16 @@ const TARGET = {
   containerId: "unused",
   socketPath: "unused",
 };
+
+/** A followed journal as text: each record with its sequence, each gap, the exit. */
+const shown = (items: Iterable<SealantSessionOutput>) =>
+  Array.from(items, (item) =>
+    item.kind === "output"
+      ? `${item.sequence}:${Buffer.from(item.data).toString()}`
+      : item.kind === "skipped"
+        ? `skipped ${item.from}..${item.to}`
+        : `exited ${String(item.exitCode)}`,
+  );
 
 describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free)", () => {
   it("connect -> health round-trips a HEALTHY control channel", async () => {
@@ -399,6 +410,33 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
       }
     },
   );
+
+  it("follows a session's journal with the sequences sealantd stamped, from any cursor, to its exit", async () => {
+    const followed = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const session = yield* runtime.connect(TARGET);
+          const opened = yield* session.openSession({
+            shell: "/bin/sh",
+            args: ["-c", "printf one; sleep 0.2; printf two; sleep 0.2; printf three; exit 3"],
+            mode: "pipe",
+            cols: 80,
+            rows: 24,
+          });
+          const all = yield* Stream.runCollect(session.followSessionOutput(opened.sessionId, 0n));
+          const fromSecond = yield* Stream.runCollect(
+            session.followSessionOutput(opened.sessionId, 1n),
+          );
+          return { all, fromSecond };
+        }),
+      ).pipe(Effect.provide(TestLayer)),
+    );
+
+    expect(shown(followed.all)).toEqual(["0:one", "1:two", "2:three", "exited 3"]);
+    // Replay from a later cursor keeps the journal's own numbering, and nothing was rotated away.
+    expect(shown(followed.fromSecond)).toEqual(["1:two", "2:three", "exited 3"]);
+  });
 
   it("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", async () => {
     // Spy transport: wraps the local-socket transport and records the Duplex it yielded so we can

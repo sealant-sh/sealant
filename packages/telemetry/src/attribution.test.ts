@@ -44,7 +44,7 @@ describe("attributeBatch", () => {
       event({ eventId: "boot", executionId: undefined }),
       event({ eventId: "foreign", executionId: "run_other_workspace" }),
     ];
-    const attributed = attributeBatch(batch, new Map([["run_ssh", "run_ssh"]]));
+    const { attributed } = attributeBatch(batch, new Map([["run_ssh", "run_ssh"]]));
 
     expect(attributed[0]?.attributedRunId).toBe("run_ssh");
     // Untagged daemon events (boot, heartbeats) fall back to the connection's default run.
@@ -55,7 +55,18 @@ describe("attributeBatch", () => {
 
   it("leaves unresolved events untouched (same object, no copy)", () => {
     const untouched = event({ eventId: "x" });
-    const [result] = attributeBatch([untouched], new Map());
-    expect(result).toBe(untouched);
+    const { attributed } = attributeBatch([untouched], new Map());
+    expect(attributed[0]).toBe(untouched);
+  });
+
+  it("keeps a file change no execution claims out of every run, and attributes a claimed one", () => {
+    const batch = [
+      event({ eventId: "overlap", payloadCase: "fileChange", executionId: undefined }),
+      event({ eventId: "lone", payloadCase: "fileChange", executionId: "run_ssh" }),
+    ];
+    const { attributed, unassigned } = attributeBatch(batch, new Map([["run_ssh", "run_ssh"]]));
+
+    expect(unassigned.map((e) => e.eventId)).toEqual(["overlap"]);
+    expect(attributed.map((e) => [e.eventId, e.attributedRunId])).toEqual([["lone", "run_ssh"]]);
   });
 });
