@@ -31,8 +31,15 @@ export {
 export {
   consumeRunExecJobs,
   parseRunExecAsUserRequestedMessage,
+  parseRunExecDispatchPayload,
   parseRunExecRequestedMessage,
-  publishRunExecRequested,
+  parseRunExecWakeUpMessage,
+  publishRunExecWakeUp,
+  runExecDispatchKinds,
+  runExecDispatchMessageKind,
+  runExecDispatchOf,
+  runExecDispatchQueue,
+  runExecDispatchQueueName,
   runExecAsUserQueue,
   runExecAsUserQueueName,
   runExecAsUserRequestedMessageKind,
@@ -47,6 +54,7 @@ export {
   type RunExecConsumerMessage,
   type RunExecRequestInput,
   type RunExecRequestedMessage,
+  type RunExecWakeUpMessage,
 } from "./run-exec-queue.js";
 
 export {

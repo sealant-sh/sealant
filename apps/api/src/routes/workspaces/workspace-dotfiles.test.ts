@@ -3,9 +3,10 @@
  * applied as their user. The request is checked before the executor is reached (a service key, never
  * root, a home sealant writes into and nobody else's logins hold, a URL with no credential,
  * something to apply), the daemon must report `dotfiles.user`, the stage script's
- * refusals become stable codes, the archives go over stdin (never into the script or the job), and
- * a `dotfiles` run is queued naming only the staged directory. Driven against fake repositories, a
- * recording stage channel and a recording publisher; nothing reaches an executor.
+ * refusals become stable codes, the archives go over stdin (never into the script or the run's
+ * dispatch), and a `dotfiles` run is created with its dispatch naming only the staged directory.
+ * Driven against fake repositories, a recording stage channel and a recording wake-up; nothing
+ * reaches an executor.
  */
 import {
   WorkspaceBadGatewayError,
@@ -14,9 +15,10 @@ import {
   WorkspaceInternalServerError,
   WorkspaceNotFoundError,
 } from "@sealant/api-contracts";
-import type { Run, RunRepoService } from "@sealant/db";
+import type { CreateRunInput, Run, RunRepoService } from "@sealant/db";
 import {
   RunRepo,
+  RunRepoUnexpectedError,
   WorkspaceCredentialHomeRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -29,7 +31,11 @@ import type {
   DotfilesStageResult,
   RunDotfilesApply,
 } from "@sealant/workspaces";
-import { DOTFILES_STAGE_EXIT, dotfilesStagePath } from "@sealant/workspaces";
+import {
+  DOTFILES_STAGE_EXIT,
+  dotfilesStagePath,
+  parseRunExecDispatchPayload,
+} from "@sealant/workspaces";
 import { Effect, Layer, Result, Tracer } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -87,8 +93,15 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
   const cleanups: string[] = [];
   const created: Run[] = [];
   const failedRuns: string[] = [];
-  const published: Array<{ readonly runId: string; readonly dotfiles?: RunDotfilesApply }> = [];
-  let publishFails = false;
+  // What each dispatch committed with its run carries for the worker.
+  const published: Array<{
+    readonly runId: string;
+    readonly dotfiles?: RunDotfilesApply;
+    readonly trace?: unknown;
+  }> = [];
+  const wakes: string[] = [];
+  let createFails = false;
+  let wakeFails = false;
   const channel: DotfilesStageChannel = {
     stage: (_target, script, stdin) =>
       Effect.suspend(() => {
@@ -122,15 +135,29 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     Layer.succeed(
       RunRepo,
       fakeService<RunRepoService>({
-        createRun: (input: {
-          readonly id: string;
-          readonly harnessId: string;
-          readonly metadata?: Record<string, unknown>;
-        }) =>
-          Effect.sync(() => {
+        createRun: (input: CreateRunInput) =>
+          Effect.suspend(() => {
+            if (createFails) {
+              return Effect.fail(
+                new RunRepoUnexpectedError({
+                  operation: "createRun",
+                  message: "the transaction did not commit",
+                  cause: new Error("connection reset"),
+                }),
+              );
+            }
             const row = { ...runRow(input), metadata: input.metadata ?? null };
             created.push(row);
-            return row;
+            const dispatch = input.dispatch;
+            if (dispatch !== undefined) {
+              const message = parseRunExecDispatchPayload(dispatch.kind, dispatch.payload);
+              published.push({
+                runId: message.runId,
+                ...(message.dotfiles === undefined ? {} : { dotfiles: message.dotfiles }),
+                ...(dispatch.trace === undefined ? {} : { trace: dispatch.trace }),
+              });
+            }
+            return Effect.succeed(row);
           }),
         markRunFailed: (input: { readonly id: string }) =>
           Effect.sync(() => {
@@ -140,9 +167,9 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
       }),
     ),
     Layer.succeed(RunExecPublisherService, {
-      publishRequested: (input) => {
-        if (publishFails) return Promise.reject(new Error("queue down"));
-        published.push(input);
+      wake: ({ runId }) => {
+        if (wakeFails) return Promise.reject(new Error("queue down"));
+        wakes.push(runId);
         return Promise.resolve();
       },
     }),
@@ -196,8 +223,12 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     created,
     failedRuns,
     published,
-    failPublish: () => {
-      publishFails = true;
+    wakes,
+    failCreate: () => {
+      createFails = true;
+    },
+    failWake: () => {
+      wakeFails = true;
     },
   };
 };
@@ -245,11 +276,11 @@ describe("applyWorkspaceDotfiles", () => {
             bootstrap: true,
           },
         },
-        // The job continues the apply's trace.
+        // The run's execution continues the apply's trace.
         trace: { traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/) },
       },
     ]);
-    // Nothing of an archive reaches the job.
+    // Nothing of an archive reaches the dispatch.
     expect(JSON.stringify(world.published)).not.toContain(ARCHIVE);
     expect(world.cleanups).toEqual([]);
   });
@@ -322,14 +353,27 @@ describe("applyWorkspaceDotfiles", () => {
     );
   });
 
-  it("removes the staged archives and fails the run when the job is not enqueued", async () => {
+  it("removes the staged archives when the run and its dispatch are not created", async () => {
     const world = newWorld();
-    world.failPublish();
+    world.failCreate();
     const refusal = failed(await world.apply({ archives: [{ data: ARCHIVE }] }));
     expect(refusal).toBeInstanceOf(WorkspaceInternalServerError);
-    const runId = world.created[0]?.id ?? "";
-    expect(world.cleanups).toEqual([`rm -rf -- '${dotfilesStagePath(runId)}'`]);
-    expect(world.failedRuns).toEqual([runId]);
+    expect(world.created).toEqual([]);
+    expect(world.cleanups).toHaveLength(1);
+    expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
+  });
+
+  it("answers the queued run when its wake-up is lost: its dispatch committed with it", async () => {
+    const world = newWorld();
+    world.failWake();
+    const run = succeeded(await world.apply({ archives: [{ data: ARCHIVE }] }));
+    expect(run.status).toBe("queued");
+    // The worker's reaper wakes the dispatch again; the archives stay for it.
+    expect(world.published).toHaveLength(1);
+    expect(world.published[0]?.runId).toBe(run.runId);
+    expect(world.wakes).toEqual([]);
+    expect(world.cleanups).toEqual([]);
+    expect(world.failedRuns).toEqual([]);
   });
 
   it("answers another owner's workspace as not found", async () => {

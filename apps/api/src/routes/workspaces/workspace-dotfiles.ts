@@ -7,7 +7,8 @@
  * archives are staged root-only for the run (one exec; the bytes over stdin, never argv). Then a run
  * (`harnessId` `dotfiles`) is queued: the worker calls `dotfiles.apply` with the run as the
  * execution, so the bootstrap's output and exit are that run's record, and removes the staged
- * archives. Nothing of the request (no archive, no URL) is kept in the job row past its pickup.
+ * archives. Nothing of the request (no archive, no URL) is kept in the run's dispatch past the
+ * worker's claim.
  */
 import { randomUUID } from "node:crypto";
 
@@ -31,11 +32,12 @@ import {
   dotfilesUserProblem,
   homePathProblem,
   liveDotfilesStageChannel,
+  runExecDispatchOf,
   type DotfilesStageChannel,
 } from "@sealant/workspaces";
 import { Duration, Effect, Result } from "effect";
 
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { mapRun } from "../runs/runs.module.js";
@@ -191,6 +193,8 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
         ? Effect.void
         : channel.run(target, buildDotfilesCleanupScript(runId)).pipe(Effect.ignore);
     const runs = yield* RunRepo;
+    const repository = payload.repository;
+    // The run and its dispatch commit together, or neither does and the staged archives go.
     const run = yield* runs
       .createRun({
         id: runId,
@@ -206,54 +210,35 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
             home: payload.home,
           },
         },
+        dispatch: runExecDispatchOf(
+          {
+            runId,
+            dotfiles: {
+              ...who,
+              ...(archives.length === 0 ? {} : { archiveDir: dotfilesStagePath(runId) }),
+              ...(repository === undefined
+                ? {}
+                : {
+                    repository: {
+                      url: repository.url,
+                      ...(repository.ref === undefined ? {} : { reference: repository.ref }),
+                      ...(repository.manager === undefined ? {} : { manager: repository.manager }),
+                      bootstrap: repository.bootstrap ?? true,
+                      ...(repository.bootstrapCommand === undefined
+                        ? {}
+                        : { bootstrapCommand: repository.bootstrapCommand }),
+                    },
+                  }),
+            },
+          },
+          yield* currentTraceCarrier,
+        ),
       })
       .pipe(
         Effect.tapError(() => removeStaged),
         (self) => withInternalError(self, "Failed to create the dotfiles run."),
       );
-
-    const publisher = yield* RunExecPublisherService;
-    const requestTrace = yield* currentTraceCarrier;
-    const repository = payload.repository;
-    yield* Effect.tryPromise(() =>
-      publisher.publishRequested({
-        trace: requestTrace,
-        runId: run.id,
-        dotfiles: {
-          ...who,
-          ...(archives.length === 0 ? {} : { archiveDir: dotfilesStagePath(runId) }),
-          ...(repository === undefined
-            ? {}
-            : {
-                repository: {
-                  url: repository.url,
-                  ...(repository.ref === undefined ? {} : { reference: repository.ref }),
-                  ...(repository.manager === undefined ? {} : { manager: repository.manager }),
-                  bootstrap: repository.bootstrap ?? true,
-                  ...(repository.bootstrapCommand === undefined
-                    ? {}
-                    : { bootstrapCommand: repository.bootstrapCommand }),
-                },
-              }),
-        },
-      }),
-    ).pipe(
-      Effect.tapError(() =>
-        Effect.all(
-          [
-            removeStaged,
-            runs
-              .markRunFailed({
-                id: runId,
-                errorMessage: "The dotfiles run was not enqueued; nothing was applied.",
-              })
-              .pipe(Effect.ignore),
-          ],
-          { discard: true },
-        ),
-      ),
-      (self) => withInternalError(self, "Failed to enqueue the dotfiles run."),
-    );
+    yield* wakeDispatchedRun(run.id);
 
     return mapRun(run);
   },

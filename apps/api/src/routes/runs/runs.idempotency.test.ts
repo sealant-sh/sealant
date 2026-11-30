@@ -1,6 +1,6 @@
 /**
  * `POST /v1/runs` with an `idempotency-key`: a retry of a create whose answer was lost answers the
- * run the first create made, starting nothing, spending no budget and enqueuing nothing; a key
+ * run the first create made, starting nothing, spending no budget and dispatching nothing; a key
  * reused for another workspace is refused; and a create that loses a race to another with the same
  * key answers the winner's run. Served through the real `ControlPlaneAPI` over stub repositories.
  */
@@ -83,8 +83,8 @@ const world = (options: { readonly stored?: Run; readonly racedBy?: Run } = {}) 
       Layer.succeed(
         RunExecPublisherService,
         fakeService({
-          publishRequested: async () => {
-            calls.push("publishRequested");
+          wake: async () => {
+            calls.push("wake");
           },
         }),
       ),
@@ -129,25 +129,20 @@ describe("POST /v1/runs with an idempotency-key", () => {
     expect(calls).toEqual(["getRunByIdempotencyKey"]);
   });
 
-  it("creates the run with the key the first time, and enqueues it", async () => {
+  it("creates the run with the key the first time, with its dispatch, and wakes a worker", async () => {
     const { calls, keysCreated, create } = world();
     const answer = await create({ workspaceId: "ws_a" }, "key_new");
     expect(answer.status).toBe(201);
     expect(keysCreated).toEqual(["key_new"]);
-    expect(calls).toEqual([
-      "getRunByIdempotencyKey",
-      "listRuns",
-      "createRunOnce",
-      "publishRequested",
-    ]);
+    expect(calls).toEqual(["getRunByIdempotencyKey", "listRuns", "createRunOnce", "wake"]);
   });
 
-  it("answers the winner's run when a create with the same key won the race, enqueuing nothing", async () => {
+  it("answers the winner's run when a create with the same key won the race, waking nothing", async () => {
     const { calls, create } = world({ racedBy: earlierRun });
     const answer = await create({ workspaceId: "ws_a" }, "key_1");
     expect(answer.status).toBe(201);
     expect(answer.json).toMatchObject({ runId: "run_first" });
-    expect(calls).not.toContain("publishRequested");
+    expect(calls).not.toContain("wake");
   });
 
   it("refuses a key an earlier create used for a run in another workspace", async () => {
@@ -161,6 +156,6 @@ describe("POST /v1/runs with an idempotency-key", () => {
   it("without a key, creates through the unkeyed path", async () => {
     const { calls, create } = world({ stored: earlierRun });
     expect((await create({ workspaceId: "ws_a" })).status).toBe(201);
-    expect(calls).toEqual(["listRuns", "createRun", "publishRequested"]);
+    expect(calls).toEqual(["listRuns", "createRun", "wake"]);
   });
 });

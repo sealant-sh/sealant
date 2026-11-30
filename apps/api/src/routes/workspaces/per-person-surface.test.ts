@@ -17,6 +17,7 @@ import {
   WorkspaceBuildJobRepo,
   WorkspaceRepo,
   type ConnectedAccountRepoService,
+  type CreateRunInput,
   type Run,
   type RunRepoService,
   type WorkspaceAttemptRepoService,
@@ -238,9 +239,12 @@ describe("a process as a Linux user", () => {
     options: {
       readonly adapter?: WorkspaceRuntimeInstance["adapter"];
       readonly ready?: boolean;
+      /** The queue refuses every wake-up. */
+      readonly wakeFails?: boolean;
     } = {},
   ) => {
     const checked: string[] = [];
+    const wakes: string[] = [];
     const created: Array<{ processUser?: string }> = [];
     const published: Array<{ user?: string; checkedExecutorRunId?: string }> = [];
     const opened: unknown[] = [];
@@ -274,19 +278,29 @@ describe("a process as a Linux user", () => {
       Layer.succeed(
         RunRepo,
         fakeService<RunRepoService>({
-          createRun: (input: { id: string; processUser?: string }) => {
+          createRun: (input: CreateRunInput) => {
             created.push(input.processUser === undefined ? {} : { processUser: input.processUser });
+            // What the worker executes commits with the run, as its dispatch.
+            const payload: { user?: string; checkedExecutorRunId?: string } | undefined =
+              input.dispatch?.payload;
+            if (payload !== undefined) {
+              published.push(
+                payload.user === undefined
+                  ? {}
+                  : {
+                      user: payload.user,
+                      checkedExecutorRunId: payload.checkedExecutorRunId ?? "",
+                    },
+              );
+            }
             return Effect.succeed(execRunRow(input));
           },
         }),
       ),
       Layer.succeed(capabilities.RunExecPublisherService, {
-        publishRequested: (input: { user?: string; checkedExecutorRunId?: string }) => {
-          published.push(
-            input.user === undefined
-              ? {}
-              : { user: input.user, checkedExecutorRunId: input.checkedExecutorRunId ?? "" },
-          );
+        wake: ({ runId }) => {
+          if (options.wakeFails === true) return Promise.reject(new Error("queue down"));
+          wakes.push(runId);
           return Promise.resolve();
         },
       }),
@@ -348,7 +362,7 @@ describe("a process as a Linux user", () => {
           })
           .pipe(Effect.provide(layer)),
       );
-    return { exec, session, checked, created, published, opened };
+    return { exec, session, checked, created, published, opened, wakes };
   };
 
   const allowed: ProcessUserCheck = { supported: true, exitCode: 0 };
@@ -439,6 +453,16 @@ describe("a process as a Linux user", () => {
     expect(w.checked).toEqual([]);
     expect(w.created).toEqual([]);
     expect(w.published).toEqual([]);
+  });
+
+  it("answers a queued exec run whose wake-up was lost, its dispatch committed with it", async () => {
+    const w = world(allowed, { wakeFails: true });
+    const ran = await w.exec("m4lice000");
+    expect(Result.isSuccess(ran) ? ran.success.status : undefined).toBe("queued");
+    // The worker's reaper wakes the dispatch; the run never waits with nothing behind it.
+    expect(w.created).toEqual([{ processUser: "m4lice000" }]);
+    expect(w.published).toEqual([{ user: "m4lice000", checkedExecutorRunId: "run_1" }]);
+    expect(w.wakes).toEqual([]);
   });
 
   it("asks nothing for an exec without a user", async () => {

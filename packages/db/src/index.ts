@@ -332,6 +332,20 @@ export {
 } from "./repositories/connected-accounts.js";
 
 export {
+  RunExecDispatchRepo,
+  RunExecDispatchRepoError,
+  RunExecDispatchRepoLive,
+  type ClaimRunExecDispatchInput,
+  type LapsedRunExecDispatch,
+  type RenewRunExecDispatchLeaseInput,
+  type RunExecDispatchClaim,
+  type RunExecDispatchRepoService,
+  type SettledRunExecDispatch,
+  type SettleLapsedRunExecDispatchInput,
+  type UnclaimedRunExecDispatch,
+} from "./repositories/run-exec-dispatches.js";
+
+export {
   RunRepo,
   RunRepoInvariantError,
   RunRepoLive,
@@ -345,6 +359,7 @@ export {
   type MarkRunFailedInput,
   type MarkRunRunningInput,
   type RunExecClaim,
+  type RunExecDispatchInput,
   type RunRepoError,
   type RunRepoService,
 } from "./repositories/runs.js";
@@ -394,6 +409,7 @@ export {
   githubWebhookDeliveryStatusValues,
   packageResolutionCacheEntries,
   profileConnectedAccounts,
+  runExecDispatches,
   runModeValues,
   runs,
   runStatusValues,
@@ -465,6 +481,8 @@ export {
   type ProfileConnectedAccount,
   type Run,
   type RunExecCommandRecord,
+  type RunExecDispatch,
+  type RunExecDispatchTrace,
   type RunFileChange,
   type RunMode,
   type RunStatus,

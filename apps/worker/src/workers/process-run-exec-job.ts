@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
+
 /**
- * The run-exec job: claims the run, resolves the workspace's runtime, and hands the run to its
- * framing. The exec recorder, with the exec and harness framings, lives in @sealant/telemetry, so
+ * The run-exec job: claims the run (from its dispatch, or for an older API's queued command),
+ * resolves the workspace's runtime, and hands the run to its framing. The exec recorder, with the exec and harness framings, lives in @sealant/telemetry, so
  * the API can run an exec in its own request with the same recording; the dotfiles framing stays
  * here.
  */
@@ -8,6 +10,7 @@ import type { CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
   type RunExecClaim,
+  RunExecDispatchRepo,
   RunRepo,
   WorkspaceAttemptRepo,
   WorkspaceRepo,
@@ -28,7 +31,9 @@ import {
   dotfilesStagePath,
   liveDotfilesStageChannel,
   liveProcessUserChannel,
+  parseRunExecDispatchPayload,
   processUserCheckOutcome,
+  runExecDispatchKinds,
   type DotfilesStageChannel,
   type ProcessUserChannel,
   type RunDotfilesApply,
@@ -39,7 +44,7 @@ import {
   type SealantTargetDerivationOptions,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Cause, Duration, Effect, Result, type Tracer } from "effect";
+import { Cause, Clock, Duration, Effect, Result, type Tracer } from "effect";
 
 /** How long `dotfiles.apply` may take to answer: the clone and the apply, not the bootstrap. */
 const DOTFILES_APPLY_TIMEOUT = Duration.minutes(10);
@@ -289,58 +294,37 @@ export const runExecClaimAction = (
   }
 };
 
-/** The Effect pipeline: claim the run, resolve container, exec+capture, diff, mark terminal. */
-export const processRunExecJobEffect = (
-  options: ProcessRunExecJobOptions,
-): Effect.Effect<
-  void,
-  unknown,
+type ExecuteRunRequirements =
   | RunRepo
   | WorkspaceRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceAttemptRepo
   | ConnectedAccountRepo
   | SealantRuntime
-  | TelemetrySink
-> =>
+  | TelemetrySink;
+
+/** Exactly one framing, and a user only on the exec framing: why a job is refused, or none. */
+const framingProblem = (options: ProcessRunExecJobOptions): string | undefined => {
+  const { command, commands, dotfiles, user } = options;
+  if ([command, commands, dotfiles].filter((framing) => framing !== undefined).length !== 1) {
+    return `Run-exec job for ${options.runId} must carry exactly one framing.`;
+  }
+  if (user !== undefined && commands === undefined) {
+    return `Run-exec job for ${options.runId}: only the exec framing runs as a user.`;
+  }
+  return undefined;
+};
+
+/**
+ * A run already moved to `running` for this worker: resolve its executor, exec and capture, read
+ * its changes, mark it terminal. Every exit path moves the run off `running`.
+ */
+const executeClaimedRun = (
+  options: ProcessRunExecJobOptions,
+): Effect.Effect<void, unknown, ExecuteRunRequirements> =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const { command, commands, dotfiles, user } = options;
-    if ([command, commands, dotfiles].filter((framing) => framing !== undefined).length !== 1) {
-      return yield* Effect.fail(
-        new Error(`Run-exec job for ${options.runId} must carry exactly one framing.`),
-      );
-    }
-    if (user !== undefined && commands === undefined) {
-      return yield* Effect.fail(
-        new Error(`Run-exec job for ${options.runId}: only the exec framing runs as a user.`),
-      );
-    }
-    const claim = yield* runs.claimRunForExec({ id: options.runId });
-    const action = runExecClaimAction(claim);
-    if (action === "skip-terminal") {
-      yield* Effect.logInfo(
-        `Run-exec job for ${options.runId} redelivered after the run reached ${
-          claim.outcome === "not-found" ? "an unknown state" : claim.run.status
-        }; nothing to do.`,
-      );
-      return;
-    }
-    if (action === "fail-missing") {
-      return yield* Effect.fail(new Error(`Run-exec job for unknown run ${options.runId}.`));
-    }
-    if (action === "fail-already-running") {
-      yield* runs
-        .markRunFailed({
-          id: options.runId,
-          errorMessage:
-            "Run-exec job was redelivered while the run was already marked running: a previous delivery died mid-run or is still executing. Failed rather than executed twice.",
-        })
-        .pipe(Effect.ignore);
-      return;
-    }
-
-    // From here the run is claimed: every exit path must move it off "running".
     const { target, attemptId, launchCredentialInjections } = yield* resolveRuntimeTarget(
       options.runId,
       options.targetOptions ?? {},
@@ -389,7 +373,7 @@ export const processRunExecJobEffect = (
         ? produceExecRun(options.runId, target, commands, user)
         : command !== undefined
           ? produceHarnessRun(options.runId, target, command)
-          : Effect.void; // unreachable: the framing guard above rejected the neither-set case
+          : Effect.void; // unreachable: the framing guard rejected the neither-set case
 
     yield* settleClaimedRun(
       {
@@ -401,4 +385,193 @@ export const processRunExecJobEffect = (
       },
       produce,
     );
+  });
+
+/**
+ * A whole command an older API queued (the legacy run-exec queues): claim the run, then execute
+ * it. A run with a dispatch never comes this way.
+ */
+export const processRunExecJobEffect = (
+  options: ProcessRunExecJobOptions,
+): Effect.Effect<void, unknown, ExecuteRunRequirements> =>
+  Effect.gen(function* () {
+    const runs = yield* RunRepo;
+    const problem = framingProblem(options);
+    if (problem !== undefined) return yield* Effect.fail(new Error(problem));
+    const claim = yield* runs.claimRunForExec({ id: options.runId });
+    const action = runExecClaimAction(claim);
+    if (action === "skip-terminal") {
+      yield* Effect.logInfo(
+        `Run-exec job for ${options.runId} redelivered after the run reached ${
+          claim.outcome === "not-found" ? "an unknown state" : claim.run.status
+        }; nothing to do.`,
+      );
+      return;
+    }
+    if (action === "fail-missing") {
+      return yield* Effect.fail(new Error(`Run-exec job for unknown run ${options.runId}.`));
+    }
+    if (action === "fail-already-running") {
+      yield* runs
+        .markRunFailed({
+          id: options.runId,
+          errorMessage:
+            "Run-exec job was redelivered while the run was already marked running: a previous delivery died mid-run or is still executing. Failed rather than executed twice.",
+        })
+        .pipe(Effect.ignore);
+      return;
+    }
+    yield* executeClaimedRun(options);
+  });
+
+/**
+ * How long a claim on a dispatch lasts without renewal. The worker renews it every third of this
+ * while the run executes, so only a worker that stopped (crashed, or lost the database for this
+ * long) lets it lapse, and the reaper then fails the run.
+ */
+export const RUN_EXEC_LEASE = Duration.minutes(2);
+
+/**
+ * `effect`, with this claim's lease renewed every third of `lease` until it ends. A renewal that
+ * fails (the database blinked) is logged and tried again at the next beat; one that finds the
+ * claim gone (the reaper settled the run after a lapse) stops renewing: the run's outcome was
+ * already written as unknown, and whatever this execution records next is written as it would be.
+ */
+export const withDispatchLease = <A, E, R>(
+  claim: { readonly runId: string; readonly claimedBy: string },
+  lease: Duration.Duration,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R | RunExecDispatchRepo> =>
+  Effect.gen(function* () {
+    const dispatches = yield* RunExecDispatchRepo;
+    const leaseDurationMs = Duration.toMillis(lease);
+    const renew = Effect.gen(function* () {
+      const now = new Date(yield* Clock.currentTimeMillis);
+      return yield* dispatches.renewLease({ ...claim, now, leaseDurationMs });
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(`Run ${claim.runId}: its lease was not renewed this beat.`, error).pipe(
+          Effect.as(true),
+        ),
+      ),
+    );
+    const heartbeat = renew.pipe(
+      Effect.delay(Duration.millis(Math.max(1, Math.floor(leaseDurationMs / 3)))),
+      Effect.repeat({ while: (held) => held }),
+      Effect.andThen(
+        Effect.logWarning(
+          `Run ${claim.runId}: its claim is no longer this worker's; the lease is not renewed.`,
+        ),
+      ),
+    );
+    return yield* Effect.scoped(Effect.andThen(Effect.forkScoped(heartbeat), effect));
+  });
+
+export interface ProcessRunExecDispatchOptions extends Pick<
+  ProcessRunExecJobOptions,
+  "credentialCipher" | "targetOptions" | "processUserChannel"
+> {
+  readonly runId: string;
+  /** This worker (`WORKER_ID`); each claim adds a token of its own. */
+  readonly workerId: string;
+  /** For tests; defaults to `RUN_EXEC_LEASE`. */
+  readonly lease?: Duration.Duration;
+}
+
+/**
+ * A wake-up for a dispatched run: claim its dispatch, which starts the run and clears the stored
+ * command, then execute it under a renewed lease, and delete the dispatch once the run settled. A
+ * dispatch another worker took, or whose run settled, is left as it is: a run is started at most
+ * once. A worker that dies mid-run leaves the dispatch claimed; its lease lapses and the reaper
+ * fails the run.
+ */
+export const processRunExecDispatchEffect = (
+  options: ProcessRunExecDispatchOptions,
+): Effect.Effect<void, unknown, ExecuteRunRequirements | RunExecDispatchRepo> =>
+  runDispatchedRun(options, executeClaimedRun);
+
+/**
+ * {@link processRunExecDispatchEffect} with the claimed run's execution given: the framings above
+ * in production, a stand-in in tests.
+ */
+export const runDispatchedRun = <R>(
+  options: ProcessRunExecDispatchOptions,
+  execute: (options: ProcessRunExecJobOptions) => Effect.Effect<void, unknown, R>,
+): Effect.Effect<void, unknown, R | RunRepo | RunExecDispatchRepo> =>
+  Effect.gen(function* () {
+    const runs = yield* RunRepo;
+    const dispatches = yield* RunExecDispatchRepo;
+    const lease = options.lease ?? RUN_EXEC_LEASE;
+    const claimedBy = `${options.workerId}:${randomUUID()}`;
+    const claim = yield* dispatches.claim({
+      runId: options.runId,
+      claimedBy,
+      kinds: runExecDispatchKinds,
+      now: new Date(yield* Clock.currentTimeMillis),
+      leaseDurationMs: Duration.toMillis(lease),
+    });
+    if (claim.outcome === "not-pending") {
+      yield* Effect.logInfo(
+        `Run ${options.runId}: no unclaimed dispatch this worker reads; nothing to do.`,
+      );
+      return;
+    }
+    if (claim.outcome === "run-not-queued") {
+      yield* Effect.logInfo(
+        `Run ${options.runId} left queued (${claim.run.status}) before a worker took it; its dispatch was dropped.`,
+      );
+      return;
+    }
+
+    const finish = dispatches.finish({ runId: options.runId, claimedBy }).pipe(
+      Effect.tap((finished) =>
+        finished
+          ? Effect.void
+          : Effect.logWarning(
+              `Run ${options.runId} has not settled; its dispatch is left for the reaper.`,
+            ),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning(`Run ${options.runId}: its dispatch was not deleted.`, error),
+      ),
+    );
+    const parsed = yield* Effect.try(() =>
+      parseRunExecDispatchPayload(claim.kind, claim.payload),
+    ).pipe(
+      Effect.map((message) => ({
+        runId: options.runId,
+        ...(message.command === undefined ? {} : { command: message.command }),
+        ...(message.commands === undefined ? {} : { commands: message.commands }),
+        ...(message.dotfiles === undefined ? {} : { dotfiles: message.dotfiles }),
+        ...(message.user === undefined ? {} : { user: message.user }),
+        ...(message.checkedExecutorRunId === undefined
+          ? {}
+          : { checkedExecutorRunId: message.checkedExecutorRunId }),
+      })),
+      Effect.result,
+    );
+    if (Result.isFailure(parsed) || framingProblem(parsed.success) !== undefined) {
+      yield* runs
+        .markRunFailed({
+          id: options.runId,
+          errorMessage: "The run's dispatch could not be read; nothing was started.",
+        })
+        .pipe(Effect.ignore);
+      yield* finish;
+      return;
+    }
+    yield* withDispatchLease(
+      { runId: options.runId, claimedBy },
+      lease,
+      execute({
+        ...parsed.success,
+        ...(options.credentialCipher === undefined
+          ? {}
+          : { credentialCipher: options.credentialCipher }),
+        ...(options.targetOptions === undefined ? {} : { targetOptions: options.targetOptions }),
+        ...(options.processUserChannel === undefined
+          ? {}
+          : { processUserChannel: options.processUserChannel }),
+      }),
+    ).pipe(Effect.ensuring(finish));
   });

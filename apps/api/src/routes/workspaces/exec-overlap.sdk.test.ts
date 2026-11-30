@@ -19,7 +19,8 @@ import { randomUUID } from "node:crypto";
 import { ControlPlaneAPI } from "@sealant/api-contracts";
 import {
   createSealantDB,
-  RunRepo,
+  RunExecDispatchRepo,
+  RunExecDispatchRepoLive,
   RunRepoLive,
   SealantDB,
   user,
@@ -47,6 +48,8 @@ import {
   healthReport,
 } from "@sealant/telemetry/testing";
 import {
+  parseRunExecDispatchPayload,
+  runExecDispatchKinds,
   SealantRuntime,
   type SealantExecOptions,
   type SealantRuntimeService,
@@ -241,23 +244,32 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
       InlineByteaArtifactStoreLive.pipe(Layer.provide(dbLayer)),
     );
     const sinkLayer = PostgresTelemetrySinkLive.pipe(Layer.provide(storeLayer));
-    // The worker's half: a queued exec run is claimed and recorded as the worker records it.
+    // The worker's half: a woken exec run's dispatch is claimed and recorded as the worker
+    // records it.
     const worker = ManagedRuntime.make(
       Layer.mergeAll(
         RunRepoLive.pipe(Layer.provide(dbLayer)),
+        RunExecDispatchRepoLive.pipe(Layer.provide(dbLayer)),
         sinkLayer,
         Layer.succeed(SealantRuntime, daemon),
       ),
     );
     const jobs: Array<Promise<void>> = [];
     const publisher = Layer.succeed(RunExecPublisherService, {
-      publishRequested: (input) => {
+      wake: ({ runId }) => {
         jobs.push(
           worker.runPromise(
             Effect.gen(function* () {
-              const claim = yield* (yield* RunRepo).claimRunForExec({ id: input.runId });
+              const claim = yield* (yield* RunExecDispatchRepo).claim({
+                runId,
+                claimedBy: "worker-test",
+                kinds: runExecDispatchKinds,
+                now: new Date(),
+                leaseDurationMs: 60_000,
+              });
               if (claim.outcome !== "claimed") return yield* Effect.die(claim.outcome);
-              yield* produceExecRun(input.runId, TARGET, input.commands ?? []);
+              const message = parseRunExecDispatchPayload(claim.kind, claim.payload);
+              yield* produceExecRun(runId, TARGET, message.commands ?? []);
             }),
           ),
         );
