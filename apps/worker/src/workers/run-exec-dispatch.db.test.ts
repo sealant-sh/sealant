@@ -150,7 +150,7 @@ describe.skipIf(DATABASE_URL === undefined)("a dispatched run in the worker (Pos
       expect((yield* statusOf(runId))?.status).toBe("completed");
       // Its dispatch is gone once the run settled: nothing for the reaper, however late.
       const lapsed = yield* (yield* RunExecDispatchRepo).listLapsed({
-        now: new Date(8.64e15),
+        now: new Date("3000-01-01T00:00:00.000Z"),
         limit: 10_000,
       });
       expect(lapsed.map((row) => row.runId)).not.toContain(runId);
