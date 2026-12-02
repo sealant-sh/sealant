@@ -1,0 +1,106 @@
+/**
+ * The build job reaper with a queue to hand jobs to: it fails a job whose attempts are exhausted
+ * (with its run), hands every other recoverable job back to the build queue, and builds none of
+ * them itself, so the builds running at once stay the consumers' prefetch. A queued job is the
+ * reaper's only once its own delivery is overdue.
+ */
+import {
+  ConnectedAccountRepo,
+  GitHubInstallationRepo,
+  GitHubInstallationRepositoryCacheRepo,
+  WorkspaceAttemptRepo,
+  WorkspaceBuildJobRepo,
+  WorkspaceRuntimeInstanceRepo,
+} from "@sealant/db";
+import { fakeService } from "@sealant/db/testing/fake-service";
+import { buildJobRow } from "@sealant/db/testing/rows";
+import { Effect, Layer } from "effect";
+import { TestClock } from "effect/testing";
+import { describe, expect, it } from "vitest";
+
+import type { RegistryClient } from "../registry/client.js";
+import {
+  EXHAUSTED_BUILD_JOB_ERROR_CODE,
+  QUEUED_REDRIVE_AFTER_MS,
+  reapStaleWorkspaceBuildJobsEffect,
+} from "./reap-stale-workspace-build-jobs.js";
+
+const NOW = Date.parse("2026-12-01T00:00:00.000Z");
+
+describe("the build job reaper", () => {
+  it("fails exhausted jobs with their runs and hands the rest to the queue, building none", async () => {
+    const listed: Array<{ readonly queuedBefore?: Date }> = [];
+    const failedRuns: string[] = [];
+    const failures: string[] = [];
+    const redriven: string[] = [];
+    const layer = Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepo["Service"]>({
+          failExhaustedJobs: (input) =>
+            Effect.sync(() => {
+              failures.push(input.errorCode);
+              return [
+                buildJobRow({
+                  id: "job_crashing",
+                  runId: "run_crashing",
+                  attemptCount: 3,
+                }),
+              ];
+            }),
+          listRecoverableJobs: (input) =>
+            Effect.sync(() => {
+              listed.push(input);
+              return [
+                buildJobRow({ id: "job_lapsed", status: "running" }),
+                buildJobRow({ id: "job_overdue", status: "queued" }),
+              ];
+            }),
+          // No claimJobById: a reaper that builds a job inline reaches past the fake and fails.
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceAttemptRepo,
+        fakeService<WorkspaceAttemptRepo["Service"]>({
+          markAttemptFailed: (input) =>
+            Effect.sync(() => {
+              failedRuns.push(input.id);
+              return null;
+            }),
+        }),
+      ),
+      // The build path's repositories, which a pass that only hands jobs on never reaches.
+      Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService({})),
+      Layer.succeed(ConnectedAccountRepo, fakeService({})),
+      Layer.succeed(GitHubInstallationRepo, fakeService({})),
+      Layer.succeed(GitHubInstallationRepositoryCacheRepo, fakeService({})),
+    );
+
+    const sent = await Effect.runPromise(
+      TestClock.setTime(NOW)
+        .pipe(
+          Effect.andThen(
+            reapStaleWorkspaceBuildJobsEffect({
+              workerId: "worker-test",
+              leaseDurationMs: 60_000,
+              runtimes: [],
+              defaultRuntimeAdapterId: "docker",
+              registryClient: fakeService<RegistryClient>({}),
+              redrive: (jobId) =>
+                Effect.sync(() => {
+                  redriven.push(jobId);
+                }),
+            }),
+          ),
+        )
+        .pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
+    );
+
+    expect(failures).toEqual([EXHAUSTED_BUILD_JOB_ERROR_CODE]);
+    expect(failedRuns).toEqual(["run_crashing"]);
+    expect(redriven).toEqual(["job_lapsed", "job_overdue"]);
+    expect(sent).toBe(2);
+    // A queued job is listed only once its own delivery is overdue.
+    expect(listed[0]?.queuedBefore).toEqual(new Date(NOW - QUEUED_REDRIVE_AFTER_MS));
+  });
+});

@@ -72,6 +72,8 @@ describe("finalizeInteractiveRun", () => {
     });
 
     expect(bodies).toHaveLength(1);
+    // An SSH connection's run has no one exit code: none is claimed.
+    expect(bodies[0]).not.toHaveProperty("exitCode");
     expect(bodies[0]).toMatchObject({
       status: "completed",
       diff: expect.stringContaining("+one edited"),

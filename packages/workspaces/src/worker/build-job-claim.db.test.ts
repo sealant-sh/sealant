@@ -32,6 +32,9 @@ import { processWorkspaceBuildJob } from "./process-workspace-build-job.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
+/** A time `ms` after the epoch. */
+const at = (ms: number) => new Date(ms);
+
 describe.skipIf(DATABASE_URL === undefined)(
   "build job success is fenced by its claim (Postgres)",
   () => {
@@ -271,6 +274,90 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(after.instance?.status).toBe("ready");
       expect(after.instance?.resourceId).toBe("winning-container");
       expect(after.attempt?.status).toBe("succeeded");
+    });
+
+    it("stops claiming a job at its maxAttempts, and the reaper's failure of it takes", async () => {
+      const db = await createSealantDB(DATABASE_URL ?? "");
+      const id = randomUUID();
+      const owner = `user_build_attempts_${id}`;
+      const runId = `run_build_attempts_${id}`;
+      const jobId = `job_build_attempts_${id}`;
+      await Effect.runPromise(
+        db.insert(user).values({ id: owner, name: "attempts", email: `${owner}@example.test` }),
+      );
+      await Effect.runPromise(
+        db.insert(workspaceAttempts).values({ id: runId, ownerUserId: owner }),
+      );
+      // Every claim here lapses in 1970: no other suite's reaper, on a real clock, sees them.
+      const result = await Effect.runPromise(
+        Effect.gen(function* () {
+          const repo = yield* WorkspaceBuildJobRepo;
+          yield* repo.insertQueuedJob({
+            id: jobId,
+            runId,
+            registryId: "attempts",
+            repository: "attempts",
+            tag: "attempts",
+            requestPayload: newWorkspaceSchema.parse({
+              sources: {
+                workspace: { kind: "git", provider: "generic", url: "https://example.test/r.git" },
+              },
+              harness: { id: "opencode" },
+            }),
+            availableAt: at(0),
+            maxAttempts: 2,
+          });
+          // Two workers each claim it and die mid-build: each lease lapses.
+          const first = yield* repo.claimJobById({
+            id: jobId,
+            workerId: "A",
+            leaseDurationMs: 100,
+            now: at(1000),
+          });
+          const second = yield* repo.claimJobById({
+            id: jobId,
+            workerId: "B",
+            leaseDurationMs: 100,
+            now: at(2000),
+          });
+          const third = yield* repo.claimJobById({
+            id: jobId,
+            workerId: "C",
+            leaseDurationMs: 100,
+            now: at(3000),
+          });
+          const failed = yield* repo.failExhaustedJobs({
+            now: at(3000),
+            limit: 100,
+            errorCode: "build-attempts-exhausted",
+            errorMessage: "exhausted",
+          });
+          const afterwards = yield* repo.claimJobById({
+            id: jobId,
+            workerId: "D",
+            leaseDurationMs: 100,
+            now: at(4000),
+          });
+          return {
+            claims: [first?.attemptCount, second?.attemptCount],
+            third,
+            failed: failed.find((job) => job.id === jobId),
+            afterwards,
+          };
+        }).pipe(
+          Effect.provide(
+            WorkspaceBuildJobRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+          ),
+        ),
+      );
+
+      expect(result.claims).toEqual([1, 2]);
+      expect(result.third).toBeNull();
+      expect(result.failed).toMatchObject({
+        status: "failed",
+        errorCode: "build-attempts-exhausted",
+      });
+      expect(result.afterwards).toBeNull();
     });
   },
 );

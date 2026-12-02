@@ -6,7 +6,7 @@ import {
   type NativePublicationKey,
   type NewWorkspace,
 } from "@sealant/validators";
-import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, lte, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../client.js";
@@ -158,6 +158,7 @@ const workspaceBuildJobRepoOperationSchema = Schema.Literals([
   "markJobSucceeded",
   "recordJobProgress",
   "cancelUnbuiltJob",
+  "failExhaustedJobs",
 ]);
 
 export class WorkspaceBuildJobRepoInvariantError extends Schema.TaggedError<WorkspaceBuildJobRepoInvariantError>()(
@@ -241,9 +242,14 @@ export interface WorkspaceBuildJobRepoService {
     status: WorkspaceBuildJobStatus,
     limit?: number,
   ) => Effect.Effect<Array<WorkspaceBuildJob>, WorkspaceBuildJobRepoError>;
+  /**
+   * Jobs a claim may take again: a claim whose lease lapsed, or a queued job available by `now`
+   * (and, with `queuedBefore`, made available before it), with attempts left.
+   */
   readonly listRecoverableJobs: (input: {
     readonly now: Date;
     readonly limit: number;
+    readonly queuedBefore?: Date;
   }) => Effect.Effect<Array<WorkspaceBuildJob>, WorkspaceBuildJobRepoError>;
   readonly claimNextQueuedJob: (
     input: ClaimNextWorkspaceBuildJobInput,
@@ -278,6 +284,17 @@ export interface WorkspaceBuildJobRepoService {
     readonly errorMessage: string;
     readonly errorCode: string;
   }) => Effect.Effect<WorkspaceBuildJob | null, WorkspaceBuildJobRepoError>;
+  /**
+   * Fail the jobs (at most `limit`) claimed as many times as their `maxAttempts` allows whose
+   * last claim also ended without settling them: a job that crashes every worker that builds it
+   * is failed instead of claimed again forever. Answers the jobs it failed.
+   */
+  readonly failExhaustedJobs: (input: {
+    readonly now: Date;
+    readonly limit: number;
+    readonly errorMessage: string;
+    readonly errorCode: string;
+  }) => Effect.Effect<Array<WorkspaceBuildJob>, WorkspaceBuildJobRepoError>;
   /** Drop the sealed secret env once the launch phase has settled; idempotent. */
   readonly clearSecretEnv: (id: string) => Effect.Effect<void, WorkspaceBuildJobRepoError>;
   /**
@@ -295,6 +312,9 @@ export class WorkspaceBuildJobRepo extends Context.Service<
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoService
 >()("@sealant/db/WorkspaceBuildJobRepo") {}
+
+/** A job that may be claimed again: its claims so far are fewer than its `maxAttempts`. */
+const attemptsLeft = lt(workspaceBuildJobs.attemptCount, workspaceBuildJobs.maxAttempts);
 
 export const WorkspaceBuildJobRepoLive = Layer.effect(
   WorkspaceBuildJobRepo,
@@ -450,22 +470,28 @@ export const WorkspaceBuildJobRepoLive = Layer.effect(
             .pipe(Effect.flatMap((jobs) => Effect.forEach(jobs, parseJob))),
         ),
 
-      listRecoverableJobs: ({ now, limit }) =>
+      listRecoverableJobs: ({ now, limit, queuedBefore }) =>
         withWorkspaceBuildJobRepoError(
           "listRecoverableJobs",
           db
             .select()
             .from(workspaceBuildJobs)
             .where(
-              or(
-                and(
-                  eq(workspaceBuildJobs.status, "queued"),
-                  lte(workspaceBuildJobs.availableAt, now),
+              and(
+                or(
+                  and(
+                    eq(workspaceBuildJobs.status, "queued"),
+                    lte(
+                      workspaceBuildJobs.availableAt,
+                      queuedBefore !== undefined && queuedBefore < now ? queuedBefore : now,
+                    ),
+                  ),
+                  and(
+                    eq(workspaceBuildJobs.status, "running"),
+                    lte(workspaceBuildJobs.leaseExpiresAt, now),
+                  ),
                 ),
-                and(
-                  eq(workspaceBuildJobs.status, "running"),
-                  lte(workspaceBuildJobs.leaseExpiresAt, now),
-                ),
+                attemptsLeft,
               ),
             )
             .orderBy(asc(workspaceBuildJobs.createdAt), asc(workspaceBuildJobs.id))
@@ -505,15 +531,18 @@ export const WorkspaceBuildJobRepoLive = Layer.effect(
             Effect.gen(function* () {
               const now = requiredDate(input.now);
               const leaseExpiresAt = new Date(now.getTime() + input.leaseDurationMs);
-              const claimable = or(
-                and(
-                  eq(workspaceBuildJobs.status, "queued"),
-                  lte(workspaceBuildJobs.availableAt, now),
+              const claimable = and(
+                or(
+                  and(
+                    eq(workspaceBuildJobs.status, "queued"),
+                    lte(workspaceBuildJobs.availableAt, now),
+                  ),
+                  and(
+                    eq(workspaceBuildJobs.status, "running"),
+                    lte(workspaceBuildJobs.leaseExpiresAt, now),
+                  ),
                 ),
-                and(
-                  eq(workspaceBuildJobs.status, "running"),
-                  lte(workspaceBuildJobs.leaseExpiresAt, now),
-                ),
+                attemptsLeft,
               );
 
               // SKIP LOCKED + the claimable guard repeated in the UPDATE: two workers claiming
@@ -581,6 +610,7 @@ export const WorkspaceBuildJobRepoLive = Layer.effect(
                       lte(workspaceBuildJobs.leaseExpiresAt, now),
                     ),
                   ),
+                  attemptsLeft,
                 ),
               )
               .returning();
@@ -741,6 +771,53 @@ export const WorkspaceBuildJobRepoLive = Layer.effect(
               )
               .returning();
             return job === undefined ? null : yield* parseJob(job);
+          }),
+        ),
+
+      failExhaustedJobs: (input) =>
+        withWorkspaceBuildJobRepoError(
+          "failExhaustedJobs",
+          Effect.gen(function* () {
+            const now = requiredDate(input.now);
+            // Claimed as many times as it may be and not running under a live claim: every claim
+            // ended without settling it (each worker crashed or was killed mid-build).
+            const exhausted = and(
+              or(
+                eq(workspaceBuildJobs.status, "queued"),
+                and(
+                  eq(workspaceBuildJobs.status, "running"),
+                  lte(workspaceBuildJobs.leaseExpiresAt, now),
+                ),
+              ),
+              gte(workspaceBuildJobs.attemptCount, workspaceBuildJobs.maxAttempts),
+            );
+            const candidates = yield* db
+              .select({ id: workspaceBuildJobs.id })
+              .from(workspaceBuildJobs)
+              .where(exhausted)
+              .orderBy(asc(workspaceBuildJobs.createdAt))
+              .limit(input.limit);
+            if (candidates.length === 0) return [];
+            const failed = yield* db
+              .update(workspaceBuildJobs)
+              .set({
+                status: "failed",
+                errorCode: input.errorCode,
+                errorMessage: input.errorMessage,
+                finishedAt: now,
+                leaseExpiresAt: null,
+              })
+              .where(
+                and(
+                  inArray(
+                    workspaceBuildJobs.id,
+                    candidates.map((candidate) => candidate.id),
+                  ),
+                  exhausted,
+                ),
+              )
+              .returning();
+            return yield* Effect.forEach(failed, parseJob);
           }),
         ),
 

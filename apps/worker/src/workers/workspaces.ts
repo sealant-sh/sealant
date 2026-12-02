@@ -116,6 +116,8 @@ import {
   workspaceEgressSubnets,
   type WorkspaceStopOutcome,
   type WorkspaceStopProcessingError,
+  publishWorkspaceBuildJobRequested,
+  workspaceBuildJobRequestedMessageKind,
 } from "@sealant/workspaces";
 import {
   Clock,
@@ -136,6 +138,7 @@ import {
 import type { WorkerServices } from "../data-access.js";
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
 import { type BoatAssembly, BoatWorker, type BoatWorkerStack } from "./boat-assembly.js";
+import { boundLifecycleStop } from "./lifecycle-stop.js";
 import { processRunExecDispatchEffect, processRunExecJobEffect } from "./process-run-exec-job.js";
 import { reapStrandedRunsEffect } from "./reap-stranded-runs.js";
 import {
@@ -238,7 +241,10 @@ export interface WorkspaceAssemblyShape {
       }
     | undefined;
   readonly microvmImages:
-    | { readonly api: ReturnType<typeof createLiveMicrovmImageApi>; readonly namePrefix: string }
+    | {
+        readonly api: ReturnType<typeof createLiveMicrovmImageApi>;
+        readonly namePrefix: string;
+      }
     | undefined;
   /** Stops a Boat launch that failed after its VM was created, at once, beside the sweeps. */
   readonly onLaunchRetained: (runId: string, adapter: RuntimeAdapterId) => void;
@@ -360,7 +366,11 @@ const makeAssembly: Effect.Effect<
           );
           const runtime = {
             kind: "microvm" as const,
-            adapter: new MicrovmRuntimeAdapter({ config: microvmConfig, api, tokens }),
+            adapter: new MicrovmRuntimeAdapter({
+              config: microvmConfig,
+              api,
+              tokens,
+            }),
             imageBuilder: new MicrovmWorkspaceImageBuilder({
               api: imageApi,
               artifacts: createS3MicrovmArtifactStore({
@@ -384,7 +394,12 @@ const makeAssembly: Effect.Effect<
               contextDigest: contextFiles.digest,
             }),
           };
-          return { tokens, imageApi, runtime, namePrefix: microvmConfig.build.imageNamePrefix };
+          return {
+            tokens,
+            imageApi,
+            runtime,
+            namePrefix: microvmConfig.build.imageNamePrefix,
+          };
         });
 
   // How this worker reaches each runtime family: nothing extra for Docker, client mTLS for
@@ -548,7 +563,9 @@ const makeAssembly: Effect.Effect<
             : { controlSocketHostDir: env.WORKSPACE_CONTROL_SOCKET_HOST_DIR }),
           ...(env.SEALANT_MOUNT_ALLOWED_STORE_ROOTS === undefined
             ? {}
-            : { mountAllowedStoreRoots: env.SEALANT_MOUNT_ALLOWED_STORE_ROOTS }),
+            : {
+                mountAllowedStoreRoots: env.SEALANT_MOUNT_ALLOWED_STORE_ROOTS,
+              }),
           ...(dockerVolumeMappings === undefined ? {} : { volumeMappings: dockerVolumeMappings }),
           ...(env.SEALANT_DOCKER_WORKSPACE_NETWORK === undefined
             ? {}
@@ -558,7 +575,9 @@ const makeAssembly: Effect.Effect<
             : { registryMirrors: dockerRegistryMirrors }),
           ...(env.SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER === undefined
             ? {}
-            : { registryMirrorContainer: env.SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER }),
+            : {
+                registryMirrorContainer: env.SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER,
+              }),
           ...(env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE === undefined
             ? {}
             : { networkGuardImage: env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE }),
@@ -653,10 +672,20 @@ const makeAssembly: Effect.Effect<
       ...mappings,
       ...(env.SEALANT_HOST_VM_IMAGE_HOST_PATH === undefined
         ? []
-        : [{ logicalRoot: imagesDir, hostPath: env.SEALANT_HOST_VM_IMAGE_HOST_PATH }]),
+        : [
+            {
+              logicalRoot: imagesDir,
+              hostPath: env.SEALANT_HOST_VM_IMAGE_HOST_PATH,
+            },
+          ]),
       ...(env.SEALANT_HOST_VM_DATA_HOST_PATH === undefined
         ? []
-        : [{ logicalRoot: dataDir, hostPath: env.SEALANT_HOST_VM_DATA_HOST_PATH }]),
+        : [
+            {
+              logicalRoot: dataDir,
+              hostPath: env.SEALANT_HOST_VM_DATA_HOST_PATH,
+            },
+          ]),
     ];
     const storage = new HostVmStorage({
       imagesDir: hostVmDirectoryFor(imagesDir, hostVmMappings),
@@ -732,7 +761,10 @@ const makeAssembly: Effect.Effect<
   const hostVmImageBuilder =
     hostVmAssembly === undefined
       ? undefined
-      : (imageBuilder ?? (yield* dockerBuilder({ downloadScript: hostVmAssembly.downloadScript })));
+      : (imageBuilder ??
+        (yield* dockerBuilder({
+          downloadScript: hostVmAssembly.downloadScript,
+        })));
   const runtimes = [
     ...(containerImageBuilder === undefined
       ? []
@@ -785,7 +817,11 @@ const makeAssembly: Effect.Effect<
   const stop: WorkspaceAssemblyShape["stop"] = (options, drain, parentSpan) => {
     const program = processWorkspaceStopEffect({
       ...options,
-      captureDrain: { ...captureDrain, budgetMs: drain.budgetMs, label: drain.label },
+      captureDrain: {
+        ...captureDrain,
+        budgetMs: drain.budgetMs,
+        label: drain.label,
+      },
     });
     return parentSpan === undefined
       ? program.pipe(
@@ -816,7 +852,10 @@ const makeAssembly: Effect.Effect<
         "retained_launch_stop",
         stop(
           { ...stopBase, runId, stopReason: "failed" },
-          { budgetMs: RETAINED_LAUNCH_DRAIN_BUDGET_MS, label: "retained launch" },
+          {
+            budgetMs: RETAINED_LAUNCH_DRAIN_BUDGET_MS,
+            label: "retained launch",
+          },
         ),
       ),
     );
@@ -968,31 +1007,41 @@ const LifecycleConsumer = consumerLayer("workspace-lifecycle", (assembly, env, r
     concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
     onMessage: ({ message, span }) =>
       run(
-        assembly
-          .stop(
+        boundLifecycleStop(
+          assembly.stop(
             {
               ...stopBaseOf(assembly),
               workspaceId: message.workspaceId,
               runId: message.runId,
               stopReason: message.stopReason,
             },
-            { budgetMs: LIFECYCLE_STOP_DRAIN_BUDGET_MS, label: "lifecycle stop" },
+            {
+              budgetMs: LIFECYCLE_STOP_DRAIN_BUDGET_MS,
+              label: "lifecycle stop",
+            },
             span,
-          )
-          .pipe(
-            Effect.tap((outcome) =>
-              outcome === "stopped"
-                ? Effect.void
-                : // The stop intent is durable (a stopped workspace is `stranded` to the reaper, a
-                  // replaced run `superseded`): the reaper finishes the drain and the stop.
-                  Effect.logWarning(
-                    "Workspace stop deferred to the reaper: capture work not yet confirmed saved",
-                  ).pipe(Effect.annotateLogs({ outcome })),
-            ),
-            Effect.tapCause((cause) => Effect.logError("Workspace stop failed", cause)),
-            Effect.annotateLogs({ workspaceId: message.workspaceId, runId: message.runId }),
-            Effect.asVoid,
           ),
+        ).pipe(
+          Effect.tap((outcome) =>
+            Option.isSome(outcome) && outcome.value === "stopped"
+              ? Effect.void
+              : // The stop intent is durable (a stopped workspace is `stranded` to the reaper, a
+                // replaced run `superseded`): the reaper finishes the drain and the stop.
+                Effect.logWarning(
+                  "Workspace stop deferred to the reaper: capture work not yet confirmed saved",
+                ).pipe(
+                  Effect.annotateLogs({
+                    outcome: Option.getOrElse(outcome, () => "overran" as const),
+                  }),
+                ),
+          ),
+          Effect.tapCause((cause) => Effect.logError("Workspace stop failed", cause)),
+          Effect.annotateLogs({
+            workspaceId: message.workspaceId,
+            runId: message.runId,
+          }),
+          Effect.asVoid,
+        ),
       ),
   }),
 );
@@ -1026,7 +1075,10 @@ const BoatLinkConsumer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerR
                         error.cause,
                       ),
                     ),
-                    Effect.annotateLogs({ workspaceId: message.workspaceId, runId: message.runId }),
+                    Effect.annotateLogs({
+                      workspaceId: message.workspaceId,
+                      runId: message.runId,
+                    }),
                     Effect.asVoid,
                   ),
                 ),
@@ -1117,7 +1169,18 @@ const RuntimeSweeps = sweepsLayer((assembly, env) =>
         every: env.WORKSPACE_BUILD_JOB_REAPER_INTERVAL_MS,
         firstAfter: env.WORKSPACE_BUILD_JOB_REAPER_INTERVAL_MS,
       },
-      reapStaleWorkspaceBuildJobsEffect(buildOptions(assembly, env)),
+      // A recoverable job goes back to the build queue, so the build consumers (at most their
+      // prefetch at once) run it, never the reaper beside them.
+      reapStaleWorkspaceBuildJobsEffect({
+        ...buildOptions(assembly, env),
+        redrive: (jobId) =>
+          fromPromise("build_job_redrive", () =>
+            publishWorkspaceBuildJobRequested(env.DATABASE_URL, {
+              kind: workspaceBuildJobRequestedMessageKind,
+              jobId,
+            }),
+          ),
+      }),
     );
 
     // Stranded runs: a run whose worker was lost is failed (never started again), and a dispatch
@@ -1291,10 +1354,15 @@ const RetentionSweeps = sweepsLayer((assembly, env) =>
       const hostVm = assembly.hostVm;
       yield* sweep(
         "image_retention",
-        { every: env.WORKSPACE_IMAGE_GC_INTERVAL_MS, firstAfter: IMAGE_RETENTION_BOOT_DELAY },
+        {
+          every: env.WORKSPACE_IMAGE_GC_INTERVAL_MS,
+          firstAfter: IMAGE_RETENTION_BOOT_DELAY,
+        },
         Effect.gen(function* () {
           const contexts = yield* fromPromise("stale_build_contexts", () =>
-            sweepStaleBuildContexts({ olderThanMs: STALE_BUILD_CONTEXT_AGE_MS }),
+            sweepStaleBuildContexts({
+              olderThanMs: STALE_BUILD_CONTEXT_AGE_MS,
+            }),
           );
           const images = yield* fromPromise("image_retention", () =>
             reapWorkspaceImages({
@@ -1336,14 +1404,23 @@ const RetentionSweeps = sweepsLayer((assembly, env) =>
     if (days !== undefined) {
       yield* sweep(
         "run_record_retention",
-        { every: RECORD_RETENTION_INTERVAL, firstAfter: RECORD_RETENTION_BOOT_DELAY },
+        {
+          every: RECORD_RETENTION_INTERVAL,
+          firstAfter: RECORD_RETENTION_BOOT_DELAY,
+        },
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const finishedBefore = new Date(now - days * 24 * 60 * 60 * 1000);
-          const deleted = yield* deleteExpiredRunRecords(assembly.db, { finishedBefore });
+          const deleted = yield* deleteExpiredRunRecords(assembly.db, {
+            finishedBefore,
+          });
           if (deleted.rows > 0) {
             yield* Effect.logInfo("Run record retention").pipe(
-              Effect.annotateLogs({ ...deleted, retentionDays: days, finishedBefore }),
+              Effect.annotateLogs({
+                ...deleted,
+                retentionDays: days,
+                finishedBefore,
+              }),
             );
           }
         }),
@@ -1355,7 +1432,10 @@ const RetentionSweeps = sweepsLayer((assembly, env) =>
     // `active` for over ten minutes).
     yield* sweep(
       "run_exec_job_rows",
-      { every: RUN_EXEC_JOB_SWEEP_INTERVAL, firstAfter: RUN_EXEC_JOB_SWEEP_BOOT_DELAY },
+      {
+        every: RUN_EXEC_JOB_SWEEP_INTERVAL,
+        firstAfter: RUN_EXEC_JOB_SWEEP_BOOT_DELAY,
+      },
       fromPromise("run_exec_job_rows", () => sweepRunExecJobRows(env.DATABASE_URL)).pipe(
         Effect.tap((deleted) =>
           deleted > 0
@@ -1411,12 +1491,18 @@ const CredentialRefreshSweeps = sweepsLayer((assembly) =>
     const options = { credentialCipher, targetOptions: assembly.targetOptions };
     yield* sweep(
       "claude_session_refresh",
-      { every: CLAUDE_SESSION_REFRESH_INTERVAL_MS, firstAfter: CLAUDE_SESSION_REFRESH_INTERVAL_MS },
+      {
+        every: CLAUDE_SESSION_REFRESH_INTERVAL_MS,
+        firstAfter: CLAUDE_SESSION_REFRESH_INTERVAL_MS,
+      },
       refreshClaudeSessionCredentials(options),
     );
     yield* sweep(
       "codex_session_refresh",
-      { every: CODEX_SESSION_REFRESH_INTERVAL_MS, firstAfter: CODEX_SESSION_REFRESH_INTERVAL_MS },
+      {
+        every: CODEX_SESSION_REFRESH_INTERVAL_MS,
+        firstAfter: CODEX_SESSION_REFRESH_INTERVAL_MS,
+      },
       refreshCodexSessionCredentials(options),
     );
     yield* sweep(
@@ -1489,7 +1575,10 @@ const BoatSweeps = sweepsLayer((assembly, env) =>
     );
     yield* sweep(
       "boat_launch_report",
-      { every: BOAT_LAUNCH_REPORT_INTERVAL, firstAfter: BOAT_LAUNCH_REPORT_INTERVAL },
+      {
+        every: BOAT_LAUNCH_REPORT_INTERVAL,
+        firstAfter: BOAT_LAUNCH_REPORT_INTERVAL,
+      },
       reportLaunch,
     );
 
@@ -1503,7 +1592,10 @@ const BoatSweeps = sweepsLayer((assembly, env) =>
       runWith(
         assembly.stop(
           { ...stopBaseOf(assembly), runId, stopReason },
-          { budgetMs: RETAINED_LAUNCH_DRAIN_BUDGET_MS, label: "Boat convergence" },
+          {
+            budgetMs: RETAINED_LAUNCH_DRAIN_BUDGET_MS,
+            label: "Boat convergence",
+          },
         ),
       );
     /**
@@ -1610,7 +1702,11 @@ const BoatSweeps = sweepsLayer((assembly, env) =>
         if (pending.length > 0)
           yield* Effect.logWarning(
             "Boat full checks still hold something in Boat; the next pass tries again",
-          ).pipe(Effect.annotateLogs({ proofs: pending.map((each) => each.proofId) }));
+          ).pipe(
+            Effect.annotateLogs({
+              proofs: pending.map((each) => each.proofId),
+            }),
+          );
         // Saved images an account made in a wallet it no longer names: removed there.
         const removeImagesElsewhere = boat.removeImagesElsewhere;
         if (removeImagesElsewhere !== undefined) {
@@ -1691,7 +1787,9 @@ const BoatSweeps = sweepsLayer((assembly, env) =>
     yield* observedPass("boat_key_reports", refreshKeys(["default"])).pipe(
       Effect.andThen(
         observedPass("boat_key_reports", refreshKeys([])).pipe(
-          Effect.repeat({ schedule: Schedule.spaced(BOAT_KEY_REFRESH_INTERVAL) }),
+          Effect.repeat({
+            schedule: Schedule.spaced(BOAT_KEY_REFRESH_INTERVAL),
+          }),
           Effect.delay(BOAT_KEY_REFRESH_INTERVAL),
         ),
       ),
@@ -1729,7 +1827,10 @@ const BoatSweeps = sweepsLayer((assembly, env) =>
               yield* Effect.logWarning(
                 "Boat image removals remain; the next pass tries again",
               ).pipe(
-                Effect.annotateLogs({ account: account.accountId, entries: account.obligations }),
+                Effect.annotateLogs({
+                  account: account.accountId,
+                  entries: account.obligations,
+                }),
               );
           }
         }),

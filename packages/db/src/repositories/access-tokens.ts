@@ -3,7 +3,7 @@
  * surface). Only the SHA-256 hash of a secret is ever stored or looked up; the secret itself
  * exists only in the mint response. Mirrors the `RunRepo` idiom.
  */
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../client.js";
@@ -92,7 +92,14 @@ export interface AccessTokenRepoService {
   readonly listTokens: (
     ownerUserId: string,
   ) => Effect.Effect<readonly AccessToken[], AccessTokenRepoError>;
-  readonly revokeToken: (id: string) => Effect.Effect<AccessToken | null, AccessTokenRepoError>;
+  /**
+   * Revokes the owner's token with this id, however many tokens the owner has; `null` when the
+   * owner has no such token. A token revoked before keeps the time it was first revoked.
+   */
+  readonly revokeToken: (input: {
+    readonly id: string;
+    readonly ownerUserId: string;
+  }) => Effect.Effect<AccessToken | null, AccessTokenRepoError>;
 }
 
 export class AccessTokenRepo extends Context.Service<AccessTokenRepo, AccessTokenRepoService>()(
@@ -171,14 +178,16 @@ export const AccessTokenRepoLive = Layer.effect(
           }),
         ),
 
-      revokeToken: (id) =>
+      revokeToken: (input) =>
         withRepoError(
           "revokeToken",
           Effect.gen(function* () {
             const [token] = yield* db
               .update(accessTokens)
-              .set({ revokedAt: new Date() })
-              .where(eq(accessTokens.id, id))
+              .set({ revokedAt: sql`coalesce(${accessTokens.revokedAt}, now())` })
+              .where(
+                and(eq(accessTokens.id, input.id), eq(accessTokens.ownerUserId, input.ownerUserId)),
+              )
               .returning();
             return token ?? null;
           }),

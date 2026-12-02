@@ -1,0 +1,2 @@
+ALTER TABLE "telemetry_scrollback" ADD COLUMN "journal_sequence" bigint;--> statement-breakpoint
+CREATE INDEX "telemetry_scrollback_run_session_journal_idx" ON "telemetry_scrollback" ("run_id","session_id","journal_sequence") WHERE "journal_sequence" is not null;

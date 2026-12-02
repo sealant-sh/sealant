@@ -19,6 +19,7 @@
  */
 import type { SessionEnded } from "@sealant/api-contracts";
 import type {
+  DatabaseTransaction,
   RunRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -56,6 +57,7 @@ export class SessionOutputCut extends Schema.TaggedError<SessionOutputCut>()("Se
 
 /** What reading a session's output needs: its record, and the rows that say whether it settled. */
 export type SessionOutputServices =
+  | DatabaseTransaction
   | TelemetryQuery
   | RunRepo
   | WorkspaceRepo
@@ -91,6 +93,18 @@ const output = (sequence: bigint, data: Uint8Array): SessionOutputItem => ({
   sequence,
   data,
 });
+
+/**
+ * A recorded chunk at `sequence`: its bytes, or, when the record kept none (the run's output budget
+ * withheld them), a `skipped` naming it, never an empty chunk passed off as output.
+ */
+const recordedItem = (
+  sequence: bigint,
+  chunk: { readonly bytes: Uint8Array; readonly missing: boolean },
+): SessionOutputItem =>
+  chunk.missing
+    ? { kind: "skipped", from: sequence, to: sequence + 1n }
+    : output(sequence, chunk.bytes);
 
 const exited = (exit: SealantSessionExit): SessionOutputItem => ({
   kind: "end",
@@ -163,7 +177,9 @@ const journalWindow = (daemon: SealantSession, daemonSessionId: string) =>
 
 /**
  * The session's recorded output chunks numbered as journal records, from the one at `fromOrdinal`
- * and, when `untilOrdinal` is given, up to before it.
+ * and, when `untilOrdinal` is given, up to before it. Each chunk takes the journal sequence it was
+ * recorded with, so a chunk the record lost leaves a gap the reader is told of, rather than the
+ * chunks after it taking its number; output recorded without one is numbered by counting.
  */
 const recordedJournal = (
   runId: string,
@@ -181,23 +197,23 @@ const recordedJournal = (
           .sessionOutput(runId, daemonSessionId, { fromSequence: cursor.from, limit: PAGE_LIMIT })
           .pipe(
             Effect.map((chunks) => {
-              const wanted =
+              const numbered = chunks.map((chunk, index) => ({
+                chunk,
+                journal: chunk.journalSequence ?? cursor.ordinal + BigInt(index),
+              }));
+              const firstPast =
                 untilOrdinal === undefined
-                  ? chunks
-                  : chunks.slice(0, Number(untilOrdinal - cursor.ordinal));
-              const items = wanted.map((chunk, index) =>
-                output(cursor.ordinal + BigInt(index), chunk.bytes),
-              );
+                  ? -1
+                  : numbered.findIndex(({ journal }) => journal >= untilOrdinal);
+              const wanted = firstPast === -1 ? numbered : numbered.slice(0, firstPast);
+              const items = wanted.map(({ chunk, journal }) => recordedItem(journal, chunk));
               const last = wanted.at(-1);
               const done = last === undefined || wanted.length < chunks.length;
               return [
                 items,
                 done
                   ? Option.none()
-                  : Option.some({
-                      from: last.sequence + 1n,
-                      ordinal: cursor.ordinal + BigInt(wanted.length),
-                    }),
+                  : Option.some({ from: last.chunk.sequence + 1n, ordinal: last.journal + 1n }),
               ] as const;
             }),
           ),
@@ -268,14 +284,19 @@ const journalOutputUnnamed = (
       if (Option.isNone(window)) return recorded;
 
       const first = window.value.firstAvailableSequence;
+      // Output recorded with its journal sequences keeps them whatever the record lost; output
+      // recorded without them is numbered by counting, which a lost event would throw off.
       const cold =
         from >= first
           ? Stream.empty
           : Stream.unwrap(
-              query.hasMissingEvents(session.runId).pipe(
+              Effect.all([
+                query.sessionOutputJournaled(session.runId, daemonSessionId),
+                query.hasMissingEvents(session.runId),
+              ]).pipe(
                 Effect.mapError(cutBy("could not read the session's record")),
-                Effect.map((missing) =>
-                  missing
+                Effect.map(([journaled, missing]) =>
+                  missing && !journaled
                     ? Stream.empty
                     : recordedJournal(session.runId, daemonSessionId, from, first),
                 ),
@@ -338,8 +359,12 @@ export const recordedOutput = (
             })
         ).pipe(Effect.mapError(cutBy("could not read the session's record")));
       const toItems = (
-        chunks: ReadonlyArray<{ readonly sequence: bigint; readonly bytes: Uint8Array }>,
-      ) => chunks.map((chunk) => output(chunk.sequence, chunk.bytes));
+        chunks: ReadonlyArray<{
+          readonly sequence: bigint;
+          readonly bytes: Uint8Array;
+          readonly missing: boolean;
+        }>,
+      ) => chunks.map((chunk) => recordedItem(chunk.sequence, chunk));
 
       const replay = Stream.concat(
         Stream.paginate(from, (cursor) =>
@@ -410,7 +435,11 @@ export const recordedOutput = (
               toItems(chunks),
               Option.some({
                 from: last.sequence + 1n,
-                ordinal: cursor.ordinal + BigInt(chunks.length),
+                // The journal record after the last one read: its own, when it was recorded.
+                ordinal:
+                  last.journalSequence === undefined
+                    ? cursor.ordinal + BigInt(chunks.length)
+                    : last.journalSequence + 1n,
                 behindSince: Option.none(),
               }),
             ] as const;

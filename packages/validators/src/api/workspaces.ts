@@ -1,3 +1,7 @@
+import {
+  workspaceRuntimeSchema as contractWorkspaceRuntimeSchema,
+  workspaceStatusSchema as contractWorkspaceStatusSchema,
+} from "@sealant/api-contracts";
 import { z } from "zod";
 
 import { newWorkspaceSchema } from "../workspaces/payloads.js";
@@ -5,14 +9,11 @@ import { runtimeAdapterIdSchema } from "../workspaces/runtime-adapter-ids.js";
 
 export const workspaceAttemptTriggerTypeValues = ["manual", "schedule", "api", "retry"] as const;
 
-export const workspaceStatusSchema = z.enum([
-  "queued",
-  "running",
-  "ready",
-  "failed",
-  "cancelled",
-  "stopped",
-]);
+/**
+ * A workspace's status, as the API's contract answers it: taken from the contract's own list, so a
+ * status the API adds (such as `retained`) never fails the web app's validation of a workspace.
+ */
+export const workspaceStatusSchema = z.enum(contractWorkspaceStatusSchema.literals);
 
 export const workspaceIdParamsSchema = z.object({
   workspaceId: z.string().trim().min(1),
@@ -69,7 +70,7 @@ export const workspaceRuntimeSchema = z.object({
   adapter: runtimeAdapterIdSchema,
   resourceId: z.string(),
   reference: z.string(),
-  status: z.enum(["pending", "running", "ready", "failed", "stopped"]),
+  status: z.enum(contractWorkspaceRuntimeSchema.fields.status.literals),
   endpoint: z.string().optional(),
 });
 
@@ -80,7 +81,7 @@ export const workspaceSshTargetSchema = z.object({
     adapter: runtimeAdapterIdSchema,
     resourceId: z.string(),
     reference: z.string(),
-    status: z.enum(["pending", "running", "ready", "failed", "stopped"]),
+    status: z.enum(contractWorkspaceRuntimeSchema.fields.status.literals),
     endpoint: z.string(),
   }),
 });

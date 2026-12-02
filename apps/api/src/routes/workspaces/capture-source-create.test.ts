@@ -411,6 +411,7 @@ const makeRecordingLayer = (
     listLatestJobsByRunIds: () => Effect.die("unused"),
     listJobsByStatus: () => Effect.die("unused"),
     listRecoverableJobs: () => Effect.die("unused"),
+    failExhaustedJobs: () => Effect.die("unused"),
     claimNextQueuedJob: () => Effect.die("unused"),
     claimJobById: () => Effect.die("unused"),
     markJobRunning: () => Effect.die("unused"),

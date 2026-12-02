@@ -5,7 +5,7 @@
  * `WorkspaceAttemptRepo` idiom: a `Context.Service` whose methods return `Effect`s on a typed
  * `TaggedError` channel, wired with `Layer.effect`.
  */
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { Context, Effect, Layer, Schema } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
@@ -126,12 +126,19 @@ export interface ListRunsInput {
   readonly limit?: number;
 }
 
+/** A running interactive run: its id and the workspace whose runtime it runs on. */
+export interface RunningInteractiveRun {
+  readonly id: string;
+  readonly workspaceId: string;
+}
+
 const runRepoOperationSchema = Schema.Literals([
   "createRun",
   "createRunOnce",
   "getRunById",
   "getRunByIdempotencyKey",
   "listRuns",
+  "listRunningInteractiveRuns",
   "markRunRunning",
   "claimRunForExec",
   "markRunCompleted",
@@ -194,10 +201,22 @@ export interface RunRepoService {
     readonly idempotencyKey: string;
   }) => Effect.Effect<Run | undefined, RunRepoError>;
   readonly listRuns: (input?: ListRunsInput) => Effect.Effect<readonly Run[], RunRepoError>;
+  /**
+   * Every running interactive run, of every owner, oldest first: the runs whose telemetry is
+   * recorded live. Not capped: a live session past the newest hundred running runs is still listed.
+   */
+  readonly listRunningInteractiveRuns: () => Effect.Effect<
+    readonly RunningInteractiveRun[],
+    RunRepoError
+  >;
   readonly markRunRunning: (input: MarkRunRunningInput) => Effect.Effect<Run | null, RunRepoError>;
   readonly claimRunForExec: (
     input: ClaimRunForExecInput,
   ) => Effect.Effect<RunExecClaim, RunRepoError>;
+  /**
+   * Completes a run that has not settled (queued or running), and answers `null` for one that
+   * has: a run already failed, such as one reaped after its worker's lease lapsed, stays failed.
+   */
   readonly markRunCompleted: (
     input: MarkRunCompletedInput,
   ) => Effect.Effect<Run | null, RunRepoError>;
@@ -372,6 +391,16 @@ export const RunRepoLive = Layer.effect(
           }),
         ),
 
+      listRunningInteractiveRuns: () =>
+        withRunRepoError(
+          "listRunningInteractiveRuns",
+          db
+            .select({ id: runs.id, workspaceId: runs.workspaceId })
+            .from(runs)
+            .where(and(eq(runs.status, "running"), eq(runs.mode, "interactive")))
+            .orderBy(asc(runs.createdAt)),
+        ),
+
       markRunRunning: (input) =>
         withRunRepoError(
           "markRunRunning",
@@ -430,7 +459,9 @@ export const RunRepoLive = Layer.effect(
                   : { changedFiles: [...input.changedFiles] }),
                 ...(input.changesReadFailed === true ? { changesReadFailedAt: new Date() } : {}),
               })
-              .where(eq(runs.id, input.id))
+              // Only a run that has not settled: a run already failed (a reaped lease, a lost
+              // worker) or cancelled is never rewritten as completed.
+              .where(and(eq(runs.id, input.id), inArray(runs.status, ["queued", "running"])))
               .returning();
             return run ?? null;
           }),

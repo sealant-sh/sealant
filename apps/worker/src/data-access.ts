@@ -21,6 +21,7 @@ import {
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceSessionRepoLive,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
@@ -43,6 +44,7 @@ const Repositories = Layer.mergeAll(
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceSessionRepoLive,
 );
 
 /** The telemetry log an exec run records into, over the same pool. */

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 
 import {
   AccessTokenRepo,
+  DatabaseTransaction,
   ControlPlaneEventBus,
   ControlPlaneEventBusLayer,
   RunRepo,
@@ -124,9 +125,18 @@ export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSes
   });
 };
 
-/** The session's recorded output: non-empty chunks with their telemetry sequences, in order. */
+/**
+ * The session's recorded output: non-empty chunks with their telemetry sequences, in order, each
+ * with the journal record it was recorded as (`journal`, from a daemon that names it) and whether
+ * its bytes were withheld (`missing`).
+ */
 export interface FakeRecord {
-  readonly chunks: ReadonlyArray<{ readonly sequence: bigint; readonly text: string }>;
+  readonly chunks: ReadonlyArray<{
+    readonly sequence: bigint;
+    readonly text: string;
+    readonly journal?: bigint;
+    readonly missing?: boolean;
+  }>;
   readonly missingEvents?: boolean;
   /** Fails every read, as an unreachable database would. */
   readonly unreadable?: boolean;
@@ -136,6 +146,9 @@ export interface FakeRecord {
 export interface RecordReads {
   count: number;
 }
+
+const journaled = (record: FakeRecord) =>
+  record.chunks.some((chunk) => chunk.journal !== undefined);
 
 const recordQuery = (record: () => FakeRecord, reads: RecordReads) => {
   const read = <A>(answer: (current: FakeRecord) => A) =>
@@ -156,14 +169,31 @@ const recordQuery = (record: () => FakeRecord, reads: RecordReads) => {
             sequence: chunk.sequence,
             stream: 5,
             streamOffset: 0n,
-            bytes: encoder.encode(chunk.text),
-            missing: false,
+            bytes: chunk.missing === true ? new Uint8Array() : encoder.encode(chunk.text),
+            missing: chunk.missing === true,
+            journalSequence: chunk.journal,
           })),
       ),
+    // As the store: by the recorded journal sequences when there are any, else by counting.
     sessionOutputOrdinal: (_runId, _sessionId, sequence) =>
-      read((current) => BigInt(current.chunks.filter((chunk) => chunk.sequence < sequence).length)),
+      read((current) => {
+        if (!journaled(current)) {
+          return BigInt(current.chunks.filter((chunk) => chunk.sequence < sequence).length);
+        }
+        const at = current.chunks.find((chunk) => chunk.sequence >= sequence);
+        if (at?.journal !== undefined) return at.journal;
+        const before = current.chunks.filter((chunk) => chunk.sequence < sequence).at(-1);
+        return before?.journal === undefined ? 0n : before.journal + 1n;
+      }),
     sessionOutputSequenceAt: (_runId, _sessionId, ordinal) =>
-      read((current) => Option.fromUndefinedOr(current.chunks[Number(ordinal)]?.sequence)),
+      read((current) =>
+        Option.fromUndefinedOr(
+          journaled(current)
+            ? current.chunks.find((chunk) => (chunk.journal ?? -1n) >= ordinal)?.sequence
+            : current.chunks[Number(ordinal)]?.sequence,
+        ),
+      ),
+    sessionOutputJournaled: () => read(journaled),
     hasMissingEvents: () => read((current) => current.missingEvents === true),
   });
 };
@@ -229,6 +259,7 @@ export const sessionOutputServices = (served: Served) =>
       }),
     ),
     Layer.succeed(RunRepo, fakeService({})),
+    Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
     Layer.succeed(
       SealantRuntime,
       fakeService({

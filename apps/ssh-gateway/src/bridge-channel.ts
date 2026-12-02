@@ -1,7 +1,8 @@
 import type { Channel } from "@sealant/runtime-client";
 
-// POSIX signal names (as ssh2 delivers them, e.g. "INT") -> numbers the daemon's `signalProcess`
-// expects. Covers the signals an interactive client realistically sends (Ctrl-C, Ctrl-\, kill, ...).
+// POSIX signal names (as ssh2 delivers them, e.g. "INT") -> their POSIX numbers on Linux. Covers the
+// signals an interactive client realistically sends (Ctrl-C, Ctrl-\, kill, ...); `signals.ts` turns
+// one into the daemon's wire value.
 export const SIGNAL_NUMBERS: Record<string, number> = {
   HUP: 1,
   INT: 2,

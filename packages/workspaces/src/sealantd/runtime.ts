@@ -36,6 +36,7 @@ import {
 import {
   CaptureClass as WireCaptureClass,
   CaptureFlushKind as WireCaptureFlushKind,
+  ControlErrorCode as WireControlErrorCode,
   SessionMode as WireSessionMode,
   SessionState as WireSessionState,
   type Capabilities,
@@ -1565,29 +1566,48 @@ const requestResult = <Case extends CommandResultCase>(
 const toEnvVars = (env: Readonly<Record<string, string>> | undefined) =>
   Object.entries(env ?? {}).map(([key, value]) => ({ key, value }));
 
+/**
+ * The session's journal window, from the daemon's session list: the journal's own first and next
+ * sequences. (A `readSessionOutput` page names only where that page stops, which for a small page
+ * is near the journal's start, not its tail.) A session the daemon no longer keeps answers its
+ * `SESSION_NOT_FOUND` control error, as `readSessionOutput` does.
+ */
 const readSessionOutputWindow = (
   client: SealantClient,
   connection: ControlConnection,
   sessionId: string,
 ): Effect.Effect<SealantSessionOutputWindow, SealantError> =>
-  withSealantError(
+  requestResult(
+    client,
     connection,
-    "readSessionOutput",
-    // One byte of payload at most: only the cursors are wanted.
-    Effect.tryPromise(() => client.readSessionOutput(sessionId, 0n, 1n)),
+    "listSessions",
+    { case: "listSessions", value: {} },
+    "sessionList",
   ).pipe(
-    Effect.map((output) => ({
-      firstAvailableSequence: output.firstAvailableSequence,
-      nextSequence: output.nextSequence,
-      ...(output.state === WireSessionState.EXITED
-        ? {
-            exit: {
-              ...(output.exitCode === undefined ? {} : { exitCode: output.exitCode }),
-              ...(output.signal === undefined ? {} : { signal: output.signal }),
-            },
-          }
-        : {}),
-    })),
+    Effect.flatMap((list) => {
+      const summary = list.sessions.find((listed) => listed.sessionId === sessionId);
+      if (summary === undefined) {
+        return Effect.fail(
+          new SealantControlError({
+            operation: "readSessionOutput",
+            code: WireControlErrorCode.SESSION_NOT_FOUND,
+            message: `session ${sessionId} not found`,
+          }),
+        );
+      }
+      return Effect.succeed<SealantSessionOutputWindow>({
+        firstAvailableSequence: summary.firstJournalSequence,
+        nextSequence: summary.nextJournalSequence,
+        ...(summary.state === WireSessionState.EXITED
+          ? {
+              exit: {
+                ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
+                ...(summary.signal === undefined ? {} : { signal: summary.signal }),
+              },
+            }
+          : {}),
+      });
+    }),
   );
 
 /**

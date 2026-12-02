@@ -74,9 +74,9 @@ const RunRepoLayer = Layer.effect(
   RunRepo,
   Effect.map(Effect.service(Runs), (runs) =>
     fakeService<RunRepo["Service"]>({
-      listRuns: (input) =>
+      listRunningInteractiveRuns: () =>
         Effect.map(Ref.get(runs), (rows) =>
-          rows.filter((row) => input?.statuses?.includes(row.status) ?? true),
+          rows.filter((row) => row.status === "running" && row.mode === "interactive"),
         ),
       getRunById: (id) => Effect.map(Ref.get(runs), (rows) => rows.find((row) => row.id === id)),
     }),

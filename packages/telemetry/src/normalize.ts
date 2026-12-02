@@ -161,6 +161,8 @@ export const deriveScrollback = (
       transform?.originalByteCount === undefined
         ? undefined
         : asBigInt(transform.originalByteCount),
+    journalSequence:
+      payload.journalSequence === undefined ? undefined : asBigInt(payload.journalSequence),
   };
 };
 
@@ -183,6 +185,9 @@ const buildPayload = (env: EventEnvelope): Record<string, unknown> => {
       stream: io.stream,
       byteCount: io.byteCount.toString(),
       streamOffset: io.streamOffset.toString(),
+      ...(io.journalSequence === undefined
+        ? {}
+        : { journalSequence: io.journalSequence.toString() }),
       ...(contentAlgo === undefined ? {} : { contentAlgo }),
       ...(contentHash === undefined ? {} : { contentHash }),
       ...(transform === undefined
@@ -354,6 +359,7 @@ export const deriveScrollbackRow = (
     coalesced: s.coalesced,
     originalByteCount: s.originalByteCount ?? null,
     sequence: event.sequence,
+    journalSequence: s.journalSequence ?? null,
   };
 };
 
