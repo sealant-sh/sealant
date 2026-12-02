@@ -28,10 +28,7 @@ describe("a queue consumer's release", () => {
   it("waits for the delivery in hand to finish", () =>
     run(
       Effect.gen(function* () {
-        let finish: () => void = () => {};
-        const finished = new Promise<void>((resolve) => {
-          finish = resolve;
-        });
+        const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
         const release = yield* releasing(() => finished);
         yield* TestClock.adjust("10 seconds");
         expect(release.pollUnsafe()).toBeUndefined();

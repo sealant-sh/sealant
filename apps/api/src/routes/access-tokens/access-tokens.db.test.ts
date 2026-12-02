@@ -5,6 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { AccessTokenNotFoundError } from "@sealant/api-contracts";
 import {
   AccessTokenRepo,
   AccessTokenRepoLive,
@@ -71,7 +72,7 @@ describe.skipIf(DATABASE_URL === undefined)("revoking an access token (Postgres)
     const refused = await run(
       Effect.flip(revokeAccessToken({ tokenId: oldest, ownerUserId: other })),
     );
-    expect(refused._tag).toBe("AccessTokenNotFoundError");
+    expect(refused).toBeInstanceOf(AccessTokenNotFoundError);
 
     const revoked = await run(revokeAccessToken({ tokenId: oldest, ownerUserId: owner }));
     expect(revoked.tokenId).toBe(oldest);

@@ -33,7 +33,6 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
   type AccessTokenScope,
-  type RunExit,
   type WorkspaceSession,
 } from "@sealant/db";
 import { reconcileSessionRecord, settleSessionRecord, TelemetryQuery } from "@sealant/telemetry";
@@ -414,7 +413,6 @@ const startRecordedRun = Effect.fn("sealant.session.wait_for_recorder")(function
   sessionId: string,
 ) {
   const runs = yield* RunRepo;
-  const sessions = yield* WorkspaceSessionRepo;
   const query = yield* TelemetryQuery;
   const bus = yield* ControlPlaneEventBus;
 

@@ -32,6 +32,9 @@ import { processWorkspaceBuildJob } from "./process-workspace-build-job.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
+/** A time `ms` after the epoch. */
+const at = (ms: number) => new Date(ms);
+
 describe.skipIf(DATABASE_URL === undefined)(
   "build job success is fenced by its claim (Postgres)",
   () => {
@@ -286,7 +289,6 @@ describe.skipIf(DATABASE_URL === undefined)(
         db.insert(workspaceAttempts).values({ id: runId, ownerUserId: owner }),
       );
       // Every claim here lapses in 1970: no other suite's reaper, on a real clock, sees them.
-      const at = (ms: number) => new Date(ms);
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const repo = yield* WorkspaceBuildJobRepo;
