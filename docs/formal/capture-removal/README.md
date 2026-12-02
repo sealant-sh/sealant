@@ -36,7 +36,12 @@ bound or a worker that shuts down stops the runtime work the call started. The r
 failed there with its call out, which the model has (`CrashDeleter`: a deleter that dies with its
 call out, whatever the runtime did); `workspace-capture-drains.ts` changed only its service id. No
 ledger transaction, runtime call, guard or order changed; no model change. Run with tlx at the
-commit `docs/formal/tlx.sh` pins ("The checker" below).
+commit `docs/formal/tlx.sh` pins ("The checker" below). Read again for SLNT-1464 (2026-12-02):
+`reconcile-runtime-exits.ts` lost its Promise entries; the pushed-exit watch is an Effect whose
+checks run `reconcileRuntimeExitsEffect` unchanged on fibers of the worker's scope, so a check still
+in flight at shutdown is interrupted, a crash between two steps that the ledger already allows for,
+and the poll converges it. No ledger transaction, runtime call, guard or order changed; no model
+change.
 
 ## The promise
 

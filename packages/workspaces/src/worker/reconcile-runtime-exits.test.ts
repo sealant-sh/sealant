@@ -12,12 +12,12 @@ import {
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
-  type DB,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, sourceSpec } from "@sealant/db/testing/rows";
 import { Effect, Layer, Logger } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { TestClock } from "effect/testing";
+import { describe, expect, it, vi } from "vitest";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import {
@@ -30,39 +30,10 @@ import { SealantRuntime } from "../sealantd/runtime.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger } from "./capture-drain.js";
-import {
-  reconcileRuntimeExits,
-  reconcileRuntimeExitsEffect,
-  watchRuntimeExits,
-} from "./reconcile-runtime-exits.js";
+import { reconcileRuntimeExitsEffect, watchRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
 
 /** What every runtime call is handed: the signal of the fiber that asked for it. */
 const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
-
-// `reconcileRuntimeExits` (the Promise entry the worker and the watch use) builds the live repo
-// layer from the db handle; the mock swaps that layer for the harness's, keyed on a module-level
-// slot each test fills.
-const liveRepo: { current: WorkspaceRuntimeInstanceRepoService | undefined } = {
-  current: undefined,
-};
-
-vi.mock("@sealant/db", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@sealant/db")>();
-  // The factory is hoisted above the module's imports, so it loads effect itself.
-  const effect = await import("effect");
-  return {
-    ...actual,
-    WorkspaceRuntimeInstanceRepoLive: effect.Layer.effect(
-      actual.WorkspaceRuntimeInstanceRepo,
-      effect.Effect.sync(() => {
-        if (liveRepo.current === undefined) {
-          throw new Error("test did not install a runtime instance repo");
-        }
-        return liveRepo.current;
-      }),
-    ),
-  };
-});
 
 const runtimeInstance = (
   overrides: Partial<WorkspaceRuntimeInstance> = {},
@@ -1065,14 +1036,8 @@ const silent = () => ({
   },
 });
 
-describe("watchRuntimeExits", () => {
-  afterEach(() => {
-    vi.useRealTimers();
-    liveRepo.current = undefined;
-  });
-
-  it("reconciles the resource an exit event names after the grace window, and closes every watch", async () => {
-    vi.useFakeTimers();
+describe("watchRuntimeExitsEffect", () => {
+  it("reconciles the resource an exit event names after the grace window, on the caller's services, and closes every watch with its scope", async () => {
     const harness = makeHarness({
       instances: [
         // Git-sourced: this reconciler has no capture drain (a capture source is left alone).
@@ -1080,7 +1045,6 @@ describe("watchRuntimeExits", () => {
         runtimeInstance({ runId: "run_2", resourceId: "container-2", sourceKind: "git" }),
       ],
     });
-    liveRepo.current = harness.repo;
     let handlers: RuntimeAdapterExitWatchInput | undefined;
     const { adapter, inspect, close } = stubAdapter({
       inspections: new Map([
@@ -1092,30 +1056,73 @@ describe("watchRuntimeExits", () => {
       },
     });
     const noInspect = stubAdapter({ id: "cloudflare" });
+    const settle = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
 
-    const watch = watchRuntimeExits({
-      db: fakeService<DB>({}),
-      runtimeAdapters: [adapter, noInspect.adapter],
-      launchMaterialStager: fakeStager().stager,
-      exitGraceMs: 2_000,
-    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* watchRuntimeExitsEffect({
+            runtimeAdapters: [adapter, noInspect.adapter],
+            launchMaterialStager: fakeStager().stager,
+            exitGraceMs: 2_000,
+          });
 
-    expect(handlers).toBeDefined();
-    // The worker's watch is process-wide: no id list, the sweep filters to rows it owns.
-    expect(handlers?.resourceIds).toBeUndefined();
-    handlers?.onExit({ resourceId: "container-1", result: { state: "exited", exitCode: 137 } });
-    expect(inspect).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1_999);
-    expect(inspect).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(inspect).toHaveBeenCalledTimes(1);
-    expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
-    expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_1"]);
-
-    watch.close();
+          expect(handlers).toBeDefined();
+          // The worker's watch is process-wide: no id list, the sweep filters to rows it owns.
+          expect(handlers?.resourceIds).toBeUndefined();
+          handlers?.onExit({
+            resourceId: "container-1",
+            result: { state: "exited", exitCode: 137 },
+          });
+          yield* settle;
+          expect(inspect).not.toHaveBeenCalled();
+          yield* TestClock.adjust("1999 millis");
+          yield* settle;
+          expect(inspect).not.toHaveBeenCalled();
+          yield* TestClock.adjust("1 millis");
+          for (let i = 0; i < 20 && harness.markExited.mock.calls.length === 0; i++) yield* settle;
+          expect(inspect).toHaveBeenCalledTimes(1);
+          expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
+          expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_1"]);
+          expect(close).not.toHaveBeenCalled();
+        }),
+      ).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer()))),
+    );
+    // The scope closed: every subscription with it.
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  it("interrupts a check still in its grace window when the scope closes", async () => {
+    const harness = makeHarness({
+      instances: [runtimeInstance({ resourceId: "container-1", sourceKind: "git" })],
+    });
+    let handlers: RuntimeAdapterExitWatchInput | undefined;
+    const { adapter, inspect } = stubAdapter({
+      inspections: new Map([["container-1", { state: "exited", exitCode: 137 }]]),
+      watch: (h) => {
+        handlers = h;
+      },
+    });
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          yield* watchRuntimeExitsEffect({
+            runtimeAdapters: [adapter],
+            launchMaterialStager: fakeStager().stager,
+          });
+          handlers?.onExit({
+            resourceId: "container-1",
+            result: { state: "exited", exitCode: 137 },
+          });
+        }),
+      ).pipe(Effect.provide(Layer.merge(harness.layer, TestClock.layer()))),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(inspect).not.toHaveBeenCalled();
+  });
+});
+
+describe("the exit reconciler on Boat", () => {
   // A Boat executor is the reconciler's like any other runtime's: the guard that kept it to
   // Boat's own close is gone. What differs is what the adapter declares (`reportsMissingAsLost`)
   // and a removal it marks `removalPending`; each is run beside a runtime that does not.
@@ -1350,21 +1357,5 @@ describe("watchRuntimeExits", () => {
       expect(stop).not.toHaveBeenCalled();
       expect(ledger.store.rows.get("run_failed")?.entry.retained).toBeDefined();
     });
-  });
-
-  it("runs the Promise entry against the live repo layer", async () => {
-    const harness = makeHarness({ instances: [runtimeInstance({ sourceKind: "git" })] });
-    liveRepo.current = harness.repo;
-    const { adapter } = stubAdapter({
-      inspections: new Map([["container-1", { state: "missing" }]]),
-    });
-
-    const recorded = await reconcileRuntimeExits({
-      db: fakeService<DB>({}),
-      runtimeAdapters: [adapter],
-      launchMaterialStager: fakeStager().stager,
-    });
-
-    expect(recorded).toBe(1);
   });
 });

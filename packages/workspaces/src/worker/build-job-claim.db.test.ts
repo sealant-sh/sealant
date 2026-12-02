@@ -28,7 +28,7 @@ import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
-import { processWorkspaceBuildJob } from "./process-workspace-build-job.js";
+import { processWorkspaceBuildJob } from "./build-job.fixture.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

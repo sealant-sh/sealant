@@ -8,8 +8,8 @@
  * 1. The workers: every job consumer stops fetching at once and waits for its delivery in hand,
  *    every sweep (Boat's included) is interrupted, and the telemetry recorder releases its leases.
  * 2. The workspace assembly: the stops it started for failed Boat launches are interrupted.
- * 3. Boat: every account's Boat owners, then the tunnel carrier, now that nothing in flight uses
- *    them (bounded); then the resource host it runs gateways on.
+ * 3. Boat: the maps of every account's Boat owners and image catalogs, then the tunnel carrier,
+ *    now that nothing in flight uses them; then the resource host it runs gateways on.
  * 4. The repositories, then the pool and the job queue (pg-boss stops gracefully).
  * 5. The observers flush what is left (bounded), last, so every step above is exported.
  */

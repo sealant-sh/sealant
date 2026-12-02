@@ -8,7 +8,7 @@ import {
   nativeImageScopeSchema,
   type NativePublication,
 } from "@sealant/validators";
-import { Cause, type Context, Effect, Option, Redacted, Result } from "effect";
+import { Cause, type Context, Effect, Layer, Option, Redacted, Result } from "effect";
 import { z } from "zod";
 
 import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
@@ -157,6 +157,11 @@ export const boatAdapterSupports = (
   return { supported: true as const };
 };
 
+/** Whether an adapter's owners are a layer each call provides, rather than a built context. */
+const isOwnersLayer = (
+  services: Context.Context<BoatAdapterServices> | Layer.Layer<BoatAdapterServices, Error>,
+): services is Layer.Layer<BoatAdapterServices, Error> => Layer.isLayer(services);
+
 /** Ordinary capture workspaces use the same durable owners as reconciliation. */
 export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
   readonly id = "boat" as const;
@@ -172,10 +177,13 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       /** The stored Boat account this adapter launches in; absent: the install's default one. */
       readonly accountId?: string | undefined;
       /**
-       * The account's Boat owners, built once in the worker's layer graph: every call of this
-       * adapter runs on them, with the worker's observers.
+       * The account's Boat owners, with the worker's observers: every call of this adapter runs on
+       * them. Either built already, or a layer each call provides: the worker's keyed map of each
+       * account's owners, which builds them on first use and shares them while they are used.
        */
-      readonly services: Context.Context<BoatAdapterServices>;
+      readonly services:
+        | Context.Context<BoatAdapterServices>
+        | Layer.Layer<BoatAdapterServices, Error>;
       readonly control?: ControlChannel;
       /**
        * Whether this deployment has a resource gateway (default: it has). Without one, only a
@@ -199,10 +207,11 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    * the step: a launch its caller gave up stops waiting on Boat and starts no later step.
    */
   #run<A, E>(effect: Effect.Effect<A, E, BoatAdapterServices>, signal?: AbortSignal): Promise<A> {
-    return Effect.runPromiseWith(this.options.services)(
-      effect,
-      signal === undefined ? undefined : { signal },
-    );
+    const services = this.options.services;
+    const options = signal === undefined ? undefined : { signal };
+    return isOwnersLayer(services)
+      ? Effect.runPromise(Effect.provide(effect, services), options)
+      : Effect.runPromiseWith(services)(effect, options);
   }
 
   /** When `inspect` last read Boat for a VM and answered `running`, by VM id. This process only. */

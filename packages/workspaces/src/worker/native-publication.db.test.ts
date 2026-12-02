@@ -59,11 +59,8 @@ import { boatLaunchDiagnostic } from "../runtime/boat/launch-diagnostics.js";
 import { LaunchRetainedError } from "../runtime/launch-retention.js";
 import type { RuntimeAdapter, RuntimeLaunch } from "../runtime/runtime-adapter.js";
 import { BoatResourcesError } from "./boat-resources.js";
-import {
-  processWorkspaceBuildJob,
-  processWorkspaceBuildJobEffect,
-} from "./process-workspace-build-job.js";
-import { reapStaleWorkspaceBuildJobs } from "./reap-stale-workspace-build-jobs.js";
+import { processWorkspaceBuildJob, reapStaleWorkspaceBuildJobs } from "./build-job.fixture.js";
+import { processWorkspaceBuildJobEffect } from "./process-workspace-build-job.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;

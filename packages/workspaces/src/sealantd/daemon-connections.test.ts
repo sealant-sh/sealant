@@ -76,6 +76,7 @@ const fakeDaemon = Effect.sync(() => {
     health: Effect.die("unscripted call health"),
     capabilities: Effect.die("unscripted call capabilities"),
     exec: unscripted("exec"),
+    execAttached: unscripted("execAttached"),
     writeStdin: unscripted("writeStdin"),
     closeStdin: unscripted("closeStdin"),
     signalProcess: unscripted("signalProcess"),

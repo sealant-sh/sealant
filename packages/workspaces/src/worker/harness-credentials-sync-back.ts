@@ -5,10 +5,10 @@ import {
 } from "@sealant/credentials";
 import { WorkspaceAttemptRepo, type WorkspaceLaunchCredentialInjection } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Schedule } from "effect";
+import { Effect, Redacted, Schedule } from "effect";
 
 import type { SealantTarget } from "../sealantd/runtime.js";
-import { execInWorkspace } from "../sealantd/target.js";
+import { readWorkspaceFileUnredacted } from "../sealantd/target.js";
 import { syncBackClaudeCredentials } from "./claude-credentials-sync-back.js";
 import { syncBackCodexAuthJson } from "./codex-auth-sync-back.js";
 
@@ -70,18 +70,13 @@ export const syncBackWorkspaceCredentials = Effect.fn("sealant.credential.sync_b
 
     const target = input.target;
 
-    // `$HOME` expands inside the container shell; a missing file surfaces as a non-zero exit.
+    // The file as it is on disk: the daemon's recorded output masks tokens, so a login read that
+    // way would be stored back masked. `$HOME` expands inside the container shell; a missing file
+    // fails the read. The contents stay `Redacted` until they are handed to the parser.
     const readWorkspaceFile = (path: string) =>
-      execInWorkspace(target, {
-        executable: "sh",
-        args: ["-c", `cat "${path}"`],
-      }).pipe(
+      readWorkspaceFileUnredacted(target, path).pipe(
         Effect.retry(READ_RETRY),
-        Effect.filterOrFail(
-          (result) => result.exitCode === 0,
-          (result) => new Error(`Reading ${path} exited with code ${result.exitCode}.`),
-        ),
-        Effect.map((result) => result.stdout),
+        Effect.map(Redacted.value),
       );
 
     // Only a login that can rotate here is worth reading back: a copy (§6a) holds nothing newer.

@@ -98,7 +98,7 @@ import {
   reapHostVmBaseImagesEffect,
   reapOrphanedKubernetesResourcesEffect,
   reapStaleWorkspaceBuildJobsEffect,
-  reapWorkspaceImages,
+  reapWorkspaceImagesEffect,
   reconcileRuntimeExitsEffect,
   recoverRetainedExecutorsEffect,
   type RegistryClient,
@@ -112,7 +112,7 @@ import {
   sweepStaleBuildContexts,
   targetDerivationOptionsFromEnv,
   UnsupportedImagePlatformError,
-  watchRuntimeExits,
+  watchRuntimeExitsEffect,
   workspaceEgressSubnets,
   type WorkspaceStopOutcome,
   type WorkspaceStopProcessingError,
@@ -1266,20 +1266,8 @@ const RuntimeSweeps = sweepsLayer((assembly, env) =>
       { every: env.WORKSPACE_RUNTIME_EXIT_POLL_INTERVAL_MS },
       reconcileRuntimeExitsEffect(lifecycle),
     );
-    // The watch reports from its own callbacks: on this graph's observers, not an empty context.
-    const logFromWatch = Effect.runForkWith(yield* Effect.context());
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        watchRuntimeExits({
-          db: assembly.db,
-          ...lifecycle,
-          onError: (error: unknown) => {
-            logFromWatch(Effect.logError("Runtime exit watch failed; reconnecting", error));
-          },
-        }),
-      ),
-      (watch) => Effect.sync(() => watch.close()),
-    );
+    // The pushed exits, each checked on this graph's services and observers.
+    yield* watchRuntimeExitsEffect(lifecycle);
   }),
 );
 
@@ -1364,18 +1352,15 @@ const RetentionSweeps = sweepsLayer((assembly, env) =>
               olderThanMs: STALE_BUILD_CONTEXT_AGE_MS,
             }),
           );
-          const images = yield* fromPromise("image_retention", () =>
-            reapWorkspaceImages({
-              db: assembly.db,
-              registryClient: assembly.registryClient,
-              retainedPlans: env.WORKSPACE_IMAGE_RETAINED_PLANS,
-              minAgeMs: env.WORKSPACE_IMAGE_MIN_AGE_HOURS * 60 * 60 * 1000,
-              // MicroVM images are in no registry: retention deletes them with the image API.
-              ...(assembly.microvmImages === undefined
-                ? {}
-                : { microvmImages: assembly.microvmImages }),
-            }),
-          );
+          const images = yield* reapWorkspaceImagesEffect({
+            registryClient: assembly.registryClient,
+            retainedPlans: env.WORKSPACE_IMAGE_RETAINED_PLANS,
+            minAgeMs: env.WORKSPACE_IMAGE_MIN_AGE_HOURS * 60 * 60 * 1000,
+            // MicroVM images are in no registry: retention deletes them with the image API.
+            ...(assembly.microvmImages === undefined
+              ? {}
+              : { microvmImages: assembly.microvmImages }),
+          });
           if (contexts.removed > 0 || images.deleted > 0 || images.failed > 0) {
             yield* Effect.logInfo("Workspace image retention").pipe(
               Effect.annotateLogs({

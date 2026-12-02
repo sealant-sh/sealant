@@ -2,18 +2,18 @@ import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
 import {
-  SealantDB,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
+  type WorkspaceBuildJobRepoInvariantError,
+  type WorkspaceBuildJobRepoUnexpectedError,
   WorkspaceRepo,
-  WorkspaceRepoLive,
+  type WorkspaceRepoInvariantError,
+  type WorkspaceRepoUnexpectedError,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  type DB,
+  type WorkspaceRuntimeInstanceRepoInvariantError,
+  type WorkspaceRuntimeInstanceRepoUnexpectedError,
   type PublishedWorkspaceImage,
 } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 
 import { hostVmDigestOfKey } from "../images/host-vm-disk.js";
 import type { MicrovmImageApi } from "../images/microvm/image-api.js";
@@ -24,7 +24,6 @@ import type { DockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
 import { HOST_VM_BASE_IMAGE_LABEL } from "../runtime/host-vm-runtime-adapter.js";
 
 export interface ReapWorkspaceImagesOptions {
-  readonly db: DB;
   readonly registryClient: RegistryClient;
   /**
    * The account's MicroVM images, where the worker builds them. A MicroVM image is not in any
@@ -100,21 +99,26 @@ const LIVE_WORKSPACE_STATUSES = ["queued", "running", "ready"] as const;
  * it), on a registry a manifest delete, on Lambda MicroVMs a `DeleteMicrovmImage`. Every version of a retained MicroVM
  * image keeps its ARN because deleting the image removes all versions. One failure never aborts the sweep,
  * and the job rows are never touched — they stay the audit trail of what was built.
+ *
+ * Runs on the repositories in context: the worker's, built once in its layer graph.
  */
-export const reapWorkspaceImages = async (
+export const reapWorkspaceImagesEffect = (
   options: ReapWorkspaceImagesOptions,
-): Promise<WorkspaceImageReapSummary> => {
-  const retainedPlans = options.retainedPlans ?? DEFAULT_RETAINED_PLANS;
-  const maxDeletes = options.maxDeletesPerTick ?? DEFAULT_MAX_DELETES_PER_TICK;
-  const publishedAfter = (options.now ?? Date.now()) - (options.minAgeMs ?? DEFAULT_MIN_AGE_MS);
+): Effect.Effect<
+  WorkspaceImageReapSummary,
+  | WorkspaceBuildJobRepoInvariantError
+  | WorkspaceBuildJobRepoUnexpectedError
+  | WorkspaceRepoInvariantError
+  | WorkspaceRepoUnexpectedError
+  | WorkspaceRuntimeInstanceRepoInvariantError
+  | WorkspaceRuntimeInstanceRepoUnexpectedError,
+  WorkspaceRepo | WorkspaceRuntimeInstanceRepo | WorkspaceBuildJobRepo
+> =>
+  Effect.gen(function* () {
+    const retainedPlans = options.retainedPlans ?? DEFAULT_RETAINED_PLANS;
+    const maxDeletes = options.maxDeletesPerTick ?? DEFAULT_MAX_DELETES_PER_TICK;
+    const publishedAfter = (options.now ?? Date.now()) - (options.minAgeMs ?? DEFAULT_MIN_AGE_MS);
 
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceBuildJobRepoLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
-
-  const program = Effect.gen(function* () {
     const workspaces = yield* WorkspaceRepo;
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
     const jobs = yield* WorkspaceBuildJobRepo;
@@ -258,10 +262,7 @@ export const reapWorkspaceImages = async (
       }
     }
     return summary;
-  });
-
-  return runObservedPromise(program.pipe(Effect.provide(dataAccessLayer)));
-};
+  }).pipe(Effect.withSpan("sealant.workspace.image_retention"));
 
 const deleteMicrovmImage = (api: Pick<MicrovmImageApi, "deleteImage">, name: string) =>
   Effect.tryPromise(() => api.deleteImage(name)).pipe(
@@ -414,17 +415,3 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
     }
     return { kept, deleted, failed } satisfies HostVmBaseImageReapSummary;
   });
-
-/** `reapHostVmBaseImagesEffect` against the database. */
-export const reapHostVmBaseImages = (
-  options: HostVmBaseImageReapOptions & { readonly db: DB },
-): Promise<HostVmBaseImageReapSummary> => {
-  const { db, ...rest } = options;
-  return runObservedPromise(
-    reapHostVmBaseImagesEffect(rest).pipe(
-      Effect.provide(
-        WorkspaceRuntimeInstanceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
-      ),
-    ),
-  );
-};

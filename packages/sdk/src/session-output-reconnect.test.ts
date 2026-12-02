@@ -37,8 +37,14 @@ const output = (sequence: number, text: string) =>
   `event: output\nid: ${sequence}\ndata: ${Buffer.from(text).toString("base64")}\n\n`;
 const END = 'event: end\ndata: {"status":"exited","exitCode":0}\n\n';
 
-/** One answer to an output-stream request: an SSE body, or a bare status (a restarting proxy). */
-type Answer = { readonly sse: string } | { readonly status: number };
+/**
+ * One answer to an output-stream request: an SSE body, a bare status (a restarting proxy), or a
+ * body the test writes over time and may leave open (a half-open socket, a quiet session).
+ */
+type Answer =
+  | { readonly sse: string }
+  | { readonly status: number }
+  | { readonly live: (response: ServerResponse) => void };
 
 const json = (response: ServerResponse, body: unknown) => {
   response.writeHead(200, { "content-type": "application/json" });
@@ -62,6 +68,7 @@ const serve = async (answers: Answer[]) => {
         return response.end();
       }
       response.writeHead(200, { "content-type": "text/event-stream" });
+      if ("live" in answer) return answer.live(response);
       return response.end(answer.sse);
     }
     response.writeHead(404);
@@ -145,6 +152,49 @@ describe("session.output() over SSE", () => {
         abort.abort();
       }
       expect(seen).toEqual([1n]);
+      expect(s.streams).toHaveLength(1);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("reopens a connection that goes silent past the idle timeout, from the next sequence", async () => {
+    // The first connection sends one chunk, then nothing, and never closes: a half-open socket.
+    const s = await serve([
+      { live: (response) => response.write(output(1, "a")) },
+      { sse: output(2, "b") + END },
+    ]);
+    try {
+      const started = Date.now();
+      expect(await textOf(s.session.output({ idleTimeoutMs: 150 }))).toEqual(["1:a", "2:b"]);
+      expect(s.streams.map((stream) => stream.from)).toEqual(["0", "2"]);
+      expect(Date.now() - started).toBeLessThan(5_000);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("keeps a quiet connection whose heartbeats arrive inside the idle timeout", async () => {
+    // Output, then heartbeats only for longer than the idle timeout, then more output and the end.
+    const s = await serve([
+      {
+        live: (response) => {
+          response.write(output(1, "a"));
+          let beats = 0;
+          const timer = setInterval(() => {
+            beats += 1;
+            if (beats < 8) {
+              response.write(": heartbeat\n\n");
+              return;
+            }
+            clearInterval(timer);
+            response.end(output(2, "b") + END);
+          }, 50);
+        },
+      },
+    ]);
+    try {
+      expect(await textOf(s.session.output({ idleTimeoutMs: 200 }))).toEqual(["1:a", "2:b"]);
       expect(s.streams).toHaveLength(1);
     } finally {
       await s.close();
