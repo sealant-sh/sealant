@@ -1,4 +1,5 @@
 import {
+  WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoLive,
   SealantDB,
@@ -32,23 +33,93 @@ export interface ReapStaleWorkspaceBuildJobsEffectOptions extends Omit<
   "jobId"
 > {
   readonly maxReapsPerTick?: number;
+  /**
+   * Hands a recoverable job back to the build queue, whose consumers (at most their prefetch at
+   * once) build it, instead of building it inside the pass beside them. Without it, the pass
+   * builds the job itself.
+   */
+  readonly redrive?: (jobId: string) => Effect.Effect<void, unknown>;
+  /**
+   * A queued job is the reaper's only once it has waited this long: until then its own delivery
+   * is on its way to a consumer. Defaults to {@link QUEUED_REDRIVE_AFTER_MS}.
+   */
+  readonly queuedRedriveAfterMs?: number;
 }
 
+/** How long a queued build job waits for its own delivery before the reaper sends it another. */
+export const QUEUED_REDRIVE_AFTER_MS = 2 * 60_000;
+
+export const EXHAUSTED_BUILD_JOB_ERROR_CODE = "build-attempts-exhausted";
+
 /**
- * One reaper pass over the repositories in context: each recoverable job is re-driven through
- * {@link processWorkspaceBuildJobEffect}, as a trace of its own linked to its launch. A job that
- * fails (or whose claim another worker took) is logged and the pass goes on.
+ * One reaper pass over the repositories in context.
+ *
+ * - A job claimed as many times as its `maxAttempts` allows, whose last claim also ended without
+ *   settling it, is failed with its run: each worker that built it crashed or was killed.
+ * - Each other recoverable job (a claim whose lease lapsed, a queued job whose delivery is
+ *   overdue) is handed back to the build queue with `redrive`, or, without it, re-driven through
+ *   {@link processWorkspaceBuildJobEffect} here, as a trace of its own linked to its launch. A job
+ *   that fails (or whose claim another worker took) is logged and the pass goes on.
  */
 export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.reap_stale_builds")(
   function* (options: ReapStaleWorkspaceBuildJobsEffectOptions) {
-    const { maxReapsPerTick, ...effectBase } = options;
+    const { maxReapsPerTick, redrive, queuedRedriveAfterMs, ...effectBase } = options;
     const jobs = yield* WorkspaceBuildJobRepo;
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const attempts = yield* WorkspaceAttemptRepo;
     const now = new Date(yield* Clock.currentTimeMillis);
+    const limit = maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK;
+
+    for (const job of yield* jobs.failExhaustedJobs({
+      now,
+      limit,
+      errorCode: EXHAUSTED_BUILD_JOB_ERROR_CODE,
+      errorMessage:
+        "The workspace's image build was started the most times it may be, and each time the worker building it stopped before it finished.",
+    })) {
+      yield* Effect.logWarning("Build job failed: its attempts are exhausted").pipe(
+        Effect.annotateLogs({ jobId: job.id, attempts: job.attemptCount }),
+      );
+      if (job.runId !== null) {
+        yield* attempts
+          .markAttemptFailed({ id: job.runId })
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(`Reaper: failing the run of build job ${job.id} failed.`, cause),
+            ),
+          );
+      }
+    }
+
     const candidates = yield* jobs.listRecoverableJobs({
       now,
-      limit: maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK,
+      limit,
+      ...(redrive === undefined
+        ? {}
+        : {
+            queuedBefore: new Date(
+              now.getTime() - (queuedRedriveAfterMs ?? QUEUED_REDRIVE_AFTER_MS),
+            ),
+          }),
     });
+
+    if (redrive !== undefined) {
+      let sent = 0;
+      for (const job of candidates) {
+        const ok = yield* redrive(job.id).pipe(
+          Effect.as(true),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning(`Reaper: re-queueing build job ${job.id} failed.`, cause).pipe(
+                  Effect.as(false),
+                ),
+          ),
+        );
+        if (ok) sent += 1;
+      }
+      return sent;
+    }
 
     let reaped = 0;
     for (const job of candidates) {

@@ -55,6 +55,11 @@ export interface NormalizedScrollback {
   readonly truncated: boolean;
   readonly coalesced: boolean;
   readonly originalByteCount: bigint | undefined;
+  /**
+   * A session's output: the session output journal record holding these bytes, when the daemon
+   * named it (sealantd 0.21.0-next.233 on).
+   */
+  readonly journalSequence: bigint | undefined;
 }
 
 /**

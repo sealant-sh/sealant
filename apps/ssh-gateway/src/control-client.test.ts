@@ -16,7 +16,9 @@ import {
   type ClientMessage,
   type Command,
   type CommandResultSchema,
+  Signal,
 } from "@sealant/runtime-protocol";
+import { DaemonProcessId, DaemonSessionId, DaemonSignals } from "@sealant/workspaces";
 import { describe, expect, it } from "vitest";
 
 import { ControlClient } from "./control-client.js";
@@ -237,10 +239,17 @@ describe("ControlClient channel->command mapping", () => {
       value: { sessionId: "sess-1", cols: 100, rows: 30 },
     });
 
-    await client.signalProcess("proc-1", 2);
+    // A shell's leader is signalled through its session, an exec through its process, and both
+    // carry sealantd's wire value (SIGINT is POSIX 2; TERM is POSIX 15 but wire 4).
+    await client.signalSession(DaemonSessionId("sess-1"), DaemonSignals.INT);
+    expect(lastCommand(daemon)).toMatchObject({
+      case: "signalSession",
+      value: { sessionId: "sess-1", signal: Signal.INT },
+    });
+    await client.signalProcess(DaemonProcessId("proc-1"), DaemonSignals.TERM);
     expect(lastCommand(daemon)).toMatchObject({
       case: "signalProcess",
-      value: { processId: "proc-1", signal: 2 },
+      value: { processId: "proc-1", signal: Signal.TERM },
     });
 
     client.close();

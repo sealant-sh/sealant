@@ -5,8 +5,9 @@
  * `text/event-stream` body).
  *
  * Wire shape per chunk:   `event: output` + `id: <sequence>` + `data: <base64>`
- * Output that is gone:    `event: skipped` + `data: {"from":"n","to":"m"}` (journal sequences
- *                         n..m-1, rotated out of the daemon's journal; `fromSequence` only)
+ * Output that is gone:    `event: skipped` + `data: {"from":"n","to":"m"}` (sequences n..m-1 in
+ *                         the stream's numbering: rotated out of the daemon's journal, lost from
+ *                         the run's record, or whose bytes the run's output budget withheld)
  * Terminal event:         `event: end` + `data: {"status":...,"exitCode":...,"exitSignal":...}`
  * Keep-alive:             `: ping` comment every 15 s.
  *
@@ -31,6 +32,7 @@
  */
 import {
   AccessTokenRepo,
+  DatabaseTransaction,
   ControlPlaneEventBus,
   RunRepo,
   WorkspaceRepo,
@@ -102,6 +104,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       // context — capture the context now and provide it into the stream.
       const context = yield* Effect.context<
         | AccessTokenRepo
+        | DatabaseTransaction
         | ControlPlaneEventBus
         | TelemetryQuery
         | SealantRuntime

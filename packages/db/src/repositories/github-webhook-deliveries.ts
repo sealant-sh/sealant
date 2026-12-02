@@ -1,4 +1,4 @@
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../client.js";
@@ -9,17 +9,30 @@ import {
   type NewGitHubWebhookDelivery,
 } from "../schema.js";
 
-export interface CreateGitHubWebhookDeliveryInput {
+export interface ClaimGitHubWebhookDeliveryInput {
+  /** The row's id, when this claim inserts it. */
   readonly id: string;
   readonly deliveryId: string;
   readonly eventType: string;
   readonly action?: string;
   readonly installationExternalId?: string;
   readonly payload?: Record<string, unknown>;
-  readonly receivedAt?: Date;
-  readonly status?: GitHubWebhookDeliveryStatus;
-  readonly processedAt?: Date;
-  readonly errorMessage?: string;
+  /** When this delivery arrived: the claim's time. */
+  readonly receivedAt: Date;
+  /**
+   * A claim older than this whose handler never finished (it died) is taken over by a redelivery;
+   * one younger is still being processed.
+   */
+  readonly staleAfterMs: number;
+}
+
+/**
+ * What a delivery's claim answered: this handler processes it (`claimed`), or another handler
+ * processed it or is processing it, and `delivery` says how it stands.
+ */
+export interface GitHubWebhookDeliveryClaim {
+  readonly claimed: boolean;
+  readonly delivery: GitHubWebhookDelivery;
 }
 
 /** @deprecated Use GitHubWebhookDeliveryRepo + GitHubWebhookDeliveryRepoLive instead. */
@@ -33,7 +46,7 @@ export const createGitHubWebhookDeliveryRepository = (): never => {
 export type GitHubWebhookDeliveryRepository = GitHubWebhookDeliveryRepoService;
 
 const gitHubWebhookDeliveryRepoOperationSchema = Schema.Literals([
-  "createWebhookDelivery",
+  "claimWebhookDelivery",
   "getWebhookDeliveryByDeliveryId",
   "listWebhookDeliveries",
   "markWebhookDeliveryFailed",
@@ -94,9 +107,15 @@ const withGitHubWebhookDeliveryRepoError = <A>(
 };
 
 export interface GitHubWebhookDeliveryRepoService {
-  readonly createWebhookDelivery: (
-    input: CreateGitHubWebhookDeliveryInput,
-  ) => Effect.Effect<GitHubWebhookDelivery, GitHubWebhookDeliveryRepoError>;
+  /**
+   * Claims the delivery for this handler, in one statement: a delivery never seen is recorded
+   * `received`; one whose processing failed, or whose claim went stale, is claimed again. A
+   * delivery processed, ignored, or in another handler's hands is answered unclaimed, so two
+   * handlers of one delivery never both process it.
+   */
+  readonly claimWebhookDelivery: (
+    input: ClaimGitHubWebhookDeliveryInput,
+  ) => Effect.Effect<GitHubWebhookDeliveryClaim, GitHubWebhookDeliveryRepoError>;
   readonly getWebhookDeliveryByDeliveryId: (
     deliveryId: string,
   ) => Effect.Effect<GitHubWebhookDelivery | undefined, GitHubWebhookDeliveryRepoError>;
@@ -105,6 +124,10 @@ export interface GitHubWebhookDeliveryRepoService {
     readonly processedAt?: Date;
     readonly status?: Extract<GitHubWebhookDeliveryStatus, "processed" | "ignored">;
   }) => Effect.Effect<GitHubWebhookDelivery | null, GitHubWebhookDeliveryRepoError>;
+  /**
+   * Records the claimed delivery's processing as failed; `null` when it is no longer claimed (it
+   * was processed or ignored meanwhile), which is left as it is.
+   */
   readonly markWebhookDeliveryFailed: (input: {
     readonly deliveryId: string;
     readonly errorMessage: string;
@@ -140,42 +163,49 @@ export const GitHubWebhookDeliveryRepoLive = Layer.effect(
       );
 
     return {
-      createWebhookDelivery: (input) =>
+      claimWebhookDelivery: (input) =>
         withGitHubWebhookDeliveryRepoError(
-          "createWebhookDelivery",
+          "claimWebhookDelivery",
           Effect.gen(function* () {
-            const [delivery] = yield* db
+            const fields = {
+              eventType: input.eventType,
+              action: input.action ?? null,
+              installationExternalId: input.installationExternalId ?? null,
+              payload: input.payload ?? null,
+              receivedAt: input.receivedAt,
+              status: "received",
+              processedAt: null,
+              errorMessage: null,
+            } as const;
+            const staleBefore = new Date(input.receivedAt.getTime() - input.staleAfterMs);
+            const [claimed] = yield* db
               .insert(githubWebhookDeliveries)
               .values({
                 id: input.id,
                 deliveryId: input.deliveryId,
-                eventType: input.eventType,
-                ...(input.action === undefined ? {} : { action: input.action }),
-                ...(input.installationExternalId === undefined
-                  ? {}
-                  : { installationExternalId: input.installationExternalId }),
-                ...(input.payload === undefined ? {} : { payload: input.payload }),
-                ...(input.receivedAt === undefined ? {} : { receivedAt: input.receivedAt }),
-                ...(input.status === undefined ? {} : { status: input.status }),
-                ...(input.processedAt === undefined ? {} : { processedAt: input.processedAt }),
-                ...(input.errorMessage === undefined ? {} : { errorMessage: input.errorMessage }),
+                ...fields,
               } satisfies NewGitHubWebhookDelivery)
-              .onConflictDoNothing({ target: githubWebhookDeliveries.deliveryId })
+              .onConflictDoUpdate({
+                target: githubWebhookDeliveries.deliveryId,
+                set: fields,
+                // A failed delivery is retried; a claim nobody finished in time is taken over.
+                setWhere: sql`${githubWebhookDeliveries.status} = 'failed' or (${githubWebhookDeliveries.status} = 'received' and ${githubWebhookDeliveries.receivedAt} < ${staleBefore.toISOString()}::timestamptz)`,
+              })
               .returning();
 
-            if (delivery !== undefined) {
-              return delivery;
+            if (claimed !== undefined) {
+              return { claimed: true, delivery: claimed };
             }
 
             const existing = yield* getWebhookDeliveryByDeliveryId(input.deliveryId);
             if (existing === undefined) {
               return yield* new GitHubWebhookDeliveryRepoInvariantError({
-                operation: "createWebhookDelivery",
-                message: "Failed to create or retrieve GitHub webhook delivery.",
+                operation: "claimWebhookDelivery",
+                message: "A GitHub webhook delivery's claim conflicted, and no delivery holds it.",
               });
             }
 
-            return existing;
+            return { claimed: false, delivery: existing };
           }),
         ),
 
@@ -210,7 +240,13 @@ export const GitHubWebhookDeliveryRepoLive = Layer.effect(
                 errorMessage: input.errorMessage,
                 processedAt: input.processedAt ?? new Date(),
               })
-              .where(eq(githubWebhookDeliveries.deliveryId, input.deliveryId))
+              // Only while it is claimed: a delivery processed meanwhile stays processed.
+              .where(
+                and(
+                  eq(githubWebhookDeliveries.deliveryId, input.deliveryId),
+                  eq(githubWebhookDeliveries.status, "received"),
+                ),
+              )
               .returning();
 
             return delivery ?? null;

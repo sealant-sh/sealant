@@ -13,6 +13,9 @@ import {
 import {
   openControlTransport,
   type ControlTransport,
+  type DaemonProcessId,
+  type DaemonSessionId,
+  type DaemonSignal,
   type SealantTarget,
 } from "@sealant/workspaces";
 
@@ -44,7 +47,7 @@ export const SFTP_USER_CAPABILITY = "sftp.user";
 export interface ShellSession {
   /** Daemon session id (for `resizePty` / `closeSession` / input via `writeStdin`). */
   readonly sessionId: string;
-  /** Daemon process id of the session leader (for `signalProcess`). */
+  /** Daemon process id of the session leader. */
   readonly processId: string;
   /** The byte channel carrying PTY output inbound and accepting PTY input outbound. */
   readonly channel: Channel;
@@ -261,8 +264,13 @@ export class ControlClient {
     await this.#request({ case: "resizePty", value: { sessionId, cols, rows } });
   }
 
-  /** Deliver a signal to a process/session leader (§3.3 signal -> signalProcess). */
-  async signalProcess(processId: string, signal: number): Promise<void> {
+  /** Deliver a signal to an interactive session's leader, through its session. */
+  async signalSession(sessionId: DaemonSessionId, signal: DaemonSignal): Promise<void> {
+    await this.#client.signalSession(sessionId, signal);
+  }
+
+  /** Deliver a signal to a process (an exec), through the daemon's process registry. */
+  async signalProcess(processId: DaemonProcessId, signal: DaemonSignal): Promise<void> {
     await this.#client.signalProcess(processId, signal);
   }
 

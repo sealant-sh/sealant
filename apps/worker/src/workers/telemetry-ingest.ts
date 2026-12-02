@@ -196,9 +196,7 @@ export const make: Effect.Effect<
 
   /** Starts every running interactive run this worker does not record, and stops the rest. */
   const sweep = Effect.gen(function* () {
-    const running = (yield* runs.listRuns({ statuses: ["running"] })).filter(
-      (run) => run.mode === "interactive",
-    );
+    const running = yield* runs.listRunningInteractiveRuns();
     const ids = new Set(running.map((run) => run.id));
     for (const [runId] of ingests) {
       if (!ids.has(runId)) yield* FiberMap.remove(ingests, runId);

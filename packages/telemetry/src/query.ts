@@ -55,6 +55,11 @@ export interface ScrollbackChunk {
   readonly bytes: Uint8Array;
   /** True when the chunk's content was not recorded (metadata-only) — a hole, not empty output. */
   readonly missing: boolean;
+  /**
+   * A session's output: the journal record holding these bytes, as the daemon named it; undefined
+   * for output recorded from a daemon that did not (its record is found by counting).
+   */
+  readonly journalSequence: bigint | undefined;
 }
 
 export interface TelemetryQueryService {
@@ -95,28 +100,45 @@ export interface TelemetryQueryService {
    * A daemon session's recorded output: the run's non-empty stdout and pty-output chunks of that
    * session (a session records one kind or the other), by telemetry sequence from `fromSequence`.
    *
-   * The `n`th of these chunks (from 0) is the record with journal sequence `n` in sealantd's
-   * session output journal, which appends one record per non-empty chunk, as long as the run's
-   * record lost no events ({@link TelemetryQueryService.hasMissingEvents}). That ordinal is how a
-   * journal cursor older than the daemon's retained journal is read from here.
+   * Each chunk names the session output journal record that holds it (`journalSequence`), so a
+   * journal cursor older than the daemon's retained journal is read from here exactly, whatever
+   * the record lost. Output recorded from a daemon that named no journal record falls back to
+   * counting: the `n`th chunk (from 0) is journal record `n`, as long as the run's record lost no
+   * events ({@link TelemetryQueryService.hasMissingEvents}).
    */
   readonly sessionOutput: (
     runId: string,
     sessionId: string,
     options: { readonly fromSequence?: bigint; readonly limit?: number },
   ) => Effect.Effect<readonly ScrollbackChunk[], TelemetryQueryError>;
-  /** How many of the session's output chunks ({@link sessionOutput}) precede `sequence`. */
+  /**
+   * The journal record the session's output at telemetry `sequence` (or the first after it) is:
+   * its recorded journal sequence, else, past the last recorded chunk, the record after that one;
+   * for output recorded without journal sequences, how many of the session's chunks precede it.
+   */
   readonly sessionOutputOrdinal: (
     runId: string,
     sessionId: string,
     sequence: bigint,
   ) => Effect.Effect<bigint, TelemetryQueryError>;
-  /** The telemetry sequence of the session's output chunk at `ordinal`, if it is recorded. */
+  /**
+   * The telemetry sequence of the session's first recorded output chunk at journal record
+   * `ordinal` or after it (journal sequences), or of its `ordinal`th chunk (output recorded
+   * without them); none when nothing is recorded from there.
+   */
   readonly sessionOutputSequenceAt: (
     runId: string,
     sessionId: string,
     ordinal: bigint,
   ) => Effect.Effect<Option.Option<bigint>, TelemetryQueryError>;
+  /**
+   * Whether the session's recorded output names its journal records: then its journal numbering
+   * holds whatever the run's record lost, and a gap in it is output the record does not have.
+   */
+  readonly sessionOutputJournaled: (
+    runId: string,
+    sessionId: string,
+  ) => Effect.Effect<boolean, TelemetryQueryError>;
   /**
    * Whether events are missing from the run's record: a sequence gap, or events the daemon
    * reported dropping. Output content the run's budget withheld does not count: its chunks keep
@@ -150,6 +172,15 @@ const sessionOutputOf = (runId: string, sessionId: string) =>
     gt(telemetryScrollback.byteCount, 0n),
   );
 
+/** Whether the session's recorded output names its journal records (sealantd 0.21.0-next.233 on). */
+const journaled = (db: TSealantDB, runId: string, sessionId: string) =>
+  db
+    .select({ eventId: telemetryScrollback.eventId })
+    .from(telemetryScrollback)
+    .where(and(sessionOutputOf(runId, sessionId), isNotNull(telemetryScrollback.journalSequence)))
+    .limit(1)
+    .pipe(Effect.map((rows) => rows.length > 0));
+
 /** Scrollback rows with their bytes read from the artifact store; a row without content a hole. */
 const resolveChunks = (
   artifacts: ArtifactStoreService,
@@ -167,6 +198,7 @@ const resolveChunks = (
           streamOffset: row.streamOffset,
           bytes: new Uint8Array(),
           missing: true,
+          journalSequence: row.journalSequence ?? undefined,
         } satisfies ScrollbackChunk;
       }
       const bytes = yield* artifacts
@@ -178,6 +210,7 @@ const resolveChunks = (
         streamOffset: row.streamOffset,
         bytes,
         missing: false,
+        journalSequence: row.journalSequence ?? undefined,
       } satisfies ScrollbackChunk;
     }),
   );
@@ -441,6 +474,34 @@ export const makeTelemetryQuery = (
     withTelemetryQueryError(
       "sessionOutputOrdinal",
       Effect.gen(function* () {
+        if (yield* journaled(db, runId, sessionId)) {
+          const [at] = yield* db
+            .select({ journalSequence: telemetryScrollback.journalSequence })
+            .from(telemetryScrollback)
+            .where(
+              and(
+                sessionOutputOf(runId, sessionId),
+                isNotNull(telemetryScrollback.journalSequence),
+                gte(telemetryScrollback.sequence, sequence),
+              ),
+            )
+            .orderBy(asc(telemetryScrollback.sequence))
+            .limit(1);
+          if (at?.journalSequence != null) return at.journalSequence;
+          const [before] = yield* db
+            .select({ journalSequence: telemetryScrollback.journalSequence })
+            .from(telemetryScrollback)
+            .where(
+              and(
+                sessionOutputOf(runId, sessionId),
+                isNotNull(telemetryScrollback.journalSequence),
+                lt(telemetryScrollback.sequence, sequence),
+              ),
+            )
+            .orderBy(desc(telemetryScrollback.sequence))
+            .limit(1);
+          return before?.journalSequence == null ? 0n : before.journalSequence + 1n;
+        }
         const [row] = yield* db
           .select({ value: count() })
           .from(telemetryScrollback)
@@ -455,6 +516,21 @@ export const makeTelemetryQuery = (
     withTelemetryQueryError(
       "sessionOutputSequenceAt",
       Effect.gen(function* () {
+        if (yield* journaled(db, runId, sessionId)) {
+          const [row] = yield* db
+            .select({ sequence: telemetryScrollback.sequence })
+            .from(telemetryScrollback)
+            .where(
+              and(
+                sessionOutputOf(runId, sessionId),
+                gte(telemetryScrollback.journalSequence, ordinal),
+              ),
+            )
+            .orderBy(asc(telemetryScrollback.journalSequence))
+            .limit(1);
+          return Option.fromNullishOr(row?.sequence);
+        }
+        // Recorded without journal sequences: the `ordinal`th chunk is journal record `ordinal`.
         const [row] = yield* db
           .select({ sequence: telemetryScrollback.sequence })
           .from(telemetryScrollback)
@@ -465,6 +541,9 @@ export const makeTelemetryQuery = (
         return Option.fromNullishOr(row?.sequence);
       }),
     ),
+
+  sessionOutputJournaled: (runId, sessionId) =>
+    withTelemetryQueryError("sessionOutputJournaled", journaled(db, runId, sessionId)),
 
   hasMissingEvents: (runId) =>
     withTelemetryQueryError(

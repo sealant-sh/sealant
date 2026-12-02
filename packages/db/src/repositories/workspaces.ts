@@ -39,6 +39,13 @@ export interface ListWorkspacesInput {
 export interface SetWorkspaceStatusInput {
   readonly id: string;
   readonly status: WorkspaceStatus;
+  /**
+   * Write only while this is still the workspace's latest attempt: a write for an attempt a
+   * restart has since replaced changes nothing (checked in the same statement as the write).
+   */
+  readonly ifLatestRunId?: string;
+  /** Write only while the workspace is in one of these statuses. */
+  readonly ifStatusIn?: readonly WorkspaceStatus[];
 }
 
 export interface SetWorkspaceBindsInput {
@@ -207,7 +214,10 @@ export interface WorkspaceRepoService {
     input: SetWorkspaceExpiryInput,
   ) => Effect.Effect<Workspace | null, WorkspaceRepoError>;
 
-  /** Updates workspace status and returns the updated row, or null when not found. */
+  /**
+   * Updates workspace status and returns the updated row, or null when not found or when a guard
+   * (`ifLatestRunId`, `ifStatusIn`) did not hold.
+   */
   readonly setWorkspaceStatus: (
     input: SetWorkspaceStatusInput,
   ) => Effect.Effect<Workspace | null, WorkspaceRepoError>;
@@ -446,7 +456,17 @@ export const WorkspaceRepoLive = Layer.effect(
             const [workspace] = yield* db
               .update(workspaces)
               .set({ status: input.status })
-              .where(eq(workspaces.id, input.id))
+              .where(
+                and(
+                  eq(workspaces.id, input.id),
+                  ...(input.ifLatestRunId === undefined
+                    ? []
+                    : [eq(workspaces.latestRunId, input.ifLatestRunId)]),
+                  ...(input.ifStatusIn === undefined
+                    ? []
+                    : [inArray(workspaces.status, [...input.ifStatusIn])]),
+                ),
+              )
               .returning();
 
             return workspace ?? null;

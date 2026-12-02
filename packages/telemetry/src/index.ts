@@ -10,6 +10,7 @@ export * from "./run-telemetry.js";
 export * from "./ingester.js";
 export * from "./redelivery.js";
 export * from "./retention.js";
+export * from "./session-settlement.js";
 export type { CommandOutput } from "./command-output.js";
 export {
   captureRun,

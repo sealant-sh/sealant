@@ -310,6 +310,7 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     createRunOnce: unscripted("createRunOnce"),
     getRunByIdempotencyKey: unscripted("getRunByIdempotencyKey"),
     listRuns: unscripted("listRuns"),
+    listRunningInteractiveRuns: unscripted("listRunningInteractiveRuns"),
     markRunRunning: unscripted("markRunRunning"),
     claimRunForExec: () =>
       update("claim", { status: "running" }).pipe(
@@ -318,14 +319,20 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
             run === null ? { outcome: "not-found" } : { outcome: "claimed", run },
         ),
       ),
+    // As the repository: only a run that has not settled is completed.
     markRunCompleted: (input) =>
-      terminal("markRunCompleted", {
-        status: "completed",
-        exitCode: input.exitCode ?? null,
-        exitSignal: input.exitSignal ?? null,
-        ...(input.diff === undefined ? {} : { diff: input.diff }),
-        ...(input.changedFiles === undefined ? {} : { changedFiles: [...input.changedFiles] }),
-      }),
+      row !== undefined && row.status !== "queued" && row.status !== "running"
+        ? Effect.sync(() => {
+            steps.push("completion write skipped: settled");
+            return null;
+          })
+        : terminal("markRunCompleted", {
+            status: "completed",
+            exitCode: input.exitCode ?? null,
+            exitSignal: input.exitSignal ?? null,
+            ...(input.diff === undefined ? {} : { diff: input.diff }),
+            ...(input.changedFiles === undefined ? {} : { changedFiles: [...input.changedFiles] }),
+          }),
     // As the repository: a settled run is never written over as failed.
     markRunFailed: (input) =>
       row !== undefined && row.status !== "queued" && row.status !== "running"

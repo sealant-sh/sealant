@@ -36,7 +36,7 @@ import {
   type RunExit,
   type WorkspaceSession,
 } from "@sealant/db";
-import { TelemetryQuery } from "@sealant/telemetry";
+import { reconcileSessionRecord, settleSessionRecord, TelemetryQuery } from "@sealant/telemetry";
 import {
   type DaemonAddress,
   DaemonConnections,
@@ -335,129 +335,32 @@ const findOpenedLeader = (address: DaemonAddress, runId: string) =>
 // Settlement — telemetry is the source of truth for how a session ended
 // ---------------------------------------------------------------------------------------------
 
-interface ExitEvidence {
-  readonly exitCode?: number;
-  readonly exitSignal?: number;
-}
-
 /**
- * The run's exit from a session's exit evidence: its code, else the signal that ended it, else
- * that nothing recorded how it ended. Never an exit code the program did not have.
+ * Settle a session row (and its run) from recorded evidence (`reconcileSessionRecord`). DB-only —
+ * no daemon roundtrip — so read paths can reconcile on every poll: `processExited` ingested => the
+ * session is over and all prior output is durably recorded (the log is ordered). A dead runtime
+ * with no exit evidence settles as `failed`. The worker settles the same way in the background.
  */
-const runExitFrom = (evidence: ExitEvidence): RunExit =>
-  evidence.exitCode !== undefined
-    ? { exitCode: evidence.exitCode }
-    : evidence.exitSignal !== undefined
-      ? { exitSignal: evidence.exitSignal }
-      : { exitUnrecorded: true };
-
-/** Look for the ingested `processExited` event of the session's PTY process. */
-const findExitEvidence = Effect.fnUntraced(function* (session: WorkspaceSession) {
-  if (session.daemonProcessId === null) {
-    return undefined;
-  }
-  const query = yield* TelemetryQuery;
-  const entries = yield* withInternalError(
-    Stream.runCollect(query.getTimeline(session.runId, { cases: ["processExited"] })),
-    "Failed to read session settle evidence.",
+export const reconcileSession = (session: WorkspaceSession) =>
+  withInternalError(
+    reconcileSessionRecord(
+      session,
+      resolveDaemonTarget(session.workspaceId).pipe(Effect.map((target) => target !== undefined)),
+    ),
+    "Failed to settle session.",
   );
-  for (const entry of entries) {
-    if (entry.processId !== session.daemonProcessId) {
-      continue;
-    }
-    const ref = entry.ref;
-    if (typeof ref === "object" && ref !== null) {
-      const record = ref as { exitCode?: unknown; signal?: unknown };
-      return {
-        ...(typeof record.exitCode === "number" ? { exitCode: record.exitCode } : {}),
-        ...(typeof record.signal === "number" ? { exitSignal: record.signal } : {}),
-      } satisfies ExitEvidence;
-    }
-    return {} satisfies ExitEvidence;
-  }
-  return undefined;
-});
 
-/**
- * Settle a session row (and its run) from recorded evidence. DB-only — no daemon roundtrip — so
- * read paths can reconcile on every poll: `processExited` ingested => the session is over and all
- * prior output is durably recorded (the log is ordered). A dead runtime with no exit evidence
- * settles as `failed`.
- */
-export const reconcileSession = Effect.fnUntraced(function* (session: WorkspaceSession) {
-  if (session.status !== "starting" && session.status !== "running") {
-    return session;
-  }
-  const sessions = yield* WorkspaceSessionRepo;
-  const runs = yield* RunRepo;
-
-  const evidence = yield* findExitEvidence(session);
-  if (evidence !== undefined) {
-    return yield* settleSession(
-      session,
-      "exited",
-      Effect.gen(function* () {
-        const updated = yield* withInternalError(
-          sessions.markSessionEnded({
-            id: session.id,
-            status: "exited",
-            ...(evidence.exitCode === undefined ? {} : { exitCode: evidence.exitCode }),
-            ...(evidence.exitSignal === undefined ? {} : { exitSignal: evidence.exitSignal }),
-          }),
-          "Failed to settle session.",
-        );
-        yield* withInternalError(
-          runs.markRunCompleted({ id: session.runId, ...runExitFrom(evidence) }),
-          "Failed to settle session run.",
-        );
-        return updated ?? session;
-      }),
-    );
-  }
-
-  const target = yield* resolveDaemonTarget(session.workspaceId);
-  if (target === undefined) {
-    return yield* settleSession(
-      session,
-      "failed",
-      Effect.gen(function* () {
-        const updated = yield* withInternalError(
-          sessions.markSessionEnded({
-            id: session.id,
-            status: "failed",
-            errorMessage: "Workspace runtime is gone; the session did not settle cleanly.",
-          }),
-          "Failed to settle session.",
-        );
-        yield* withInternalError(
-          runs.markRunFailed({
-            id: session.runId,
-            errorMessage: "Workspace runtime is gone; interactive session did not settle cleanly.",
-          }),
-          "Failed to settle session run.",
-        );
-        return updated ?? session;
-      }),
-    );
-  }
-
-  return session;
-});
-
-/** `write`, the writes that settle `session` as `status`, in a span of their own. */
-const settleSession = <A, E, R>(
-  session: WorkspaceSession,
-  status: "exited" | "failed",
-  write: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
-  write.pipe(
-    Effect.withSpan("sealant.session.settle", {
-      attributes: {
-        "sealant.session_id": session.id,
-        "sealant.run_id": session.runId,
-        "sealant.session.status": status,
-      },
-    }),
+/** Settles the session and its run as failed with `message`, together; a settle that fails is logged. */
+const settleFailedSession = (
+  session: { readonly id: string; readonly runId: string },
+  message: string,
+) =>
+  settleSessionRecord(session, { status: "failed", sessionError: message, runError: message }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("could not settle a session that did not start").pipe(
+        Effect.annotateLogs({ runId: session.runId, sessionId: session.id, error: error.message }),
+      ),
+    ),
   );
 
 // ---------------------------------------------------------------------------------------------
@@ -516,19 +419,7 @@ const startRecordedRun = Effect.fn("sealant.session.wait_for_recorder")(function
   const bus = yield* ControlPlaneEventBus;
 
   const settleFailed = (errorMessage: string) =>
-    Effect.all(
-      [
-        runs.markRunFailed({ id: runId, errorMessage }),
-        sessions.markSessionEnded({ id: sessionId, status: "failed", errorMessage }),
-      ],
-      { discard: true },
-    ).pipe(
-      Effect.catch((error) =>
-        Effect.logWarning("could not settle a session whose recorder did not attach").pipe(
-          Effect.annotateLogs({ runId, sessionId, error: error.message }),
-        ),
-      ),
-    );
+    settleFailedSession({ id: sessionId, runId }, errorMessage);
 
   yield* Effect.scoped(
     Effect.gen(function* () {
@@ -748,13 +639,9 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
     // settled: a leader it reports is the session's, and one it does not report never started.
     Effect.catch((error) => {
       const message = `Failed to open the ${mode} session: ${toErrorMessage(error, "daemon error")}`;
-      const settle = Effect.all(
-        [
-          runs.markRunFailed({ id: runId, errorMessage: message }),
-          sessions.markSessionEnded({ id: sessionId, status: "failed", errorMessage: message }),
-        ],
-        { discard: true },
-      ).pipe(Effect.ignore, Effect.andThen(Effect.fail(new SessionBadGatewayError({ message }))));
+      const settle = settleFailedSession({ id: sessionId, runId }, message).pipe(
+        Effect.andThen(Effect.fail(new SessionBadGatewayError({ message }))),
+      );
       if (error instanceof SealantControlError) return settle;
       return findOpenedLeader(address, runId).pipe(
         Effect.flatMap((found) => {
@@ -776,13 +663,7 @@ export const createSession = Effect.fn("sealant.session.create")(function* (inpu
       reason: "sealantd-unsupported",
       detail: `its sealantd does not report ${PROCESS_USER_CAPABILITY}`,
     });
-    yield* Effect.all(
-      [
-        runs.markRunFailed({ id: runId, errorMessage: message }),
-        sessions.markSessionEnded({ id: sessionId, status: "failed", errorMessage: message }),
-      ],
-      { discard: true },
-    ).pipe(Effect.ignore);
+    yield* settleFailedSession({ id: sessionId, runId }, message);
     return yield* new SessionConflictError({ message, code: PROCESS_USER_UNSUPPORTED_CODE });
   }
 
@@ -1121,15 +1002,9 @@ export const closeSession = Effect.fn("sealant.session.close")(function* (input:
     if ((yield* Clock.currentTimeMillis) > deadline) {
       // Best-effort settle: the evidence never arrived; mark the session closed anyway, with no
       // exit code, since nothing recorded one.
-      const sessions = yield* WorkspaceSessionRepo;
-      const runs = yield* RunRepo;
       const updated = yield* withInternalError(
-        sessions.markSessionEnded({ id: current.id, status: "exited" }),
+        settleSessionRecord(current, { status: "exited", exit: {} }),
         "Failed to settle session.",
-      );
-      yield* withInternalError(
-        runs.markRunCompleted({ id: current.runId, exitUnrecorded: true }),
-        "Failed to settle session run.",
       );
       return yield* sessionWithHighWater(updated ?? current);
     }

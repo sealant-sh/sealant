@@ -37,6 +37,7 @@ const chunk = (sequence: bigint, size: number): NormalizedEvent => ({
     truncated: false,
     coalesced: false,
     originalByteCount: undefined,
+    journalSequence: undefined,
   },
 });
 

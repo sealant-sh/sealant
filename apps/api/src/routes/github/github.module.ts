@@ -45,6 +45,12 @@ const now = Effect.map(Clock.currentTimeMillis, (millis) => new Date(millis));
 
 const randomId = Effect.sync(() => randomUUID());
 
+/**
+ * A delivery's claim whose handler has not finished in this long is taken over by a redelivery:
+ * its handler died. GitHub waits 10 seconds for an answer, so a live handler is long done.
+ */
+const WEBHOOK_CLAIM_STALE_AFTER_MS = 5 * 60_000;
+
 const toIsoString = (value: Date | null | undefined): string | undefined => {
   return value?.toISOString();
 };
@@ -572,32 +578,30 @@ export const handleWebhook = Effect.fn("sealant.github.handle_webhook")(function
   const action = typeof payload.action === "string" ? payload.action : undefined;
   const installationExternalId = getWebhookInstallationExternalId(payload);
 
-  const existingDelivery = yield* withInternalError(
-    webhookRepo.getWebhookDeliveryByDeliveryId(deliveryId),
-    "Failed to load existing webhook delivery.",
-  );
-
-  // A delivery already processed or ignored is answered as before: GitHub's redelivery of it
-  // changes nothing. One whose processing failed, or never finished, runs again: a redelivery is
-  // how GitHub retries it.
-  if (existingDelivery?.status === "processed" || existingDelivery?.status === "ignored") {
-    return {
-      deliveryId,
-      status: existingDelivery.status,
-    } satisfies GitHubWebhookResponse;
-  }
-
-  const createdDelivery = yield* withInternalError(
-    webhookRepo.createWebhookDelivery({
-      id: existingDelivery?.id ?? (yield* randomId),
+  // The claim is one statement: of two handlers of one delivery (GitHub's redelivery racing the
+  // first), one processes it. A delivery already processed or ignored is answered as before, and
+  // one another handler is processing is answered `received`; one whose processing failed, or
+  // whose handler died, is claimed again: a redelivery is how GitHub retries it.
+  const claim = yield* withInternalError(
+    webhookRepo.claimWebhookDelivery({
+      id: yield* randomId,
       deliveryId,
       eventType,
       ...(action === undefined ? {} : { action }),
       ...(installationExternalId === undefined ? {} : { installationExternalId }),
       payload,
+      receivedAt: yield* now,
+      staleAfterMs: WEBHOOK_CLAIM_STALE_AFTER_MS,
     }),
-    "Failed to create webhook delivery.",
+    "Failed to record webhook delivery.",
   );
+  if (!claim.claimed) {
+    return {
+      deliveryId,
+      status: claim.delivery.status,
+    } satisfies GitHubWebhookResponse;
+  }
+  const createdDelivery = claim.delivery;
 
   const processWebhook = Effect.gen(function* () {
     const installation = yield* upsertInstallationFromWebhook(payload, action);

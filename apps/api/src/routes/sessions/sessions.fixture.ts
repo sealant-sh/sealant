@@ -5,6 +5,7 @@
  */
 import {
   ControlPlaneEventBusLayer,
+  DatabaseTransaction,
   AccessTokenRepo,
   RunRepo,
   WorkspaceAttemptRepo,
@@ -281,6 +282,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
     ),
     Layer.succeed(AccessTokenRepo, fakeService({})),
     ControlPlaneEventBusLayer.layerMemory,
+    Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
   );
   return { layer, recorded };
 };

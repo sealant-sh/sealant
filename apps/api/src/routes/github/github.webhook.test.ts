@@ -16,7 +16,7 @@ import {
   GitHubSourceIntegrationHttpError,
   GitHubSourceIntegrationService,
 } from "@sealant/source-integrations";
-import { Effect, Layer, Result } from "effect";
+import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { handleWebhook } from "./github.module.js";
@@ -31,8 +31,11 @@ const installationEvent = (deliveryId: string) => ({
   }),
 });
 
-/** A GitHub that fails to list the installation's repositories `failures` times, then answers. */
-const world = (failures: number) => {
+/**
+ * A GitHub that fails to list the installation's repositories `failures` times, then answers; with
+ * `hold`, each listing waits for it first.
+ */
+const world = (failures: number, hold?: Deferred.Deferred<void>) => {
   const deliveries = new Map<string, GitHubWebhookDelivery>();
   let listings = 0;
   const installation = githubInstallationRow({
@@ -47,43 +50,50 @@ const world = (failures: number) => {
         isWebhookVerificationConfigured: () => true,
         verifyWebhookSignature: () => true,
         listInstallationRepositories: () =>
-          Effect.suspend(() => {
-            listings += 1;
-            return listings <= failures
-              ? Effect.fail(
-                  new GitHubSourceIntegrationHttpError({
-                    operation: "listInstallationRepositories",
-                    statusCode: 502,
-                    message: "GitHub answered 502",
-                  }),
-                )
-              : Effect.succeed([]);
-          }),
+          (hold === undefined ? Effect.void : Deferred.await(hold)).pipe(
+            Effect.andThen(() => {
+              listings += 1;
+              return listings <= failures
+                ? Effect.fail(
+                    new GitHubSourceIntegrationHttpError({
+                      operation: "listInstallationRepositories",
+                      statusCode: 502,
+                      message: "GitHub answered 502",
+                    }),
+                  )
+                : Effect.succeed([]);
+            }),
+          ),
       }),
     ),
     Layer.succeed(
       GitHubWebhookDeliveryRepo,
       fakeService({
-        getWebhookDeliveryByDeliveryId: (deliveryId: string) =>
-          Effect.sync(() => deliveries.get(deliveryId)),
-        createWebhookDelivery: (input) =>
+        // As the repository: one statement claims a delivery never seen, one whose processing
+        // failed, or one whose claim is older than the stale window.
+        claimWebhookDelivery: (input) =>
           Effect.sync(() => {
             const existing = deliveries.get(input.deliveryId);
-            if (existing !== undefined) return existing;
-            const created: GitHubWebhookDelivery = {
-              id: input.id,
+            const takeable =
+              existing === undefined ||
+              existing.status === "failed" ||
+              (existing.status === "received" &&
+                existing.receivedAt.getTime() < input.receivedAt.getTime() - input.staleAfterMs);
+            if (existing !== undefined && !takeable) return { claimed: false, delivery: existing };
+            const claimed: GitHubWebhookDelivery = {
+              id: existing?.id ?? input.id,
               deliveryId: input.deliveryId,
               eventType: input.eventType,
               action: input.action ?? null,
               installationExternalId: input.installationExternalId ?? null,
               payload: input.payload ?? null,
-              receivedAt: new Date(),
+              receivedAt: input.receivedAt,
               processedAt: null,
               status: "received",
               errorMessage: null,
             };
-            deliveries.set(input.deliveryId, created);
-            return created;
+            deliveries.set(input.deliveryId, claimed);
+            return { claimed: true, delivery: claimed };
           }),
         markWebhookDeliveryProcessed: (input) =>
           Effect.sync(() => {
@@ -100,7 +110,7 @@ const world = (failures: number) => {
         markWebhookDeliveryFailed: (input) =>
           Effect.sync(() => {
             const delivery = deliveries.get(input.deliveryId);
-            if (delivery === undefined) return null;
+            if (delivery?.status !== "received") return null;
             const failed = {
               ...delivery,
               status: "failed",
@@ -126,11 +136,10 @@ const world = (failures: number) => {
     ),
     Layer.succeed(RepositoryProfileRepo, fakeService({})),
   );
-  const deliver = (deliveryId: string) =>
-    Effect.runPromise(
-      handleWebhook(installationEvent(deliveryId)).pipe(Effect.result, Effect.provide(layer)),
-    );
-  return { deliver, deliveries, listings: () => listings };
+  const delivering = (deliveryId: string) =>
+    handleWebhook(installationEvent(deliveryId)).pipe(Effect.result, Effect.provide(layer));
+  const deliver = (deliveryId: string) => Effect.runPromise(delivering(deliveryId));
+  return { deliver, delivering, deliveries, listings: () => listings };
 };
 
 describe("a GitHub webhook delivery", () => {
@@ -165,5 +174,31 @@ describe("a GitHub webhook delivery", () => {
     });
     // The installation's repositories were synced once.
     expect(github.listings()).toBe(1);
+  });
+
+  it("is processed once when GitHub redelivers it while the first delivery is still processing", async () => {
+    const hold = Effect.runSync(Deferred.make<void>());
+    const github = world(0, hold);
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const first = yield* Effect.forkChild(github.delivering("dlv_3"));
+        yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+        const redelivered = yield* github.delivering("dlv_3");
+        yield* Deferred.succeed(hold, undefined);
+        return { redelivered, first: yield* Fiber.join(first) };
+      }),
+    );
+
+    expect(outcome.redelivered).toMatchObject({
+      _tag: "Success",
+      success: { deliveryId: "dlv_3", status: "received" },
+    });
+    expect(outcome.first).toMatchObject({
+      _tag: "Success",
+      success: { deliveryId: "dlv_3", status: "processed" },
+    });
+    expect(github.listings()).toBe(1);
+    expect(github.deliveries.get("dlv_3")?.status).toBe("processed");
   });
 });

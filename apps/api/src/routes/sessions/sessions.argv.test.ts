@@ -52,9 +52,10 @@ describe("opening a session's leader", () => {
     const exit = await create(["/bin/true", "secret-argument"], h);
 
     expect(JSON.stringify(exit)).toContain("SessionBadGatewayError");
+    // Both settled, together.
     expect(h.recorded.settled).toEqual([
-      "run failed: Failed to open the pty session: /bin/true: Argument list too long (os error 7)",
       "session failed",
+      "run failed: Failed to open the pty session: /bin/true: Argument list too long (os error 7)",
     ]);
   });
 
@@ -81,9 +82,10 @@ describe("opening a session's leader", () => {
     const exit = await create(["bash", "-lc", "true"], h);
 
     expect(JSON.stringify(exit)).toContain("SessionBadGatewayError");
+    // Both settled, together.
     expect(h.recorded.settled).toEqual([
-      "run failed: Failed to open the pty session: connection closed",
       "session failed",
+      "run failed: Failed to open the pty session: connection closed",
     ]);
   });
 

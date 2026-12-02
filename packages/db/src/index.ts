@@ -69,7 +69,8 @@ export {
   GitHubWebhookDeliveryRepoLive,
   GitHubWebhookDeliveryRepoUnexpectedError,
   createGitHubWebhookDeliveryRepository,
-  type CreateGitHubWebhookDeliveryInput,
+  type ClaimGitHubWebhookDeliveryInput,
+  type GitHubWebhookDeliveryClaim,
   type GitHubWebhookDeliveryRepoError,
   type GitHubWebhookDeliveryRepoService,
   type GitHubWebhookDeliveryRepository,
@@ -365,6 +366,7 @@ export {
   type RunExecDispatchInput,
   type RunRepoError,
   type RunRepoService,
+  type RunningInteractiveRun,
 } from "./repositories/runs.js";
 
 export {

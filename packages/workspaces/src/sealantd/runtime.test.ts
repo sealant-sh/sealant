@@ -439,6 +439,30 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
     expect(shown(followed.fromSecond)).toEqual(["1:two", "2:three", "exited 3"]);
   });
 
+  it("names a session's journal tail as its window's next sequence, not a page's end", async () => {
+    const window = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const session = yield* runtime.connect(TARGET);
+          const opened = yield* session.openSession({
+            shell: "/bin/sh",
+            args: ["-c", "printf one; sleep 0.2; printf two; sleep 0.2; printf three; exit 3"],
+            mode: "pipe",
+            cols: 80,
+            rows: 24,
+          });
+          // Read to the session's end, so its journal holds every record.
+          yield* Stream.runDrain(session.followSessionOutput(opened.sessionId, 0n));
+          return yield* session.sessionOutputWindow(opened.sessionId);
+        }),
+      ).pipe(Effect.provide(TestLayer)),
+    );
+
+    // Three records, 0 to 2: the next one the journal takes is 3, wherever a reader stands.
+    expect(window).toEqual({ firstAvailableSequence: 0n, nextSequence: 3n, exit: { exitCode: 3 } });
+  });
+
   it("delivers SIGTERM to a session through its session id, and the session ends by it", async () => {
     const ended = await Effect.runPromise(
       Effect.scoped(

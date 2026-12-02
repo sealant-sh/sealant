@@ -18,7 +18,7 @@ import {
   type AuthorizedKeyEntry,
   type VerifyFunction,
 } from "./authorized-keys.js";
-import { bridgeChannel, SIGNAL_NUMBERS } from "./bridge-channel.js";
+import { bridgeChannel } from "./bridge-channel.js";
 import {
   ControlClient,
   EXEC_USER_CAPABILITY,
@@ -28,6 +28,7 @@ import {
 } from "./control-client.js";
 import type { PrincipalLookup } from "./principal-resolver.js";
 import { finalizeInteractiveRun, startInteractiveRun } from "./run-recorder.js";
+import { forwardSshSignal } from "./signals.js";
 import {
   parseWorkspaceIdFromUsername,
   resolveWorkspaceControlTarget,
@@ -476,12 +477,13 @@ const bindClientConnection = (
       });
 
       session.on("signal", (acceptSignal, _rejectSignal, info) => {
-        // Forward signals (e.g. Ctrl-C) to the session/exec leader (§3.3 signal -> signalProcess).
-        const signalName = info.name.replace(/^SIG/, "");
-        const signalNumber = SIGNAL_NUMBERS[signalName];
-        const processId = activeShell?.processId ?? activeExec?.processId;
-        if (signalNumber !== undefined && processId !== undefined && controlClient !== undefined) {
-          void controlClient.signalProcess(processId, signalNumber).catch(() => {});
+        // Forward signals (e.g. Ctrl-C): a shell's through its session, an exec's through its
+        // process, as sealantd's wire values.
+        if (controlClient !== undefined) {
+          void forwardSshSignal(controlClient, info.name, {
+            shell: activeShell,
+            exec: activeExec,
+          })?.catch(() => {});
         }
         acceptSignal?.();
       });

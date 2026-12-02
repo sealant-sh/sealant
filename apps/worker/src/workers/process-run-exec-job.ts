@@ -439,7 +439,8 @@ export const RUN_EXEC_LEASE = Duration.minutes(2);
  * `effect`, with this claim's lease renewed every third of `lease` until it ends. A renewal that
  * fails (the database blinked) is logged and tried again at the next beat; one that finds the
  * claim gone (the reaper settled the run after a lapse) stops renewing: the run's outcome was
- * already written as unknown, and whatever this execution records next is written as it would be.
+ * already written as unknown, and it stays failed whatever this execution records next (a run's
+ * terminal writes only settle a run that has not settled).
  */
 export const withDispatchLease = <A, E, R>(
   claim: { readonly runId: string; readonly claimedBy: string },

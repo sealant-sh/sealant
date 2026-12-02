@@ -74,8 +74,16 @@ export const layerConfig = (
   Layer.effect(JobQueue, Effect.flatMap(Config.unwrap(config), make));
 
 /**
+ * How long a consumer's release waits for the delivery in hand. A handler stuck past this (a hung
+ * runtime call) no longer holds the worker's shutdown until it is killed: the release goes on
+ * without it, and the delivery is the queue's to expire and hand out again.
+ */
+export const CONSUMER_DRAIN_BOUND = "30 seconds";
+
+/**
  * One queue consumer, owned by the caller's scope: started now, and on release told to stop
- * fetching and waited for while it finishes the delivery in hand (pg-boss `offWork({ wait })`).
+ * fetching and waited for while it finishes the delivery in hand (pg-boss `offWork({ wait })`), at
+ * most {@link CONSUMER_DRAIN_BOUND}.
  *
  * Release each consumer in its own layer, merged beside the others (`Layer.mergeAll` releases
  * siblings in parallel), so every consumer stops fetching at once: cancelled one after another, the
@@ -94,6 +102,13 @@ export const consumeScoped = (
       }),
       (consumer) =>
         Effect.promise(() => consumer.cancel()).pipe(
+          Effect.timeoutOrElse({
+            duration: CONSUMER_DRAIN_BOUND,
+            orElse: () =>
+              Effect.logWarning(
+                "Job consumer did not finish its delivery in time; stopping without it",
+              ).pipe(Effect.annotateLogs({ queue, bound: CONSUMER_DRAIN_BOUND })),
+          }),
           Effect.catchCause((cause) =>
             Effect.logError("Job consumer did not stop cleanly", cause).pipe(
               Effect.annotateLogs({ queue }),

@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 /**
  * Telemetry schema — the append-only, event-sourced system of record for sealantd `EventEnvelope`
  * telemetry, plus its content-addressed blob store and the disposable read-model projections.
@@ -190,8 +191,15 @@ export const telemetryScrollback = pgTable(
     coalesced: boolean("coalesced").notNull().default(false),
     originalByteCount: bigint("original_byte_count", { mode: "bigint" }),
     sequence: bigint("sequence", { mode: "bigint" }).notNull(),
+    // A session's output: the sequence of the session output journal record that holds these
+    // bytes (sealantd 0.21.0-next.233 on). Null for other streams and for output recorded from an
+    // older daemon, whose journal record is found by counting the session's chunks instead.
+    journalSequence: bigint("journal_sequence", { mode: "bigint" }),
   },
   (table) => [
+    index("telemetry_scrollback_run_session_journal_idx")
+      .on(table.runId, table.sessionId, table.journalSequence)
+      .where(sql`${table.journalSequence} is not null`),
     uniqueIndex("telemetry_scrollback_run_proc_stream_offset_idx").on(
       table.runId,
       table.processId,

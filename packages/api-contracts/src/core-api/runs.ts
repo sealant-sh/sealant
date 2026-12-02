@@ -135,6 +135,10 @@ export const updateRunRequestSchema = Schema.Struct({
   /** The run's owner. Required by the control plane: an update that names no owner finds no run. */
   ownerUserId: Schema.optional(PersonId),
   status: Schema.optional(runStatusSchema),
+  /**
+   * How the run's program exited. A completion that names none records that nothing recorded how
+   * it ended; no exit code is assumed.
+   */
   exitCode: Schema.optional(Schema.Number),
   errorMessage: Schema.optional(Schema.String),
   // Terminal-transition capture: callers that observed the run's file changes (e.g. the SSH gateway

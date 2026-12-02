@@ -185,6 +185,7 @@ const telemetryQueryOperation = Schema.Literals([
   "sessionOutput",
   "sessionOutputOrdinal",
   "sessionOutputSequenceAt",
+  "sessionOutputJournaled",
   "hasMissingEvents",
   "maxSequence",
   "hasEpoch",

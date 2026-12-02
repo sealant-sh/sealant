@@ -74,19 +74,9 @@ export const revokeAccessToken = Effect.fn("sealant.access_token.revoke")(functi
   readonly ownerUserId: string;
 }) {
   const tokens = yield* AccessTokenRepo;
-  // Owner-scoped like everything else: look the token up via the owner's list, uniform 404.
-  const items = yield* withInternalError(
-    tokens.listTokens(input.ownerUserId),
-    "Failed to load access tokens.",
-  );
-  const target = items.find((token) => token.id === input.tokenId);
-  if (target === undefined) {
-    return yield* new AccessTokenNotFoundError({
-      message: `Access token not found: ${input.tokenId}`,
-    });
-  }
+  // Owner-scoped like everything else: another owner's token, or none, is a uniform 404.
   const revoked = yield* withInternalError(
-    tokens.revokeToken(target.id),
+    tokens.revokeToken({ id: input.tokenId, ownerUserId: input.ownerUserId }),
     "Failed to revoke access token.",
   );
   if (revoked === null) {

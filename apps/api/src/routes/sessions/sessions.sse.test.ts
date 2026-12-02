@@ -121,6 +121,57 @@ describe("the session output stream from a journal sequence", () => {
     expect(body).toBe(skipped(0, 2) + output(2, "c") + end({ status: "exited", exitCode: 0 }));
   });
 
+  it("keeps each recorded chunk's journal sequence across a record that lost one, naming the gap", async () => {
+    // Journal records 0-3 were recorded with their journal sequences, but the event carrying
+    // record 1 never reached the record; the journal keeps 4 on.
+    const record: FakeRecord = {
+      chunks: [
+        { sequence: 10n, text: "a", journal: 0n },
+        { sequence: 12n, text: "c", journal: 2n },
+        { sequence: 13n, text: "d", journal: 3n },
+      ],
+      missingEvents: true,
+    };
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 4n, records: ["e"], exit: { exitCode: 0 } },
+        record: () => record,
+      },
+      "fromSequence=0",
+    );
+
+    expect(body).toBe(
+      output(0, "a") +
+        skipped(1, 2) +
+        output(2, "c") +
+        output(3, "d") +
+        output(4, "e") +
+        end({ status: "exited", exitCode: 0 }),
+    );
+  });
+
+  it("names a recorded chunk whose bytes the run's budget withheld, not empty output", async () => {
+    const record: FakeRecord = {
+      chunks: [
+        { sequence: 10n, text: "a", journal: 0n },
+        { sequence: 11n, text: "", journal: 1n, missing: true },
+      ],
+    };
+    const { body } = await read(
+      {
+        session: session(),
+        journal: { firstAvailable: 2n, records: ["c"], exit: { exitCode: 0 } },
+        record: () => record,
+      },
+      "fromSequence=0",
+    );
+
+    expect(body).toBe(
+      output(0, "a") + skipped(1, 2) + output(2, "c") + end({ status: "exited", exitCode: 0 }),
+    );
+  });
+
   it("names output the journal rotated away while the stream read behind it, keeping each id", async () => {
     const live = Effect.runSync(Queue.unbounded<SealantSessionOutput>());
     Effect.runSync(

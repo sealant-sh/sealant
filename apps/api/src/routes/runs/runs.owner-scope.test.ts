@@ -31,6 +31,7 @@ const ownedRun = (overrides: Partial<Run> = {}): Run =>
 
 const world = (run = ownedRun()) => {
   const writes: Array<string> = [];
+  const completions: Array<Parameters<RunRepoService["markRunCompleted"]>[0]> = [];
   const lookups: Array<string> = [];
   const wrote = (name: string) =>
     Effect.sync(() => {
@@ -46,7 +47,11 @@ const world = (run = ownedRun()) => {
     listRuns: () => Effect.succeed([run]),
     createRun: () => wrote("createRun"),
     markRunRunning: () => wrote("markRunRunning"),
-    markRunCompleted: () => wrote("markRunCompleted"),
+    // As the repository: only a run that has not settled is completed.
+    markRunCompleted: (input) =>
+      run.status === "queued" || run.status === "running"
+        ? Effect.sync(() => completions.push(input)).pipe(Effect.andThen(wrote("markRunCompleted")))
+        : Effect.succeed(null),
     // As the repository: a run that settled is never written over as failed.
     markRunFailed: () =>
       run.status === "queued" || run.status === "running"
@@ -82,7 +87,7 @@ const world = (run = ownedRun()) => {
         Effect.result,
       ),
     );
-  return { writes, lookups, run: execute };
+  return { writes, lookups, completions, run: execute };
 };
 
 describe("runs are read and changed for a named owner", () => {
@@ -241,6 +246,31 @@ describe("a failure reported for a run that already settled", () => {
     expect(Result.isSuccess(result) ? result.success : result.failure).toMatchObject({
       status: "completed",
       exitCode: 0,
+    });
+  });
+});
+
+describe("a completion reported for a run", () => {
+  it("records no exit code when the caller names none", async () => {
+    const { run, completions } = world(ownedRun({ status: "running" }));
+    const result = await run(
+      updateRun({ runId: "run_1", payload: { ownerUserId: "usr_a", status: "completed" } }),
+    );
+    expect(Result.isSuccess(result)).toBe(true);
+    expect(completions).toEqual([{ id: "run_1", exitUnrecorded: true }]);
+  });
+
+  it("answers a run that already failed as it settled", async () => {
+    const { run, completions } = world(ownedRun({ status: "failed", errorMessage: "reaped" }));
+    const result = await run(
+      updateRun({
+        runId: "run_1",
+        payload: { ownerUserId: "usr_a", status: "completed", exitCode: 0 },
+      }),
+    );
+    expect(completions).toEqual([]);
+    expect(Result.isSuccess(result) ? result.success : result.failure).toMatchObject({
+      status: "failed",
     });
   });
 });

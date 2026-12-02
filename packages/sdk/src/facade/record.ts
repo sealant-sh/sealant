@@ -30,12 +30,18 @@ import type {
   RunSummary,
   TimelineEntry,
 } from "../types.js";
-import { bindPolling, type SdkContext } from "./context.js";
+import { bindPolling, type Polling, type SdkContext } from "./context.js";
 
 // Live `stream()` is poll-backed for now: it tails the timeline endpoint until the run is terminal.
 // The transport swaps to SSE over Postgres LISTEN/NOTIFY in Stage 5 behind this same signature.
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const STREAM_POLL_INTERVAL_MS = 500;
+/**
+ * Entries asked for per timeline read: the server's largest page. A read that answers a full page
+ * is followed by the next, from the sequence after its last entry, until one answers short, so a
+ * record longer than any one page is read whole.
+ */
+export const TIMELINE_PAGE_SIZE = 5000;
 
 /**
  * Maps a wire entry to the public DISCRIMINATED entry: the contract's payload schemas fold
@@ -196,13 +202,38 @@ export const renderTranscript = (commands: readonly RunCommand[]): string => {
 };
 
 export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
-  const fetchTimeline = (from?: bigint): Promise<readonly WireTimelineEntry[]> =>
-    ctx.runtime.run(
-      getRunTimelineOp(runId, {
-        ownerUserId: ctx.config.hostLocal.ownerUserId,
-        ...(from === undefined ? {} : { fromSequence: from.toString() }),
-      }),
-    );
+  const timelinePage = (from: bigint | undefined) =>
+    getRunTimelineOp(runId, {
+      ownerUserId: ctx.config.hostLocal.ownerUserId,
+      limit: String(TIMELINE_PAGE_SIZE),
+      ...(from === undefined ? {} : { fromSequence: from.toString() }),
+    });
+
+  /**
+   * Every entry from `from` on, page by page, through `call`: each page's entries are yielded
+   * before the next page is asked for.
+   */
+  async function* timelinePages(
+    call: Polling["run"],
+    from: bigint | undefined,
+  ): AsyncGenerator<WireTimelineEntry> {
+    let next = from;
+    for (;;) {
+      const page = await call(timelinePage(next));
+      yield* page;
+      const last = page.at(-1);
+      if (page.length < TIMELINE_PAGE_SIZE || last === undefined) return;
+      next = BigInt(last.sequence) + 1n;
+    }
+  }
+
+  const inCallerTrace: Polling["run"] = (effect) => ctx.runtime.run(effect);
+
+  const fetchTimeline = async (from?: bigint): Promise<readonly WireTimelineEntry[]> => {
+    const entries: WireTimelineEntry[] = [];
+    for await (const entry of timelinePages(inCallerTrace, from)) entries.push(entry);
+    return entries;
+  };
 
   return {
     runId,
@@ -250,13 +281,7 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
         let call = polling.run;
         for (;;) {
           if (signal?.aborted === true) return;
-          const wire = await call(
-            getRunTimelineOp(runId, {
-              ownerUserId: ctx.config.hostLocal.ownerUserId,
-              ...(from === undefined ? {} : { fromSequence: from.toString() }),
-            }),
-          );
-          for (const entry of wire) {
+          for await (const entry of timelinePages(call, from)) {
             const mapped = toTimelineEntry(entry);
             yield mapped;
             from = mapped.sequence + 1n;
@@ -266,13 +291,7 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
           const run = await call(getRunOp(runId, ctx.config.hostLocal.ownerUserId));
           call = polling.poll;
           if (TERMINAL_RUN_STATUSES.has(run.status)) {
-            const tail = await polling.run(
-              getRunTimelineOp(runId, {
-                ownerUserId: ctx.config.hostLocal.ownerUserId,
-                ...(from === undefined ? {} : { fromSequence: from.toString() }),
-              }),
-            );
-            for (const entry of tail) {
+            for await (const entry of timelinePages(polling.run, from)) {
               yield toTimelineEntry(entry);
             }
             return;
@@ -290,15 +309,8 @@ export const makeRunRecord = (ctx: SdkContext, runId: string): RunRecord => {
     },
 
     timeline: (options) => {
-      const run = ctx.runtime;
       async function* iterate(): AsyncGenerator<TimelineEntry> {
-        const wire = await run.run(
-          getRunTimelineOp(runId, {
-            ownerUserId: ctx.config.hostLocal.ownerUserId,
-            ...(options?.from === undefined ? {} : { fromSequence: options.from.toString() }),
-          }),
-        );
-        for (const entry of wire) {
+        for await (const entry of timelinePages(inCallerTrace, options?.from)) {
           yield toTimelineEntry(entry);
         }
       }

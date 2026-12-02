@@ -1,7 +1,8 @@
 /**
  * A daemon session's recorded output, as the session output stream reads it against a real,
  * migrated Postgres: only the session's non-empty stdout and pty-output chunks count, in sequence
- * order, so the `n`th is the journal's record `n`; and a record is said to miss events only for a
+ * order, so the `n`th is the journal's record `n` (or, recorded with journal sequences, each chunk
+ * is the record it names, whatever the record lost); and a record is said to miss events only for a
  * sequence gap or events the daemon dropped, not for output the budget withheld. Gated on
  * SEALANT_TEST_DATABASE_URL (a disposable database; rows go under a fresh owner, removed at the end).
  *
@@ -55,8 +56,15 @@ const seed = Effect.gen(function* () {
   yield* db
     .insert(runs)
     .values({ id: runId, workspaceId: `ws_${id}`, ownerUserId: owner, harnessId: "session" });
-  const chunk = (sequence: bigint, sessionId: string, stream: number, byteCount: bigint) =>
+  const chunk = (
+    sequence: bigint,
+    sessionId: string,
+    stream: number,
+    byteCount: bigint,
+    journalSequence?: bigint,
+  ) =>
     db.insert(telemetryScrollback).values({
+      ...(journalSequence === undefined ? {} : { journalSequence }),
       eventId: `evt_${id}_${sequence}`,
       runId,
       processId: "proc_1",
@@ -73,6 +81,43 @@ const seed = Effect.gen(function* () {
   yield* chunk(4n, "dsess_other", PTY_OUTPUT, 5n);
   yield* chunk(5n, SESSION, PTY_OUTPUT, 2n);
   yield* chunk(6n, SESSION, STDOUT, 1n);
+  return runId;
+});
+
+/**
+ * A session recorded with its journal sequences, whose record lost the event carrying journal
+ * record 1: records 0, 2 and 3 are telemetry sequences 10, 12 and 13.
+ */
+const seedJournaled = Effect.gen(function* () {
+  const db = yield* SealantDB;
+  const id = randomUUID();
+  const owner = `user_${id}`;
+  const runId = `run_${id}`;
+  yield* Effect.addFinalizer(() =>
+    Effect.orDie(db.delete(user).where(eq(user.id, owner))).pipe(Effect.ignore),
+  );
+  yield* db.insert(user).values({ id: owner, name: "output", email: `${owner}@example.test` });
+  yield* db.insert(workspaces).values({ id: `ws_${id}`, ownerUserId: owner });
+  yield* db
+    .insert(runs)
+    .values({ id: runId, workspaceId: `ws_${id}`, ownerUserId: owner, harnessId: "session" });
+  for (const [sequence, journalSequence] of [
+    [10n, 0n],
+    [12n, 2n],
+    [13n, 3n],
+  ] as const) {
+    yield* db.insert(telemetryScrollback).values({
+      eventId: `evt_${id}_${sequence}`,
+      runId,
+      processId: "proc_1",
+      sessionId: SESSION,
+      stream: PTY_OUTPUT,
+      streamOffset: sequence * 100n,
+      byteCount: 1n,
+      sequence,
+      journalSequence,
+    });
+  }
   return runId;
 });
 
@@ -94,6 +139,25 @@ describe.skipIf(DATABASE_URL === undefined)("a session's recorded output (Postgr
         expect(yield* query.sessionOutputOrdinal(runId, SESSION, 7n)).toBe(3n);
         expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 2n)).toEqual(Option.some(6n));
         expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 3n)).toEqual(Option.none());
+      }).pipe(Effect.scoped, Effect.provide(TestLayer())),
+    ));
+
+  it("finds a journal record by the journal sequence it was recorded with, across a lost one", () =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const query = yield* TelemetryQuery;
+        const runId = yield* seedJournaled;
+
+        expect(yield* query.sessionOutputJournaled(runId, SESSION)).toBe(true);
+        expect(
+          (yield* query.sessionOutput(runId, SESSION, {})).map((chunk) => chunk.journalSequence),
+        ).toEqual([0n, 2n, 3n]);
+        // Record 2 is the chunk at 12, not the third chunk counted; the lost 1 reads from 2.
+        expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 2n)).toEqual(Option.some(12n));
+        expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 1n)).toEqual(Option.some(12n));
+        expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 4n)).toEqual(Option.none());
+        expect(yield* query.sessionOutputOrdinal(runId, SESSION, 11n)).toBe(2n);
+        expect(yield* query.sessionOutputOrdinal(runId, SESSION, 14n)).toBe(4n);
       }).pipe(Effect.scoped, Effect.provide(TestLayer())),
     ));
 

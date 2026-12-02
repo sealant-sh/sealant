@@ -134,6 +134,32 @@ describe("projection derivation is identical at ingest and rebuild", () => {
     expect(deriveScrollbackRow(rebuilt, "run_1")).toEqual(deriveScrollbackRow(ingest, "run_1"));
   });
 
+  it("keeps a session output chunk's journal sequence at ingest and rebuild, and none from an older daemon", () => {
+    const chunk = (journalSequence: bigint | undefined) =>
+      makeEnvelope({
+        sessionId: "sess_1",
+        sequence: 5n,
+        payload: {
+          case: "ioChunk",
+          value: {
+            stream: StreamKind.PTY_OUTPUT,
+            byteCount: 3n,
+            streamOffset: 0n,
+            content: new TextEncoder().encode("abc"),
+            ...(journalSequence === undefined ? {} : { journalSequence }),
+          },
+        },
+      });
+    const ingest = normalizeEnvelope(chunk(41n));
+    const rebuilt = eventRowToNormalized(asStoredRow(ingest, "run_1"));
+
+    expect(deriveScrollbackRow(ingest, "run_1")?.journalSequence).toBe(41n);
+    expect(deriveScrollbackRow(rebuilt, "run_1")?.journalSequence).toBe(41n);
+    expect(
+      deriveScrollbackRow(normalizeEnvelope(chunk(undefined)), "run_1")?.journalSequence,
+    ).toBeNull();
+  });
+
   it("ingest-derived rows equal rebuild-derived rows (processExited)", () => {
     const env = makeEnvelope({
       processId: "proc_9",

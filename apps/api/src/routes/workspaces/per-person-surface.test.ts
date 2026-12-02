@@ -8,6 +8,7 @@
  */
 import {
   ControlPlaneEventBusLayer,
+  DatabaseTransaction,
   AccessTokenRepo,
   ConnectedAccountRepo,
   RunRepo,
@@ -318,6 +319,7 @@ describe("a process as a Linux user", () => {
       ),
       Layer.succeed(TelemetryQuery, fakeService({})),
       ControlPlaneEventBusLayer.layerMemory,
+      Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
       Layer.succeed(
         WorkspaceAttemptRepo,
         fakeService({
@@ -557,12 +559,13 @@ describe("a session as a user, on the connection that opens it", () => {
           markSessionEnded: (input) =>
             Effect.sync(() => {
               settled.push(`session: ${input.status}`);
-              return null;
+              return sessionRow({ status: input.status });
             }),
         }),
       ),
       Layer.succeed(TelemetryQuery, fakeService({ hasEpoch: () => Effect.succeed(true) })),
       ControlPlaneEventBusLayer.layerMemory,
+      Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
       DaemonConnections.layer.pipe(
         Layer.provideMerge(
           Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(daemon) })),
@@ -590,8 +593,8 @@ describe("a session as a user, on the connection that opens it", () => {
     expect(JSON.stringify(exit)).toContain("doesn't run processes as another user");
     expect(openCalls).toBe(0);
     expect(settled).toEqual([
-      expect.stringContaining("run: Workspace wks_1's sealantd doesn't run processes"),
       "session: failed",
+      expect.stringContaining("run: Workspace wks_1's sealantd doesn't run processes"),
     ]);
   });
 });

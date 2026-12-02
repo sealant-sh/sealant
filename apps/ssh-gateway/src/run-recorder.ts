@@ -172,7 +172,8 @@ export const finalizeInteractiveRun = async (input: {
       {
         ownerUserId: input.ownerUserId,
         status: "completed",
-        exitCode: 0,
+        // An SSH connection's run has no one exit code (it may carry many shells and commands,
+        // or end by a signal): none is claimed.
         ...changes,
       },
       input.config.gatewayToken,

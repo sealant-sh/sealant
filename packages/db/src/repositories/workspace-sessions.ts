@@ -54,6 +54,7 @@ export interface UpdateSessionSizeInput {
 
 export interface ListWorkspaceSessionsInput {
   readonly workspaceId?: string;
+  readonly runId?: string;
   readonly ownerUserId?: string;
   readonly statuses?: readonly WorkspaceSessionStatus[];
   readonly limit?: number;
@@ -128,6 +129,7 @@ export interface WorkspaceSessionRepoService {
   readonly markSessionRunning: (
     input: MarkSessionRunningInput,
   ) => Effect.Effect<WorkspaceSession | null, WorkspaceSessionRepoError>;
+  /** Ends a session that has not ended (starting or running); `null` for one that has. */
   readonly markSessionEnded: (
     input: MarkSessionEndedInput,
   ) => Effect.Effect<WorkspaceSession | null, WorkspaceSessionRepoError>;
@@ -203,6 +205,7 @@ export const WorkspaceSessionRepoLive = Layer.effect(
               ...(input.ownerUserId === undefined
                 ? []
                 : [eq(workspaceSessions.ownerUserId, input.ownerUserId)]),
+              ...(input.runId === undefined ? [] : [eq(workspaceSessions.runId, input.runId)]),
               ...(input.statuses === undefined || input.statuses.length === 0
                 ? []
                 : [inArray(workspaceSessions.status, [...input.statuses])]),
@@ -246,7 +249,13 @@ export const WorkspaceSessionRepoLive = Layer.effect(
                 ...(input.errorMessage === undefined ? {} : { errorMessage: input.errorMessage }),
                 endedAt: new Date(),
               })
-              .where(eq(workspaceSessions.id, input.id))
+              // Only a session that has not ended: the first settler's outcome stands.
+              .where(
+                and(
+                  eq(workspaceSessions.id, input.id),
+                  inArray(workspaceSessions.status, ["starting", "running"]),
+                ),
+              )
               .returning();
             return session ?? null;
           }),

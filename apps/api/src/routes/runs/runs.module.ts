@@ -407,7 +407,10 @@ export const updateRun = Effect.fn("sealant.run.update")(function* (input: {
       : status === "completed"
         ? runs.markRunCompleted({
             id: input.runId,
-            exitCode: input.payload.exitCode ?? 0,
+            // No exit code given: nothing recorded one, and none is made up.
+            ...(input.payload.exitCode === undefined
+              ? { exitUnrecorded: true as const }
+              : { exitCode: input.payload.exitCode }),
             ...capturedChanges,
           })
         : status === "failed"
@@ -429,9 +432,10 @@ export const updateRun = Effect.fn("sealant.run.update")(function* (input: {
     });
   }
 
-  // A run that settled already keeps its outcome: a failure is never written over it.
+  // A run that settled already keeps its outcome: neither a failure nor a completion is written
+  // over it, and the run is answered as it stands.
   const current =
-    updated === null && status === "failed"
+    updated === null && (status === "failed" || status === "completed")
       ? yield* withRunInternalError(runs.getRunById(input.runId), "Failed to read the run.")
       : updated;
   if (current === null || current === undefined) {

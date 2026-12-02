@@ -2064,9 +2064,13 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
             workspaceAttempts.markAttemptFailed({
               id: runId,
             }),
+            // Only the queued workspace this attempt made: a stop or a restart since keeps its
+            // status.
             workspaces.setWorkspaceStatus({
               id: workspaceId,
               status: "failed",
+              ifLatestRunId: runId,
+              ifStatusIn: ["queued"],
             }),
           ],
           {
@@ -4136,7 +4140,12 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
               errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
             }),
             workspaceAttempts.markAttemptFailed({ id: runId }),
-            workspaces.setWorkspaceStatus({ id: workspace.id, status: "failed" }),
+            workspaces.setWorkspaceStatus({
+              id: workspace.id,
+              status: "failed",
+              ifLatestRunId: runId,
+              ifStatusIn: ["queued"],
+            }),
           ],
           { concurrency: "unbounded" },
         ).pipe(
