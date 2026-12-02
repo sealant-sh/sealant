@@ -39,7 +39,7 @@ import {
   SealantTransport,
   TransportError,
 } from "@sealant/workspaces";
-import { Context, Effect, Exit, Layer, Scope } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Logger, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket as WsClient } from "ws";
 
@@ -441,19 +441,23 @@ const fakes = Layer.mergeAll(
     WorkspaceRepo,
     fakeService({
       getWorkspaceById: (id: string) =>
-        id === "wks_broken"
-          ? Effect.fail(
-              new WorkspaceRepoUnexpectedError({
-                operation: "getWorkspaceById",
-                message: "connection terminated",
-                cause: new Error("connection terminated"),
-              }),
-            )
-          : (id === "wks_slow" ? slowLookup : Effect.void).pipe(
-              Effect.as(
-                workspaces[id] === undefined ? undefined : workspaceRow({ id, ...workspaces[id] }),
+        id === "wks_defect"
+          ? Effect.die(new Error("a bug in the workspace lookup"))
+          : id === "wks_broken"
+            ? Effect.fail(
+                new WorkspaceRepoUnexpectedError({
+                  operation: "getWorkspaceById",
+                  message: "connection terminated",
+                  cause: new Error("connection terminated"),
+                }),
+              )
+            : (id === "wks_slow" ? slowLookup : Effect.void).pipe(
+                Effect.as(
+                  workspaces[id] === undefined
+                    ? undefined
+                    : workspaceRow({ id, ...workspaces[id] }),
+                ),
               ),
-            ),
     }),
   ),
   Layer.succeed(
@@ -904,6 +908,74 @@ describe("a forward opened on a user access token", () => {
     await eventually(() => frames.length === 1);
     await announceRevoked(TOKEN_WITH_EXEC_ID);
     expect(await closed).toBe(1008);
+  });
+});
+
+describe("a forward that fails inside the control plane", () => {
+  it("is refused as internal, and the defect is logged with its cause", async () => {
+    const errors: Array<{ readonly message: string; readonly cause: string }> = [];
+    const recorder = Logger.make(({ logLevel, message, cause }) => {
+      if (logLevel !== "Error") return;
+      const [text] = Array.isArray(message) ? message : [message];
+      errors.push({ message: String(text), cause: Cause.pretty(cause) });
+    });
+    const logged = await serveForwardRoutes({
+      services: fakes,
+      bus: Layer.succeedContext(busContext),
+      release: "current",
+      requestsPerMinute: 10_000,
+      requestLayer: Logger.layer([recorder]),
+    });
+    try {
+      const error = await refusalOf(
+        openForwardV2(asService(logged.baseUrl), "wks_defect", ECHO_PORT),
+      );
+      expect(error.reason).toBe("internal");
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.message).toBe("workspace forward failed inside the control plane");
+      expect(errors[0]?.cause).toContain("a bug in the workspace lookup");
+    } finally {
+      await logged.close();
+    }
+  });
+});
+
+describe("a forward whose client stops answering pings", () => {
+  let pinged: ServedCore;
+  beforeAll(async () => {
+    pinged = await serveForwardRoutes({
+      services: fakes,
+      bus: Layer.succeedContext(busContext),
+      release: "current",
+      requestsPerMinute: 10_000,
+      pingEvery: "50 millis",
+    });
+  });
+  afterAll(() => pinged.close());
+
+  /** A client that never answers a ping, as one gone without a close looks to the server. */
+  const silentClient = async (url: string, protocol: string | undefined) => {
+    const socket = new WsClient(url, protocol === undefined ? [] : [protocol], {
+      headers: { authorization: `Bearer ${TOKEN_WITH_EXEC}` },
+      autoPong: false,
+    });
+    const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    return closed;
+  };
+
+  it("is terminated on /forward/v2", async () => {
+    const url = `${pinged.baseUrl.replace("http:", "ws:")}/v1/workspaces/wks_ready/forward/v2?port=${ECHO_PORT}`;
+    // Terminated, not closed: the client hears no close frame.
+    expect(await silentClient(url, "sealant.forward.v2")).toBe(1006);
+  });
+
+  it("is terminated on the legacy /forward", async () => {
+    const url = `${pinged.baseUrl.replace("http:", "ws:")}/v1/workspaces/wks_ready/forward?port=${LEGACY_OPEN_PORT}`;
+    expect(await silentClient(url, undefined)).toBe(1006);
   });
 });
 

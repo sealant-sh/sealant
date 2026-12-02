@@ -1,7 +1,9 @@
 /**
  * The ingester against a fake daemon, sink and resolver: spooled events a daemon keeps until they
- * are acknowledged are acknowledged only once stored, and a run lookup the database could not
- * answer is asked again for the next batch instead of being remembered as "no run".
+ * are acknowledged are acknowledged only once stored; on a daemon that keeps live events too, each
+ * committed batch acknowledges this runtime's highest stored sequence and a batch never committed
+ * acknowledges nothing, while an older daemon is never asked; and a run lookup the database could
+ * not answer is asked again for the next batch instead of being remembered as "no run".
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
@@ -14,6 +16,7 @@ import {
   type EventEnvelope,
 } from "@sealant/runtime-protocol";
 import {
+  LIVE_ACK_CAPABILITY,
   type SealantRuntimeService,
   type SealantSession,
   SPOOL_ACK_CAPABILITY,
@@ -50,7 +53,9 @@ const event = (
 /** What the fake world saw, in order: each batch the sink stored, and each acknowledgement. */
 type Seen =
   | { readonly kind: "stored"; readonly events: readonly NormalizedEvent[] }
-  | { readonly kind: "ack" };
+  | { readonly kind: "claim"; readonly liveAck: boolean }
+  | { readonly kind: "ack" }
+  | { readonly kind: "live-ack"; readonly through: bigint };
 
 const world = (options: {
   readonly events: Stream.Stream<EventEnvelope>;
@@ -69,7 +74,12 @@ const world = (options: {
         create(CapabilitiesSchema, { runtimeId: RUNTIME_ID, supports: [...options.supports] }),
       ),
       events: options.events,
-      claimSpooledEvents: Effect.succeed(options.claimed ?? 0),
+      claimSpooledEvents: (claim) =>
+        Effect.as(
+          record({ kind: "claim", liveAck: claim?.liveAck === true }),
+          options.claimed ?? 0,
+        ),
+      ackLiveEvents: (through) => record({ kind: "live-ack", through }),
       // Every event the fake daemon sent before the claim answered: the two below.
       eventsReadThrough: Effect.succeed(2n),
       ackSpooledEvents: Effect.andThen(record({ kind: "ack" }), Deferred.succeed(acked, undefined)),
@@ -108,6 +118,21 @@ const spooledThenOpen = (hangUp: Deferred.Deferred<void>) =>
     Stream.fromEffectDrain(Deferred.await(hangUp)),
   );
 
+/** What the fake world saw, as one line per entry: stored event ids, or an acknowledgement. */
+const timeline = (all: readonly Seen[]) =>
+  all.map((entry) => {
+    switch (entry.kind) {
+      case "stored":
+        return entry.events.map((stored) => stored.eventId).join(",");
+      case "claim":
+        return entry.liveAck ? "claim live" : "claim";
+      case "ack":
+        return "ack";
+      case "live-ack":
+        return `live-ack ${String(entry.through)}`;
+    }
+  });
+
 describe("spooled events a daemon keeps until acknowledged", () => {
   it.effect("are acknowledged once the events sent before the claim answered are stored", () =>
     Effect.gen(function* () {
@@ -123,11 +148,32 @@ describe("spooled events a daemon keeps until acknowledged", () => {
       yield* Deferred.succeed(hangUp, undefined);
       yield* Fiber.join(run);
 
-      const order = (yield* Ref.get(seen)).map((entry) =>
-        entry.kind === "ack" ? "ack" : entry.events.map((stored) => stored.eventId).join(","),
-      );
-      expect(order).toEqual(["evt_1,evt_2", "ack"]);
+      expect(timeline(yield* Ref.get(seen))).toEqual(["claim", "evt_1,evt_2", "ack"]);
     }),
+  );
+
+  it.effect(
+    "are claimed without asking a daemon that keeps only spooled events for live ones",
+    () =>
+      Effect.gen(function* () {
+        const hangUp = yield* Deferred.make<void>();
+        const { ingester, seen, acked } = yield* world({
+          events: spooledThenOpen(hangUp),
+          supports: [SPOOL_ACK_CAPABILITY],
+          claimed: 2,
+        });
+        yield* driveClock;
+        const run = yield* Effect.forkChild(Effect.scoped(ingester.run(RUN_ID, TARGET)));
+        yield* Deferred.await(acked);
+        yield* Deferred.succeed(hangUp, undefined);
+        yield* Fiber.join(run);
+
+        const all = yield* Ref.get(seen);
+        expect(all.filter((entry) => entry.kind === "claim")).toEqual([
+          { kind: "claim", liveAck: false },
+        ]);
+        expect(all.some((entry) => entry.kind === "live-ack")).toBe(false);
+      }),
   );
 
   it.effect("are not acknowledged when the database could not store them", () =>
@@ -144,7 +190,59 @@ describe("spooled events a daemon keeps until acknowledged", () => {
 
       // The ingest gave up on the batch; sealantd still holds the events for the next recorder.
       expect(Exit.isFailure(exit)).toBe(true);
-      expect(yield* Ref.get(seen)).toEqual([]);
+      expect((yield* Ref.get(seen)).filter((entry) => entry.kind !== "claim")).toEqual([]);
+    }),
+  );
+});
+
+describe("live events a daemon keeps until acknowledged", () => {
+  it.effect("are acknowledged through each committed batch's highest sequence", () =>
+    Effect.gen(function* () {
+      const incoming = yield* Queue.unbounded<EventEnvelope, Cause.Done>();
+      const { ingester, seen } = yield* world({
+        events: Stream.fromQueue(incoming),
+        supports: [SPOOL_ACK_CAPABILITY, LIVE_ACK_CAPABILITY],
+      });
+      yield* driveClock;
+      const run = yield* Effect.forkChild(Effect.scoped(ingester.run(RUN_ID, TARGET)));
+      const until = (lines: number) =>
+        Effect.gen(function* () {
+          while ((yield* Ref.get(seen)).length < lines) yield* Effect.sleep("10 millis");
+        });
+
+      yield* Queue.offerAll(incoming, [event(1n), event(2n)]);
+      yield* until(3);
+      // A replayed event of an earlier run of sealantd names its own runtime: never acknowledged
+      // as live, however high its sequence.
+      yield* Queue.offerAll(incoming, [event(900n, { runtimeId: "rt_earlier" }), event(3n)]);
+      yield* until(5);
+      yield* Queue.end(incoming);
+      yield* Fiber.join(run);
+
+      expect(timeline(yield* Ref.get(seen))).toEqual([
+        "claim live",
+        "evt_1,evt_2",
+        "live-ack 2",
+        "evt_900,evt_3",
+        "live-ack 3",
+      ]);
+    }),
+  );
+
+  it.effect("are not acknowledged when the database could not store them", () =>
+    Effect.gen(function* () {
+      const hangUp = yield* Deferred.make<void>();
+      const { ingester, seen } = yield* world({
+        events: spooledThenOpen(hangUp),
+        supports: [SPOOL_ACK_CAPABILITY, LIVE_ACK_CAPABILITY],
+        sinkFails: true,
+      });
+      yield* driveClock;
+      const exit = yield* Effect.exit(Effect.scoped(ingester.run(RUN_ID, TARGET)));
+
+      // Nothing was committed, so sealantd still holds every live event for the next claim.
+      expect(Exit.isFailure(exit)).toBe(true);
+      expect(timeline(yield* Ref.get(seen))).toEqual(["claim live"]);
     }),
   );
 });

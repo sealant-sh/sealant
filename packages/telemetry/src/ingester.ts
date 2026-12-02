@@ -16,9 +16,18 @@
  * keeps them until this connection acknowledges them, which it does only once every event it had
  * sent by then is stored; an older one that names `events.spool-replay.v1` counts them delivered
  * once sent.
+ *
+ * A daemon that also names `events.live-ack.v1` is asked to keep the live events too: after each
+ * batch is committed the connection acknowledges the highest sequence of this runtime it has
+ * stored, so a batch the database could not take, or a connection lost before its batch was
+ * committed, leaves those events with sealantd for the next recorder. Where events were lost on
+ * the connection the ack says so, and sealantd keeps every event since the last ack. An older
+ * daemon counts live events delivered once sent, as before.
  */
 import { RuntimeState } from "@sealant/runtime-client";
+import type { EventEnvelope } from "@sealant/runtime-protocol";
 import {
+  LIVE_ACK_CAPABILITY,
   SealantRuntime,
   type SealantRuntimeService,
   type SealantSession,
@@ -58,6 +67,8 @@ import type { GapDetectionState } from "./types.js";
 const BATCH_SIZE = 256;
 const BATCH_WINDOW = "250 millis";
 
+const NO_CAPABILITIES: ReadonlyArray<string> = [];
+
 /** How a write to the database is tried again before the ingest gives it up. */
 const DATABASE_RETRY = Schedule.max([Schedule.exponential("100 millis"), Schedule.recurs(5)]);
 
@@ -70,11 +81,14 @@ const DATABASE_RETRY = Schedule.max([Schedule.exponential("100 millis"), Schedul
 const takeSpooledEvents = (
   session: SealantSession,
   stored: SubscriptionRef.SubscriptionRef<bigint>,
+  supports: ReadonlyArray<string>,
+  liveAck: boolean,
 ) =>
   Effect.gen(function* () {
-    const { supports } = yield* session.capabilities;
     if (supports.includes(SPOOL_ACK_CAPABILITY)) {
-      const claimed = yield* session.claimSpooledEvents;
+      // With `liveAck` the claim also makes this connection the one live events wait for: it is
+      // asked for even when nothing is spooled.
+      const claimed = yield* session.claimSpooledEvents(liveAck ? { liveAck: true } : undefined);
       if (claimed === 0) return;
       const sentThrough = yield* session.eventsReadThrough;
       yield* SubscriptionRef.changes(stored).pipe(
@@ -130,6 +144,19 @@ export const makeTelemetryIngester = (
         const session = yield* runtime.connect(target);
         const health = yield* session.health;
         const runtimeId = health.runtimeId;
+        // Read once: what the connection's daemon keeps until this connection says it is stored.
+        // Unread, nothing is claimed or acknowledged and the live stream is recorded as before.
+        const supports = yield* session.capabilities.pipe(
+          Effect.map((capabilities): ReadonlyArray<string> => capabilities.supports),
+          Effect.catch((error) =>
+            Effect.logWarning("telemetry: could not read the daemon's capabilities").pipe(
+              Effect.annotateLogs({ error: error.message }),
+              Effect.as(NO_CAPABILITIES),
+            ),
+          ),
+        );
+        const liveAck =
+          supports.includes(SPOOL_ACK_CAPABILITY) && supports.includes(LIVE_ACK_CAPABILITY);
 
         yield* sink.openEpoch({ runId, runtimeId, schemaVersion: 0 });
         const resume = yield* sink.getMaxSequence(runtimeId);
@@ -180,6 +207,34 @@ export const makeTelemetryIngester = (
         const gapState: GapDetectionState = {
           lastSequenceByRuntime: new Map([[runtimeId, resume ?? 0n]]),
         };
+        // The highest live sequence sealantd has been told is stored.
+        let ackedThrough = 0n;
+
+        /**
+         * After a batch is committed: every live event of this runtime up to the batch's highest
+         * sequence is stored, since batches are committed in the order they were read. An ack that
+         * fails is said and left: the next one covers it, and until then sealantd keeps the events.
+         */
+        const ackLive = (batch: ReadonlyArray<EventEnvelope>) =>
+          Effect.gen(function* () {
+            let through = ackedThrough;
+            for (const env of batch) {
+              if (env.runtimeId === runtimeId && env.sequence > through) through = env.sequence;
+            }
+            if (through === ackedThrough) return;
+            yield* session.ackLiveEvents(through).pipe(
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  ackedThrough = through;
+                }),
+              ),
+              Effect.catch((error) =>
+                Effect.logWarning("telemetry: could not acknowledge stored live events").pipe(
+                  Effect.annotateLogs({ error: error.message, throughSequence: String(through) }),
+                ),
+              ),
+            );
+          });
 
         const drain = session.events.pipe(
           Stream.tap((env) =>
@@ -220,12 +275,13 @@ export const makeTelemetryIngester = (
                 Effect.catchTag("TelemetrySinkConflictError", () => Effect.void),
               );
               yield* SubscriptionRef.update(stored, (count) => count + BigInt(batch.length));
+              if (liveAck) yield* ackLive([...batch]);
             }),
           ),
           Stream.runDrain,
         );
 
-        yield* Effect.forkScoped(takeSpooledEvents(session, stored));
+        yield* Effect.forkScoped(takeSpooledEvents(session, stored, supports, liveAck));
         yield* drain.pipe(
           Effect.ensuring(
             Effect.gen(function* () {

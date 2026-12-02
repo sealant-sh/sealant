@@ -65,7 +65,7 @@ export {
 export const FORWARD_OWNER_CAPABILITY = "forward.owner";
 /** A daemon that takes `events.replaySpooled` names this capability. */
 export const SPOOL_REPLAY_CAPABILITY = "events.spool-replay.v1";
-export { SPOOL_ACK_CAPABILITY } from "@sealant/runtime-client";
+export { LIVE_ACK_CAPABILITY, SPOOL_ACK_CAPABILITY } from "@sealant/runtime-client";
 
 // ---------------------------------------------------------------------------------------------
 // Targets
@@ -156,6 +156,7 @@ const sealantOperationSchema = Schema.Literals([
   "replaySpooledEvents",
   "claimSpooledEvents",
   "ackSpooledEvents",
+  "ackLiveEvents",
   "openSession",
   "closeSession",
   "resizePty",
@@ -1415,10 +1416,23 @@ export interface SealantSession {
    * sends them to no other connection, until this one calls
    * {@link SealantSession.ackSpooledEvents}; a connection that closes first hands them back. Only
    * a daemon whose capabilities name {@link SPOOL_ACK_CAPABILITY} knows the command.
+   *
+   * With `liveAck`, on a daemon that names {@link LIVE_ACK_CAPABILITY}, the live events sealantd
+   * sends this connection from then on stay spooled too, until
+   * {@link SealantSession.ackLiveEvents} says they are stored; an older daemon ignores it.
    */
-  readonly claimSpooledEvents: Effect.Effect<number, SealantError>;
+  readonly claimSpooledEvents: (options?: {
+    readonly liveAck?: boolean;
+  }) => Effect.Effect<number, SealantError>;
   /** The events this connection claimed are stored: sealantd may delete them. */
   readonly ackSpooledEvents: Effect.Effect<void, SealantError>;
+  /**
+   * Every live event this connection read with a sequence up to `throughSequence` is stored:
+   * sealantd may delete them. For a connection that claimed with `liveAck`; where the connection
+   * lost events since its last ack, the ack says so and sealantd keeps them for the next claim.
+   * Only a daemon whose capabilities name {@link LIVE_ACK_CAPABILITY} knows the command.
+   */
+  readonly ackLiveEvents: (throughSequence: bigint) => Effect.Effect<void, SealantError>;
   /**
    * How many events {@link SealantSession.events} had yielded once every event sealantd sent this
    * connection before the call had been yielded. Answers when the reader next finds no event
@@ -1960,17 +1974,27 @@ const makeSession = (
     Effect.tryPromise(() => client.replaySpooledEvents()),
   ),
 
-  claimSpooledEvents: withSealantError(
-    connection,
-    "claimSpooledEvents",
-    Effect.tryPromise(() => client.claimSpooledEvents()),
-  ),
+  claimSpooledEvents: (options) =>
+    withSealantError(
+      connection,
+      "claimSpooledEvents",
+      Effect.tryPromise(() =>
+        client.claimSpooledEvents(options?.liveAck === true ? { liveAck: true } : {}),
+      ),
+    ),
 
   ackSpooledEvents: withSealantError(
     connection,
     "ackSpooledEvents",
     Effect.tryPromise(() => client.ackSpooledEvents()),
   ),
+
+  ackLiveEvents: (throughSequence) =>
+    withSealantError(
+      connection,
+      "ackLiveEvents",
+      Effect.tryPromise(() => client.ackLiveEvents(throughSequence)),
+    ),
 
   eventsReadThrough: counted.readThrough,
 });

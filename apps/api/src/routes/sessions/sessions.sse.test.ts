@@ -10,7 +10,7 @@
  */
 import { ControlPlaneEventBusLayer, ControlPlaneEventBusTest } from "@sealant/db";
 import type { SealantSessionOutput } from "@sealant/workspaces";
-import { Context, Effect, Exit, Layer, Queue, Scope } from "effect";
+import { Cause, Context, Effect, Exit, Layer, Logger, Queue, Scope } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -39,7 +39,12 @@ afterEach(async () => {
   disposers = [];
 });
 
-const read = async (served: Served, query: string, secret: string = SERVICE_KEY) => {
+const read = async (
+  served: Served,
+  query: string,
+  secret: string = SERVICE_KEY,
+  logger: Layer.Layer<never> = Layer.empty,
+) => {
   // Served without the authentication gate, so nothing installs an owner admission: admit all.
   const routes = SessionOutputStreamRoute.pipe(
     HttpRouter.provideRequest(
@@ -49,7 +54,7 @@ const read = async (served: Served, query: string, secret: string = SERVICE_KEY)
       ),
     ),
   );
-  const { handler, dispose } = HttpRouter.toWebHandler(routes);
+  const { handler, dispose } = HttpRouter.toWebHandler(Layer.merge(routes, logger));
   disposers.push(dispose);
   const response = await handler(
     new Request(
@@ -263,6 +268,25 @@ describe("the session output stream from a telemetry sequence", () => {
 
     expect(status).toBe(200);
     expect(body).not.toContain("event: end");
+  });
+
+  it("logs why it was cut, since the client hears only that it was", async () => {
+    const warnings: Array<{ readonly message: string; readonly cause: string }> = [];
+    const recorder = Logger.make(({ logLevel, message, cause }) => {
+      if (logLevel !== "Warn") return;
+      const [text] = Array.isArray(message) ? message : [message];
+      warnings.push({ message: String(text), cause: Cause.pretty(cause) });
+    });
+    await read(
+      { session: session({ status: "exited" }), record: () => ({ chunks: [], unreadable: true }) },
+      "from=0",
+      SERVICE_KEY,
+      Logger.layer([recorder]),
+    );
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.message).toBe("session output stream was cut");
+    expect(warnings[0]?.cause).toContain("database gone");
   });
 });
 

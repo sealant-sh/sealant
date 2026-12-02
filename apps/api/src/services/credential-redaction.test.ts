@@ -335,22 +335,13 @@ describe("a credential in a request's URL", () => {
     expect(control.lines.join("\n")).toContain(key);
   });
 
-  it("is not in the failure an attach that is no WebSocket ends with, in any observer", async () => {
+  it("is in no observer when an attach that is no WebSocket is answered 426", async () => {
     const path = `/v1/sessions/sess_live/attach?from=0&ownerUserId=${OWNER}&token=${MARKER}`;
     const server = serve(browserRoutes, true);
-    expect(await server.send(path)).toBeGreaterThanOrEqual(400);
+    expect(await server.send(path)).toBe(426);
     const observed = server.lines.join("\n");
-    // A 4xx response does not fail the request's span; the error reporter receives the failure.
-    expect(observed).toContain("report ");
     expect(observed).toContain("token=REDACTED");
     expect(observed).not.toContain(MARKER);
-
-    // What the redaction guards: the same request quotes the credential in its failure.
-    const control = serve(browserRoutes, false);
-    await control.send(path);
-    expect(control.lines.filter((line) => !line.startsWith("span url")).join("\n")).toContain(
-      MARKER,
-    );
   });
 });
 

@@ -35,6 +35,13 @@ import {
 } from "@sealant/workspaces";
 import { type Context, type Duration, Effect, Layer, Option, Queue, Stream } from "effect";
 
+import {
+  PING_EVERY,
+  SEND_HIGH_WATER_BYTES,
+  SEND_STALL_LIMIT,
+  WebSocketLiveness,
+  type WebSocketLivenessSettings,
+} from "../web-sockets.js";
 import { AccessTokenRecheckEvery } from "./access-token-standing.js";
 
 export const OWNER = "usr_1";
@@ -223,6 +230,8 @@ export interface Served {
   readonly bus?: Context.Context<ControlPlaneEventBus>;
   /** How often an open connection's token is read again; the default is the route's. */
   readonly recheckEvery?: Duration.Input;
+  /** How the attach socket is pinged and bounded; the default is the route's. */
+  readonly liveness?: Partial<WebSocketLivenessSettings>;
   /** The daemon's journal; none when the workspace has no ready runtime. */
   readonly journal?: FakeJournal;
   readonly calls?: DaemonCalls;
@@ -283,6 +292,13 @@ export const sessionOutputServices = (served: Served) =>
     served.recheckEvery === undefined
       ? Layer.empty
       : Layer.succeed(AccessTokenRecheckEvery, served.recheckEvery),
+    served.liveness === undefined
+      ? Layer.empty
+      : Layer.succeed(WebSocketLiveness, {
+          pingEvery: served.liveness.pingEvery ?? PING_EVERY,
+          highWaterBytes: served.liveness.highWaterBytes ?? SEND_HIGH_WATER_BYTES,
+          stallLimit: served.liveness.stallLimit ?? SEND_STALL_LIMIT,
+        }),
   );
 
 const scopedTokens = fakeService<AccessTokenRepo["Service"]>({

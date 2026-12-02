@@ -11,7 +11,7 @@ import {
 } from "@sealant/db";
 import type { ForwardEndpoint } from "@sealant/sdk/internal/forward";
 import type { SealantRuntime } from "@sealant/workspaces";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { type Duration, Effect, Exit, Layer, Scope } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 export const FORWARD_SERVICE_KEY = "slt_forward_v2_service_key";
@@ -52,22 +52,47 @@ export const serveForwardRoutes = async (options: {
   readonly requestsPerMinute: number;
   /** The bus revocations arrive on; one in memory that announces nothing when not given. */
   readonly bus?: Layer.Layer<ControlPlaneEventBus>;
+  /** How often the forward sockets are pinged; the routes' default when not given. */
+  readonly pingEvery?: Duration.Input;
+  /** Anything else each request should run with, such as a logger that records. */
+  readonly requestLayer?: Layer.Layer<never>;
 }): Promise<ServedCore> => {
-  const [{ servicePrincipalMiddleware, makeServicePrincipals }, budgets, upgrade, v2, legacy] =
-    await Promise.all([
-      import("../../services/service-principals.js"),
-      import("../../services/budgets.js"),
-      import("./forward-upgrade.js"),
-      import("./workspaces.forward-v2.js"),
-      import("./workspaces.ws.js"),
-    ]);
+  const [
+    { servicePrincipalMiddleware, makeServicePrincipals },
+    budgets,
+    upgrade,
+    v2,
+    legacy,
+    sockets,
+  ] = await Promise.all([
+    import("../../services/service-principals.js"),
+    import("../../services/budgets.js"),
+    import("./forward-upgrade.js"),
+    import("./workspaces.forward-v2.js"),
+    import("./workspaces.ws.js"),
+    import("../web-sockets.js"),
+  ]);
+  const pingEvery = options.pingEvery;
+  const liveness =
+    pingEvery === undefined
+      ? Layer.empty
+      : Layer.succeed(sockets.WebSocketLiveness, {
+          pingEvery,
+          highWaterBytes: sockets.SEND_HIGH_WATER_BYTES,
+          stallLimit: sockets.SEND_STALL_LIMIT,
+        });
   const routes = (
     options.release === "current"
       ? Layer.mergeAll(legacy.WorkspaceForwardRoute, v2.WorkspaceForwardV2Route)
       : legacy.WorkspaceForwardRoute
   ).pipe(
     HttpRouter.provideRequest(
-      Layer.merge(options.services, options.bus ?? ControlPlaneEventBusLayer.layerMemory),
+      Layer.mergeAll(
+        options.services,
+        options.bus ?? ControlPlaneEventBusLayer.layerMemory,
+        liveness,
+        options.requestLayer ?? Layer.empty,
+      ),
     ),
   );
   const gate = servicePrincipalMiddleware(makeServicePrincipals(FORWARD_SERVICE_KEY), undefined, {

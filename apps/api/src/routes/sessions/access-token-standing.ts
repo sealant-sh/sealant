@@ -7,7 +7,8 @@
  * - at its revocation, on the `access_token.revoked` event the database sends to every API
  *   process (migration `access_token_revoked_event`);
  * - at the next standing recheck, read from the database every `AccessTokenRecheckEvery` and on
- *   every `listen-resumed`, in case the event was lost while the bus was not listening.
+ *   every `listen-resumed` or `lagged`, in case the event was lost while the bus was not
+ *   listening or this connection's subscription fell behind it.
  *
  * A recheck that cannot read the token leaves the connection open and logs: a database outage
  * must not drop every terminal. Connections admitted on a service key or the open API hold no
@@ -77,7 +78,9 @@ export const untilTokenLapses = (
           Stream.filter(
             (event) =>
               (event.type === "access_token.revoked" && event.tokenId === token.id) ||
-              (event.type === "resync" && event.reason === "listen-resumed"),
+              // Either says a revocation may have been missed: read the token again.
+              (event.type === "resync" &&
+                (event.reason === "listen-resumed" || event.reason === "lagged")),
           ),
           Stream.map((event) => event.type === "access_token.revoked"),
         ),

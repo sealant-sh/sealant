@@ -7,7 +7,7 @@ import {
   SessionNotFoundError,
 } from "@sealant/api-contracts";
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
-import { linkedToRequest, requestOpened } from "@sealant/observability";
+import { linkedToRequest, observeCause, requestOpened } from "@sealant/observability";
 import {
   FORWARD_BINDING_REFUSALS,
   FORWARD_CONNECT_REASONS,
@@ -19,7 +19,7 @@ import {
   SealantUnexpectedError,
   TransportError,
 } from "@sealant/workspaces";
-import { Data, Effect, Option, Schema } from "effect";
+import { Cause, Data, Effect, Option, Schema } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { WebSocket } from "ws";
 
@@ -31,6 +31,7 @@ import {
   resolveDaemonInstance,
   type SessionPrincipal,
 } from "../sessions/sessions.module.js";
+import { keepAlive, socketClosed, WebSocketLiveness } from "../web-sockets.js";
 import { checkForward, type ForwardCheck, type ForwardTarget } from "./forward-checks.js";
 import { relayBoundedForward } from "./forward-relay.js";
 import {
@@ -38,7 +39,6 @@ import {
   offersForwardV2,
   refuseDataBeforeReady,
   refuseForward,
-  socketClosed,
   upgradeHeadOf,
 } from "./forward-upgrade.js";
 
@@ -277,12 +277,24 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
       return yield* Effect.scoped(
         Effect.gen(function* () {
           const socket = yield* acceptForwardSocket(incoming, head);
+          // A client gone without a close is terminated, which ends the relay and the forward.
+          yield* keepAlive(socket, (yield* WebSocketLiveness).pingEvery);
           // Effect writes the returned response onto the raw socket unless that socket is
           // destroyed, so this returns only once the socket has closed.
           yield* Effect.raceFirst(
             openForward(request, workspaceId).pipe(
-              Effect.catchDefect(() =>
-                Effect.fail(refused("internal", "The forward failed inside the control plane.")),
+              Effect.catchDefect((defect) =>
+                Effect.logError(
+                  "workspace forward failed inside the control plane",
+                  observeCause(Cause.die(defect)),
+                ).pipe(
+                  Effect.annotateLogs({ workspaceId }),
+                  Effect.andThen(
+                    Effect.fail(
+                      refused("internal", "The forward failed inside the control plane."),
+                    ),
+                  ),
+                ),
               ),
               Effect.matchEffect({
                 onFailure: (refusal) => refuseForward(socket, refusal),
@@ -317,9 +329,7 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
           return HttpServerResponse.empty({ status: 101 });
         }),
       ).pipe(
-        Effect.catchTag("ForwardSocketNeverOpened", () =>
-          Effect.succeed(HttpServerResponse.empty()),
-        ),
+        Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
       );
     }),
 );

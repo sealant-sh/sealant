@@ -6,8 +6,12 @@
  *
  * A request carries the same headers as every contract call (priority, trace, API key) and goes
  * through the same `HttpClient`, but not the retry middleware: a stream reconnects itself.
+ *
+ * Every route sends a `: ping` comment every 15 seconds, so a body that sends nothing for
+ * {@link SSE_IDLE_TIMEOUT} is a connection that died without closing (a laptop that slept, a NAT or
+ * proxy that dropped it): it fails as cut, and the caller reconnects, instead of waiting forever.
  */
-import { Context, Effect, Layer, Stream } from "effect";
+import { Duration, Context, Effect, Layer, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 
@@ -27,7 +31,20 @@ export interface SseConnectOptions {
   readonly path: string;
   readonly query: Readonly<Record<string, string | undefined>>;
   readonly headers?: Readonly<Record<string, string>>;
+  /**
+   * How long the body may send nothing, not even a keep-alive comment, before the connection is
+   * taken for dead and fails with `SealantTransportError`. Default {@link SSE_IDLE_TIMEOUT}.
+   */
+  readonly idleTimeout?: Duration.Input;
+  /** Runs once the server has answered with an event stream, before its first event. */
+  readonly onOpen?: Effect.Effect<void>;
 }
+
+/**
+ * The default {@link SseConnectOptions.idleTimeout}: three of the control plane's 15-second
+ * keep-alive comments missed in a row.
+ */
+export const SSE_IDLE_TIMEOUT = Duration.seconds(45);
 
 export interface SseClientShape {
   /**
@@ -105,7 +122,23 @@ const make: Effect.Effect<SseClientShape, never, SealantConfig | HttpClient.Http
           return Effect.succeed(response);
         }),
       );
-      return Stream.unwrap(Effect.map(open, (response) => response.stream)).pipe(
+      const idleTimeout = options.idleTimeout ?? SSE_IDLE_TIMEOUT;
+      const idle = () =>
+        Stream.fail(
+          new SealantTransportError({
+            operation: stream,
+            message: `${stream} sent nothing for ${Duration.format(Duration.fromInputUnsafe(idleTimeout))}; the connection is taken for dead.`,
+            cause: undefined,
+          }),
+        );
+      const onOpen = options.onOpen;
+      const body = Effect.map(
+        onOpen === undefined ? open : Effect.tap(open, () => onOpen),
+        // Timed per read of the body, so a keep-alive comment counts as much as an event.
+        (response) =>
+          response.stream.pipe(Stream.timeoutOrElse({ duration: idleTimeout, orElse: idle })),
+      );
+      return Stream.unwrap(body).pipe(
         Stream.decodeText(),
         Stream.pipeThroughChannel(Sse.decode()),
         Stream.mapError((cause): SseConnectionError => {

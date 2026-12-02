@@ -11,9 +11,13 @@
  * One `Socket` dials a new WebSocket for each connection, its URL read when it dials: every
  * connection asks for the sequence after the last record delivered, so a socket closed without
  * `end` is reopened where it stopped, and a record replayed twice is dropped. A record whose
- * sequence is past the one asked for carries `skippedFrom`: the records between are gone. The
- * socket's writer waits while it is reopening, so input sent across a cut is delivered once it is
- * back. A close with 1008 (the credential was revoked or expired) is not reopened.
+ * sequence is past the one asked for carries `skippedFrom`: the records between are gone, and so
+ * does the record after a `skipped` frame. Records skipped just before the session's `end` get a
+ * chunk of their own with no bytes. The socket's writer waits while it is reopening, so input sent
+ * across a cut is delivered once it is back. A close with 1008 (the credential was revoked or
+ * expired) is not reopened. A connection that stayed open for {@link HEALTHY_CONNECTION} before
+ * it was cut starts the count of cuts in a row again, so a session held open for hours behind a
+ * proxy that closes idle sockets is not given up on.
  *
  * `output` holds at most {@link MAX_QUEUED_RECORDS} unread records. The socket is read whether or
  * not anyone reads `output`, so `end` always reaches `exit`; a reader that falls further behind
@@ -27,6 +31,7 @@ import {
 } from "@sealant/api-contracts";
 import {
   Cause,
+  Clock,
   Deferred,
   Duration,
   Effect,
@@ -59,6 +64,8 @@ const POLICY_VIOLATION = 1008;
 
 /** Cuts in a row with no record received before the attachment gives up. */
 const MAX_RECONNECTS = 8;
+/** A connection open this long before it was cut was healthy: the count of cuts starts again. */
+const HEALTHY_CONNECTION = Duration.seconds(30);
 const RECONNECT_FIRST = Duration.millis(100);
 const RECONNECT_MAX = Duration.seconds(5);
 const OPEN_TIMEOUT = Duration.seconds(10);
@@ -115,6 +122,10 @@ export const attachSession = (
     // The next sequence the consumer has not been given: what a reconnect asks for.
     const next = yield* Ref.make(target.fromSequence);
     const cuts = yield* Ref.make(0);
+    // Where records a `skipped` frame said are gone began, until a record or `end` says so.
+    let skippedFrom: bigint | undefined;
+    // When the connection being read opened, for telling a healthy one from one that failed at once.
+    let openedAt: number | undefined;
     // Bounded, and never waited on: a consumer that reads `exit` and not `output` must not keep
     // the `end` frame from being read. A record that finds it full fails `output` instead.
     const output = yield* Queue.dropping<SessionOutputChunk, SessionAttachError | Cause.Done>(
@@ -149,6 +160,7 @@ export const attachSession = (
     const connection: Effect.Effect<ConnectionEnd> = Effect.scoped(
       Effect.gen(function* () {
         const reader = yield* socket.reader;
+        openedAt = yield* Clock.currentTimeMillis;
         yield* Deferred.succeed(opened, undefined);
         // The sequence a `seq` frame named for the binary frame after it.
         let named: bigint | undefined;
@@ -160,13 +172,29 @@ export const attachSession = (
               if (Option.isNone(decoded)) continue;
               const server = decoded.value;
               if (server.t === "seq") named = BigInt(server.sequence);
-              // The record after it comes with a `seq` past the one asked for, which says so.
-              else if (server.t === "skipped") continue;
-              else if (server.t === "error") {
+              else if (server.t === "skipped") {
+                const to = BigInt(server.to);
+                const wanted = yield* Ref.get(next);
+                if (to > wanted) {
+                  skippedFrom ??= wanted;
+                  yield* Ref.set(next, to);
+                  yield* Ref.set(cuts, 0);
+                }
+              } else if (server.t === "error") {
                 yield* Effect.logWarning(
                   "The control plane refused a frame on the attach socket",
                 ).pipe(Effect.annotateLogs({ sessionId, message: server.message }));
               } else {
+                // Records skipped just before the end are said by a chunk with no bytes.
+                if (skippedFrom !== undefined && !overflowed) {
+                  const sequence = yield* Ref.get(next);
+                  yield* Queue.offer(output, {
+                    sequence,
+                    data: new Uint8Array(0),
+                    skippedFrom,
+                  });
+                  skippedFrom = undefined;
+                }
                 const { t: _t, ...ended } = server;
                 yield* Deferred.succeed(exit, ended);
                 return { kind: "ended" } as const;
@@ -178,10 +206,12 @@ export const attachSession = (
             named = undefined;
             // Replayed after a reconnect but already delivered: once is enough.
             if (sequence < wanted) continue;
+            const from = skippedFrom ?? (sequence > wanted ? wanted : undefined);
+            skippedFrom = undefined;
             const chunk: SessionOutputChunk =
-              sequence > wanted
-                ? { sequence, data: frame, skippedFrom: wanted }
-                : { sequence, data: frame };
+              from === undefined
+                ? { sequence, data: frame }
+                : { sequence, data: frame, skippedFrom: from };
             if (!overflowed && !(yield* Queue.offer(output, chunk))) {
               overflowed = true;
               yield* Queue.fail(
@@ -234,6 +264,13 @@ export const attachSession = (
           );
           return;
         }
+        // A connection that stayed open a while was healthy whatever cut it (a proxy that closes
+        // idle sockets, a deploy): only cuts in quick succession count to the limit.
+        const now = yield* Clock.currentTimeMillis;
+        if (openedAt !== undefined && now - openedAt >= Duration.toMillis(HEALTHY_CONNECTION)) {
+          yield* Ref.set(cuts, 0);
+        }
+        openedAt = undefined;
         const attempt = yield* Ref.getAndUpdate(cuts, (n) => n + 1);
         if (attempt >= MAX_RECONNECTS) {
           yield* failWith(
