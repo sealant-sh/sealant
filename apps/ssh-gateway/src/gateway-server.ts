@@ -1,11 +1,10 @@
 import { createServer as createNetServer, type Socket } from "node:net";
 
-import type { AuthContext, Connection, PseudoTtyInfo, ServerChannel } from "ssh2";
+import type { AuthContext, Connection, PseudoTtyInfo } from "ssh2";
 import ssh2 from "ssh2";
 const { Server, utils } = ssh2;
 
 import { captureProcessError } from "@sealant/observability";
-import type { Channel } from "@sealant/runtime-client";
 import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
 
 import {
@@ -19,6 +18,7 @@ import {
   type AuthorizedKeyEntry,
   type VerifyFunction,
 } from "./authorized-keys.js";
+import { bridgeChannel, SIGNAL_NUMBERS } from "./bridge-channel.js";
 import {
   ControlClient,
   EXEC_USER_CAPABILITY,
@@ -69,10 +69,18 @@ export interface SshGatewayServerConfig {
    * connection that opens nothing new after its key is removed. 0 turns it off.
    */
   readonly keyRecheckIntervalMs?: number;
+  /**
+   * How long `stop()` lets open connections finish before it closes them: a deploy then waits at
+   * most this long, instead of until every interactive session ends.
+   */
+  readonly shutdownGraceMs?: number;
 }
 
 /** Default for `keyRecheckIntervalMs`. */
 export const DEFAULT_KEY_RECHECK_INTERVAL_MS = 60_000;
+
+/** Default for `shutdownGraceMs`: well inside Kubernetes' default 30 s termination grace. */
+export const DEFAULT_SHUTDOWN_GRACE_MS = 10_000;
 
 /** A key accepted for auth: who it belongs to + how to verify a signature made with it. */
 interface ResolvedClientKey {
@@ -91,113 +99,6 @@ const toOfferedKeyVerifier = (keyData: Buffer): VerifyFunction | undefined => {
   }
 
   return parsed.verify.bind(parsed);
-};
-
-// POSIX signal names (as ssh2 delivers them, e.g. "INT") -> numbers the daemon's `signalProcess`
-// expects. Covers the signals an interactive client realistically sends (Ctrl-C, Ctrl-\, kill, ...).
-const SIGNAL_NUMBERS: Record<string, number> = {
-  HUP: 1,
-  INT: 2,
-  QUIT: 3,
-  ILL: 4,
-  TRAP: 5,
-  ABRT: 6,
-  BUS: 7,
-  FPE: 8,
-  KILL: 9,
-  USR1: 10,
-  SEGV: 11,
-  USR2: 12,
-  PIPE: 13,
-  ALRM: 14,
-  TERM: 15,
-  CONT: 18,
-  STOP: 19,
-  TSTP: 20,
-};
-
-// Reverse map (daemon `StreamEnd.signal` number -> POSIX name) so we can relay a process that died
-// from a signal as a proper SSH `exit-signal` rather than collapsing it into a numeric exit-status.
-const SIGNAL_NAMES: Record<number, string> = Object.fromEntries(
-  Object.entries(SIGNAL_NUMBERS).map(([name, number]) => [number, name]),
-);
-
-/**
- * Bridge an SSH `ServerChannel` to a daemon byte `Channel`: inbound daemon bytes -> client channel,
- * client bytes -> `onClientData`.
- *
- * Teardown is asymmetric on purpose (SSH half-close semantics, gateway-spec §3.3):
- *   - The daemon channel's remote `End` is the authoritative end-of-stream. We relay the exit status
- *     (exec/shell) and then `end()` the SSH channel.
- *   - On client EOF (`end` event) we only HALF-close the daemon channel (`channel.end()`): the client
- *     has nothing more to send, but the daemon's remaining output + its `End`/exit status must still
- *     arrive. We do NOT full-close here — that would drop the tail of `ssh host cmd` output.
- *   - Only on the SSH channel fully closing (`close` event) do we `destroy()` the daemon channel, a
- *     real local teardown that releases it from the demux table.
- */
-const bridgeChannel = (input: {
-  readonly sshChannel: ServerChannel;
-  readonly channel: Channel;
-  readonly onClientData: (data: Uint8Array) => void;
-  /** Client EOF beyond the channel half-close — exec paths close the process stdin here. */
-  readonly onClientEof?: () => void;
-  /** Whether to translate the daemon `End.exit_code`/`signal` into an SSH exit (exec/shell only). */
-  readonly relayExit: boolean;
-}): void => {
-  const { sshChannel, channel, onClientData, onClientEof, relayExit } = input;
-
-  // Pump inbound daemon bytes -> SSH client, THEN relay the exit/close. The ordering here is
-  // load-bearing: the `for await` loop only completes after the channel iterator has yielded every
-  // queued inbound chunk (the daemon's `StreamEnd` first drains `#inbound`, then ends the iterator).
-  // Only once the last byte has been handed to `sshChannel.write` do we relay the exit status and
-  // `end()` the SSH side. Doing the exit/`end()` off `channel.closed` instead RACES the pump: for a
-  // short final payload (e.g. a 35-byte HTTP body) `closed` can resolve and close the SSH channel
-  // before the trailing data chunk is flushed, truncating the response. (`channel.closed` resolving
-  // does NOT imply inbound is drained — `#inbound` may still hold queued chunks.)
-  void (async () => {
-    try {
-      for await (const chunk of channel) {
-        sshChannel.write(Buffer.from(chunk));
-      }
-    } catch {
-      // Iteration ends on close; the close cause is read from `channel.closeCause` below.
-    }
-
-    // The pump has drained: every inbound byte is now flushed to the SSH client. Read why the channel
-    // closed (set by the iterator completing) and relay the exit status before closing the SSH side.
-    const cause = channel.closeCause;
-    if (relayExit && cause?.kind === "remote") {
-      const { exitCode, signal } = cause.end;
-      if (typeof signal === "number" && SIGNAL_NAMES[signal] !== undefined) {
-        // Process died from a signal: relay a proper SSH `exit-signal`.
-        sshChannel.exit(SIGNAL_NAMES[signal], false, cause.end.error ?? "");
-      } else if (typeof exitCode === "number") {
-        sshChannel.exit(exitCode);
-      } else if (typeof signal === "number") {
-        // Unknown signal number: fall back to a non-zero exit-status so the client sees failure.
-        sshChannel.exit(1);
-      }
-    }
-    sshChannel.end();
-  })();
-
-  // Client -> daemon. Forward bytes; the two teardown events map to the two close modes:
-  sshChannel.on("data", (data: Buffer) => {
-    onClientData(new Uint8Array(data));
-  });
-  // Client EOF: half-close outbound only. Inbound (daemon output + End/exit) keeps flowing.
-  sshChannel.on("end", () => {
-    onClientEof?.();
-    if (!channel.isOutboundClosed) {
-      channel.end();
-    }
-  });
-  // SSH channel fully gone: full local teardown of the daemon channel.
-  sshChannel.on("close", () => {
-    if (!channel.isClosed) {
-      channel.destroy();
-    }
-  });
 };
 
 // One incoming client connection maps to exactly one workspace and one lazily-opened control
@@ -616,7 +517,7 @@ const bindClientConnection = (
                 channel: exec.channel,
                 // Stdin travels as writeStdin control requests: the exec-attach channel is
                 // output-only (the daemon registers no inbound sink — bytes written to it drop).
-                onClientData: (data) => {
+                clientData: (data) => {
                   void control.writeProcessStdin(exec.processId, data).catch(() => {});
                 },
                 onClientEof: () => {
@@ -639,7 +540,7 @@ const bindClientConnection = (
             bridgeChannel({
               sshChannel,
               channel: shell.channel,
-              onClientData: (data) => {
+              clientData: (data) => {
                 void control.writeSessionInput(shell.sessionId, data).catch(() => {});
               },
               relayExit: true,
@@ -682,7 +583,7 @@ const bindClientConnection = (
               channel: exec.channel,
               // Stdin travels as writeStdin control requests: the exec-attach channel is
               // output-only (the daemon registers no inbound sink — bytes written to it drop).
-              onClientData: (data) => {
+              clientData: (data) => {
                 void control.writeProcessStdin(exec.processId, data).catch(() => {});
               },
               onClientEof: () => {
@@ -741,9 +642,7 @@ const bindClientConnection = (
             bridgeChannel({
               sshChannel,
               channel,
-              onClientData: (data) => {
-                channel.write(data);
-              },
+              clientData: "channel",
               relayExit: false,
             });
           } catch (error) {
@@ -777,9 +676,7 @@ const bindClientConnection = (
           bridgeChannel({
             sshChannel,
             channel,
-            onClientData: (data) => {
-              channel.write(data);
-            },
+            clientData: "channel",
             relayExit: false,
           });
         } catch {
@@ -880,7 +777,13 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
     captureProcessError(error, { tags: { "sealant.boundary": "ssh.server" } });
   });
 
+  // Every accepted socket until it closes, so `stop()` can close what is still open at its deadline.
+  const open = new Set<Socket>();
   const listener = createNetServer((socket) => {
+    open.add(socket);
+    socket.once("close", () => {
+      open.delete(socket);
+    });
     const decision = admission.admit(socket.remoteAddress, () => {
       socket.destroy();
     });
@@ -911,9 +814,11 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
         console.error("[ssh-gateway] listener error", { error: error.message });
       });
       resolve({
+        // Stops accepting at once, lets open connections finish for up to `shutdownGraceMs`, then
+        // closes the rest: the listener's close waits for every connection it accepted.
         stop: async () => {
           clearInterval(sweeper);
-          await new Promise<void>((stopResolve, stopReject) => {
+          const closed = new Promise<void>((stopResolve, stopReject) => {
             listener.close((error) => {
               if (error !== undefined) {
                 stopReject(error);
@@ -923,6 +828,19 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
               stopResolve();
             });
           });
+          const deadline = setTimeout(() => {
+            if (open.size > 0) {
+              console.warn("[ssh-gateway] closing connections still open at shutdown", {
+                connections: open.size,
+              });
+            }
+            for (const socket of open) socket.destroy();
+          }, config.shutdownGraceMs ?? DEFAULT_SHUTDOWN_GRACE_MS);
+          try {
+            await closed;
+          } finally {
+            clearTimeout(deadline);
+          }
         },
       });
     });

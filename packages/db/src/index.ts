@@ -358,6 +358,7 @@ export {
   type CreateRunOnceInput,
   type ListRunsInput,
   type MarkRunCompletedInput,
+  type RunExit,
   type MarkRunFailedInput,
   type MarkRunRunningInput,
   type RunExecClaim,

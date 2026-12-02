@@ -76,6 +76,7 @@ const runRow = (input: { readonly id: string; readonly harnessId: string }): Run
   metadata: null,
   processUser: null,
   exitCode: null,
+  exitSignal: null,
   errorMessage: null,
   diff: null,
   changedFiles: null,

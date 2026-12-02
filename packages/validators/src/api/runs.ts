@@ -25,6 +25,7 @@ export const runSchema = z.object({
   status: runStatusSchema,
   prompt: z.string().optional(),
   exitCode: z.number().optional(),
+  exitSignal: z.number().optional(),
   errorMessage: z.string().optional(),
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),

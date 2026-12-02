@@ -10,6 +10,7 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { TelemetrySink } from "@sealant/telemetry";
 import { daemonEvent, healthReport, type DaemonEventInit } from "@sealant/telemetry/testing";
 import {
+  DaemonSignals,
   SealantControlError,
   SealantRuntime,
   dotfilesStagePath,
@@ -227,7 +228,8 @@ describe("produceDotfilesRun", () => {
       events: Stream.never,
     });
     await w.run(DOTFILES, { bootstrapTimeout: Duration.millis(20) });
-    expect(w.signals).toEqual([{ processId: "proc_boot", signal: 15 }]);
+    // SIGTERM as sealantd's wire enum numbers it, not the POSIX 15 it refuses.
+    expect(w.signals).toEqual([{ processId: "proc_boot", signal: DaemonSignals.TERM }]);
     expect(w.outcomes).toHaveLength(1);
     expect(w.outcomes[0]).toMatchObject({ status: "failed", id: RUN });
     expect(String(w.outcomes[0]?.["errorMessage"])).toMatch(/more than 30 minutes and was stopped/);

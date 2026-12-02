@@ -58,12 +58,15 @@ const STATUS: Record<ForwardCheck, number> = {
   internal: 500,
 };
 
+/** The daemon byte channel a forward reads and writes. */
+type ForwardChannel = Effect.Success<ReturnType<SealantSession["openForward"]>>["channel"];
+
 /**
  * Why a forward's channel stopped short of the workspace closing it: none for a clean end (the
  * remote's `End` with no error), else what the client is told.
  */
 const forwardFailure = (
-  close: Effect.Success<ReturnType<SealantSession["openForward"]>>["channel"]["closeCause"],
+  close: ForwardChannel["closeCause"],
   target: { readonly host: string; readonly port: number },
 ): string | undefined => {
   if (close?.kind === "remote") {
@@ -73,6 +76,25 @@ const forwardFailure = (
       : `The connection to ${target.host}:${String(target.port)} inside the workspace failed: ${error}`;
   }
   return "The connection to the workspace runtime was lost.";
+};
+
+/**
+ * Write a client frame's bytes to the workspace. A frame that arrives after the workspace side
+ * closed is dropped (the output pump is ending the socket); a write the connection refuses
+ * fails here instead of escaping as a defect. While the connection's outbound buffer is full
+ * this waits for it to drain, so the socket is read no faster than the workspace takes bytes.
+ */
+const toWorkspace = (
+  channel: Pick<ForwardChannel, "isOutboundClosed" | "write" | "drained">,
+  data: Uint8Array,
+): Effect.Effect<void> => {
+  if (channel.isOutboundClosed) return Effect.void;
+  return Effect.try(() => channel.write(data)).pipe(
+    Effect.flatMap((accepted) =>
+      accepted ? Effect.void : Effect.tryPromise(() => channel.drained()),
+    ),
+    Effect.ignore,
+  );
 };
 
 const refusal = (failure: ForwardCheckFailed, workspaceId: string) =>
@@ -197,17 +219,14 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             // JSON ({"t":"eof"} half-closes outbound, inbound keeps flowing).
             const { pull } = yield* socket.reader;
             const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
-              if (typeof data !== "string") {
-                forward.channel.write(data);
-                return Effect.void;
-              }
+              if (typeof data !== "string") return toWorkspace(forward.channel, data);
               try {
                 const frame: unknown = JSON.parse(data);
                 if (Predicate.isObject(frame) && frame["t"] === "eof") {
                   forward.channel.end();
                 }
               } catch {
-                // Unknown text frame — ignored, not fatal.
+                // Unknown text frame, or the connection under the channel is gone: not fatal.
               }
               return Effect.void;
             };

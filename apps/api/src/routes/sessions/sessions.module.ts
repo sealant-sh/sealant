@@ -33,6 +33,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
   type AccessTokenScope,
+  type RunExit,
   type WorkspaceSession,
 } from "@sealant/db";
 import { TelemetryQuery } from "@sealant/telemetry";
@@ -40,13 +41,17 @@ import {
   type DaemonAddress,
   DaemonConnections,
   type DaemonRpc,
+  DaemonSessionId,
+  type DaemonSignal,
+  daemonSignalFromPosix,
+  describeDeliverableSignals,
   SealantControlError,
   sealantTargetForRuntimeInstance,
   PROCESS_USER_CAPABILITY,
   type ProcessUserChannel,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Effect, identity, Stream } from "effect";
+import { Clock, Effect, identity, Stream } from "effect";
 
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { authPosture, servicePrincipals } from "../../services/service-principals.js";
@@ -110,8 +115,6 @@ const toErrorMessage = (error: unknown, fallback: string): string =>
 const { withInternalError } = internalErrors(
   (message) => new SessionInternalServerError({ message }),
 );
-
-const delay = (ms: number) => Effect.promise(() => new Promise((r) => setTimeout(r, ms)));
 
 // ---------------------------------------------------------------------------------------------
 // Authorization
@@ -337,6 +340,17 @@ interface ExitEvidence {
   readonly exitSignal?: number;
 }
 
+/**
+ * The run's exit from a session's exit evidence: its code, else the signal that ended it, else
+ * that nothing recorded how it ended. Never an exit code the program did not have.
+ */
+const runExitFrom = (evidence: ExitEvidence): RunExit =>
+  evidence.exitCode !== undefined
+    ? { exitCode: evidence.exitCode }
+    : evidence.exitSignal !== undefined
+      ? { exitSignal: evidence.exitSignal }
+      : { exitUnrecorded: true };
+
 /** Look for the ingested `processExited` event of the session's PTY process. */
 const findExitEvidence = Effect.fnUntraced(function* (session: WorkspaceSession) {
   if (session.daemonProcessId === null) {
@@ -393,7 +407,7 @@ export const reconcileSession = Effect.fnUntraced(function* (session: WorkspaceS
           "Failed to settle session.",
         );
         yield* withInternalError(
-          runs.markRunCompleted({ id: session.runId, exitCode: evidence.exitCode ?? 0 }),
+          runs.markRunCompleted({ id: session.runId, ...runExitFrom(evidence) }),
           "Failed to settle session run.",
         );
         return updated ?? session;
@@ -1006,11 +1020,27 @@ export const resizeSession = Effect.fn("sealant.session.resize")(function* (inpu
   return { ok: true };
 });
 
+/**
+ * What a caller is told when sealantd cannot deliver the POSIX signal `posix` to a session. The
+ * public API names signals by their Linux numbers; sealantd's wire enum numbers them its own way.
+ */
+export const undeliverableSignalMessage = (posix: number): string =>
+  `Signal ${String(posix)} cannot be sent to a session. Send one of: ${describeDeliverableSignals()}.`;
+
+/** The wire signal for a caller's POSIX signal number, or a 400 naming the ones it may send. */
+const deliverableSignal = (posix: number): Effect.Effect<DaemonSignal, SessionBadRequestError> => {
+  const signal = daemonSignalFromPosix(posix);
+  return signal === undefined
+    ? Effect.fail(new SessionBadRequestError({ message: undeliverableSignalMessage(posix) }))
+    : Effect.succeed(signal);
+};
+
 export const signalSession = Effect.fn("sealant.session.signal")(function* (input: {
   readonly sessionId: string;
   readonly headers: SessionAuthorizationHeaders;
   readonly payload: SessionSignalRequest;
 }) {
+  const signal = yield* deliverableSignal(input.payload.signal);
   yield* withLiveSession(
     {
       sessionId: input.sessionId,
@@ -1018,7 +1048,8 @@ export const signalSession = Effect.fn("sealant.session.signal")(function* (inpu
       assertedOwnerUserId: input.payload.ownerUserId,
       requiredScope: "session:input",
     },
-    (daemon, session) => daemon.signalProcess(session.daemonProcessId, input.payload.signal),
+    // A session's leader lives in sealantd's session registry, not its process registry.
+    (daemon, session) => daemon.signalSession(DaemonSessionId(session.daemonSessionId), signal),
   );
   return { ok: true };
 });
@@ -1081,14 +1112,15 @@ export const closeSession = Effect.fn("sealant.session.close")(function* (input:
   // Wait for the settle evidence to be ingested: `processExited` arriving guarantees every
   // prior output byte is durably recorded (the log is ordered), so a reader that reattaches
   // after close still sees byte-exact history.
-  const deadline = Date.now() + EXIT_WAIT_TIMEOUT_MS;
+  const deadline = (yield* Clock.currentTimeMillis) + EXIT_WAIT_TIMEOUT_MS;
   for (;;) {
     const reconciled = yield* reconcileSession(current);
     if (reconciled.status === "exited" || reconciled.status === "failed") {
       return yield* sessionWithHighWater(reconciled);
     }
-    if (Date.now() > deadline) {
-      // Best-effort settle: the evidence never arrived; mark the session closed anyway.
+    if ((yield* Clock.currentTimeMillis) > deadline) {
+      // Best-effort settle: the evidence never arrived; mark the session closed anyway, with no
+      // exit code, since nothing recorded one.
       const sessions = yield* WorkspaceSessionRepo;
       const runs = yield* RunRepo;
       const updated = yield* withInternalError(
@@ -1096,11 +1128,11 @@ export const closeSession = Effect.fn("sealant.session.close")(function* (input:
         "Failed to settle session.",
       );
       yield* withInternalError(
-        runs.markRunCompleted({ id: current.runId, exitCode: 0 }),
+        runs.markRunCompleted({ id: current.runId, exitUnrecorded: true }),
         "Failed to settle session run.",
       );
       return yield* sessionWithHighWater(updated ?? current);
     }
-    yield* delay(EXIT_WAIT_INTERVAL_MS);
+    yield* Effect.sleep(EXIT_WAIT_INTERVAL_MS);
   }
 });

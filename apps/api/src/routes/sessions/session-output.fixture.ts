@@ -38,7 +38,7 @@ import { AccessTokenRecheckEvery } from "./access-token-standing.js";
 
 export const OWNER = "usr_1";
 export const SESSION_ID = "sess_1";
-const DAEMON_SESSION_ID = "dsess_1";
+export const DAEMON_SESSION_ID = "dsess_1";
 
 const encoder = new TextEncoder();
 
@@ -68,7 +68,8 @@ export interface FakeJournal {
 export interface DaemonCalls {
   readonly input: string[];
   readonly resizes: Array<readonly [number, number]>;
-  readonly signals: Array<readonly [string, number]>;
+  /** Each signal, with the registry it went to and the id there: sealantd's wire value. */
+  readonly signals: Array<readonly ["session" | "process", string, number]>;
 }
 
 export const daemonCalls = (): DaemonCalls => ({ input: [], resizes: [], signals: [] });
@@ -112,9 +113,13 @@ export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSes
       Effect.sync(() => {
         calls.resizes.push([cols, rows]);
       }),
+    signalSession: (sessionId, signal) =>
+      Effect.sync(() => {
+        calls.signals.push(["session", sessionId, signal]);
+      }),
     signalProcess: (processId, signal) =>
       Effect.sync(() => {
-        calls.signals.push([processId, signal]);
+        calls.signals.push(["process", processId, signal]);
       }),
   });
 };

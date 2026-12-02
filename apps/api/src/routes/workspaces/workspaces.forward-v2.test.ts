@@ -61,6 +61,8 @@ const TOKEN_WITH_EXEC_ID = "tok_forward_exec";
 const LEGACY_LOST_PORT = 7040;
 const LEGACY_ENDS_PORT = 7041;
 const LEGACY_OPEN_PORT = 7042;
+const LEGACY_HALF_CLOSED_PORT = 7043;
+const LEGACY_BACKPRESSURE_PORT = 7044;
 const ECHO_PORT = 7000;
 const SLOW_DIAL_PORT = 7010;
 const STALLED_PORT = 7020;
@@ -311,7 +313,71 @@ const scriptedChannel = (bytes: string, close: DaemonChannel["closeCause"]): Dae
   });
 };
 
+const notYet = () => {};
+
+/**
+ * A legacy forward's channel that holds to the client's contract for writes: `write` throws once
+ * the outbound half is closed (by `end()` or the remote's End), and answers `full` while the
+ * connection's buffer is full, until `drained()` settles. It sends "hello" and stays open until
+ * `finish` ends it as the workspace side closing cleanly.
+ */
+const writableChannel = (options: { readonly full: boolean }) => {
+  const written: string[] = [];
+  let ends = 0;
+  let drains = 0;
+  let outboundClosed = false;
+  let closeCause: DaemonChannel["closeCause"];
+  let finish = notYet;
+  let drain = notYet;
+  const finished = new Promise<void>((resolve) => (finish = resolve));
+  const channel = fakeService<DaemonChannel>({
+    get closeCause() {
+      return closeCause;
+    },
+    get isOutboundClosed() {
+      return outboundClosed;
+    },
+    write: (data: Uint8Array) => {
+      if (outboundClosed) throw new Error("channel ch_legacy outbound is closed");
+      written.push(new TextDecoder().decode(data));
+      return !options.full;
+    },
+    drained: () => {
+      drains += 1;
+      return new Promise<void>((resolve) => (drain = resolve));
+    },
+    end: () => {
+      ends += 1;
+      outboundClosed = true;
+    },
+    async *[Symbol.asyncIterator]() {
+      yield new TextEncoder().encode("hello");
+      await finished;
+      outboundClosed = true;
+      closeCause = { kind: "remote", end: { $typeName: "sealant.v1.StreamEnd" } };
+    },
+  });
+  return {
+    channel,
+    written,
+    ends: () => ends,
+    drains: () => drains,
+    finish: () => finish(),
+    drain: () => drain(),
+  };
+};
+
+let legacyWritable = writableChannel({ full: false });
+
 const LEGACY_CHANNELS: Record<number, () => DaemonChannel> = {
+  [LEGACY_HALF_CLOSED_PORT]: () => {
+    legacyWritable = writableChannel({ full: false });
+    return legacyWritable.channel;
+  },
+  [LEGACY_BACKPRESSURE_PORT]: () => {
+    legacyWritable = writableChannel({ full: true });
+    return legacyWritable.channel;
+  },
   [LEGACY_LOST_PORT]: () =>
     scriptedChannel("partial", { kind: "error", error: new Error("connection closed") }),
   [LEGACY_ENDS_PORT]: () =>
@@ -1195,6 +1261,39 @@ describe("the legacy /forward route", () => {
       { binary: "partial" },
       { text: { t: "error", message: "The connection to the workspace runtime was lost." } },
     ]);
+  });
+
+  it("drops a client frame sent after its half-close, and still delivers the workspace's end", async () => {
+    const { socket, frames, closed } = await openSocket(legacyUrl(LEGACY_HALF_CLOSED_PORT));
+    await eventually(() => frames.length === 1);
+
+    // A client that half-closes and then sends more: the channel refuses the late bytes. The
+    // second `eof` is read only if the socket's reader is still alive after the late frame.
+    socket.send(JSON.stringify({ t: "eof" }));
+    socket.send(Buffer.from("late"), { binary: true });
+    socket.send(JSON.stringify({ t: "eof" }));
+    await eventually(() => legacyWritable.ends() === 2);
+    legacyWritable.finish();
+
+    expect(await closed).toBe(1000);
+    expect(frames).toEqual([{ binary: "hello" }, { text: { t: "end" } }]);
+    expect(legacyWritable.written).toEqual([]);
+  });
+
+  it("reads no further client frame while the workspace connection's buffer is full", async () => {
+    const { socket, closed } = await openSocket(legacyUrl(LEGACY_BACKPRESSURE_PORT));
+
+    socket.send(Buffer.from("first"), { binary: true });
+    socket.send(Buffer.from("second"), { binary: true });
+    await eventually(() => legacyWritable.drains() === 1);
+    expect(legacyWritable.written).toEqual(["first"]);
+
+    legacyWritable.drain();
+    await eventually(() => legacyWritable.written.length === 2);
+    expect(legacyWritable.written).toEqual(["first", "second"]);
+    legacyWritable.drain();
+    legacyWritable.finish();
+    expect(await closed).toBe(1000);
   });
 
   it("still answers 401 from the gate without a credential", async () => {

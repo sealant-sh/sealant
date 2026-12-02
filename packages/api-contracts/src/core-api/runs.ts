@@ -75,7 +75,14 @@ export const runSchema = Schema.Struct({
    * name or uid the caller named, and nothing else of the process. Absent: the workspace's own user.
    */
   user: Schema.optional(NonEmptyString),
+  /** The program's exit code. Absent on a run that has not ended, or whose program had none. */
   exitCode: Schema.optional(Schema.Number),
+  /**
+   * The POSIX number of the signal that ended the run's program (1 = SIGHUP, 9 = SIGKILL), when
+   * one did; such a run has no `exitCode`. A completed run with neither: nothing recorded how its
+   * program ended.
+   */
+  exitSignal: Schema.optional(Schema.Int),
   errorMessage: Schema.optional(Schema.String),
   startedAt: Schema.optional(Schema.String),
   finishedAt: Schema.optional(Schema.String),

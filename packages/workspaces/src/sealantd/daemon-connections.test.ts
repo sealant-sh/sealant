@@ -79,6 +79,7 @@ const fakeDaemon = Effect.sync(() => {
     writeStdin: unscripted("writeStdin"),
     closeStdin: unscripted("closeStdin"),
     signalProcess: unscripted("signalProcess"),
+    signalSession: unscripted("signalSession"),
     openSession: unscripted("openSession"),
     closeSession: unscripted("closeSession"),
     resizePty: unscripted("resizePty"),

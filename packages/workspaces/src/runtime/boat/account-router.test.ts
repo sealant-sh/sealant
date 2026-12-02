@@ -45,7 +45,7 @@ describe("Boat daemon telemetry propagation", () => {
   const daemonTelemetry = daemonSentryConfigFromEnv({
     SEALANTD_SENTRY_DSN: DSN,
     SEALANTD_SENTRY_ENVIRONMENT: "check-vm",
-    SEALANTD_SENTRY_RELEASE: "sealantd@0.21.0-next.231",
+    SEALANTD_SENTRY_RELEASE: "sealantd@0.21.0-next.233",
   });
 
   it("captures the launching fiber trace and daemon Sentry config before BoatAccountRouterAdapter awaits account lookup", async () => {
@@ -81,7 +81,7 @@ describe("Boat daemon telemetry propagation", () => {
       SEALANT_TRACEPARENT: `00-${span.traceId}-${span.spanId}-01`,
       SEALANT_SENTRY_DSN: DSN,
       SEALANT_SENTRY_ENVIRONMENT: "check-vm",
-      SEALANT_SENTRY_RELEASE: "sealantd@0.21.0-next.231",
+      SEALANT_SENTRY_RELEASE: "sealantd@0.21.0-next.233",
     });
   });
 
@@ -112,7 +112,7 @@ describe("Boat daemon telemetry propagation", () => {
       SEALANT_TRACEPARENT: `00-${span.traceId}-${span.spanId}-01`,
       SEALANT_SENTRY_DSN: DSN,
       SEALANT_SENTRY_ENVIRONMENT: "check-vm",
-      SEALANT_SENTRY_RELEASE: "sealantd@0.21.0-next.231",
+      SEALANT_SENTRY_RELEASE: "sealantd@0.21.0-next.233",
     });
   });
 
