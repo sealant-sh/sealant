@@ -11,7 +11,7 @@ import type {
   SessionEnded,
   SessionWire,
 } from "@sealant/api-contracts";
-import { Context, type Effect, type Redacted, type Scope, type Stream } from "effect";
+import { Context, type Effect, type Option, type Redacted, type Scope, type Stream } from "effect";
 
 import type { EndpointError } from "../endpoint.js";
 import type {
@@ -76,6 +76,20 @@ export interface AttachedSession {
    * not held up by a reader that is slow or gone.
    */
   readonly output: Stream.Stream<SessionOutputChunk, SessionAttachError>;
+  /**
+   * Where the replay ends: the journal sequence the session's next record took when the
+   * attachment was opened, so every record before it was already written (`0n`: none was). The
+   * replay has caught up once `output` has delivered, or skipped, the records before it. Compare
+   * it with chunk sequences only, never with a run's `outputHighWater`, which counts something
+   * else.
+   *
+   * `None` when the control plane does not say: one that predates it, or a settled session
+   * replayed from the run's record, whose output ends with its `end`. It settles on the first
+   * frame received, or once the attachment ends or fails, and a reconnect never changes it.
+   * Against a control plane that predates it, an idle session attached at the end of its output
+   * receives no frame, so this waits until output arrives: bound it with a timeout there.
+   */
+  readonly replayTarget: Effect.Effect<Option.Option<bigint>>;
   /** Keystrokes for a `pty` session, stdin for a `pipe` one. A string is sent as UTF-8. */
   readonly write: (
     data: Uint8Array | string,

@@ -38,10 +38,13 @@ import { Cause, Clock, Effect, Option, Schema, Stream, SubscriptionRef } from "e
 import { reconcileSession, resolveDaemonTarget } from "./sessions.module.js";
 
 /**
- * One element of a session's output: a chunk with its sequence, the sequences from `from` up to
- * before `to` that are gone (journal numbering only), or the session's end.
+ * One element of a session's output: where the journal stood as the read began (journal numbering
+ * only, first, and only when the daemon's journal is read), a chunk with its sequence, the
+ * sequences from `from` up to before `to` that are gone (journal numbering only), or the session's
+ * end.
  */
 export type SessionOutputItem =
+  | { readonly kind: "ready"; readonly nextSequence: bigint }
   | { readonly kind: "output"; readonly sequence: bigint; readonly data: Uint8Array }
   | { readonly kind: "skipped"; readonly from: bigint; readonly to: bigint }
   | { readonly kind: "end"; readonly ended: SessionEnded };
@@ -233,7 +236,7 @@ const namingSkips =
       Stream.mapAccum(
         () => from,
         (expected, item): readonly [bigint, ReadonlyArray<SessionOutputItem>] => {
-          if (item.kind === "end") return [expected, [item]];
+          if (item.kind === "end" || item.kind === "ready") return [expected, [item]];
           if (item.kind === "skipped") {
             return item.to > expected
               ? [item.to, [{ kind: "skipped", from: expected, to: item.to }]]
@@ -253,10 +256,15 @@ const namingSkips =
 /**
  * The session's output in journal sequences from `from`, over `daemon` (none: the record alone).
  *
+ * Read from the daemon's journal, it starts with `ready`: the journal's next sequence when the
+ * read began, so a reader knows when the replay has caught up. Read from the record alone (no
+ * daemon, or one that no longer keeps the session), there is none.
+ *
  * A cursor the journal has rotated past is read from the record up to the journal's first record,
  * unless the record lost events: then its numbering no longer matches the journal's, and the
- * output resumes at the journal's first record after a `skipped` naming what is gone. Every other
- * jump, such as a reader that fell behind the journal's rotation, is named the same way.
+ * output resumes at the journal's first record after a `skipped` naming what is gone, sent as
+ * soon as the record is read rather than with the next record. Every other jump, such as a reader
+ * that fell behind the journal's rotation, is named the same way.
  */
 export const journalOutput = (
   session: WorkspaceSession,
@@ -284,8 +292,14 @@ const journalOutputUnnamed = (
       if (Option.isNone(window)) return recorded;
 
       const first = window.value.firstAvailableSequence;
+      const ready = Stream.succeed<SessionOutputItem>({
+        kind: "ready",
+        nextSequence: window.value.nextSequence,
+      });
       // Output recorded with its journal sequences keeps them whatever the record lost; output
-      // recorded without them is numbered by counting, which a lost event would throw off.
+      // recorded without them is numbered by counting, which a lost event would throw off. What
+      // the record does not hold before the journal's first record is named gone once it is read
+      // (`namingSkips` drops this when the record reached it), not left until a record follows.
       const cold =
         from >= first
           ? Stream.empty
@@ -301,6 +315,10 @@ const journalOutputUnnamed = (
                     : recordedJournal(session.runId, daemonSessionId, from, first),
                 ),
               ),
+            ).pipe(
+              Stream.concat(
+                Stream.succeed<SessionOutputItem>({ kind: "skipped", from, to: first }),
+              ),
             );
       const live = daemon.value
         .followSessionOutput(daemonSessionId, from >= first ? from : first)
@@ -312,7 +330,7 @@ const journalOutputUnnamed = (
           }),
           Stream.mapError(cutBy("the session's output journal stopped")),
         );
-      return Stream.concat(cold, live);
+      return ready.pipe(Stream.concat(cold), Stream.concat(live));
     }),
   );
 

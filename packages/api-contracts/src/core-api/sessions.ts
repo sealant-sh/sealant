@@ -215,7 +215,9 @@ export const sessionSchema = Schema.Struct({
   /**
    * Highest ingested output sequence for this session's run (decimal string), or "0" when nothing
    * has been ingested yet — the resume cursor: `output?from=<highWater + 1>` continues exactly
-   * where a previous reader stopped.
+   * where a previous reader stopped. It counts every event of the run, not the session's journal
+   * records: an attach's journal sequences are never compared with it (the attach's `ready` frame
+   * says where its replay ends).
    */
   outputHighWater: NonEmptyString,
   createdAt: Schema.String,
@@ -312,7 +314,9 @@ export type SessionEnded = typeof sessionEndedSchema.Type;
  * cursor; default 0) is a journal sequence: sealantd numbers a session's output records from 0.
  *
  * Server to client, a binary frame is one output record, replay then live. Text frames are JSON:
- * `seq` before the first binary frame and before any that does not follow the one before;
+ * `ready` first, when the output is read from the session's journal, with where the journal stood
+ * as the socket opened; `seq` before the first binary frame and before any that does not follow
+ * the one before;
  * `skipped` when records the journal no longer holds were passed over, before the record after
  * them (a `from` older than the journal, or a reader that fell behind its rotation); `error` when a
  * client frame is refused, with the socket left open; and `end`, the last frame before a clean
@@ -343,6 +347,17 @@ export const sessionAttachClientFrameSchema = Schema.Union([
 ]);
 export type SessionAttachClientFrame = typeof sessionAttachClientFrameSchema.Type;
 
+/**
+ * The first frame of an attach whose output is read from the session's journal. `nextSequence`
+ * (decimal string) is the journal sequence its next record took as the socket opened: every
+ * record before it was already written, so the replay has caught up once the records before
+ * `nextSequence` have been received or skipped (`0`: the session had written nothing). An attach
+ * that replays a settled session from the run's record sends none, and ends with `end`.
+ */
+export const sessionAttachReadyFrameSchema = Schema.Struct({
+  t: Schema.Literal("ready"),
+  nextSequence: NonEmptyString,
+});
 /** The journal sequence (decimal string) of the binary frame that follows. */
 export const sessionAttachSeqFrameSchema = Schema.Struct({
   t: Schema.Literal("seq"),
@@ -368,6 +383,7 @@ export const sessionAttachEndFrameSchema = Schema.Struct({
 });
 /** A text frame the server sends on the attach socket. */
 export const sessionAttachServerFrameSchema = Schema.Union([
+  sessionAttachReadyFrameSchema,
   sessionAttachSeqFrameSchema,
   sessionAttachSkippedFrameSchema,
   sessionAttachErrorFrameSchema,

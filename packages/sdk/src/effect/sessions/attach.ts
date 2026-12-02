@@ -3,7 +3,8 @@
  * its place across cuts. The wire frames are `sessionAttachServerFrameSchema` and
  * `sessionAttachClientFrameSchema` in `@sealant/api-contracts`:
  *
- *   server → client   binary = one output record; text `seq` = the next binary frame's sequence,
+ *   server → client   binary = one output record; text `ready` = where the journal stood as the
+ *                     socket opened, `seq` = the next binary frame's sequence,
  *                     `skipped` = records the journal no longer holds were passed over,
  *                     `error` = a client frame was refused, `end` = the session ended (then close)
  *   client → server   binary = input; text `resize` | `signal`
@@ -18,6 +19,11 @@
  * expired) is not reopened. A connection that stayed open for {@link HEALTHY_CONNECTION} before
  * it was cut starts the count of cuts in a row again, so a session held open for hours behind a
  * proxy that closes idle sockets is not given up on.
+ *
+ * `replayTarget` is the first connection's `ready`, or none once any other frame comes first (a
+ * control plane that predates it, or a replay from the run's record) or the attachment ends. A
+ * connection cut before its first frame leaves it to the next. A frame refusing input (`error`)
+ * says nothing about the replay and does not settle it.
  *
  * `output` holds at most {@link MAX_QUEUED_RECORDS} unread records. The socket is read whether or
  * not anyone reads `output`, so `end` always reaches `exit`; a reader that falls further behind
@@ -80,6 +86,10 @@ const reconnectDelay = (attempt: number): Effect.Effect<Duration.Duration> =>
 
 const encoder = new TextEncoder();
 
+/** A `ready` frame's journal sequence, or none when it is not a decimal integer. */
+const journalSequence = (decimal: string): Option.Option<bigint> =>
+  /^\d+$/.test(decimal) ? Option.some(BigInt(decimal)) : Option.none();
+
 export interface AttachTarget {
   readonly baseUrl: string;
   readonly sessionId: string;
@@ -135,8 +145,12 @@ export const attachSession = (
     let overflowed = false;
     const exit = yield* Deferred.make<SessionEnded, SessionAttachError>();
     const opened = yield* Deferred.make<void, SessionAttachError>();
-    // Closing the scope ends `output` for a consumer still reading it.
-    yield* Effect.addFinalizer(() => Queue.end(output));
+    // Settled once, by the first frame or the attachment's end; later settles are no-ops.
+    const replayTarget = yield* Deferred.make<Option.Option<bigint>>();
+    const noReplayTarget = Deferred.succeed(replayTarget, Option.none());
+    // Closing the scope ends `output` for a consumer still reading it, and settles `replayTarget`
+    // for one still waiting on it.
+    yield* Effect.addFinalizer(() => Effect.andThen(Queue.end(output), noReplayTarget));
 
     const socket = yield* Socket.makeWebSocket(
       Effect.map(Ref.get(next), (from) => attachUrl(target, from)),
@@ -153,7 +167,9 @@ export const attachSession = (
     // the scope's `Queue.end` must not beat the error to `output`.
     const failWith = (error: SessionAttachError) =>
       Effect.uninterruptible(
-        Effect.all([Queue.fail(output, error), Deferred.fail(exit, error)], { discard: true }),
+        Effect.all([Queue.fail(output, error), Deferred.fail(exit, error), noReplayTarget], {
+          discard: true,
+        }),
       );
 
     /** One connection: frames until the session's `end` or the socket closes. */
@@ -171,6 +187,11 @@ export const attachSession = (
               const decoded = decodeServerFrame(frame);
               if (Option.isNone(decoded)) continue;
               const server = decoded.value;
+              if (server.t === "ready") {
+                yield* Deferred.succeed(replayTarget, journalSequence(server.nextSequence));
+                continue;
+              }
+              if (server.t !== "error") yield* noReplayTarget;
               if (server.t === "seq") named = BigInt(server.sequence);
               else if (server.t === "skipped") {
                 const to = BigInt(server.to);
@@ -201,6 +222,7 @@ export const attachSession = (
               }
               continue;
             }
+            yield* noReplayTarget;
             const wanted = yield* Ref.get(next);
             const sequence = named ?? wanted;
             named = undefined;
@@ -326,5 +348,6 @@ export const attachSession = (
       resize: (cols, rows) => control({ t: "resize", cols, rows }),
       signal: (signal) => control({ t: "signal", signal }),
       exit: Deferred.await(exit),
+      replayTarget: Deferred.await(replayTarget),
     } satisfies AttachedSession;
   });

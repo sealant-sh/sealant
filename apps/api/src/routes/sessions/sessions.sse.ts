@@ -58,8 +58,11 @@ const PING_EVERY = "15 seconds";
 
 const encoder = new TextEncoder();
 
+/** The SSE body of an item; the journal's `ready` is the attach socket's alone, and sends none. */
 const sseText = (item: SessionOutputItem): string => {
   switch (item.kind) {
+    case "ready":
+      return "";
     case "output":
       return `event: output\nid: ${item.sequence}\ndata: ${Buffer.from(item.data).toString("base64")}\n\n`;
     case "skipped":
@@ -145,6 +148,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
           journal ? journalOutput(session, from, daemon) : recordedOutput(session, from, daemon),
         ),
       ).pipe(
+        Stream.filter((item) => item.kind !== "ready"),
         Stream.map(sseFrame),
         Stream.provideService(References.TracerEnabled, false),
         Stream.provideService(Tracer.DisablePropagation, true),

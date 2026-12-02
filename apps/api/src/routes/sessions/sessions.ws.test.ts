@@ -1,7 +1,7 @@
 /**
  * The attach socket over a real server: for a `pipe` session (an agent speaking a protocol over
- * stdio) and a `pty` session alike, it streams the daemon's output journal from the requested
- * sequence, forwards input and signals, resizes only a terminal, ends with an explicit `end` frame
+ * stdio) and a `pty` session alike, it says first where the daemon's output journal stood, streams
+ * the journal from the requested sequence, forwards input and signals, resizes only a terminal, ends with an explicit `end` frame
  * and a clean close when the session exits, and lets a `session:read` token watch but not type.
  * A socket held open on a user access token closes with 1008 when the token is revoked (on the
  * bus's event, or at the standing recheck when the event is lost) or expires, and no other socket
@@ -195,6 +195,7 @@ describe("the session attach socket", () => {
       signals: [["session", DAEMON_SESSION_ID, 2]],
     });
     expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "1" } },
       { text: { t: "seq", sequence: "0" } },
       { binary: '{"ready":true}\n' },
       { text: { t: "error", message: "A pipe-mode session has no terminal to resize." } },
@@ -240,8 +241,9 @@ describe("the session attach socket", () => {
       ]),
     );
 
-    await eventually(() => frames.length === 6);
+    await eventually(() => frames.length === 7);
     expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "4" } },
       { text: { t: "skipped", from: "1", to: "3" } },
       { text: { t: "seq", sequence: "3" } },
       { binary: "d" },
@@ -256,8 +258,76 @@ describe("the session attach socket", () => {
     const baseUrl = await serve({ session: session(), journal });
     const { frames } = await attach(baseUrl, "fromSequence=2");
 
+    await eventually(() => frames.length === 3);
+    expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "3" } },
+      { text: { t: "seq", sequence: "2" } },
+      { binary: "c" },
+    ]);
+  });
+
+  it("says first where an idle session's journal ends, whatever the run's record counts", async () => {
+    const { journal } = liveJournal(["a", "b"]);
+    const baseUrl = await serve({
+      session: session(),
+      journal,
+      // The run's record numbers every event of the run: far past the journal's two records.
+      record: () => ({
+        chunks: [
+          { sequence: 40n, text: "a", journal: 0n },
+          { sequence: 57n, text: "b", journal: 1n },
+        ],
+      }),
+    });
+    const { frames } = await attach(baseUrl, "fromSequence=0");
+
+    await eventually(() => frames.length === 4);
+    expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "2" } },
+      { text: { t: "seq", sequence: "0" } },
+      { binary: "a" },
+      { binary: "b" },
+    ]);
+  });
+
+  it("says a session that wrote nothing yet has caught up at 0", async () => {
+    const { journal } = liveJournal([]);
+    const baseUrl = await serve({ session: session(), journal });
+    const { frames } = await attach(baseUrl, "fromSequence=0");
+
+    await eventually(() => frames.length === 1);
+    expect(frames).toEqual([{ text: { t: "ready", nextSequence: "0" } }]);
+  });
+
+  it("names what the record lacks before the journal's first record without waiting for one", async () => {
+    // A journal that holds nothing after its rotation, and a record that lost events.
+    const baseUrl = await serve({
+      session: session(),
+      journal: { firstAvailable: 3n, records: [] },
+      record: () => ({ chunks: [], missingEvents: true }),
+    });
+    const { frames } = await attach(baseUrl, "fromSequence=1");
+
     await eventually(() => frames.length === 2);
-    expect(frames).toEqual([{ text: { t: "seq", sequence: "2" } }, { binary: "c" }]);
+    expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "3" } },
+      { text: { t: "skipped", from: "1", to: "3" } },
+    ]);
+  });
+
+  it("replays a settled session from its record with no ready, then ends", async () => {
+    const baseUrl = await serve({
+      session: session({ status: "exited", exitCode: 3 }),
+      record: () => ({ chunks: [{ sequence: 7n, text: "hi" }] }),
+    });
+    const { frames, closed } = await attach(baseUrl, "fromSequence=0");
+
+    expect(await closed).toBe(1000);
+    expect(frames).toEqual([
+      { text: { t: "seq", sequence: "0" } },
+      { binary: "hi" },
+      { text: { t: "end", status: "exited", exitCode: 3 } },
+    ]);
   });
 
   it("refuses a signal sealantd cannot deliver, and sends nothing", async () => {
@@ -291,7 +361,11 @@ describe("the session attach socket", () => {
       () => frames.filter((frame) => "text" in frame && isError(frame.text)).length === 2,
     );
 
-    expect(frames.slice(0, 2)).toEqual([{ text: { t: "seq", sequence: "0" } }, { binary: "$ " }]);
+    expect(frames.slice(0, 3)).toEqual([
+      { text: { t: "ready", nextSequence: "1" } },
+      { text: { t: "seq", sequence: "0" } },
+      { binary: "$ " },
+    ]);
     expect(calls).toEqual({ input: [], resizes: [], signals: [] });
   });
 });
@@ -315,7 +389,7 @@ describe("a socket held open on a user access token", () => {
     const other = await attach(baseUrl, "from=0", bearer(B));
     const service = await attach(baseUrl, "from=0");
     await eventually(() =>
-      [writer, reader, other, service].every(({ frames }) => frames.length === 2),
+      [writer, reader, other, service].every(({ frames }) => frames.length === 3),
     );
     drive(writer.socket).type("before\r");
     await eventually(() => calls.input.length === 1);
@@ -364,7 +438,11 @@ describe("a socket held open on a user access token", () => {
     const { frames, ended } = await attach(baseUrl, "from=0", bearer(A));
 
     expect(await ended).toEqual({ code: 1008, reason: "The access token has expired." });
-    expect(frames).toEqual([{ text: { t: "seq", sequence: "0" } }, { binary: "$ " }]);
+    expect(frames).toEqual([
+      { text: { t: "ready", nextSequence: "1" } },
+      { text: { t: "seq", sequence: "0" } },
+      { binary: "$ " },
+    ]);
   });
 });
 
@@ -454,7 +532,7 @@ describe("the session attach socket's liveness", () => {
 
     socket.resume();
     await producing;
-    Effect.runSync(Queue.offer(live, { kind: "exited", exitCode: 0 }));
+    await Effect.runPromise(Queue.offer(live, { kind: "exited", exitCode: 0 }));
     expect(await closed).toBe(1000);
     expect(frames.filter((frame) => "binary" in frame)).toHaveLength(RECORDS);
   });

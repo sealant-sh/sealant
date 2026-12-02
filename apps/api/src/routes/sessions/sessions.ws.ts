@@ -13,7 +13,10 @@
  * The wire protocol (subprotocol `sealant.attach.v1`) is `sessionAttachClientFrameSchema` and
  * `sessionAttachServerFrameSchema` in `@sealant/api-contracts`:
  *   server → client   binary frame = one output record (journal replay, then live)
- *   server → client   text frame   = `{"t":"seq","sequence":"n"}`, the next binary frame's sequence
+ *   server → client   text frame   = `{"t":"ready","nextSequence":"n"}`, first, when the daemon's
+ *                                      journal is read: records before n were written before the
+ *                                      attach, so replay has caught up once they arrived
+ *                                    | `{"t":"seq","sequence":"n"}`, the next binary frame's sequence
  *                                    | `{"t":"skipped","from":"n","to":"m"}`, records n..m-1 are
  *                                      gone from the journal
  *                                    | `{"t":"error","message":...}`, a refused client frame
@@ -73,9 +76,9 @@ const decodeClientFrame = Schema.decodeUnknownOption(
 const textFrame = (frame: SessionAttachServerFrame): string => JSON.stringify(frame);
 
 /**
- * The socket frames for the session's output: each record as a binary frame, a `seq` frame before
- * the first and before any record that does not follow the one before, `skipped` for records
- * that are gone, and `end`.
+ * The socket frames for the session's output: `ready` with where the journal stood, each record as
+ * a binary frame, a `seq` frame before the first and before any record that does not follow the
+ * one before, `skipped` for records that are gone, and `end`.
  */
 const toSocketFrames = <E, R>(
   output: Stream.Stream<SessionOutputItem, E, R>,
@@ -85,6 +88,9 @@ const toSocketFrames = <E, R>(
       () => Option.none<bigint>(),
       (next, item): readonly [Option.Option<bigint>, ReadonlyArray<string | Uint8Array>] => {
         if (item.kind === "end") return [next, [textFrame({ t: "end", ...item.ended })]];
+        if (item.kind === "ready") {
+          return [next, [textFrame({ t: "ready", nextSequence: item.nextSequence.toString() })]];
+        }
         if (item.kind === "skipped") {
           const skipped = textFrame({
             t: "skipped",
