@@ -5,9 +5,11 @@
  * delivered, with nothing lost or repeated; closing the scope closes the socket. Output skipped
  * just before `end` gets a chunk of its own; a socket that stayed open 30 seconds before it was
  * cut does not count toward the cuts that end the attachment, and cuts in quick succession do.
+ * The replay target is the first `ready`, or none once another frame comes first or the
+ * attachment ends.
  */
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Fiber, Layer, Queue, Redacted, Ref, Scope, Stream } from "effect";
+import { Effect, Exit, Fiber, Layer, Option, Queue, Redacted, Ref, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
@@ -336,6 +338,77 @@ describe("Sessions.attach", () => {
       );
       expect(error).toBeInstanceOf(SessionAttachError);
       expect(yield* Ref.get(read)).toBe(MAX_QUEUED_RECORDS);
+    }),
+  );
+
+  it.live(
+    "takes the replay target from the first `ready`, and a reconnect's does not move it",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* serve;
+        const sessions = yield* Effect.provide(Sessions, server.layer);
+        const attached = yield* sessions.attach("ses_1");
+        const first = yield* server.next;
+        // A refused resize says nothing about the replay.
+        sendText(first.socket, { t: "error", message: "A pipe-mode session has no terminal." });
+        sendText(first.socket, { t: "ready", nextSequence: "2" });
+        sendText(first.socket, { t: "seq", sequence: "0" });
+        sendRecord(first.socket, "a");
+        expect(yield* attached.replayTarget).toEqual(Option.some(2n));
+        yield* attached.output.pipe(Stream.take(1), Stream.runDrain);
+
+        first.socket.close(1011);
+        const second = yield* server.next;
+        sendText(second.socket, { t: "ready", nextSequence: "9" });
+        sendText(second.socket, { t: "seq", sequence: "1" });
+        sendRecord(second.socket, "b");
+        yield* attached.output.pipe(Stream.take(1), Stream.runDrain);
+        expect(yield* attached.replayTarget).toEqual(Option.some(2n));
+      }),
+  );
+
+  it.live(
+    "has no replay target when a control plane that predates `ready` sends a record first",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* serve;
+        const sessions = yield* Effect.provide(Sessions, server.layer);
+        const attached = yield* sessions.attach("ses_1");
+        const connection = yield* server.next;
+        sendText(connection.socket, { t: "seq", sequence: "0" });
+        sendRecord(connection.socket, "a");
+        expect(yield* attached.replayTarget).toEqual(Option.none());
+        // A `ready` after output is too late to be the replay's.
+        sendText(connection.socket, { t: "ready", nextSequence: "5" });
+        sendRecord(connection.socket, "b");
+        yield* attached.output.pipe(Stream.take(2), Stream.runDrain);
+        expect(yield* attached.replayTarget).toEqual(Option.none());
+      }),
+  );
+
+  it.live("waits for the reconnect's `ready` when the first socket is cut before any frame", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const first = yield* server.next;
+      first.socket.close(1011);
+      const second = yield* server.next;
+      sendText(second.socket, { t: "ready", nextSequence: "0" });
+      expect(yield* attached.replayTarget).toEqual(Option.some(0n));
+    }),
+  );
+
+  it.live("has no replay target once the attachment ends before any frame", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const scope = yield* Scope.make();
+      const attached = yield* sessions.attach("ses_1").pipe(Scope.provide(scope));
+      yield* server.next;
+      const target = yield* Effect.forkChild(attached.replayTarget);
+      yield* Scope.close(scope, Exit.void);
+      expect(yield* Fiber.join(target)).toEqual(Option.none());
     }),
   );
 
