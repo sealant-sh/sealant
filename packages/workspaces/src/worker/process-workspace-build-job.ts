@@ -9,40 +9,25 @@ import {
 import type { CredentialCipherService, CredentialInjection } from "@sealant/credentials";
 import {
   ResourceDomainRepo,
-  ResourceDomainRepoLive,
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   GitHubInstallationRepo,
-  GitHubInstallationRepoLive,
   GitHubInstallationRepositoryCacheRepo,
-  GitHubInstallationRepositoryCacheRepoLive,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   CredentialPlacementRepo,
-  CredentialPlacementRepoLive,
   recordLaunchHome,
   WorkspaceCredentialHomeRepo,
-  WorkspaceCredentialHomeRepoLive,
   WorkspaceEgressRepo,
-  workspaceEgressRepoLayer,
   WorkspaceRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   DatabaseTransaction,
-  DatabaseTransactionLive,
   LAUNCH_OWNERSHIP_LOST_MESSAGE,
   WorkspaceRuntimeInstanceRepoInvariantError,
-  SealantDB,
-  type DB,
   type WorkspaceLaunchCredentialInjection,
   workspaceCredentialHomeProviderValues,
 } from "@sealant/db";
-import { currentTraceCarrier, logFailure, runObservedPromise } from "@sealant/observability";
+import { currentTraceCarrier, logFailure } from "@sealant/observability";
 import { type GitHubSourceIntegration } from "@sealant/source-integrations";
 import {
   nativeArtifactConsumerSchema,
@@ -56,18 +41,7 @@ import {
   type WorkspaceCredentialsHome,
   type WorkspaceImageProbe,
 } from "@sealant/validators";
-import {
-  Cause,
-  Clock,
-  Deferred,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Result,
-  Schedule,
-  type Tracer,
-} from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schedule } from "effect";
 import { z } from "zod";
 
 import { nativeWorkspaceInstallation } from "../buildkit/buildkit-builder.js";
@@ -140,7 +114,8 @@ export type ProcessWorkspaceBuildJobRequirements =
   | GitHubInstallationRepositoryCacheRepo
   | ConnectedAccountRepo;
 
-export interface ProcessWorkspaceBuildJobOptions {
+/** Options for one build job's pipeline; its repositories come from context. */
+export interface ProcessWorkspaceBuildJobEffectOptions {
   readonly jobId: string;
   readonly workerId: string;
   readonly leaseDurationMs: number;
@@ -159,7 +134,6 @@ export interface ProcessWorkspaceBuildJobOptions {
    * retained launch, which the deadline sweep drains at once. Absent: the default lead.
    */
   readonly preservationLeadMs?: number;
-  readonly db: DB;
   /**
    * Every runtime this worker can launch on, each with the builder of the image it boots. The
    * selected runtime's builder builds the blueprint's image; there is no worker-wide builder.
@@ -206,11 +180,6 @@ export interface ProcessWorkspaceBuildJobOptions {
    * Absent: the sweep's next tick, as always.
    */
   readonly onLaunchRetained?: (runId: string, adapter: RuntimeAdapterId) => void;
-  /**
-   * The delivery's span (`sealant.job.process`): the build, its launch and the daemon's boot are
-   * traced beneath it, so they join the trace of the create or restart that queued the job.
-   */
-  readonly parentSpan?: Tracer.AnySpan;
 }
 
 /** How often a build in progress records what it is doing, when the worker names nothing else. */
@@ -294,12 +263,6 @@ const keepRecoveryCredential = (input: {
       ),
     );
   });
-
-/** Options for the Effect-native pipeline: repositories come from context, not `db`. */
-export type ProcessWorkspaceBuildJobEffectOptions = Omit<
-  ProcessWorkspaceBuildJobOptions,
-  "db" | "parentSpan"
->;
 
 type LaunchFields = Omit<RuntimeLaunch<WorkspacePublication>, "publication">;
 interface PreparedPublication {
@@ -479,11 +442,23 @@ const recordLaunchLoginsOrWarn = (input: {
                     logins,
                     newId: () => `cpl_${randomUUID()}`,
                   }),
-                  insertHome: { onBehalfOfUserId, generation: input.generation, releasing: false },
+                  insertHome: {
+                    onBehalfOfUserId,
+                    generation: input.generation,
+                    releasing: false,
+                  },
                 }),
               )
-              .pipe(Effect.as({ result: undefined, outcome: { kind: "keep" as const } }))
-          : Effect.succeed({ result: undefined, outcome: { kind: "keep" as const } }),
+              .pipe(
+                Effect.as({
+                  result: undefined,
+                  outcome: { kind: "keep" as const },
+                }),
+              )
+          : Effect.succeed({
+              result: undefined,
+              outcome: { kind: "keep" as const },
+            }),
       )
       .pipe(Effect.retry({ times: 3, schedule: Schedule.spaced("200 millis") }));
   }).pipe(
@@ -1819,38 +1794,3 @@ const storedRevokedHosts = (workspaceId: string | undefined) =>
       .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
     return tombstones.revokedHosts;
   });
-
-/**
- * Process a single workspace build job.
- *
- * Thin Promise boundary used by the worker: it provides the live data-access layer (built from
- * `options.db`) exactly once and runs the Effect pipeline. A failed job rejects with a
- * {@link WorkspaceBuildJobProcessingError}.
- */
-export const processWorkspaceBuildJob = (
-  options: ProcessWorkspaceBuildJobOptions,
-): Promise<WorkspacePublication | null> => {
-  const dbLayer = Layer.succeed(SealantDB, options.db);
-  const dataAccessLayer = Layer.mergeAll(
-    ResourceDomainRepoLive,
-    WorkspaceBuildJobRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceRepoLive,
-    WorkspaceAttemptRepoLive,
-    // The sealed capture token a retained executor's recovery stages again.
-    WorkspaceCaptureDrainRepoLive,
-    workspaceEgressRepoLayer,
-    GitHubInstallationRepoLive,
-    GitHubInstallationRepositoryCacheRepoLive,
-    ConnectedAccountRepoLive,
-    WorkspaceCredentialHomeRepoLive,
-    CredentialPlacementRepoLive,
-    // A build failure's job, attempt and runtime writes land together or not at all.
-    DatabaseTransactionLive,
-  ).pipe(Layer.provide(dbLayer));
-
-  const program = processWorkspaceBuildJobEffect(options).pipe(Effect.provide(dataAccessLayer));
-  return runObservedPromise(
-    options.parentSpan === undefined ? program : Effect.withParentSpan(program, options.parentSpan),
-  );
-};

@@ -147,6 +147,7 @@ const sealantOperationSchema = Schema.Literals([
   "health",
   "capabilities",
   "exec",
+  "execAttached",
   "writeStdin",
   "closeStdin",
   "signalProcess",
@@ -1150,6 +1151,22 @@ export interface SealantExecOptions {
   readonly user?: string;
 }
 
+/** How an attached process ended: the daemon's `StreamEnd` for its channel. */
+export interface SealantAttachedExit {
+  readonly exitCode?: number | undefined;
+  readonly signal?: number | undefined;
+  readonly error?: string | undefined;
+}
+
+/** A process started with {@link SealantSession.execAttached}. */
+export interface SealantAttachedProcess {
+  readonly processId: string;
+  /** stdout and stderr together, raw, in the order the process wrote them; ends at its exit. */
+  readonly output: Stream.Stream<Uint8Array, SealantError>;
+  /** How it ended, once its output has ended; fails when the channel was lost instead. */
+  readonly exit: Effect.Effect<SealantAttachedExit, SealantError>;
+}
+
 /** Options for opening a PTY session (mirrors the daemon's `OpenSessionArgs`). */
 /**
  * How a session's leader is wired: a pseudoterminal (interactive shells, TUIs) or plain stdio
@@ -1282,6 +1299,16 @@ export interface SealantSession {
   readonly capabilities: Effect.Effect<Capabilities, SealantError>;
   /** Starts a process; resolves with the accepted handle (processId, pid, ...). */
   readonly exec: (options: SealantExecOptions) => Effect.Effect<ExecAccepted, SealantError>;
+  /**
+   * Starts a process whose stdout and stderr come back over a channel of their own (sealantd's
+   * exec-attach): every byte as the process wrote it, never redacted, never dropped, then how it
+   * exited. For internal reads that must be byte-exact (credential sync-back); what it carries is
+   * never recorded, so a caller must never log it. Everything else uses {@link SealantSession.exec},
+   * whose recorded output is masked.
+   */
+  readonly execAttached: (
+    options: Omit<SealantExecOptions, "stdin" | "background" | "user">,
+  ) => Effect.Effect<SealantAttachedProcess, SealantError>;
   /** Writes bytes to a process's stdin. */
   readonly writeStdin: (processId: string, data: Uint8Array) => Effect.Effect<void, SealantError>;
   /** Half-close a process's stdin so `base64 -d`-style readers see EOF. */
@@ -1826,6 +1853,50 @@ const makeSession = (
 
   followSessionOutput: (sessionId, fromSequence) =>
     followSessionOutput(client, connection, sessionId, fromSequence),
+
+  execAttached: (options) =>
+    withSealantError(
+      connection,
+      "execAttached",
+      Effect.tryPromise(() =>
+        client.execAttached({
+          executable: options.executable,
+          ...(options.args === undefined ? {} : { args: [...options.args] }),
+          ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
+          ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+          ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+          ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
+        }),
+      ),
+    ).pipe(
+      Effect.map(
+        ({ result, channel }): SealantAttachedProcess => ({
+          processId: result.processId,
+          output: Stream.fromAsyncIterable(channel, (cause) =>
+            mapSealantError(connection, "execAttached", cause),
+          ),
+          exit: Effect.promise(() => channel.closed).pipe(
+            Effect.flatMap((closed) =>
+              closed.kind === "remote"
+                ? Effect.succeed({
+                    exitCode: closed.end.exitCode,
+                    signal: closed.end.signal,
+                    error: closed.end.error,
+                  })
+                : Effect.fail(
+                    mapSealantError(
+                      connection,
+                      "execAttached",
+                      closed.kind === "error"
+                        ? closed.error
+                        : new Error("The attached process's channel was closed here."),
+                    ),
+                  ),
+            ),
+          ),
+        }),
+      ),
+    ),
 
   openForward: (port, host, protocol) =>
     withSealantError(

@@ -1,13 +1,18 @@
 /**
- * The worker's Boat assembly for a test: built over a test database and cipher in a scope of its
- * own, as the worker's `BoatWorker` layer builds it, with `close` for the test's shutdown.
+ * The worker's Boat assembly for a test: the worker's own Boat layer (`layerFor`), built over a
+ * test database and cipher in a scope of its own, with `close` for the test's shutdown.
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import { type DB, SealantDB } from "@sealant/db";
-import { Context, Effect, Exit, Option, Scope } from "effect";
+import { Context, Effect, Exit, Layer, Option, Scope } from "effect";
 
 import { WorkerCredentialCipher } from "../settings.js";
-import { type BoatAssembly, makeBoatAssembly } from "./boat-assembly.js";
+import {
+  type BoatAssembly,
+  type BoatAssemblyInput,
+  BoatWorker,
+  layerFor,
+} from "./boat-assembly.js";
 
 export interface AssembledBoat {
   /** What the worker runs for Boat, or `undefined` where Boat is off for its settings. */
@@ -20,19 +25,24 @@ export interface AssembledBoat {
 export const assembleBoatFor = async (
   db: DB,
   cipher: CredentialCipherService,
-  input: Parameters<typeof makeBoatAssembly>[0],
+  input: BoatAssemblyInput,
 ): Promise<AssembledBoat> => {
   const scope = await Effect.runPromise(Scope.make("sequential"));
   const close = () => Effect.runPromise(Scope.close(scope, Exit.void));
-  const services = Context.make(SealantDB, db).pipe(
-    Context.add(CredentialCipher, cipher),
-    Context.add(WorkerCredentialCipher, Option.some(cipher)),
+  const services = Layer.succeedContext(
+    Context.make(SealantDB, db).pipe(
+      Context.add(CredentialCipher, cipher),
+      Context.add(WorkerCredentialCipher, Option.some(cipher)),
+    ),
   );
   try {
-    const boat = await Effect.runPromise(
-      makeBoatAssembly(input).pipe(Scope.provide(scope), Effect.provideContext(services)),
+    const built = await Effect.runPromise(
+      Layer.buildWithScope(layerFor(input).pipe(Layer.provide(services)), scope),
     );
-    return { boat, close };
+    return {
+      boat: Option.getOrUndefined(Context.get(built, BoatWorker)),
+      close,
+    };
   } catch (error) {
     await close();
     throw error;

@@ -179,6 +179,34 @@ const parseSseFrame = (
  */
 type SseOutcome = "ended" | "cut" | "unavailable";
 
+/**
+ * How long one SSE connection may send nothing, not even a heartbeat, before it is taken for dead
+ * and reopened: three of the control plane's 15-second heartbeats, as the Effect client's
+ * `SSE_IDLE_TIMEOUT`.
+ */
+export const SSE_IDLE_TIMEOUT_MS = 45_000;
+
+/** A read that gave up because the connection sent nothing for the idle timeout. */
+const IDLE = Symbol("idle");
+
+/** The next read of `reader`, or {@link IDLE} once `ms` pass with nothing read. */
+const readWithin = async (
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  ms: number,
+): Promise<ReadableStreamReadResult<Uint8Array> | typeof IDLE> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      reader.read(),
+      new Promise<typeof IDLE>((resolve) => {
+        timer = setTimeout(() => resolve(IDLE), ms);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
 /** One connection to the session's SSE output: its chunks, then how it ended. */
 async function* streamOverSse(
   ctx: SdkContext,
@@ -187,6 +215,7 @@ async function* streamOverSse(
   signal: AbortSignal | undefined,
   priority: RequestPriority,
   trace: CallerTrace | undefined,
+  idleTimeoutMs: number,
 ): AsyncGenerator<SessionOutputChunk, SseOutcome> {
   const config = ctx.config;
   const fetchImpl = config.fetch ?? fetch;
@@ -223,11 +252,17 @@ async function* streamOverSse(
   let buffered = "";
   try {
     for (;;) {
-      let read: ReadableStreamReadResult<Uint8Array>;
+      let read: ReadableStreamReadResult<Uint8Array> | typeof IDLE;
       try {
-        read = await reader.read();
+        // Every byte resets the wait, heartbeat comments included.
+        read = await readWithin(reader, idleTimeoutMs);
       } catch {
         // The connection dropped mid-stream (or the caller aborted): not the session's end.
+        return "cut";
+      }
+      // Silent past the idle timeout: a half-open socket that would otherwise hang the read
+      // forever. Cut, so the caller reconnects from the chunk after the last one it saw.
+      if (read === IDLE) {
         return "cut";
       }
       if (read.done) {
@@ -330,6 +365,7 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
     output: (options) => {
       const from = options?.from ?? 0n;
       const signal = options?.signal;
+      const idleTimeoutMs = options?.idleTimeoutMs ?? SSE_IDLE_TIMEOUT_MS;
       // A function, so the check reads the signal now: an abort lands while the loop awaits.
       const aborted = () => signal?.aborted === true;
       // Captured when output() is called: the generator's body first runs on the first next().
@@ -349,6 +385,7 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
             signal,
             priority,
             connected ? undefined : trace,
+            idleTimeoutMs,
           );
           let outcome: SseOutcome;
           let delivered = false;

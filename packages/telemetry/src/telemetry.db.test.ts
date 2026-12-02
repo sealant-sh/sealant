@@ -141,6 +141,7 @@ const stubSession: SealantSession = {
   // A daemon from before the spool: nothing is asked of it.
   capabilities: Effect.succeed(create(CapabilitiesSchema, { runtimeId: RUNTIME_ID, supports: [] })),
   exec: () => Effect.die("unused in test"),
+  execAttached: () => Effect.die("unused in test"),
   writeStdin: () => Effect.die("unused in test"),
   bindMount: () => Effect.die("unused in test"),
   captureFlush: () => Effect.die("unused in test"),

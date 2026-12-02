@@ -250,6 +250,7 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
         exited,
       );
     }),
+    execAttached: unscripted("execAttached"),
     writeStdin: unscripted("writeStdin"),
     closeStdin: unscripted("closeStdin"),
     signalProcess: unscripted("signalProcess"),

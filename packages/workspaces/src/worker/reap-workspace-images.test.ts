@@ -1,9 +1,24 @@
-import type { DB, PublishedWorkspaceImage, WorkspaceBuildJob } from "@sealant/db";
+import {
+  type DB,
+  type PublishedWorkspaceImage,
+  SealantDB,
+  type WorkspaceBuildJobRepo,
+  type WorkspaceRepo,
+  type WorkspaceRuntimeInstanceRepo,
+  type WorkspaceBuildJob,
+  WorkspaceBuildJobRepoLive,
+  WorkspaceRepoLive,
+  WorkspaceRuntimeInstanceRepoLive,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
-import { describe, expect, it, vi } from "vitest";
+import { Effect, Layer } from "effect";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 
 import type { RegistryClient } from "../registry/client.js";
-import { reapWorkspaceImages } from "./reap-workspace-images.js";
+import {
+  type ReapWorkspaceImagesOptions,
+  reapWorkspaceImagesEffect,
+} from "./reap-workspace-images.js";
 
 const hoursAgo = (hours: number): Date => new Date(Date.UTC(2026, 8, 12, 12 - hours));
 
@@ -59,7 +74,7 @@ const published: Array<PublishedWorkspaceImage> = [
 
 vi.mock("@sealant/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@sealant/db")>();
-  const { Effect, Layer } = await import("effect");
+  const effect = await import("effect");
   // The factory runs hoisted above this file's imports, so it imports what it uses itself.
   const { fakeService: fake } = await import("@sealant/db/testing/fake-service");
   const { buildJobRow, runtimeInstanceRow, workspaceRow } =
@@ -71,31 +86,31 @@ vi.mock("@sealant/db", async (importOriginal) => {
   ]);
   return {
     ...actual,
-    WorkspaceRepoLive: Layer.succeed(
+    WorkspaceRepoLive: effect.Layer.succeed(
       actual.WorkspaceRepo,
       fake({
         listWorkspaces: (input) => {
           expect(input?.statuses).toEqual(["queued", "running", "ready"]);
-          return Effect.succeed([
+          return effect.Effect.succeed([
             workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
             workspaceRow({ id: "ws-queued", status: "queued", latestRunId: null }),
           ]);
         },
       }),
     ),
-    WorkspaceRuntimeInstanceRepoLive: Layer.succeed(
+    WorkspaceRuntimeInstanceRepoLive: effect.Layer.succeed(
       actual.WorkspaceRuntimeInstanceRepo,
       fake({
         listRunningInstances: () =>
-          Effect.succeed([runtimeInstanceRow({ runId: "run-running", status: "ready" })]),
+          effect.Effect.succeed([runtimeInstanceRow({ runId: "run-running", status: "ready" })]),
       }),
     ),
-    WorkspaceBuildJobRepoLive: Layer.succeed(
+    WorkspaceBuildJobRepoLive: effect.Layer.succeed(
       actual.WorkspaceBuildJobRepo,
       fake({
-        listPublishedImages: () => Effect.succeed(published),
+        listPublishedImages: () => effect.Effect.succeed(published),
         listLatestJobsByRunIds: (runIds: readonly string[]) =>
-          Effect.succeed(
+          effect.Effect.succeed(
             new Map(
               runIds.flatMap((id) => {
                 const job = jobByRun.get(id);
@@ -117,7 +132,32 @@ const store = (
   return { deleteImage, registryClient: fakeService<RegistryClient>({ deleteImage }) };
 };
 
+/** One pass over the repositories `vi.mock` above stands in for, as the worker's graph provides them. */
+const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
+  Effect.runPromise(
+    reapWorkspaceImagesEffect(options).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          WorkspaceRepoLive,
+          WorkspaceRuntimeInstanceRepoLive,
+          WorkspaceBuildJobRepoLive,
+        ).pipe(
+          // The mocked repositories read nothing of it.
+          Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
+        ),
+      ),
+    ),
+  );
+
 describe("reapWorkspaceImages", () => {
+  it("runs on the repositories in context, never on a database handle of its own", () => {
+    // The worker yields these from its one graph; a pass that rebuilt them over a captured `DB`
+    // (a pool per pass, outside the worker's observers) would need `SealantDB` here.
+    expectTypeOf<Effect.Services<ReturnType<typeof reapWorkspaceImagesEffect>>>().toEqualTypeOf<
+      WorkspaceRepo | WorkspaceRuntimeInstanceRepo | WorkspaceBuildJobRepo
+    >();
+  });
+
   // The fixtures are hours old; the default 7-day floor would keep all of them.
   const now = hoursAgo(0).getTime();
   const noAgeFloor = { now, minAgeMs: 0 };
@@ -126,7 +166,6 @@ describe("reapWorkspaceImages", () => {
     const { deleteImage, registryClient } = store(() => "deleted");
 
     const summary = await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       retainedPlans: 3,
       ...noAgeFloor,
@@ -151,7 +190,6 @@ describe("reapWorkspaceImages", () => {
     const { deleteImage, registryClient } = store(() => "deleted");
 
     await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       retainedPlans: 1,
       ...noAgeFloor,
@@ -175,7 +213,6 @@ describe("reapWorkspaceImages", () => {
     const registryClient = fakeService<RegistryClient>({ deleteImage });
 
     const summary = await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       retainedPlans: 0,
       maxDeletesPerTick: 3,
@@ -198,7 +235,6 @@ describe("reapWorkspaceImages", () => {
 
     // Floor at 4.5 h: a1 (4 h) and everything newer survive; d1 (5 h) and e1 (6 h) go.
     await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       retainedPlans: 0,
       now,
@@ -211,7 +247,7 @@ describe("reapWorkspaceImages", () => {
   it("keeps everything from the last week by default", async () => {
     const { deleteImage, registryClient } = store(() => "deleted");
 
-    const summary = await reapWorkspaceImages({ db: fakeService<DB>({}), registryClient, now });
+    const summary = await reapWorkspaceImages({ registryClient, now });
 
     expect(deleteImage).not.toHaveBeenCalled();
     expect(summary.deleted).toBe(0);

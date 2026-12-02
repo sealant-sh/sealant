@@ -2,14 +2,26 @@
  * Image retention for Lambda MicroVM images: the same keep rules as every other image, deleted with
  * `DeleteMicrovmImage` instead of through a registry, plus the builder's images no build job names.
  */
-import type { DB, PublishedWorkspaceImage, WorkspaceBuildJob } from "@sealant/db";
+import {
+  type DB,
+  type PublishedWorkspaceImage,
+  SealantDB,
+  type WorkspaceBuildJob,
+  WorkspaceBuildJobRepoLive,
+  WorkspaceRepoLive,
+  WorkspaceRuntimeInstanceRepoLive,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
+import { Effect, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import type { MicrovmImageDescription } from "../images/microvm/image-api.js";
 import { microvmImageName } from "../images/microvm/recipe.js";
 import type { RegistryClient } from "../registry/client.js";
-import { reapWorkspaceImages } from "./reap-workspace-images.js";
+import {
+  type ReapWorkspaceImagesOptions,
+  reapWorkspaceImagesEffect,
+} from "./reap-workspace-images.js";
 
 const hoursAgo = (hours: number): Date => new Date(Date.UTC(2026, 8, 20, 12 - hours));
 const arn = (name: string): string =>
@@ -63,7 +75,7 @@ const published: PublishedWorkspaceImage[] = [
 
 vi.mock("@sealant/db", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@sealant/db")>();
-  const { Effect, Layer } = await import("effect");
+  const effect = await import("effect");
   // The factory runs hoisted above this file's imports, so it imports what it uses itself.
   const { fakeService: fake } = await import("@sealant/db/testing/fake-service");
   const { buildJobRow, workspaceRow } = await import("@sealant/db/testing/rows");
@@ -72,27 +84,27 @@ vi.mock("@sealant/db", async (importOriginal) => {
   ]);
   return {
     ...actual,
-    WorkspaceRepoLive: Layer.succeed(
+    WorkspaceRepoLive: effect.Layer.succeed(
       actual.WorkspaceRepo,
       fake({
         listWorkspaces: () =>
-          Effect.succeed([
+          effect.Effect.succeed([
             workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
           ]),
       }),
     ),
-    WorkspaceRuntimeInstanceRepoLive: Layer.succeed(
+    WorkspaceRuntimeInstanceRepoLive: effect.Layer.succeed(
       actual.WorkspaceRuntimeInstanceRepo,
       fake({
-        listRunningInstances: () => Effect.succeed([]),
+        listRunningInstances: () => effect.Effect.succeed([]),
       }),
     ),
-    WorkspaceBuildJobRepoLive: Layer.succeed(
+    WorkspaceBuildJobRepoLive: effect.Layer.succeed(
       actual.WorkspaceBuildJobRepo,
       fake({
-        listPublishedImages: () => Effect.succeed(published),
+        listPublishedImages: () => effect.Effect.succeed(published),
         listLatestJobsByRunIds: (runIds: readonly string[]) =>
-          Effect.succeed(
+          effect.Effect.succeed(
             new Map(
               runIds.flatMap((id) => {
                 const job = jobByRun.get(id);
@@ -143,6 +155,23 @@ const registry = () => {
   return { deleteImage, registryClient: fakeService<RegistryClient>({ deleteImage }) };
 };
 
+/** One pass over the repositories `vi.mock` above stands in for, as the worker's graph provides them. */
+const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
+  Effect.runPromise(
+    reapWorkspaceImagesEffect(options).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          WorkspaceRepoLive,
+          WorkspaceRuntimeInstanceRepoLive,
+          WorkspaceBuildJobRepoLive,
+        ).pipe(
+          // The mocked repositories read nothing of it.
+          Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
+        ),
+      ),
+    ),
+  );
+
 describe("reapWorkspaceImages, MicroVM images", () => {
   const now = hoursAgo(0).getTime();
 
@@ -151,7 +180,6 @@ describe("reapWorkspaceImages, MicroVM images", () => {
     const { deleteImage, registryClient } = registry();
 
     const summary = await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       microvmImages: aws.microvmImages,
       retainedPlans: 2,
@@ -183,7 +211,6 @@ describe("reapWorkspaceImages, MicroVM images", () => {
     const aws = account([]);
     try {
       await reapWorkspaceImages({
-        db: fakeService<DB>({}),
         registryClient: registry().registryClient,
         microvmImages: aws.microvmImages,
         retainedPlans: 0,
@@ -200,7 +227,6 @@ describe("reapWorkspaceImages, MicroVM images", () => {
     const { deleteImage, registryClient } = registry();
 
     await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient,
       retainedPlans: 2,
       now,
@@ -229,7 +255,6 @@ describe("reapWorkspaceImages, MicroVM images", () => {
     ]);
 
     const summary = await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient: registry().registryClient,
       microvmImages: aws.microvmImages,
       retainedPlans: 10,
@@ -243,7 +268,6 @@ describe("reapWorkspaceImages, MicroVM images", () => {
 
   it("survives an account that cannot be listed or an image that cannot be deleted", async () => {
     const summary = await reapWorkspaceImages({
-      db: fakeService<DB>({}),
       registryClient: registry().registryClient,
       microvmImages: {
         namePrefix: "sealant-ws",

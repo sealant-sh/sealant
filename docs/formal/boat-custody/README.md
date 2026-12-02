@@ -56,7 +56,13 @@ only a typed failure, which is the unanswered `RDelete` going to `RLapse` the mo
 started) as it did a typed failure, and logs a dead heartbeat or deadline watch, which leaves the
 launch lease alone; no guard, order or covered column changed, so no model change. Run with tlx at
 the commit `docs/formal/tlx.sh` pins, which gives TLC's verdicts and counts on every case ("The
-checker" below).
+checker" below). Read again for SLNT-1464 (2026-12-02): `boat-assembly.ts` keeps each account's Boat
+owners and image catalogs in keyed layer maps that build them on first use and release them after
+ten idle minutes, instead of building them once into scopes of its own, and an account whose removal
+finished is dropped from the map; `adapter.ts` runs each step on a layer of those owners rather than
+a built context; `process-workspace-build-job.ts` lost its Promise wrapper. Every SQL statement and
+Boat call, and their guards and order, are as before; a released account's in-memory turns and
+hosted-access cache go only when no call holds its owners. No model change.
 
 ## The two promises
 

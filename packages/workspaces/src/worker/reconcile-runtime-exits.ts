@@ -57,18 +57,12 @@
  */
 import {
   DatabaseTransaction,
-  DatabaseTransactionLive,
-  SealantDB,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type DatabaseTransactionError,
-  type DB,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
-import { Effect, Layer, Option, Schema } from "effect";
+import { Cause, Duration, Effect, FiberSet, Option, Schema } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -81,10 +75,9 @@ import {
 import {
   isRemovalPending,
   type RuntimeAdapterLifecycle,
-  type RuntimeAdapterExitWatch,
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive, type SealantRuntime } from "../sealantd/runtime.js";
+import type { SealantRuntime } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -138,10 +131,6 @@ const DAEMON_PROBE_TIMEOUT_MS = 10_000;
  * with its deadline (`describeCappedRuntimeEnd`). Proximity is reported, never taken as the cause.
  */
 const HARD_CAP_SLACK_MS = 60_000;
-
-export interface ReconcileRuntimeExitsOptions extends ReconcileRuntimeExitsEffectOptions {
-  readonly db: DB;
-}
 
 type RuntimeEnd = Exclude<RuntimeAdapterInspectResult, { readonly state: "running" }>;
 
@@ -929,75 +918,70 @@ const reportHardCap = (instance: WorkspaceRuntimeInstance, end: RuntimeEnd) =>
       : Effect.logWarning(report.message);
   });
 
-export const reconcileRuntimeExits = async (
-  options: ReconcileRuntimeExitsOptions,
-): Promise<number> => {
-  const { db, ...effectOptions } = options;
-  const dataAccessLayer = Layer.mergeAll(
-    WorkspaceRuntimeInstanceRepoLive,
-    WorkspaceAttemptRepoLive,
-    // A kept executor's retention and its terminal write commit together (`withRetention`).
-    DatabaseTransactionLive,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-  // A stranded launch it adopts is a trace of its own, linked to the launch; the sweep's own reads
-  // start none (`mayStartTrace`).
-  return runObservedPromise(
-    reconcileRuntimeExitsEffect(effectOptions).pipe(
-      Effect.provide(Layer.mergeAll(dataAccessLayer, SealantRuntimeControlLive)),
-    ),
-  );
-};
-
-export interface WatchRuntimeExitsOptions extends ReconcileRuntimeExitsOptions {
+export interface WatchRuntimeExitsOptions extends ReconcileRuntimeExitsEffectOptions {
   /**
    * How long after an exit event the resource is checked. A stop the control plane requested
    * announces the same `die` — the stop path's own `markStopped` lands within this window, so the
    * instance settles `stopped` (its true outcome) rather than flashing `failed` first. Default 2 s.
    */
   readonly exitGraceMs?: number;
-  readonly onError?: (error: unknown) => void;
 }
 
 const DEFAULT_EXIT_GRACE_MS = 2_000;
 
+/** What one exit's check runs on: the sweep's own services. */
+type ReconcileServices = Effect.Services<ReturnType<typeof reconcileRuntimeExitsEffect>>;
+
 /**
- * Subscribe to every adapter that can push exits and reconcile the named resource after each one.
- * Returns a handle that closes every subscription; pending checks still complete.
+ * Subscribes to every adapter that can push exits, for as long as the caller's scope lives, and
+ * reconciles the named resource after each one ({@link reconcileRuntimeExitsEffect} with that one
+ * resource), on the caller's services and observers. Each check is a fiber of the scope: closing
+ * it closes every subscription and interrupts the checks still waiting out their grace window or
+ * running (the poll behind the watch converges whatever they left). A failed check or a watch
+ * error is logged; the watch goes on.
  */
-export const watchRuntimeExits = (options: WatchRuntimeExitsOptions): RuntimeAdapterExitWatch => {
-  const { exitGraceMs, onError, ...reconcileOptions } = options;
-  const grace = exitGraceMs ?? DEFAULT_EXIT_GRACE_MS;
-  const timers = new Set<NodeJS.Timeout>();
-  const watches: RuntimeAdapterExitWatch[] = [];
+export const watchRuntimeExitsEffect = Effect.fnUntraced(function* (
+  options: WatchRuntimeExitsOptions,
+) {
+  const { exitGraceMs, ...reconcileOptions } = options;
+  const grace = Duration.millis(exitGraceMs ?? DEFAULT_EXIT_GRACE_MS);
+  // The adapters call back from outside any fiber: each callback forks onto this scope.
+  const run = yield* FiberSet.makeRuntime<ReconcileServices>();
+  const reconcile = (resourceId: string) =>
+    Effect.sleep(grace).pipe(
+      Effect.andThen(
+        reconcileRuntimeExitsEffect({
+          ...reconcileOptions,
+          resourceIds: [resourceId],
+        }),
+      ),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logError(
+              "Runtime exit reconciler: checking an exited resource failed",
+              cause,
+            ).pipe(Effect.annotateLogs({ resourceId })),
+      ),
+    );
 
   for (const adapter of options.runtimeAdapters) {
-    if (adapter.watchExits === undefined) {
-      continue;
-    }
-    watches.push(
-      // No `resourceIds`: the watch outlives every instance launched during the process, so it
-      // covers everything the adapter manages and the sweep filters to rows this worker owns.
-      adapter.watchExits({
-        onExit: (event) => {
-          const timer = setTimeout(() => {
-            timers.delete(timer);
-            reconcileRuntimeExits({ ...reconcileOptions, resourceIds: [event.resourceId] }).catch(
-              (error: unknown) => onError?.(error),
-            );
-          }, grace);
-          timer.unref();
-          timers.add(timer);
-        },
-        ...(onError === undefined ? {} : { onError: (error: unknown) => onError(error) }),
-      }),
+    const watchExits = adapter.watchExits?.bind(adapter);
+    if (watchExits === undefined) continue;
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        // No `resourceIds`: the watch outlives every instance launched during the process, so it
+        // covers everything the adapter manages and the sweep filters to rows this worker owns.
+        watchExits({
+          onExit: (event) => {
+            run(reconcile(event.resourceId));
+          },
+          onError: (error: unknown) => {
+            run(Effect.logError("Runtime exit watch failed; reconnecting", error));
+          },
+        }),
+      ),
+      (watch) => Effect.sync(() => watch.close()),
     );
   }
-
-  return {
-    close: () => {
-      for (const timer of timers) clearTimeout(timer);
-      timers.clear();
-      for (const watch of watches) watch.close();
-    },
-  };
-};
+});

@@ -17,6 +17,7 @@ const nothingToDrain = () => {};
 /** The connection under the channel: records what it is sent; it can be full, or refuse data. */
 const connection = (state: { full?: boolean; gone?: boolean } = {}) => {
   const sent: string[] = [];
+  let ends = 0;
   let drain = nothingToDrain;
   const transport: ChannelTransport = {
     sendData: (_channelId, data) => {
@@ -26,10 +27,12 @@ const connection = (state: { full?: boolean; gone?: boolean } = {}) => {
     },
     drained: () => new Promise<void>((resolve) => (drain = resolve)),
     inboundQueued: () => {},
-    sendEnd: () => {},
+    sendEnd: () => {
+      ends += 1;
+    },
     release: () => {},
   };
-  return { transport, sent, drain: () => drain(), state };
+  return { transport, sent, ends: () => ends, drain: () => drain(), state };
 };
 
 /** The SSH side: what the client sends arrives as `data`; what the bridge writes is discarded. */
@@ -98,5 +101,30 @@ describe("an SFTP or forward channel bridged to the workspace", () => {
     await settle();
 
     expect(ssh.isPaused()).toBe(false);
+  });
+
+  it("half-closes the daemon channel on client EOF only when client bytes travel on the channel", () => {
+    const direct = bridged();
+    direct.ssh.emit("end");
+    expect(direct.ends()).toBe(1);
+
+    const controlLink = connection();
+    const controlChannel = new Channel("ch_2", controlLink.transport);
+    const controlSsh = sshChannel();
+    let eofs = 0;
+    bridgeChannel({
+      sshChannel: controlSsh,
+      channel: controlChannel,
+      clientData: () => {},
+      onClientEof: () => {
+        eofs += 1;
+      },
+      relayExit: true,
+    });
+
+    controlSsh.emit("end");
+    expect(eofs).toBe(1);
+    expect(controlLink.ends()).toBe(0);
+    expect(controlChannel.isOutboundClosed).toBe(false);
   });
 });

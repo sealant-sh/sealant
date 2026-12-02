@@ -2584,10 +2584,15 @@ export interface InteractiveSession {
    * Byte-exact output as a RESUMABLE stream: recorded history from `from` (inclusive; default the
    * beginning), then the live tail until the session settles. Each chunk carries its durable
    * sequence, so a disconnected consumer resumes with `from: lastChunk.sequence + 1n`.
+   *
+   * A stream connection that sends nothing (no output, no heartbeat) for `idleTimeoutMs` is taken
+   * for dead, a half-open socket behind a proxy or a laptop that slept, and is reopened from the
+   * next sequence. Default 45 s: three of the control plane's 15-second heartbeats.
    */
   output(options?: {
     readonly from?: bigint;
     readonly signal?: AbortSignal;
+    readonly idleTimeoutMs?: number;
   }): AsyncIterable<SessionOutputChunk>;
   /** Resize the PTY. Rejected for `pipe` sessions, which have no terminal. */
   resize(cols: number, rows: number): Promise<void>;
