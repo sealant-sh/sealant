@@ -103,28 +103,117 @@ describe("an SFTP or forward channel bridged to the workspace", () => {
     expect(ssh.isPaused()).toBe(false);
   });
 
-  it("half-closes the daemon channel on client EOF only when client bytes travel on the channel", () => {
-    const direct = bridged();
-    direct.ssh.emit("end");
-    expect(direct.ends()).toBe(1);
+  it("half-closes the daemon channel on client EOF", () => {
+    const { ssh, ends } = bridged();
 
-    const controlLink = connection();
-    const controlChannel = new Channel("ch_2", controlLink.transport);
-    const controlSsh = sshChannel();
-    let eofs = 0;
-    bridgeChannel({
-      sshChannel: controlSsh,
-      channel: controlChannel,
-      clientData: () => {},
-      onClientEof: () => {
-        eofs += 1;
-      },
-      relayExit: true,
-    });
+    ssh.emit("end");
 
-    controlSsh.emit("end");
-    expect(eofs).toBe(1);
-    expect(controlLink.ends()).toBe(0);
-    expect(controlChannel.isOutboundClosed).toBe(false);
+    expect(ends()).toBe(1);
+  });
+});
+
+/**
+ * A sink that sends each chunk as a control request, as stdin goes to an exec on an older sealantd
+ * and input to a PTY session: requests stay unanswered until the test answers them.
+ */
+const requestSink = () => {
+  const sent: string[] = [];
+  const waiting: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const events: string[] = [];
+  return {
+    sent,
+    events,
+    unanswered: () => waiting.length,
+    send: (data: Uint8Array) =>
+      new Promise<void>((resolve, reject) => {
+        sent.push(new TextDecoder().decode(data));
+        waiting.push({
+          resolve: () => {
+            events.push("answered");
+            resolve();
+          },
+          reject,
+        });
+      }),
+    answer: (count: number) => {
+      for (const request of waiting.splice(0, count)) request.resolve();
+    },
+    refuse: (count: number) => {
+      for (const request of waiting.splice(0, count)) request.reject(new Error("queue full"));
+    },
+  };
+};
+
+/** A channel bridged with stdin as control requests; the client's bytes arrive as a real stream. */
+const bridgedThroughRequests = () => {
+  const link = connection();
+  const channel = new Channel("ch_2", link.transport);
+  const ssh = sshChannel();
+  const sink = requestSink();
+  bridgeChannel({
+    sshChannel: ssh,
+    channel,
+    clientData: sink.send,
+    onClientEof: async () => {
+      sink.events.push("eof");
+    },
+    relayExit: true,
+  });
+  return { ...link, channel, ssh, sink };
+};
+
+describe("stdin sent to the workspace as control requests", () => {
+  it("pauses the client while 32 requests are unanswered, and sends every chunk in order", async () => {
+    const { ssh, sink } = bridgedThroughRequests();
+    const chunks = Array.from({ length: 40 }, (_, index) => `chunk-${String(index)};`);
+    for (const chunk of chunks) ssh.push(Buffer.from(chunk));
+    await settle();
+
+    // sealantd refuses requests past what a connection runs at once: the client waits instead.
+    expect(sink.sent).toHaveLength(32);
+    expect(ssh.isPaused()).toBe(true);
+
+    sink.answer(15);
+    await settle();
+    expect(ssh.isPaused()).toBe(true);
+    expect(sink.sent).toHaveLength(32);
+
+    sink.answer(1);
+    await settle();
+    expect(sink.sent.join("")).toBe(chunks.join(""));
+  });
+
+  it("closes stdin only once every chunk sent before the client's EOF is answered", async () => {
+    const { ssh, sink, ends, channel } = bridgedThroughRequests();
+    for (let index = 0; index < 40; index += 1) ssh.push(Buffer.from(`chunk-${String(index)}`));
+    ssh.push(null);
+    await settle();
+    sink.answer(16);
+    await settle();
+    expect(sink.sent).toHaveLength(40);
+
+    // Every chunk is out, the client has sent EOF, and 24 requests are still unanswered.
+    sink.answer(23);
+    await settle();
+    expect(sink.events).not.toContain("eof");
+
+    sink.answer(1);
+    await settle();
+    expect(sink.events.slice(-2)).toEqual(["answered", "eof"]);
+    // The exec channel is left open: its End would close stdin on a sealantd that reads it.
+    expect(ends()).toBe(0);
+    expect(channel.isOutboundClosed).toBe(false);
+  });
+
+  it("drops a refused chunk without throwing, and still closes stdin", async () => {
+    const { ssh, sink } = bridgedThroughRequests();
+    ssh.push(Buffer.from("refused"));
+    ssh.push(null);
+    await settle();
+
+    sink.refuse(1);
+    await settle();
+
+    expect(sink.events).toEqual(["eof"]);
   });
 });
