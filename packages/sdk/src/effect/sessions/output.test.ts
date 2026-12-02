@@ -66,6 +66,22 @@ const outputOver = Effect.gen(function* () {
 /** Lets the reader take what was offered before the clock moves. */
 const settle = TestClock.withLive(Effect.sleep("20 millis"));
 
+/**
+ * Advances the test clock in `step` increments until `asked` has recorded `expected` requests, so
+ * a busy runner cannot move the clock past a reconnect sleep before the reader enters it.
+ */
+const advanceUntilAsked = (
+  asked: Effect.Effect<ReadonlyArray<string | undefined>>,
+  expected: number,
+  step: "1 second" | "6 seconds",
+) =>
+  Effect.gen(function* () {
+    while ((yield* asked).length < expected) {
+      yield* settle;
+      yield* TestClock.adjust(step);
+    }
+  });
+
 describe("Sessions.output: output the control plane says is gone", () => {
   it.effect("is named by the chunk after it, and a reconnect asks for nothing it skipped", () =>
     Effect.gen(function* () {
@@ -73,12 +89,15 @@ describe("Sessions.output: output the control plane says is gone", () => {
       const first = yield* plane.open;
       const reading = yield* Effect.forkChild(plane.read);
       yield* Queue.offerAll(first, [output(0, "a"), skipped(1, 4)]);
+      while ((yield* Queue.size(first)) > 0) {
+        yield* settle;
+      }
       yield* settle;
       // Cut after the skip, before the record that follows it.
       yield* Queue.end(first);
       const second = yield* plane.open;
       yield* Queue.offerAll(second, [output(4, "e"), END]);
-      yield* TestClock.adjust("1 second");
+      yield* advanceUntilAsked(plane.asked, 2, "1 second");
 
       expect(yield* Fiber.join(reading)).toEqual([
         { sequence: 0n, text: "a" },
@@ -111,6 +130,9 @@ describe("Sessions.output: a stream that sends nothing", () => {
       const first = yield* plane.open;
       const reading = yield* Effect.forkChild(plane.read);
       yield* Queue.offer(first, output(0, "a"));
+      while ((yield* Queue.size(first)) > 0) {
+        yield* settle;
+      }
       yield* settle;
       // A half-open socket: the body neither ends nor sends anything more.
       yield* TestClock.adjust("44 seconds");
@@ -118,8 +140,7 @@ describe("Sessions.output: a stream that sends nothing", () => {
       const second = yield* plane.open;
       yield* Queue.offerAll(second, [output(1, "b"), END]);
       yield* TestClock.adjust("2 seconds");
-      yield* settle;
-      yield* TestClock.adjust("1 second");
+      yield* advanceUntilAsked(plane.asked, 2, "1 second");
 
       expect(yield* Fiber.join(reading)).toEqual([
         { sequence: 0n, text: "a" },
@@ -154,8 +175,10 @@ describe("Sessions.output: cuts in a row", () => {
       const reading = yield* Effect.forkChild(Effect.flip(plane.read));
       for (let cut = 0; cut <= 10; cut += 1) {
         yield* Queue.end(yield* plane.open);
-        yield* settle;
-        yield* TestClock.adjust("6 seconds");
+        yield* advanceUntilAsked(plane.asked, cut + 1, "6 seconds");
+        if (cut < 10) {
+          yield* advanceUntilAsked(plane.asked, cut + 2, "6 seconds");
+        }
       }
 
       expect(yield* Fiber.join(reading)).toMatchObject({
@@ -180,8 +203,7 @@ describe("Sessions.output: cuts in a row", () => {
           yield* TestClock.adjust("13 seconds");
         }
         yield* Queue.end(connection);
-        yield* settle;
-        yield* TestClock.adjust("1 second");
+        yield* advanceUntilAsked(plane.asked, cut + 2, "1 second");
       }
       const last = yield* plane.open;
       yield* Queue.offerAll(last, [output(0, "a"), END]);
