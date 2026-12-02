@@ -532,7 +532,7 @@ describe("the session attach socket's liveness", () => {
 
     socket.resume();
     await producing;
-    Effect.runSync(Queue.offer(live, { kind: "exited", exitCode: 0 }));
+    await Effect.runPromise(Queue.offer(live, { kind: "exited", exitCode: 0 }));
     expect(await closed).toBe(1000);
     expect(frames.filter((frame) => "binary" in frame)).toHaveLength(RECORDS);
   });
