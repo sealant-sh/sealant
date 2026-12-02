@@ -52,6 +52,7 @@ import { WebSocket, createWebSocketStream } from "ws";
 
 import { countedEvents } from "./counted-events.js";
 import { journalRecords } from "./journal-records.js";
+import type { DaemonProcessId, DaemonSessionId, DaemonSignal } from "./signals.js";
 
 export {
   FORWARD_BINDING_REFUSALS,
@@ -148,6 +149,7 @@ const sealantOperationSchema = Schema.Literals([
   "writeStdin",
   "closeStdin",
   "signalProcess",
+  "signalSession",
   "shutdown",
   "events",
   "replaySpooledEvents",
@@ -1282,8 +1284,19 @@ export interface SealantSession {
   readonly writeStdin: (processId: string, data: Uint8Array) => Effect.Effect<void, SealantError>;
   /** Half-close a process's stdin so `base64 -d`-style readers see EOF. */
   readonly closeStdin: (processId: string) => Effect.Effect<void, SealantError>;
-  /** Delivers a signal to a process. */
-  readonly signalProcess: (processId: string, signal: number) => Effect.Effect<void, SealantError>;
+  /**
+   * Delivers a signal to a process sealantd started with `exec`. A session's leader is not one:
+   * signal it with {@link SealantSession.signalSession}.
+   */
+  readonly signalProcess: (
+    processId: DaemonProcessId,
+    signal: DaemonSignal,
+  ) => Effect.Effect<void, SealantError>;
+  /** Delivers a signal to a session's leader (sealantd's `SignalSession`). */
+  readonly signalSession: (
+    sessionId: DaemonSessionId,
+    signal: DaemonSignal,
+  ) => Effect.Effect<void, SealantError>;
   /**
    * Opens a PTY-backed session. The session is DAEMON-OWNED, not connection-owned: it keeps
    * running when this control connection closes (only stream *attachments* are connection-scoped),
@@ -1700,6 +1713,13 @@ const makeSession = (
       connection,
       "signalProcess",
       Effect.tryPromise(() => client.signalProcess(processId, signal)),
+    ),
+
+  signalSession: (sessionId, signal) =>
+    withSealantError(
+      connection,
+      "signalSession",
+      Effect.tryPromise(() => client.signalSession(sessionId, signal)),
     ),
 
   openSession: (options) =>

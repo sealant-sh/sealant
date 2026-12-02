@@ -59,6 +59,7 @@ export type DaemonRpc = Pick<
   | "resizePty"
   | "writeSessionInput"
   | "signalProcess"
+  | "signalSession"
   | "bindMount"
   | "captureStatus"
   | "captureReplan"
@@ -182,6 +183,7 @@ const rpcOf = (session: SealantSession): DaemonRpc => ({
   resizePty: session.resizePty,
   writeSessionInput: session.writeSessionInput,
   signalProcess: session.signalProcess,
+  signalSession: session.signalSession,
   bindMount: session.bindMount,
   captureStatus: session.captureStatus,
   captureReplan: session.captureReplan,

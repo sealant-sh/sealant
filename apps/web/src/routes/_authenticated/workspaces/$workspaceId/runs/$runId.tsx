@@ -14,6 +14,7 @@ import { EvidenceRail } from "@/components/run-record/evidence-rail";
 import { RecordList } from "@/components/run-record/record-list";
 import {
   RecordingPulse,
+  runExitLabel,
   runStatusPresentation,
   StatusWord,
 } from "@/components/run-record/status-word";
@@ -117,7 +118,8 @@ function RunRecordPage() {
     void navigate({ search: { seq: command.sequence }, replace: true });
   };
 
-  const status = runStatusPresentation(run.status, run.exitCode);
+  const status = runStatusPresentation(run);
+  const exitLabel = runExitLabel(run);
   const duration = formatRunDuration(run.startedAt, run.finishedAt);
   const lossSummary = summarizeLoss(loss);
 
@@ -136,9 +138,11 @@ function RunRecordPage() {
           ) : (
             <span
               className={`size-2 shrink-0 rounded-full ${
-                run.status === "failed"
+                status.tone === "breakage"
                   ? "bg-danger-dot shadow-[0_0_0_3px_color-mix(in_srgb,var(--sw-red)_20%,transparent)]"
-                  : "bg-success-dot shadow-[0_0_0_3px_color-mix(in_srgb,var(--sw-green-dot)_22%,transparent)]"
+                  : status.tone === "open"
+                    ? "border-[1.5px] border-input bg-transparent"
+                    : "bg-success-dot shadow-[0_0_0_3px_color-mix(in_srgb,var(--sw-green-dot)_22%,transparent)]"
               }`}
               aria-hidden="true"
             />
@@ -151,7 +155,7 @@ function RunRecordPage() {
         </h1>
         <p className="mt-3.5 flex flex-wrap gap-x-4.5 gap-y-1 font-mono text-xs text-muted-foreground">
           <span>{run.harnessId}</span>
-          {run.exitCode === undefined ? null : <span>exit {run.exitCode}</span>}
+          {exitLabel === undefined ? null : <span>{exitLabel}</span>}
           {duration === undefined ? null : <span>{duration}</span>}
           {run.startedAt === undefined ? null : <span>{formatWallClock(run.startedAt)}</span>}
         </p>

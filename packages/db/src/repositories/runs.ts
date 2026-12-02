@@ -86,15 +86,27 @@ export type RunExecClaim =
   | { readonly outcome: "terminal"; readonly run: Run }
   | { readonly outcome: "not-found" };
 
-export interface MarkRunCompletedInput {
+/**
+ * How a completed run's program ended, as far as anything recorded it: exactly one of an exit
+ * code, the signal that ended it, or that nothing recorded how it ended. A run never gets an exit
+ * code it did not have.
+ */
+export type RunExit =
+  /** It exited with this code. */
+  | { readonly exitCode: number; readonly exitSignal?: never; readonly exitUnrecorded?: never }
+  /** A signal ended it (its POSIX number): it has no exit code. */
+  | { readonly exitSignal: number; readonly exitCode?: never; readonly exitUnrecorded?: never }
+  /** Nothing recorded how it ended, such as a session closed before its exit arrived. */
+  | { readonly exitUnrecorded: true; readonly exitCode?: never; readonly exitSignal?: never };
+
+export type MarkRunCompletedInput = RunExit & {
   readonly id: string;
-  readonly exitCode: number;
   readonly finishedAt?: Date;
   readonly diff?: string;
   readonly changedFiles?: readonly RunFileChange[];
   /** Reading the run's changes ran and failed: recorded, so it is never read as "no changes". */
   readonly changesReadFailed?: boolean;
-}
+};
 
 export interface MarkRunFailedInput {
   readonly id: string;
@@ -409,7 +421,8 @@ export const RunRepoLive = Layer.effect(
               .update(runs)
               .set({
                 status: "completed",
-                exitCode: input.exitCode,
+                exitCode: input.exitCode ?? null,
+                exitSignal: input.exitSignal ?? null,
                 finishedAt: input.finishedAt ?? new Date(),
                 ...(input.diff === undefined ? {} : { diff: input.diff }),
                 ...(input.changedFiles === undefined

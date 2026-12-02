@@ -37,7 +37,12 @@ import {
   type SessionAttachServerFrame,
 } from "@sealant/api-contracts";
 import { linkedToRequest, logFailure, requestOpened } from "@sealant/observability";
-import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
+import {
+  DaemonSessionId,
+  daemonSignalFromPosix,
+  SealantRuntime,
+  type SealantSession,
+} from "@sealant/workspaces";
 import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -45,7 +50,7 @@ import { Socket } from "effect/socket";
 import { lapseMessage, untilTokenLapses } from "./access-token-standing.js";
 import { connectToSessionDaemon, journalOutput, type SessionOutputItem } from "./session-output.js";
 import { admitSessionRoute, mayDriveSession, parseCursor } from "./session-route.js";
-import { resolveDaemonTarget } from "./sessions.module.js";
+import { resolveDaemonTarget, undeliverableSignalMessage } from "./sessions.module.js";
 
 const decodeClientFrame = Schema.decodeUnknownOption(
   Schema.fromJsonString(sessionAttachClientFrameSchema),
@@ -214,11 +219,11 @@ export const SessionAttachRoute = HttpRouter.add(
             };
             const onControl = (frame: SessionAttachClientFrame): Effect.Effect<void> => {
               if (frame.t === "signal") {
-                const processId = session.daemonProcessId;
-                return onDaemon("signal", (daemon) =>
-                  processId === null
-                    ? Effect.fail("the session has no leader process")
-                    : daemon.signalProcess(processId, frame.signal),
+                const signal = daemonSignalFromPosix(frame.signal);
+                if (signal === undefined) return refuse(undeliverableSignalMessage(frame.signal));
+                // A session's leader lives in sealantd's session registry, not its process one.
+                return onDaemon("signal", (daemon, id) =>
+                  daemon.signalSession(DaemonSessionId(id), signal),
                 );
               }
               if (session.mode === "pipe") {

@@ -104,6 +104,7 @@ export const mapRun = (run: RunRecord): Run => ({
   ...(run.metadata === null ? {} : { metadata: run.metadata }),
   ...(run.processUser === null ? {} : { user: run.processUser }),
   ...(run.exitCode === null ? {} : { exitCode: run.exitCode }),
+  ...(run.exitSignal === null ? {} : { exitSignal: run.exitSignal }),
   ...(run.errorMessage === null ? {} : { errorMessage: run.errorMessage }),
   ...(run.startedAt === null ? {} : { startedAt: run.startedAt.toISOString() }),
   ...(run.finishedAt === null ? {} : { finishedAt: run.finishedAt.toISOString() }),

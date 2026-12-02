@@ -934,6 +934,9 @@ export const runs = pgTable(
     // workspace's own user.
     processUser: text("process_user"),
     exitCode: integer("exit_code"),
+    // The POSIX number of the signal that ended the run's program, when one did (it then has no
+    // exit code). Both null on a completed run: nothing recorded how it ended.
+    exitSignal: integer("exit_signal"),
     errorMessage: text("error_message"),
     // The run's resulting file diff + change list, captured server-side when the run executes.
     diff: text(),

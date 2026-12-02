@@ -16,6 +16,7 @@ const run = (status: Run["status"]): Run => ({
   metadata: null,
   processUser: null,
   exitCode: null,
+  exitSignal: null,
   errorMessage: null,
   diff: null,
   changedFiles: null,

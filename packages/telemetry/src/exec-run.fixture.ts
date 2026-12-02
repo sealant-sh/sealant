@@ -150,6 +150,7 @@ const newRow = (input: CreateRunInput): Run => ({
   metadata: null,
   processUser: input.processUser ?? null,
   exitCode: null,
+  exitSignal: null,
   errorMessage: null,
   diff: null,
   changedFiles: null,
@@ -252,6 +253,7 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     writeStdin: unscripted("writeStdin"),
     closeStdin: unscripted("closeStdin"),
     signalProcess: unscripted("signalProcess"),
+    signalSession: unscripted("signalSession"),
     openSession: unscripted("openSession"),
     closeSession: unscripted("closeSession"),
     resizePty: unscripted("resizePty"),
@@ -319,7 +321,8 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     markRunCompleted: (input) =>
       terminal("markRunCompleted", {
         status: "completed",
-        exitCode: input.exitCode,
+        exitCode: input.exitCode ?? null,
+        exitSignal: input.exitSignal ?? null,
         ...(input.diff === undefined ? {} : { diff: input.diff }),
         ...(input.changedFiles === undefined ? {} : { changedFiles: [...input.changedFiles] }),
       }),

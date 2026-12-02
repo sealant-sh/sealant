@@ -29,6 +29,8 @@ import {
 } from "@sealant/telemetry";
 import {
   buildDotfilesCleanupScript,
+  DaemonProcessId,
+  DaemonSignals,
   dotfilesStagePath,
   liveDotfilesStageChannel,
   liveProcessUserChannel,
@@ -51,7 +53,6 @@ import { Cause, Clock, Duration, Effect, Result, type Tracer } from "effect";
 const DOTFILES_APPLY_TIMEOUT = Duration.minutes(10);
 /** How long a bootstrap (`./install.sh`) may run before it is stopped and its run fails. */
 const DOTFILES_BOOTSTRAP_TIMEOUT = Duration.minutes(30);
-const SIGTERM = 15;
 
 export interface ProcessRunExecJobOptions {
   readonly runId: string;
@@ -249,7 +250,9 @@ export const produceDotfilesRun = (
         bound: options.bootstrapTimeout ?? DOTFILES_BOOTSTRAP_TIMEOUT,
       });
       if (Result.isFailure(drained) && Cause.isTimeoutError(drained.failure)) {
-        yield* session.signalProcess(bootstrap.processId, SIGTERM).pipe(Effect.ignore);
+        yield* session
+          .signalProcess(DaemonProcessId(bootstrap.processId), DaemonSignals.TERM)
+          .pipe(Effect.ignore);
         yield* runs.markRunFailed({
           id: runId,
           errorMessage: `The dotfiles were applied as ${dotfiles.user}; their bootstrap ran for more than 30 minutes and was stopped.`,

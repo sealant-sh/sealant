@@ -45,6 +45,7 @@ import {
   type SealantSessionOutput,
   type SealantTransportService,
 } from "./runtime.js";
+import { DaemonSessionId, DaemonSignals, daemonSignalFromPosix } from "./signals.js";
 
 /**
  * The sealantd to drive: `SEALANTD_BIN` when set (`pnpm verify db` and CI pass the pinned one from
@@ -78,7 +79,7 @@ const daemonVersion = (() => {
       JSON.parse(readFileSync(new URL("../images/boat/runtime-pin.json", import.meta.url), "utf8")),
     );
   if (createHash("sha256").update(readFileSync(SEALANTD_BIN)).digest("hex") === pin.sealantd) {
-    // `ghcr.io/…/sealantd-next:0.21.0-next.231@sha256:…`: the first x.y.z is the tag's.
+    // `ghcr.io/…/sealantd-next:0.21.0-next.233@sha256:…`: the first x.y.z is the tag's.
     return versionIn(pin.source);
   }
   const printed = spawnSync(SEALANTD_BIN, ["--print-capabilities"], {
@@ -436,6 +437,35 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
     expect(shown(followed.all)).toEqual(["0:one", "1:two", "2:three", "exited 3"]);
     // Replay from a later cursor keeps the journal's own numbering, and nothing was rotated away.
     expect(shown(followed.fromSecond)).toEqual(["1:two", "2:three", "exited 3"]);
+  });
+
+  it("delivers SIGTERM to a session through its session id, and the session ends by it", async () => {
+    const ended = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const session = yield* runtime.connect(TARGET);
+          const opened = yield* session.openSession({
+            shell: "/bin/sh",
+            args: ["-c", "printf ready; exec sleep 30"],
+            mode: "pipe",
+            cols: 80,
+            rows: 24,
+          });
+          const output = session.followSessionOutput(opened.sessionId, 0n);
+          // Signal once the program runs, then read to the session's end.
+          yield* output.pipe(Stream.take(1), Stream.runDrain);
+          yield* session.signalSession(
+            DaemonSessionId(opened.sessionId),
+            daemonSignalFromPosix(15) ?? DaemonSignals.KILL,
+          );
+          return yield* Stream.runCollect(output);
+        }),
+      ).pipe(Effect.provide(TestLayer)),
+    );
+
+    // The leader died of SIGTERM (POSIX 15): no exit code.
+    expect(Array.from(ended).at(-1)).toEqual({ kind: "exited", signal: 15 });
   });
 
   it("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", async () => {

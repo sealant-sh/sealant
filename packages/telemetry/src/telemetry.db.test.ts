@@ -149,6 +149,7 @@ const stubSession: SealantSession = {
   dotfilesApply: () => Effect.die("unused in test"),
   closeStdin: () => Effect.die("unused in test"),
   signalProcess: () => Effect.die("unused in test"),
+  signalSession: () => Effect.die("unused in test"),
   openSession: () => Effect.die("unused in test"),
   closeSession: () => Effect.die("unused in test"),
   resizePty: () => Effect.die("unused in test"),

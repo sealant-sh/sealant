@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
 import {
+  DAEMON_SESSION_ID,
   daemonCalls,
   OWNER,
   session,
@@ -185,7 +186,8 @@ describe("the session attach socket", () => {
     expect(calls).toEqual({
       input: ['{"prompt":"hi"}\n'],
       resizes: [],
-      signals: [["proc_1", 2]],
+      // SIGINT to the session (not its leader's process), as sealantd's INT (2).
+      signals: [["session", DAEMON_SESSION_ID, 2]],
     });
     expect(frames).toEqual([
       { text: { t: "seq", sequence: "0" } },
@@ -209,7 +211,12 @@ describe("the session attach socket", () => {
     exit(143);
 
     expect(await closed).toBe(1000);
-    expect(calls).toEqual({ input: ["ls\r"], resizes: [[100, 40]], signals: [["proc_1", 15]] });
+    expect(calls).toEqual({
+      input: ["ls\r"],
+      resizes: [[100, 40]],
+      // POSIX SIGTERM (15) reaches the session as sealantd's TERM (4), which refuses a 15.
+      signals: [["session", DAEMON_SESSION_ID, 4]],
+    });
     expect(frames.at(-1)).toEqual({ text: { t: "end", status: "exited", exitCode: 143 } });
   });
 
@@ -246,6 +253,22 @@ describe("the session attach socket", () => {
 
     await eventually(() => frames.length === 2);
     expect(frames).toEqual([{ text: { t: "seq", sequence: "2" } }, { binary: "c" }]);
+  });
+
+  it("refuses a signal sealantd cannot deliver, and sends nothing", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal } = liveJournal(["$ "]);
+    const baseUrl = await serve({ session: session(), journal, calls });
+    const { socket, frames } = await attach(baseUrl, "from=0");
+
+    // SIGBUS: a POSIX signal sealantd's wire enum has no value for.
+    drive(socket).control({ t: "signal", signal: 7 });
+    await eventually(() => frames.some((frame) => "text" in frame && isError(frame.text)));
+
+    expect(frames.find((frame) => "text" in frame && isError(frame.text))).toMatchObject({
+      text: { t: "error", message: expect.stringContaining("Signal 7 cannot be sent") },
+    });
+    expect(calls.signals).toEqual([]);
   });
 
   it("lets a session:read token watch, and refuses its input and signals", async () => {

@@ -252,7 +252,11 @@ export type SessionResizeRequest = typeof sessionResizeRequestSchema.Type;
 
 export const sessionSignalRequestSchema = Schema.Struct({
   ownerUserId: Schema.optional(PersonId),
-  /** POSIX signal number (e.g. 2 = SIGINT, 15 = SIGTERM). */
+  /**
+   * The signal's POSIX number on Linux, sent to the session's leader: 1 (SIGHUP), 2 (SIGINT),
+   * 3 (SIGQUIT), 9 (SIGKILL), 10 (SIGUSR1), 12 (SIGUSR2), 15 (SIGTERM), 18 (SIGCONT) or 19
+   * (SIGSTOP). Any other number is refused with a 400.
+   */
   signal: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 export type SessionSignalRequest = typeof sessionSignalRequestSchema.Type;
@@ -326,7 +330,10 @@ export const sessionAttachResizeFrameSchema = Schema.Struct({
 });
 export const sessionAttachSignalFrameSchema = Schema.Struct({
   t: Schema.Literal("signal"),
-  /** POSIX signal number (e.g. 2 = SIGINT, 15 = SIGTERM), sent to the session's leader. */
+  /**
+   * The signal's POSIX number on Linux, sent to the session's leader; the numbers the signal
+   * request takes. Any other number is refused with an `error` frame.
+   */
   signal: Schema.Int.check(Schema.isGreaterThan(0)),
 });
 /** A text frame a client sends on the attach socket. */
