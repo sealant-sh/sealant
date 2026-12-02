@@ -164,9 +164,13 @@ export const bridgeChannel = (input: {
     onClientData(new Uint8Array(data));
   });
   // Client EOF: half-close outbound only. Inbound (daemon output + End/exit) keeps flowing.
+  // Only end the daemon channel when client bytes travel on the channel itself (`"channel"`):
+  // on exec paths where stdin travels via `writeStdin` / `closeStdin` control requests, sending
+  // a channel End to a daemon with `exec.attach-stdin.v1` closes process stdin directly and can
+  // race ahead of queued `writeStdin` requests.
   sshChannel.on("end", () => {
     onClientEof?.();
-    if (!channel.isOutboundClosed) {
+    if (input.clientData === "channel" && !channel.isOutboundClosed) {
       closeQuietly(() => channel.end());
     }
   });
