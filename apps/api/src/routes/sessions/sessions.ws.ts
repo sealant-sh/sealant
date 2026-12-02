@@ -24,6 +24,11 @@
  * A close without `end` (1011) means the output was cut and the session may still run: attach
  * again from the last sequence + 1. A settled session still attaches: its output, then `end`.
  *
+ * Liveness: the server pings every 30 s and terminates a socket that missed a pong, so a client
+ * gone without a close does not hold the daemon stream open. Output waits while more than 1 MiB
+ * is unsent to the client, so a slow reader slows the journal read instead of the API's memory,
+ * and a client that takes nothing for a minute is terminated (`web-sockets.ts`).
+ *
  * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else `?token=` for a browser
  * `WebSocket`, which cannot send headers, and SDKs that predate the header. `session:read` opens
  * the socket; input, resize and signal take `session:input` as well, and are refused frame by
@@ -31,6 +36,9 @@
  * revoked or expires (`access-token-standing.ts`); reattaching with it is then refused.
  * Registered as a RAW route (HttpApi cannot express an upgrade).
  */
+import type { IncomingMessage } from "node:http";
+
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import {
   sessionAttachClientFrameSchema,
   type SessionAttachClientFrame,
@@ -46,11 +54,17 @@ import {
 import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
+import { WebSocketServer } from "ws";
 
+import { acceptWebSocket, boundedSend, keepAlive, WebSocketLiveness } from "../web-sockets.js";
+import { upgradeHeadOf } from "../workspaces/forward-upgrade.js";
 import { lapseMessage, untilTokenLapses } from "./access-token-standing.js";
 import { connectToSessionDaemon, journalOutput, type SessionOutputItem } from "./session-output.js";
 import { admitSessionRoute, mayDriveSession, parseCursor } from "./session-route.js";
 import { resolveDaemonTarget, undeliverableSignalMessage } from "./sessions.module.js";
+
+/** The attach sockets: `ws`'s defaults, as Effect's own upgrade had, with no client list kept. */
+const attachSockets = new WebSocketServer({ noServer: true, clientTracking: false });
 
 const decodeClientFrame = Schema.decodeUnknownOption(
   Schema.fromJsonString(sessionAttachClientFrameSchema),
@@ -103,6 +117,14 @@ export const SessionAttachRoute = HttpRouter.add(
       if (from === null) {
         return HttpServerResponse.text("from must be a decimal integer", { status: 400 });
       }
+      const incoming: IncomingMessage = NodeHttpServerRequest.toIncomingMessage(request);
+      const head = upgradeHeadOf(incoming);
+      if (head === undefined) {
+        return HttpServerResponse.text("Open this route as a WebSocket.", {
+          status: 426,
+          headers: { upgrade: "websocket" },
+        });
+      }
       const settled = session.status === "exited" || session.status === "failed";
       const daemonSessionId = session.daemonSessionId;
       if (!settled && (session.status !== "running" || daemonSessionId === null)) {
@@ -128,23 +150,31 @@ export const SessionAttachRoute = HttpRouter.add(
       const runtime = yield* SealantRuntime;
       const drives = !settled && mayDriveSession(principal);
 
-      // Everything below is scoped to this handler fiber: the client closing the socket
-      // interrupts it (NodeHttpServer wires that), and unwinding the scope tears down the daemon
-      // connection and its attachment.
+      // Everything below is scoped: the client closing the socket ends the read loop, and
+      // unwinding the scope tears down the daemon connection and its attachment, then waits for
+      // the socket to close. Only then does the handler return: until the socket closes, the
+      // request's raw socket is the WebSocket's, and a response written to it would corrupt it.
       yield* Effect.scoped(
         Effect.gen(function* () {
-          const socket = yield* request.upgrade;
-          const { write } = yield* socket.writer;
           const connected =
             target === undefined
               ? yield* connectToSessionDaemon(session).pipe(
                   Effect.catch(() => Effect.succeed(Option.none<SealantSession>())),
                 )
               : yield* runtime.connect(target).pipe(Effect.option);
+          const raw = yield* acceptWebSocket(attachSockets, incoming, head);
+          const liveness = yield* WebSocketLiveness;
+          yield* keepAlive(raw, liveness.pingEvery);
+          const send = boundedSend(raw, liveness);
+          const write = (frame: string | Uint8Array | Socket.CloseEvent) =>
+            Socket.isCloseEvent(frame)
+              ? Effect.sync(() => raw.close(frame.code, frame.reason))
+              : send(frame);
           if (!settled && Option.isNone(connected)) {
             yield* write(new Socket.CloseEvent(1011, "the session's daemon cannot be reached"));
             return;
           }
+          const socket = yield* Socket.fromWebSocket(Effect.succeed(raw));
           // The attach is set up: the request's span ends here, with the upgrade and the connect
           // beneath it. The socket's life is not the request's: each input frame's daemon call is
           // a short trace of its own, linked to the attach.
@@ -263,7 +293,7 @@ export const SessionAttachRoute = HttpRouter.add(
           });
           yield* Effect.raceFirst(attached, lapsed).pipe(linkedToRequest(opened));
         }),
-      );
+      ).pipe(Effect.catchTag("SocketNeverOpened", () => Effect.void));
 
       return HttpServerResponse.empty();
     }),

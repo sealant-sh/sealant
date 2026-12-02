@@ -36,6 +36,7 @@ const SERVICE_KEY = "ws-attach-service-key";
 process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionAttachRoute } = await import("./sessions.ws.js");
+const { captureUpgradeHeads } = await import("../workspaces/forward-upgrade.js");
 const { admitEveryOwner, RequestOwnerAdmission } =
   await import("../../services/service-principals.js");
 
@@ -69,7 +70,11 @@ const serve = async (served: Served) => {
         ),
       ),
     ),
-  ).pipe(Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })));
+  ).pipe(
+    Layer.provideMerge(
+      NodeHttpServer.layer(() => (server = captureUpgradeHeads(createServer())), { port: 0 }),
+    ),
+  );
   const scope = Effect.runSync(Scope.make());
   await Effect.runPromise(Layer.buildWithScope(layer, scope));
   closers.push(() => Effect.runPromise(Scope.close(scope, Exit.void)));
@@ -365,3 +370,92 @@ describe("a socket held open on a user access token", () => {
 
 const isError = (frame: unknown): boolean =>
   typeof frame === "object" && frame !== null && "t" in frame && frame.t === "error";
+
+describe("the session attach socket's liveness", () => {
+  /** A client that answers pings only when `autoPong`, and counts the pings it hears. */
+  const client = async (baseUrl: string, autoPong: boolean) => {
+    const socket = new WebSocket(
+      `${baseUrl}/v1/sessions/${SESSION_ID}/attach?from=0&ownerUserId=${OWNER}`,
+      "sealant.attach.v1",
+      { headers: { authorization: `Bearer ${SERVICE_KEY}` }, autoPong },
+    );
+    sockets.push(socket);
+    let pings = 0;
+    socket.on("ping", () => {
+      pings += 1;
+    });
+    const closed = new Promise<number>((resolve) => socket.on("close", (code) => resolve(code)));
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", () => resolve());
+      socket.once("error", reject);
+    });
+    return { socket, closed, pings: () => pings };
+  };
+
+  it("pings a client, and keeps it while it answers", async () => {
+    const { journal } = liveJournal([]);
+    const baseUrl = await serve({
+      session: session(),
+      journal,
+      liveness: { pingEvery: "50 millis" },
+    });
+    const answering = await client(baseUrl, true);
+
+    await eventually(() => answering.pings() >= 5);
+    expect(answering.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("terminates a client that stopped answering its pings", async () => {
+    const { journal } = liveJournal([]);
+    const baseUrl = await serve({
+      session: session(),
+      journal,
+      liveness: { pingEvery: "50 millis" },
+    });
+    const silent = await client(baseUrl, false);
+
+    // Terminated, not closed: the client hears no close frame.
+    expect(await silent.closed).toBe(1006);
+    expect(silent.pings()).toBeGreaterThanOrEqual(1);
+  });
+
+  it("reads the journal no faster than a slow client takes its output", async () => {
+    // One record at a time: the journal hands out the next only once the route took the last.
+    const live = Effect.runSync(Queue.bounded<SealantSessionOutput>(1));
+    const RECORDS = 400;
+    const record = new Uint8Array(128 * 1024).fill(0x61);
+    const baseUrl = await serve({
+      session: session(),
+      journal: { firstAvailable: 0n, records: [], live },
+      liveness: { highWaterBytes: 64 * 1024 },
+    });
+    const { socket, frames, closed } = await attach(baseUrl, "from=0");
+    // The client stops reading: its kernel buffers fill, then the API's.
+    socket.pause();
+    let offered = 0;
+    const producing = Effect.runPromise(
+      Effect.forEach(
+        Array.from({ length: RECORDS }, (_, index) => index),
+        (index) =>
+          Queue.offer(live, { kind: "output", sequence: BigInt(index), data: record }).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                offered += 1;
+              }),
+            ),
+          ),
+        { discard: true },
+      ),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    // 50 MiB were on offer; the route stopped taking them once the client fell behind, with no
+    // more than the sockets' kernel buffers and the high-water mark in flight.
+    expect(offered).toBeLessThan(RECORDS / 2);
+
+    socket.resume();
+    await producing;
+    Effect.runSync(Queue.offer(live, { kind: "exited", exitCode: 0 }));
+    expect(await closed).toBe(1000);
+    expect(frames.filter((frame) => "binary" in frame)).toHaveLength(RECORDS);
+  });
+});

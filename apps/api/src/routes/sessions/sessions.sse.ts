@@ -39,7 +39,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
 } from "@sealant/db";
-import { linkedToRequest, requestOpened } from "@sealant/observability";
+import { linkedToRequest, observeCause, requestOpened } from "@sealant/observability";
 import { TelemetryQuery } from "@sealant/telemetry";
 import { SealantRuntime } from "@sealant/workspaces";
 import { Cause, Effect, Exit, References, Stream, Tracer } from "effect";
@@ -177,8 +177,17 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         Stream.onExit(endOutput),
         Stream.provideContext(context),
         // A failed read ends the body without `end`, so the client reconnects instead of taking
-        // the session for exited.
-        Stream.catchCause(() => Stream.empty),
+        // the session for exited. It is said here, since the client hears only a cut; the
+        // client going away is not a failure.
+        Stream.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Stream.empty
+            : Stream.fromEffectDrain(
+                Effect.logWarning("session output stream was cut", observeCause(cause)).pipe(
+                  Effect.annotateLogs({ sessionId: session.id }),
+                ),
+              ),
+        ),
       );
 
       return HttpServerResponse.stream(body, {

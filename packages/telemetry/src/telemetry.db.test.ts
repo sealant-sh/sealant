@@ -162,7 +162,8 @@ const stubSession: SealantSession = {
   shutdown: () => Effect.die("unused in test"),
   events: Stream.fromIterable(EVENTS),
   replaySpooledEvents: Effect.die("unused in test"),
-  claimSpooledEvents: Effect.die("unused in test"),
+  claimSpooledEvents: () => Effect.die("unused in test"),
+  ackLiveEvents: () => Effect.die("unused in test"),
   ackSpooledEvents: Effect.die("unused in test"),
   eventsReadThrough: Effect.die("unused in test"),
 };

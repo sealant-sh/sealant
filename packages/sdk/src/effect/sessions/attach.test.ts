@@ -2,11 +2,14 @@
  * `Sessions.attach` against a real WebSocket server (`ws`) speaking the attach protocol: output
  * records arrive with their sequence, input and signals go up the same socket, `exit` resolves on
  * the `end` frame alone; a socket cut without `end` is reopened from the record after the last one
- * delivered, with nothing lost or repeated; closing the scope closes the socket.
+ * delivered, with nothing lost or repeated; closing the scope closes the socket. Output skipped
+ * just before `end` gets a chunk of its own; a socket that stayed open 30 seconds before it was
+ * cut does not count toward the cuts that end the attachment, and cuts in quick succession do.
  */
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer, Queue, Redacted, Ref, Scope, Stream } from "effect";
 import { FetchHttpClient } from "effect/http";
+import { TestClock } from "effect/testing";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
 
 import { SealantConfig } from "../config.js";
@@ -211,6 +214,72 @@ describe("Sessions.attach", () => {
         [6n, "g", undefined],
       ]);
     }),
+  );
+
+  it.live("names output skipped just before `end` with a last chunk that has no bytes", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      sendText(connection.socket, { t: "seq", sequence: "0" });
+      sendRecord(connection.socket, "a");
+      // The run's output budget withheld records 1 to 3, then the session exited.
+      sendText(connection.socket, { t: "skipped", from: "1", to: "4" });
+      sendText(connection.socket, { t: "end", status: "exited", exitCode: 0 });
+      connection.socket.close(1000);
+
+      const chunks = yield* attached.output.pipe(Stream.runCollect);
+      expect(chunks.map((c) => [c.sequence, text(c.data), c.skippedFrom])).toEqual([
+        [0n, "a", undefined],
+        [4n, "", 1n],
+      ]);
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+    }),
+  );
+
+  it.effect("keeps reopening a socket a proxy cuts every time it has been idle a while", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      // More cuts than the attachment allows in a row, each after 40 quiet seconds.
+      for (let cut = 0; cut < 12; cut += 1) {
+        const connection = yield* server.next;
+        yield* TestClock.adjust("40 seconds");
+        connection.socket.close(1011);
+        yield* Effect.promise(() => connection.closed);
+        yield* TestClock.withLive(Effect.sleep("20 millis"));
+        yield* TestClock.adjust("1 second");
+      }
+      const last = yield* server.next;
+      sendText(last.socket, { t: "end", status: "exited", exitCode: 0 });
+      last.socket.close(1000);
+
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("gives up after eight cuts in a row that each came at once", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const exit = yield* Effect.forkChild(Effect.flip(attached.exit));
+      for (let cut = 0; cut <= 8; cut += 1) {
+        const connection = yield* server.next;
+        connection.socket.close(1011);
+        yield* Effect.promise(() => connection.closed);
+        yield* TestClock.withLive(Effect.sleep("20 millis"));
+        yield* TestClock.adjust("6 seconds");
+      }
+
+      const error = yield* Fiber.join(exit);
+      expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.message).toBe(
+        "The attach socket for session ses_1 was cut 8 times in a row without output.",
+      );
+    }).pipe(Effect.scoped),
   );
 
   it.live("gives up at once when the socket is closed for a revoked or expired credential", () =>

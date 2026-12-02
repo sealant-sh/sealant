@@ -48,6 +48,8 @@ const events: ReadonlyArray<ControlPlaneEvent> = [
     updatedAt: NOW,
   },
   { type: "resync", reason: "listen-lost" },
+  // The control plane dropped events this stream fell too far behind to take.
+  { type: "resync", reason: "lagged" },
 ];
 
 const eventsOver = (plane: ScriptedControlPlane) =>

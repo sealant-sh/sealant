@@ -28,8 +28,9 @@ export interface Interface {
   /**
    * Subscribes for as long as the scope lives, and answers the events from then on, every owner's
    * (a caller filters them). Nothing is replayed. A subscriber that falls more than 1024 events
-   * behind loses the oldest. The stream starts with `resync` `subscribed`, and carries `resync`
-   * `listen-lost` and `listen-resumed` around any time the process was not listening.
+   * behind loses the oldest, and hears `resync` `lagged` before the next event it takes. The
+   * stream starts with `resync` `subscribed`, and carries `resync` `listen-lost` and
+   * `listen-resumed` around any time the process was not listening.
    */
   readonly subscribe: Effect.Effect<Stream.Stream<ControlPlaneBusEvent>, never, Scope.Scope>;
 }

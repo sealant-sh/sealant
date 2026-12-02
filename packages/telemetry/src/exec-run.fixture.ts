@@ -270,7 +270,8 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     dotfilesApply: unscripted("dotfilesApply"),
     shutdown: unscripted("shutdown"),
     replaySpooledEvents: Effect.die("unscripted call replaySpooledEvents"),
-    claimSpooledEvents: Effect.die("unscripted call claimSpooledEvents"),
+    claimSpooledEvents: () => Effect.die("unscripted call claimSpooledEvents"),
+    ackLiveEvents: () => Effect.die("unscripted call ackLiveEvents"),
     ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
     eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
   };

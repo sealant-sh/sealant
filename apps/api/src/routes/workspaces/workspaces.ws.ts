@@ -24,6 +24,12 @@
  *                     outbound bytes, keep reading. WebSocket has no native
  *                     half-close, and TCP protocols that shutdown(WR) need one.
  *
+ * Liveness: the server pings every 30 s and terminates a socket that missed a
+ * pong. Bytes from the workspace wait while more than 1 MiB is unsent to the
+ * client, so a slow client slows the forward instead of growing the API's
+ * memory, and one that takes nothing for a minute is terminated
+ * (`web-sockets.ts`).
+ *
  * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else
  * `?token=` (browser WebSocket cannot set headers; older SDKs sent it there).
  * A socket opened on a user access token is closed with 1008 once the token is
@@ -36,16 +42,23 @@
  * in-container SSRF primitive reaching anything the workspace can route to.
  * Registered as a RAW route (HttpApi cannot express an upgrade).
  */
+import { NodeHttpServerRequest } from "@effect/platform-node";
 import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
 import { Cause, Effect, Fiber, Predicate } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
+import { WebSocketServer } from "ws";
 
 import { admitRawRequest } from "../../services/service-principals.js";
 import { lapseMessage, untilTokenLapses } from "../sessions/access-token-standing.js";
 import { resolveDaemonTarget } from "../sessions/sessions.module.js";
+import { acceptWebSocket, boundedSend, keepAlive, WebSocketLiveness } from "../web-sockets.js";
 import { checkForward, type ForwardCheck, type ForwardCheckFailed } from "./forward-checks.js";
+import { upgradeHeadOf } from "./forward-upgrade.js";
+
+/** The legacy forward sockets: `ws`'s defaults, as Effect's own upgrade had. */
+const forwardSockets = new WebSocketServer({ noServer: true, clientTracking: false });
 
 const STATUS: Record<ForwardCheck, number> = {
   "invalid-target": 400,
@@ -126,6 +139,15 @@ export const WorkspaceForwardRoute = HttpRouter.add(
         workspaceId,
       }).pipe(Effect.catch((failure) => Effect.succeed(refusal(failure, workspaceId))));
       if (HttpServerResponse.isHttpServerResponse(checked)) return checked;
+      // Checked before anything is dialed: only an upgrade can carry the forward.
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+      const head = upgradeHeadOf(incoming);
+      if (head === undefined) {
+        return HttpServerResponse.text("Open this route as a WebSocket.", {
+          status: 426,
+          headers: { upgrade: "websocket" },
+        });
+      }
       const { port, host, protocol } = checked.target;
       const token = checked.principal.token;
 
@@ -168,8 +190,17 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             );
           }
 
-          const socket = yield* request.upgrade;
-          const { write } = yield* socket.writer;
+          // Until the socket closes the request's raw socket is the WebSocket's, so this returns
+          // only after the scope has closed it.
+          const raw = yield* acceptWebSocket(forwardSockets, incoming, head);
+          const liveness = yield* WebSocketLiveness;
+          yield* keepAlive(raw, liveness.pingEvery);
+          const send = boundedSend(raw, liveness);
+          const write = (frame: string | Uint8Array | Socket.CloseEvent) =>
+            Socket.isCloseEvent(frame)
+              ? Effect.sync(() => raw.close(frame.code, frame.reason))
+              : send(frame);
+          const socket = yield* Socket.fromWebSocket(Effect.succeed(raw));
           // The forward is set up: the request's span ends here, with the connect, the open and
           // the upgrade beneath it. What the socket does afterwards (closing the forward) is a short
           // trace of its own, linked to the request.
@@ -258,6 +289,8 @@ export const WorkspaceForwardRoute = HttpRouter.add(
           );
           return HttpServerResponse.empty();
         }),
+      ).pipe(
+        Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
       );
     }),
 );

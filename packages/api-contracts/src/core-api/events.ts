@@ -17,6 +17,8 @@
  *  - `listen-lost`: the control plane lost its database listen; until `listen-resumed`, changes
  *    are not delivered.
  *  - `listen-resumed`: it listens again; changes made while it was not listening were not sent.
+ *  - `lagged`: this stream fell so far behind the control plane's events that some were dropped
+ *    before it could send them.
  *
  * On the wire each event is one SSE frame: `event:` is the event's `type`, `id:` counts the frames
  * of this stream from 1 (nothing is replayed, so a reconnect starts at `subscribed` again), and
@@ -80,7 +82,12 @@ export const sessionStatusEventSchema = Schema.Struct({
 });
 export type SessionStatusEvent = typeof sessionStatusEventSchema.Type;
 
-export const resyncReasonSchema = Schema.Literals(["subscribed", "listen-lost", "listen-resumed"]);
+export const resyncReasonSchema = Schema.Literals([
+  "subscribed",
+  "listen-lost",
+  "listen-resumed",
+  "lagged",
+]);
 export type ResyncReason = typeof resyncReasonSchema.Type;
 
 /** Events may have been missed: re-read what you wait on (see the module comment for `reason`). */

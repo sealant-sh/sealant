@@ -26,10 +26,15 @@ export interface SessionOutputChunk {
   readonly sequence: bigint;
   readonly data: Uint8Array;
   /**
-   * Set when records before this one are gone: the session's output journal rotated away the
-   * records from `skippedFrom` up to before `sequence` before they could be sent (a
-   * `fromSequence` older than the journal, or a reader that fell behind it). Absent when this
-   * record follows the one before, or the sequence asked for.
+   * Set when records before this one are gone: the records from `skippedFrom` up to before
+   * `sequence` could not be sent (the session's output journal rotated them away before a
+   * `fromSequence` older than it or a reader that fell behind it, the run's record lost them, or
+   * the run's output budget withheld their bytes). Absent when this record follows the one
+   * before, or the sequence asked for.
+   *
+   * The session's last chunk has no bytes when output was skipped just before it ended: it says
+   * only that the records from `skippedFrom` up to before `sequence` are gone, and no record
+   * `sequence` follows.
    */
   readonly skippedFrom?: bigint;
 }
@@ -126,8 +131,10 @@ export interface SessionsShape {
   ) => Effect.Effect<SessionWire, EndpointError<"sessions", "closeSession">>;
   /**
    * Output over the session's SSE stream: from `fromSequence`, then live, ending at the session's
-   * `end`. A body cut without `end` is reopened from the next sequence, with backoff; after ten
-   * cuts in a row with nothing received, the stream fails with the last.
+   * `end`. A body cut without `end`, or one that sends nothing (not even its keep-alive) for 45
+   * seconds, is reopened from the next sequence, with backoff; after ten cuts in a row with
+   * nothing received, each within 30 seconds of its connection opening, the stream fails with the
+   * last.
    */
   readonly output: (
     sessionId: string,

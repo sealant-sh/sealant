@@ -29,7 +29,8 @@ const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(controlPlan
  * from then on, and whose stream ends or fails when the connection is lost. One fiber in the
  * layer's scope holds it open. Whatever is notified while it is not listening is gone, so
  * subscribers hear `listen-lost` when a confirmed LISTEN is lost and `listen-resumed` each time
- * one is confirmed; a database that stays down sends nothing more. A payload that is not an event
+ * one is confirmed; a database that stays down sends nothing more. A listen that ends interrupted
+ * (its connection closed as the pool shuts down) ends the bus's listening quietly. A payload that is not an event
  * this version knows (one a newer migration sends) is dropped.
  */
 export const makeWith = <E>(
@@ -63,13 +64,17 @@ export const makeWith = <E>(
       ),
       Effect.retry(reconnect),
       Effect.flatMap((ended) =>
-        Effect.logWarning(
-          "lost the control-plane events listen; reconnecting",
-          Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "the listen ended",
-        ).pipe(
-          Effect.andThen(hub.publish({ type: "resync", reason: "listen-lost" })),
-          Effect.andThen(Effect.sleep(RELISTEN_AFTER)),
-        ),
+        // The pool closes a listen's connection only as it shuts down, and the listen then ends
+        // interrupted: the process is stopping, so nothing was lost and there is nothing to retry.
+        Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause)
+          ? Effect.interrupt
+          : Effect.logWarning(
+              "lost the control-plane events listen; reconnecting",
+              Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "the listen ended",
+            ).pipe(
+              Effect.andThen(hub.publish({ type: "resync", reason: "listen-lost" })),
+              Effect.andThen(Effect.sleep(RELISTEN_AFTER)),
+            ),
       ),
       Effect.forever,
       Effect.annotateLogs({ channel: CONTROL_PLANE_EVENTS_CHANNEL }),
