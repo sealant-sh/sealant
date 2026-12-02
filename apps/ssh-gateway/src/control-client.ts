@@ -57,7 +57,11 @@ export interface ShellSession {
 export interface ExecSession {
   /** Daemon process id (for `signalProcess`). */
   readonly processId: string;
-  /** The byte channel carrying stdout/stderr inbound and accepting stdin outbound. */
+  /**
+   * The byte channel carrying stdout/stderr inbound. On a sealantd that names
+   * `exec.attach-stdin.v1` it also takes stdin outbound, and its `end()` closes stdin; an older one
+   * drops what is written on it.
+   */
   readonly channel: Channel;
 }
 
@@ -234,9 +238,10 @@ export class ControlClient {
   }
 
   /**
-   * Write stdin bytes to a non-PTY attached process (§1.A exec-attach input path). The
-   * exec-attach CHANNEL is output-only — the daemon registers no inbound sink for it, so bytes
-   * written to the channel vanish; stdin travels as `writeStdin{processId}` control requests.
+   * Write stdin bytes to a non-PTY attached process as a `writeStdin{processId}` control request,
+   * for a sealantd without `exec.attach-stdin.v1`, whose exec channel drops what is written on it.
+   * Resolves once sealantd has taken the bytes; rejects when it refuses them, including when the
+   * connection already runs as many requests as it takes.
    */
   async writeProcessStdin(processId: string, data: Uint8Array): Promise<void> {
     await this.#client.writeStdin({ processId }, data);

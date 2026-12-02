@@ -43,11 +43,31 @@ export interface SshChannelSide {
 }
 
 /**
- * Where the client's bytes go: `"channel"` writes them to the daemon channel itself; a function
- * takes them instead (an exec-attach or session channel takes no input, so stdin travels as
- * control requests).
+ * Where the client's bytes go, and what the client's EOF does:
+ *
+ * - `"channel"`: written to the daemon channel itself, with its flow control; EOF half-closes the
+ *   channel. An SFTP or forward channel, and an exec on a sealantd that names
+ *   `exec.attach-stdin.v1`, take input this way.
+ * - a function: each chunk goes as its own control request (`writeStdin`), answered when it lands;
+ *   `onClientEof` runs once every chunk sent before it has been answered. A PTY session takes input
+ *   this way, and an exec on an older sealantd, whose exec channel drops what is written on it.
  */
-export type ClientDataSink = "channel" | ((data: Uint8Array) => void);
+export type ClientDataSink =
+  | { readonly clientData: "channel" }
+  | {
+      readonly clientData: (data: Uint8Array) => Promise<void>;
+      /** Exec paths close the process's stdin here. */
+      readonly onClientEof?: () => Promise<void>;
+    };
+
+/**
+ * Control requests one SSH channel keeps unanswered before it pauses the client. sealantd runs at
+ * most 256 requests at once per connection and refuses the rest, so this stays well under it even
+ * with several channels streaming on one connection.
+ */
+const MAX_UNANSWERED = 32;
+/** Unanswered requests a paused channel waits to fall to before it takes more from the client. */
+const RESUME_AT = 16;
 
 /**
  * Close a daemon channel from inside an ssh2 event handler, where a throw would end the process.
@@ -99,30 +119,91 @@ const writeToChannel = (sshChannel: SshChannelSide, channel: Channel) => {
 };
 
 /**
+ * Send the client's bytes as control requests, keeping at most {@link MAX_UNANSWERED} unanswered:
+ * past that the SSH channel is paused, so a client streaming a large file waits on its SSH window
+ * instead of sending more requests than sealantd takes (it refuses the excess, which would cut
+ * chunks out of the middle of the stream). A refused request (the process or the connection has
+ * gone) is dropped here: this runs inside ssh2's `data` handler, where nothing may throw.
+ */
+const writeThroughRequests = (
+  sshChannel: SshChannelSide,
+  send: (data: Uint8Array) => Promise<void>,
+) => {
+  const unanswered = new Set<Promise<void>>();
+  let paused = false;
+  const answered = (request: Promise<void>) => {
+    unanswered.delete(request);
+    if (paused && unanswered.size <= RESUME_AT) {
+      paused = false;
+      sshChannel.resume();
+    }
+  };
+  return {
+    write: (data: Uint8Array) => {
+      const request: Promise<void> = send(data).then(
+        () => answered(request),
+        () => answered(request),
+      );
+      unanswered.add(request);
+      if (!paused && unanswered.size >= MAX_UNANSWERED) {
+        paused = true;
+        sshChannel.pause();
+      }
+    },
+    /** Resolves once every request sent so far has been answered. */
+    allAnswered: async () => {
+      await Promise.all(unanswered);
+    },
+  };
+};
+
+/**
  * Bridge an SSH `ServerChannel` to a daemon byte `Channel`: inbound daemon bytes -> client channel,
  * client bytes -> `clientData`.
  *
  * Teardown is asymmetric on purpose (SSH half-close semantics, gateway-spec §3.3):
  *   - The daemon channel's remote `End` is the authoritative end-of-stream. We relay the exit status
  *     (exec/shell) and then `end()` the SSH channel.
- *   - On client EOF (`end` event) we only HALF-close the daemon channel (`channel.end()`): the client
- *     has nothing more to send, but the daemon's remaining output + its `End`/exit status must still
- *     arrive. We do NOT full-close here — that would drop the tail of `ssh host cmd` output.
+ *   - On client EOF (`end` event) we at most HALF-close the daemon channel (`channel.end()`, when
+ *     client bytes travel on it; see {@link ClientDataSink}): the client has nothing more to send,
+ *     but the daemon's remaining output + its `End`/exit status must still arrive. We do NOT
+ *     full-close here — that would drop the tail of `ssh host cmd` output.
  *   - Only on the SSH channel fully closing (`close` event) do we `destroy()` the daemon channel, a
  *     real local teardown that releases it from the demux table.
  */
-export const bridgeChannel = (input: {
-  readonly sshChannel: SshChannelSide;
-  readonly channel: Channel;
-  readonly clientData: ClientDataSink;
-  /** Client EOF beyond the channel half-close — exec paths close the process stdin here. */
-  readonly onClientEof?: () => void;
-  /** Whether to translate the daemon `End.exit_code`/`signal` into an SSH exit (exec/shell only). */
-  readonly relayExit: boolean;
-}): void => {
-  const { sshChannel, channel, onClientEof, relayExit } = input;
-  const onClientData =
-    input.clientData === "channel" ? writeToChannel(sshChannel, channel) : input.clientData;
+export const bridgeChannel = (
+  input: {
+    readonly sshChannel: SshChannelSide;
+    readonly channel: Channel;
+    /** Whether to translate the daemon `End.exit_code`/`signal` into an SSH exit (exec/shell only). */
+    readonly relayExit: boolean;
+  } & ClientDataSink,
+): void => {
+  const { sshChannel, channel, relayExit } = input;
+  let onClientData: (data: Uint8Array) => void;
+  let onClientEof: () => void;
+  if (input.clientData === "channel") {
+    onClientData = writeToChannel(sshChannel, channel);
+    // The channel's End follows every byte written on it: a sealantd with `exec.attach-stdin.v1`
+    // closes the process's stdin on it, after the last byte.
+    onClientEof = () => {
+      if (!channel.isOutboundClosed) closeQuietly(() => channel.end());
+    };
+  } else {
+    const requests = writeThroughRequests(sshChannel, input.clientData);
+    const closeInput = input.onClientEof;
+    onClientData = requests.write;
+    // Stdin's close is a control request too: it goes once every chunk before it is answered.
+    // The daemon channel stays open, because an exec channel's End would close stdin on a sealantd
+    // with `exec.attach-stdin.v1`, ahead of chunks still on their way.
+    onClientEof = () => {
+      if (closeInput === undefined) return;
+      void requests
+        .allAnswered()
+        .then(closeInput)
+        .catch(() => undefined);
+    };
+  }
 
   // Pump inbound daemon bytes -> SSH client, THEN relay the exit/close. The ordering here is
   // load-bearing: the `for await` loop only completes after the channel iterator has yielded every
@@ -164,16 +245,7 @@ export const bridgeChannel = (input: {
     onClientData(new Uint8Array(data));
   });
   // Client EOF: half-close outbound only. Inbound (daemon output + End/exit) keeps flowing.
-  // Only end the daemon channel when client bytes travel on the channel itself (`"channel"`):
-  // on exec paths where stdin travels via `writeStdin` / `closeStdin` control requests, sending
-  // a channel End to a daemon with `exec.attach-stdin.v1` closes process stdin directly and can
-  // race ahead of queued `writeStdin` requests.
-  sshChannel.on("end", () => {
-    onClientEof?.();
-    if (input.clientData === "channel" && !channel.isOutboundClosed) {
-      closeQuietly(() => channel.end());
-    }
-  });
+  sshChannel.on("end", onClientEof);
   // SSH channel fully gone: full local teardown of the daemon channel.
   sshChannel.on("close", () => {
     if (!channel.isClosed) {

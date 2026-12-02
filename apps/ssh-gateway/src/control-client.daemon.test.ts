@@ -1,11 +1,15 @@
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
+import { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import { EXEC_ATTACH_STDIN_CAPABILITY } from "@sealant/runtime-client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { bridgeChannel } from "./bridge-channel.js";
 import { ControlClient } from "./control-client.js";
 
 const SEALANTD_BIN =
@@ -69,4 +73,94 @@ describe.skipIf(!hasSealantd)("ControlClient against a real sealantd", () => {
       client.close();
     }
   });
+});
+
+/** OpenSSH's channel-data size: a client piping a file sends it in chunks of this many bytes. */
+const SSH_CHUNK = 32 * 1024;
+
+/**
+ * Pipe `payload` into `sha256sum` through the bridge, as `ssh host sha256sum < file` does: the
+ * client's bytes arrive as 32 KB chunks, then EOF. The command reads only after a second, as
+ * `tar -xzf -` falls behind writing files, so the chunks wait in sealantd meanwhile. Answers what
+ * the command printed and its exit.
+ */
+const pipeThroughSha256sum = async (
+  client: ControlClient,
+  payload: Buffer,
+  stdin: "channel" | "requests",
+): Promise<{ readonly output: string; readonly exitCode: number | string | undefined }> => {
+  const exec = await client.execLogin({ command: "sleep 1; sha256sum", env: {} });
+  const output: Buffer[] = [];
+  let exitCode: number | string | undefined;
+  const ended = new Promise<void>((resolve) => {
+    const sshChannel = Object.assign(
+      new Duplex({
+        read: () => {},
+        write: (chunk: Buffer, _encoding, callback) => {
+          output.push(chunk);
+          callback();
+        },
+        final: (callback) => {
+          resolve();
+          callback();
+        },
+      }),
+      {
+        exit: (status: number | string) => {
+          exitCode = status;
+        },
+      },
+    );
+    bridgeChannel({
+      sshChannel,
+      channel: exec.channel,
+      relayExit: true,
+      ...(stdin === "channel"
+        ? { clientData: "channel" }
+        : {
+            clientData: (data: Uint8Array) => client.writeProcessStdin(exec.processId, data),
+            onClientEof: () => client.closeProcessStdin(exec.processId),
+          }),
+    });
+    for (let offset = 0; offset < payload.length; offset += SSH_CHUNK) {
+      sshChannel.push(payload.subarray(offset, offset + SSH_CHUNK));
+    }
+    sshChannel.push(null);
+  });
+  await ended;
+  return { output: Buffer.concat(output).toString("utf8"), exitCode };
+};
+
+/** Three payloads past what sealantd answers at once as requests: 256 chunks of 32 KB is 8 MB. */
+const payloads = () => Array.from({ length: 3 }, () => randomBytes(12 * 1024 * 1024 + 4321));
+
+const sha256 = (payload: Buffer) => `${createHash("sha256").update(payload).digest("hex")}  -\n`;
+
+describe.skipIf(!hasSealantd)("a large stdin piped to an exec through a real sealantd", () => {
+  it("arrives whole on the exec's channel, three at once, and its EOF closes stdin", async () => {
+    const client = ControlClient.fromStream(connect(socketPath));
+    try {
+      expect(await client.supports()).toContain(EXEC_ATTACH_STDIN_CAPABILITY);
+      const sent = payloads();
+      const results = await Promise.all(
+        sent.map((payload) => pipeThroughSha256sum(client, payload, "channel")),
+      );
+      expect(results).toEqual(sent.map((payload) => ({ output: sha256(payload), exitCode: 0 })));
+    } finally {
+      client.close();
+    }
+  }, 30_000);
+
+  it("arrives whole as control requests, three at once on one connection, for a sealantd that reads none on the channel", async () => {
+    const client = ControlClient.fromStream(connect(socketPath));
+    try {
+      const sent = payloads();
+      const results = await Promise.all(
+        sent.map((payload) => pipeThroughSha256sum(client, payload, "requests")),
+      );
+      expect(results).toEqual(sent.map((payload) => ({ output: sha256(payload), exitCode: 0 })));
+    } finally {
+      client.close();
+    }
+  }, 30_000);
 });

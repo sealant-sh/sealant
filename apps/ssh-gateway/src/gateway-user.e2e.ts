@@ -14,6 +14,8 @@
  * 5. SFTP runs as the workspace's user: an upload into a person's repository (theirs, group
  *    `mend`, setgid, a default ACL) is theirs, in the repository's group, with the ACL inherited,
  *    so another person can edit it; a workspace without a user uploads as root, as before.
+ * 6. A large file piped into a command (`ssh host cmd < file`, `ssh -T host` with it after a
+ *    script) arrives whole, several at once, as VS Code's server install pipes its archive.
  *
  * Needs Docker, OpenSSH's `ssh`, `ssh-keygen` and `sftp`, and a managed per-person image whose
  * sealantd reports `exec.user`: `SEALANT_PROCESS_USER_E2E_IMAGE`, default
@@ -21,7 +23,7 @@
  *   pnpm --filter @sealant/ssh-gateway test:e2e
  */
 import { execFile, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { createConnection, createServer as createNetServer } from "node:net";
@@ -134,7 +136,7 @@ const ssh = (
   key: string,
   extra: readonly string[],
   command?: string,
-  stdin?: string,
+  stdin?: string | Buffer,
   program = "ssh",
 ) =>
   new Promise<{ stdout: string; stderr: string; code: number | null }>((resolve, reject) => {
@@ -316,6 +318,15 @@ afterAll(async () => {
 
 const IDENTITY = 'id -un; echo "$HOME"; stat -c "%U %a" "$HOME"';
 
+/**
+ * A command that reads its stdin only after a second, as `tar -xzf -` falls behind writing files:
+ * meanwhile the client's chunks wait in the workspace, which is when stdin requests pile up.
+ */
+const SLOW_SHA256SUM = "sleep 1; sha256sum";
+
+/** What `sha256sum` prints for a file on its stdin. */
+const sha256 = (file: Buffer) => `${createHash("sha256").update(file).digest("hex")}  -\n`;
+
 describe.skipIf(!runsAsUser)("a workspace's SSH sessions as its user", () => {
   it("lands the owner as the workspace's user, in their 0700 home, in an exec and a PTY shell", async () => {
     workspaceUser = ALICE.name;
@@ -380,6 +391,29 @@ describe.skipIf(!runsAsUser)("a workspace's SSH sessions as its user", () => {
     } finally {
       forward.kill();
     }
+  });
+
+  it("pipes large files into commands whole, three at once, and into a shell after its script", async () => {
+    workspaceUser = ALICE.name;
+    // Past what sealantd answers at once as stdin requests: 256 of OpenSSH's 32 KB chunks is 8 MB.
+    const files = Array.from({ length: 3 }, () => randomBytes(12 * 1024 * 1024 + 4321));
+
+    const piped = await Promise.all(files.map((file) => ssh(keys.alice, [], SLOW_SHA256SUM, file)));
+    expect(piped.map(({ code, stdout }) => ({ code, stdout }))).toEqual(
+      files.map((file) => ({ code: 0, stdout: sha256(file) })),
+    );
+
+    // `ssh -T` runs a plain shell on stdin; bash reads a pipe a byte at a time, so the command on
+    // the first line reads the rest of stdin, up to the client's EOF.
+    const [file] = files;
+    if (file === undefined) throw new Error("no file");
+    const shell = await ssh(
+      keys.alice,
+      ["-T"],
+      undefined,
+      Buffer.concat([Buffer.from(`${SLOW_SHA256SUM}\n`), file]),
+    );
+    expect({ code: shell.code, stdout: shell.stdout }).toEqual({ code: 0, stdout: sha256(file) });
   });
 
   it("refuses another person's key: only the workspace's owner opens a session", async () => {

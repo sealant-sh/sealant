@@ -5,6 +5,7 @@ import ssh2 from "ssh2";
 const { Server, utils } = ssh2;
 
 import { captureProcessError } from "@sealant/observability";
+import { EXEC_ATTACH_STDIN_CAPABILITY } from "@sealant/runtime-client";
 import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
 
 import {
@@ -18,7 +19,7 @@ import {
   type AuthorizedKeyEntry,
   type VerifyFunction,
 } from "./authorized-keys.js";
-import { bridgeChannel } from "./bridge-channel.js";
+import { bridgeChannel, type ClientDataSink, type SshChannelSide } from "./bridge-channel.js";
 import {
   ControlClient,
   EXEC_USER_CAPABILITY,
@@ -144,7 +145,8 @@ const bindClientConnection = (
   // The target the control connection was opened for: a later answer naming another executor
   // means the workspace restarted under this connection, and its channels are refused.
   let controlTarget: WorkspaceSshTarget | undefined;
-  // Whether the daemon runs processes as a user, read once per connection when first needed.
+  // What the daemon names beyond the schema (running processes as a user, an exec's stdin on its
+  // channel, ...), read once per connection when first needed.
   let daemonSupports: Promise<ReadonlySet<string>> | undefined;
   // The interactive run recording this connection (one SSH connection = one run). Undefined until
   // the first channel opens, and stays undefined when recording is unavailable (best-effort).
@@ -257,6 +259,33 @@ const bindClientConnection = (
       }
     }
     return { control, user };
+  };
+
+  /**
+   * Start a login-shell exec and bridge the SSH channel to it. On a sealantd that names
+   * `exec.attach-stdin.v1` the client's stdin rides the exec's own channel, with its flow control,
+   * and the client's EOF ends the channel, which closes stdin after the last byte. An older one drops
+   * what is written on that channel, so stdin goes as control requests there. The capability is
+   * read beside the exec, so it costs no round trip.
+   */
+  const bridgeExec = async (
+    sshChannel: SshChannelSide,
+    control: ControlClient,
+    input: Parameters<ControlClient["execLogin"]>[0],
+  ): Promise<ExecSession> => {
+    daemonSupports ??= control.supports();
+    const [exec, supports] = await Promise.all([
+      control.execLogin(input),
+      daemonSupports.catch(() => new Set<string>()),
+    ]);
+    const stdin: ClientDataSink = supports.has(EXEC_ATTACH_STDIN_CAPABILITY)
+      ? { clientData: "channel" }
+      : {
+          clientData: (data) => control.writeProcessStdin(exec.processId, data),
+          onClientEof: () => control.closeProcessStdin(exec.processId),
+        };
+    bridgeChannel({ sshChannel, channel: exec.channel, relayExit: true, ...stdin });
+    return exec;
   };
 
   // OpenSSH sends every offered key twice (an unsigned probe, then a signed proof), so the API
@@ -507,25 +536,11 @@ const bindClientConnection = (
               // over it (Remote-SSH sees its echoed marker strings as protocol messages).
               // Honor no-pty: a plain stdin-driven login shell over the byte-clean exec
               // path — no echo, no prompts, no terminal.
-              const exec = await control.execLogin({
+              activeExec = await bridgeExec(sshChannel, control, {
                 command: 'exec "${SHELL:-/bin/sh}"',
                 env: sessionEnv,
                 executionId: recordedRunId,
                 user: sessionUser,
-              });
-              activeExec = exec;
-              bridgeChannel({
-                sshChannel,
-                channel: exec.channel,
-                // Stdin travels as writeStdin control requests: the exec-attach channel is
-                // output-only (the daemon registers no inbound sink — bytes written to it drop).
-                clientData: (data) => {
-                  void control.writeProcessStdin(exec.processId, data).catch(() => {});
-                },
-                onClientEof: () => {
-                  void control.closeProcessStdin(exec.processId);
-                },
-                relayExit: true,
               });
               return;
             }
@@ -542,9 +557,7 @@ const bindClientConnection = (
             bridgeChannel({
               sshChannel,
               channel: shell.channel,
-              clientData: (data) => {
-                void control.writeSessionInput(shell.sessionId, data).catch(() => {});
-              },
+              clientData: (data) => control.writeSessionInput(shell.sessionId, data),
               relayExit: true,
             });
           } catch (error) {
@@ -573,25 +586,11 @@ const bindClientConnection = (
             const { control, user } = await sessionChannel();
             const sessionUser = user ?? undefined;
             // §3.3 exec + §3.5 login: exec{/bin/bash -lc <cmd>, attach:true}; End.exit_code -> exit.
-            const exec = await control.execLogin({
+            activeExec = await bridgeExec(sshChannel, control, {
               command: info.command,
               env: sessionEnv,
               executionId: recordedRunId,
               user: sessionUser,
-            });
-            activeExec = exec;
-            bridgeChannel({
-              sshChannel,
-              channel: exec.channel,
-              // Stdin travels as writeStdin control requests: the exec-attach channel is
-              // output-only (the daemon registers no inbound sink — bytes written to it drop).
-              clientData: (data) => {
-                void control.writeProcessStdin(exec.processId, data).catch(() => {});
-              },
-              onClientEof: () => {
-                void control.closeProcessStdin(exec.processId);
-              },
-              relayExit: true,
             });
           } catch (error) {
             console.error("[ssh-gateway] exec session setup failed", {
