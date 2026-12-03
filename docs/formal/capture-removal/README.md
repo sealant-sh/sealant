@@ -41,7 +41,11 @@ commit `docs/formal/tlx.sh` pins ("The checker" below). Read again for SLNT-1464
 checks run `reconcileRuntimeExitsEffect` unchanged on fibers of the worker's scope, so a check still
 in flight at shutdown is interrupted, a crash between two steps that the ledger already allows for,
 and the poll converges it. No ledger transaction, runtime call, guard or order changed; no model
-change.
+change. Read again for SLNT-1479 (2026-12-03): `process-workspace-stop.ts` leaves a run whose launch
+still holds it with no executor on record to that launch. It records the stop request and returns
+`busy` before it reads the drain record, takes the drain claim or asks anything of a runtime, and an
+executor the launch records later goes through the same stop as any other. No ledger transaction,
+removal, guard or order on an executor changed; no model change. `sync` moves to `9f4638c2`.
 
 ## The promise
 

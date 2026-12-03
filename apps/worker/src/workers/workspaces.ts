@@ -115,6 +115,7 @@ import {
   watchRuntimeExitsEffect,
   workspaceEgressSubnets,
   type WorkspaceStopOutcome,
+  type LaunchStopRequest,
   type WorkspaceStopProcessingError,
   publishWorkspaceBuildJobRequested,
   workspaceBuildJobRequestedMessageKind,
@@ -248,6 +249,8 @@ export interface WorkspaceAssemblyShape {
     | undefined;
   /** Stops a Boat launch that failed after its VM was created, at once, beside the sweeps. */
   readonly onLaunchRetained: (runId: string, adapter: RuntimeAdapterId) => void;
+  /** Makes a stop requested while a launch had no executor yet, once the launch records one. */
+  readonly onLaunchStopRequested: (request: LaunchStopRequest) => void;
   /** The shared stop, with the drain budget and label of the path that asks for it. */
   readonly stop: (
     options: StopOptions,
@@ -860,6 +863,28 @@ const makeAssembly: Effect.Effect<
       ),
     );
   };
+  // A stop that arrived while a launch had recorded no executor yet is made the moment the launch
+  // records one, on every runtime: the person asked for it, and the executor was never theirs to
+  // use. The same stop the lifecycle consumer makes, with its drain budget.
+  const onLaunchStopRequested = (request: LaunchStopRequest): void => {
+    runRetainedStop(
+      observedPass(
+        "launch_stop_request",
+        stop(
+          {
+            ...stopBase,
+            runId: request.runId,
+            stopReason: request.stopReason,
+            ...(request.workspaceId === undefined ? {} : { workspaceId: request.workspaceId }),
+          },
+          {
+            budgetMs: LIFECYCLE_STOP_DRAIN_BUDGET_MS,
+            label: "stop requested during launch",
+          },
+        ),
+      ),
+    );
+  };
 
   return {
     db,
@@ -883,6 +908,7 @@ const makeAssembly: Effect.Effect<
     microvmImages:
       microvm === undefined ? undefined : { api: microvm.imageApi, namePrefix: microvm.namePrefix },
     onLaunchRetained,
+    onLaunchStopRequested,
     stop,
   };
 });
@@ -1124,6 +1150,7 @@ const buildOptions = (assembly: WorkspaceAssemblyShape, env: WorkerEnv) => ({
     ? {}
     : { launchMaterialStager: assembly.launchMaterialStager }),
   onLaunchRetained: assembly.onLaunchRetained,
+  onLaunchStopRequested: assembly.onLaunchStopRequested,
 });
 
 // ---------------------------------------------------------------------------------------------

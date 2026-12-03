@@ -25,6 +25,8 @@ import {
   LAUNCH_OWNERSHIP_LOST_MESSAGE,
   WorkspaceRuntimeInstanceRepoInvariantError,
   type WorkspaceLaunchCredentialInjection,
+  type WorkspaceRuntimeInstance,
+  type WorkspaceRuntimeInstanceStopReason,
   workspaceCredentialHomeProviderValues,
 } from "@sealant/db";
 import { currentTraceCarrier, logFailure } from "@sealant/observability";
@@ -180,6 +182,23 @@ export interface ProcessWorkspaceBuildJobEffectOptions {
    * Absent: the sweep's next tick, as always.
    */
   readonly onLaunchRetained?: (runId: string, adapter: RuntimeAdapterId) => void;
+  /**
+   * Told, once, when a write of the launch's executor finds a stop requested of the run: a stop
+   * arrived while the launch had recorded no executor, and left the executor to the launch
+   * (`process-workspace-stop.ts`). What it is told starts that stop at once. Called once the
+   * executor is on the row, never awaited: what it starts is its own. Absent: the reaper finds the
+   * recorded executor (stranded, superseded or expired) on its next tick.
+   */
+  readonly onLaunchStopRequested?: (stop: LaunchStopRequest) => void;
+}
+
+/** A stop requested of a run while it launched (`onLaunchStopRequested`). */
+export interface LaunchStopRequest {
+  readonly runId: string;
+  readonly adapter: RuntimeAdapterId;
+  readonly stopReason: WorkspaceRuntimeInstanceStopReason;
+  /** The run's workspace, when the launch read it: the stop settles its row. */
+  readonly workspaceId?: string;
 }
 
 /** How often a build in progress records what it is doing, when the worker names nothing else. */
@@ -1489,6 +1508,37 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
 
     // The adapter calls the hook from its own Promise code: it records on this job's services.
     const runInJob = Effect.runPromiseWith(yield* Effect.context());
+    // A stop that arrived before this launch recorded its executor left the executor to it: the
+    // request is on the row (`process-workspace-stop.ts`). Each write of the executor reads the row
+    // back, so the first one that lands after the request finds it, and the executor goes to a stop
+    // at once. A stop that arrives after the executor is recorded finds it there itself.
+    let stopHandedOver = false;
+    const handOverRequestedStop = (recorded: WorkspaceRuntimeInstance) =>
+      Effect.gen(function* () {
+        const onLaunchStopRequested = options.onLaunchStopRequested;
+        if (
+          stopHandedOver ||
+          recorded.stopReason === null ||
+          recorded.adapter === null ||
+          recorded.resourceId === null
+        ) {
+          return;
+        }
+        stopHandedOver = true;
+        yield* Effect.logInfo(
+          `Launch of run ${recorded.runId}: a stop (${recorded.stopReason}) was requested while it launched; its executor ${recorded.resourceId} is handed to the stop.`,
+        );
+        if (onLaunchStopRequested === undefined) return;
+        const request: LaunchStopRequest = {
+          runId: recorded.runId,
+          adapter: recorded.adapter,
+          stopReason: recorded.stopReason,
+          ...(labelWorkspaceId === undefined ? {} : { workspaceId: labelWorkspaceId }),
+        };
+        yield* Effect.sync(() => onLaunchStopRequested(request)).pipe(
+          swallowingFailure("stop-request hand-over"),
+        );
+      });
     const recordReadyIdentity =
       (runId: string) =>
       (identity: RuntimeLaunchIdentity): Promise<void> => {
@@ -1513,7 +1563,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                 : { runtimeDeadlineAt: new Date(identity.deadline) }),
               sourceKind,
             })
-            .pipe(Effect.asVoid),
+            .pipe(Effect.flatMap(handOverRequestedStop)),
         );
       };
 
@@ -1633,6 +1683,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           sourceKind,
         })
         .pipe(
+          Effect.tap(handOverRequestedStop),
           // The executor is up; failing to record it must not get it removed. A capture-sourced
           // one is recorded retained (drained, then stopped); anything else fails as before.
           Effect.mapError((cause) =>

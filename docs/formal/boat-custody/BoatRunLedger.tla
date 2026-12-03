@@ -118,7 +118,7 @@ VARIABLES
     coreOp,       \* deletion_operation_id recorded: "null" | "pending" | "completed"
     status,       \* workspace_runtime_instances.status: "pending" | "ready" | "failed" | "stopped"
     stopAsked,    \* workspace_runtime_instances.stop_reason is set
-    stopJob,      \* the stop job (process-workspace-stop.ts): "none" | "mark" | "done"
+    stopJob,      \* the stop job (process-workspace-stop.ts): "none" | "left" | "mark" | "done"
     lease,        \* the launch owner's lease has not lapsed
     window,       \* createAgeMs < BOAT_CREATE_REPLAY_WINDOW_MS (23 h)
     \* actors
@@ -287,13 +287,21 @@ StopAsked ==
     /\ UNCHANGED <<boatVars, rowVars, status, stopJob, lease, window, actorVars,
                    sends, lost, retries, lapses, crashes>>
 
-\* The stop job (processWorkspaceStop): reads the runtime row; a run with no VM on record
-\* (resource_id null) skips the adapter and is recorded stopped by markStopped, an UPDATE guarded
-\* only on status <> 'stopped', whatever its launch is doing. One with a VM goes to the adapter,
-\* whose removal is the Removal actor below.
+\* The stop job (processWorkspaceStop): reads the runtime row. One with a VM on record goes to the
+\* adapter, whose removal is the Removal actor below. A run with no VM on record whose launch still
+\* holds it (`pending`, a launch owner: `launchHasNoExecutorYet`) is left to the launch: the stop
+\* request stays on the row (markStopRequested, here `stopAsked`) and the row stays `pending`, so
+\* the launch's own writes land; the stop runs again once the launch records a VM (the launch
+\* hands it over, `onLaunchStopRequested`) or ends without one (the convergence's nudge). Any other
+\* run with no VM on record is recorded stopped by markStopped, an UPDATE guarded only on
+\* status <> 'stopped'. The row read again after markStopRequested is the same read here: the
+\* model's stop request is set before the job runs.
 StopJobReads ==
-    /\ stopAsked /\ stopJob = "none" /\ status # "stopped"
-    /\ stopJob' = IF sandbox = "null" THEN "mark" ELSE "done"
+    /\ stopAsked /\ stopJob \in {"none", "left"} /\ status # "stopped"
+    /\ stopJob = "left" => (sandbox # "null" \/ status # "pending")
+    /\ stopJob' = CASE sandbox # "null"   -> "done"
+                    [] status = "pending" -> "left"
+                    [] OTHER              -> "mark"
     /\ UNCHANGED <<boatVars, rowVars, status, stopAsked, lease, window, actorVars, boundVars>>
 
 StopJobMarksStopped ==
@@ -856,7 +864,7 @@ TypeOK ==
     /\ absent \in {"null", "never-created", "not-found", "deletion-completed"}
     /\ coreOp \in {"null", "pending", "completed"}
     /\ status \in {"pending", "ready", "failed", "stopped"}
-    /\ stopJob \in {"none", "mark", "done"}
+    /\ stopJob \in {"none", "left", "mark", "done"}
     /\ \A a \in Actors : inbox[a] \in Kinds \cup {"none"}
 
 (* THE PROPERTY. Once sealant commits an absence the run leaves every      *)

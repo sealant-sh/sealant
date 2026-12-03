@@ -167,7 +167,12 @@ export interface ConnectedAccountDefaultInput {
 
 export interface UpdateConnectedAccountSyncStateInput {
   readonly id: string;
-  readonly metadata?: Record<string, unknown>;
+  /**
+   * Keys to set in the stored metadata, merged into it in one statement: every other key stays as
+   * the row holds it at the write, never as the caller read it. A refresh, a sync-back or a
+   * reconnect may have written `expiresAt` since.
+   */
+  readonly metadataPatch?: Record<string, unknown>;
   readonly lastSyncedAt?: Date;
   readonly lastUsedAt?: Date;
 }
@@ -255,7 +260,7 @@ export interface ConnectedAccountRepoService {
   readonly replacePayload: (
     input: ReplaceConnectedAccountPayloadInput,
   ) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
-  /** Bookkeeping after launches/sync-backs (last_used_at, last_synced_at, metadata refresh). */
+  /** Bookkeeping after launches, sync-backs and sweeps (last_used_at, last_synced_at, metadata keys). */
   readonly updateSyncState: (
     input: UpdateConnectedAccountSyncStateInput,
   ) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
@@ -590,8 +595,12 @@ export const ConnectedAccountRepoLive = Layer.effect(
         withConnectedAccountRepoError(
           "updateSyncState",
           Effect.gen(function* () {
-            const set: Partial<NewConnectedAccount> = {
-              ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
+            const set = {
+              ...(input.metadataPatch === undefined
+                ? {}
+                : {
+                    metadata: sql`coalesce(${connectedAccounts.metadata}, '{}'::jsonb) || ${JSON.stringify(input.metadataPatch)}::jsonb`,
+                  }),
               ...(input.lastSyncedAt === undefined ? {} : { lastSyncedAt: input.lastSyncedAt }),
               ...(input.lastUsedAt === undefined ? {} : { lastUsedAt: input.lastUsedAt }),
             };
