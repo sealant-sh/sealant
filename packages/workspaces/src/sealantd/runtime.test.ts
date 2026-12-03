@@ -12,7 +12,7 @@
  * (which CI's Tests job runs) supplies the pinned one and refuses the skip.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -21,6 +21,8 @@ import { fileURLToPath } from "node:url";
 
 import { StreamKind, RuntimeState } from "@sealant/runtime-client";
 import {
+  asEvent,
+  asResponse,
   CaptureClass,
   CaptureClassSnapsSchema,
   CaptureOverdueSchema,
@@ -28,6 +30,7 @@ import {
   CaptureStatusReportSchema,
   create,
   type EventEnvelope,
+  FrameDecoder,
 } from "@sealant/runtime-protocol";
 import { Cause, Effect, Exit, Layer, Option, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
@@ -79,7 +82,7 @@ const daemonVersion = (() => {
       JSON.parse(readFileSync(new URL("../images/boat/runtime-pin.json", import.meta.url), "utf8")),
     );
   if (createHash("sha256").update(readFileSync(SEALANTD_BIN)).digest("hex") === pin.sealantd) {
-    // `ghcr.io/…/sealantd-next:0.21.0-next.233@sha256:…`: the first x.y.z is the tag's.
+    // `ghcr.io/…/sealantd-next:0.21.0-next.235@sha256:…`: the first x.y.z is the tag's.
     return versionIn(pin.source);
   }
   const printed = spawnSync(SEALANTD_BIN, ["--print-capabilities"], {
@@ -162,6 +165,31 @@ const LocalSocketTransportLive = Layer.succeed(SealantTransport, localSocketTran
 
 /** The runtime service wired to the local-socket test transport. */
 const TestLayer = SealantRuntimeLive.pipe(Layer.provide(LocalSocketTransportLive));
+
+/** A local sealantd that several connections can reach, torn down with the test. */
+const spawnDaemon = async (): Promise<string> => {
+  const dir = mkdtempSync(`${tmpdir()}/sealantd-unit-`);
+  const socketPath = `${dir}/control.sock`;
+  const child = spawn(
+    SEALANTD_BIN,
+    ["--socket", socketPath, "--workspace", dir, "--log-level", "warn"],
+    {
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
+  spawned.push({ child, dir });
+  for (let attempt = 0; attempt < 200 && !existsSync(socketPath); attempt++) await delay(25);
+  if (!existsSync(socketPath)) throw new Error("sealantd never created its control socket");
+  return socketPath;
+};
+
+const until = async (condition: () => boolean, ms = 3_000): Promise<void> => {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error("timed out");
+    await delay(10);
+  }
+};
 
 const TARGET = {
   kind: "docker-exec" as const,
@@ -527,6 +555,140 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
     expect(openedDuplex).toBeDefined();
     expect(openedDuplex?.destroyed).toBe(true);
   });
+
+  it("says a session's connection has gone once its daemon goes", async () => {
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const session = yield* runtime.connect(TARGET, { muteEvents: true });
+          yield* session.health;
+          for (const { child } of spawned) child.kill("SIGKILL");
+          yield* session.closed.pipe(Effect.timeout("5 seconds"));
+        }),
+      ).pipe(Effect.provide(TestLayer)),
+    );
+  });
+
+  it("sends a connection opened muted no events, and the one that reads them every one", async () => {
+    const socketPath = await spawnDaemon();
+    /** Per connection, in the order opened: what sealantd sent it. */
+    const taps: Array<{ muteAcknowledged: boolean; eventsAfterMute: number; events: number }> = [];
+    const sharedDaemon: SealantTransportService = {
+      open: () =>
+        Effect.acquireRelease(
+          Effect.promise(async () => {
+            const socket = connect(socketPath);
+            await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+            const tap = { muteAcknowledged: false, eventsAfterMute: 0, events: 0 };
+            taps.push(tap);
+            const decoder = new FrameDecoder();
+            socket.on("data", (chunk: Buffer) => {
+              for (const message of decoder.push(chunk)) {
+                if (asEvent(message) !== undefined) {
+                  tap.events += 1;
+                  if (tap.muteAcknowledged) tap.eventsAfterMute += 1;
+                }
+                // The only request answered `accepted` here is the mute.
+                if (asResponse(message)?.outcome?.outcome.value?.result.case === "accepted") {
+                  tap.muteAcknowledged = true;
+                }
+              }
+            });
+            return socket;
+          }),
+          (socket) => Effect.sync(() => socket.destroy()),
+        ),
+    };
+
+    const events = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const muted = yield* runtime.connect(TARGET, { muteEvents: true });
+          const telemetry = yield* runtime.connect(TARGET);
+          yield* Effect.promise(() => until(() => taps[0]?.muteAcknowledged === true));
+          const accepted = yield* telemetry.exec({
+            executable: "/bin/sh",
+            args: ["-c", "echo muted"],
+            stdin: false,
+          });
+          const seen = yield* telemetry.events.pipe(
+            Stream.filter((event: EventEnvelope) => event.processId === accepted.processId),
+            Stream.takeUntil((event: EventEnvelope) => event.payload.case === "processExited"),
+            Stream.runCollect,
+          );
+          // Muted, it still answers.
+          yield* muted.health;
+          return seen;
+        }),
+      ).pipe(
+        Effect.provide(
+          SealantRuntimeLive.pipe(Layer.provide(Layer.succeed(SealantTransport, sharedDaemon))),
+        ),
+      ),
+    );
+
+    expect(Array.from(events, (event) => event.payload.case)).toContain("processExited");
+    expect(taps[1]?.events).toBeGreaterThan(0);
+    expect(taps[0]?.eventsAfterMute).toBe(0);
+  });
+
+  it("holds a forward's workspace side back while its reader waits, and delivers all 72 MiB", async () => {
+    const LARGE = 72 * 1024 * 1024;
+    const payload = randomBytes(LARGE);
+    let written = 0;
+    let wroteAll = false;
+    const source = createServer((socket) => {
+      socket.on("error", () => undefined);
+      const pump = () => {
+        while (written < payload.length) {
+          const chunk = payload.subarray(written, written + 256 * 1024);
+          written += chunk.length;
+          if (!socket.write(chunk)) {
+            socket.once("drain", pump);
+            return;
+          }
+        }
+        socket.end(() => (wroteAll = true));
+      };
+      pump();
+    });
+    await new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve));
+    const address = source.address();
+    if (address === null || typeof address === "string") throw new Error("no TCP port");
+
+    try {
+      const result = await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SealantRuntime;
+            const session = yield* runtime.connect(TARGET, { muteEvents: true });
+            const forward = yield* session.openForward(address.port);
+            return yield* Effect.promise(async () => {
+              // The reader takes nothing for a while, as a WebSocket client that stopped reading.
+              const deadline = Date.now() + 3_000;
+              while (!wroteAll && Date.now() < deadline) await delay(50);
+              const writtenWhileWaiting = written;
+              const hash = createHash("sha256");
+              let received = 0;
+              for await (const chunk of forward.channel) {
+                received += chunk.byteLength;
+                hash.update(chunk);
+              }
+              return { writtenWhileWaiting, received, digest: hash.digest("hex") };
+            });
+          }),
+        ).pipe(Effect.provide(TestLayer)),
+      );
+
+      expect(result.received).toBe(LARGE);
+      expect(result.digest).toBe(createHash("sha256").update(payload).digest("hex"));
+      expect(result.writtenWhileWaiting).toBeLessThan(LARGE / 2);
+    } finally {
+      source.close();
+    }
+  }, 60_000);
 });
 
 describe("captureFlushReportFromWire", () => {

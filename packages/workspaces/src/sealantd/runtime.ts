@@ -735,17 +735,22 @@ const unwrapEffectCause = (cause: unknown): unknown =>
  */
 interface ControlConnection {
   readonly lost: () => boolean;
+  /** Resolves once the connection has gone, from either end. */
+  readonly closed: Promise<void>;
 }
 
 const watchConnection = (duplex: Duplex): ControlConnection => {
   let lost = false;
+  const { promise: closed, resolve } = Promise.withResolvers<void>();
   const onLost = () => {
     lost = true;
+    resolve();
   };
   duplex.once("close", onLost);
   duplex.once("end", onLost);
   duplex.once("error", onLost);
-  return { lost: () => lost || duplex.destroyed };
+  if (duplex.destroyed) onLost();
+  return { lost: () => lost || duplex.destroyed, closed };
 };
 
 /** Maps an unknown defect from the SDK boundary onto the typed `SealantError` channel. */
@@ -1466,7 +1471,32 @@ export interface SealantSession {
    * waiting, so it waits for as long as nobody reads `events` or they never stop coming.
    */
   readonly eventsReadThrough: Effect.Effect<bigint>;
+  /**
+   * Succeeds once the control connection has gone, from either end: the daemon or the transport
+   * closed it, or the scope released it. What tells a connection that reads no events (a muted
+   * one's {@link SealantSession.events} ends at once) that it is no longer usable.
+   */
+  readonly closed: Effect.Effect<void>;
 }
+
+/** Options for {@link SealantRuntimeService.connect}. */
+export interface SealantConnectOptions {
+  /**
+   * Nothing reads this connection's {@link SealantSession.events}: sealantd stops sending them
+   * (`events.mute.v1`), and the session's `events` ends at once. For a connection that only makes
+   * requests and opens channels; one that waits on events (an exec's exit) must not set it.
+   */
+  readonly muteEvents?: boolean;
+}
+
+/**
+ * How far sealantd may run ahead of a channel's reader on every output channel a session opens (an
+ * attach, a forward, an attached exec): `channel.output-window.v1`. A slow reader then holds back
+ * only its own channel, and the bytes waiting for it stay within this, rather than growing to the
+ * channel's unread-bytes cap and failing there. 2 MiB keeps a 1 Gbit/s link with a 15 ms round trip
+ * busy. A daemon without the capability sends as before.
+ */
+export const SEALANTD_OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024;
 
 /** The runtime service: opens scoped sessions over whichever `SealantTransport` is provided. */
 export interface SealantRuntimeService {
@@ -1477,6 +1507,7 @@ export interface SealantRuntimeService {
    */
   readonly connect: (
     target: SealantTarget,
+    options?: SealantConnectOptions,
   ) => Effect.Effect<SealantSession, SealantError, Scope.Scope>;
   readonly openForwardConnection: (
     target: SealantTarget,
@@ -2068,6 +2099,8 @@ const makeSession = (
     ),
 
   eventsReadThrough: counted.readThrough,
+
+  closed: Effect.promise(() => connection.closed),
 });
 
 /** Builds the runtime service around a resolved transport (captured once at layer construction). */
@@ -2087,7 +2120,7 @@ const refuseUnboundForward = <
       );
 
 const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeService => ({
-  connect: (target) =>
+  connect: (target, options) =>
     Effect.withSpan(
       Effect.gen(function* () {
         yield* Effect.annotateCurrentSpan("sealant.daemon.transport", target.kind);
@@ -2104,7 +2137,11 @@ const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeS
             // daemon's `sealantd.control.<method>` span continues this trace; with telemetry off,
             // none.
             Effect.sync(() =>
-              SealantClient.fromStream(duplex, { traceContext: callingFiberTraceparent }),
+              SealantClient.fromStream(duplex, {
+                traceContext: callingFiberTraceparent,
+                outputWindowBytes: SEALANTD_OUTPUT_WINDOW_BYTES,
+                muteEvents: options?.muteEvents === true,
+              }),
             ),
           ),
           (c) => Effect.sync(() => c.close()),

@@ -11,7 +11,7 @@ import { Channel, type ChannelTransport } from "@sealant/runtime-client";
 import { StreamEndSchema } from "@sealant/runtime-protocol";
 import { describe, expect, it } from "vitest";
 
-import { bridgeChannel } from "./bridge-channel.js";
+import { bridgeChannel, bridgeForward } from "./bridge-channel.js";
 
 const nothingToDrain = () => {};
 
@@ -19,6 +19,7 @@ const nothingToDrain = () => {};
 const connection = (state: { full?: boolean; gone?: boolean } = {}) => {
   const sent: string[] = [];
   let ends = 0;
+  let released = 0;
   let drain = nothingToDrain;
   const transport: ChannelTransport = {
     sendData: (_channelId, data) => {
@@ -31,9 +32,19 @@ const connection = (state: { full?: boolean; gone?: boolean } = {}) => {
     sendEnd: () => {
       ends += 1;
     },
-    release: () => {},
+    // The client closes a released channel on sealantd (`closeForward` for a forward).
+    release: () => {
+      released += 1;
+    },
   };
-  return { transport, sent, ends: () => ends, drain: () => drain(), state };
+  return {
+    transport,
+    sent,
+    ends: () => ends,
+    released: () => released,
+    drain: () => drain(),
+    state,
+  };
 };
 
 /** The SSH side: what the client sends arrives as `data`; what the bridge writes is discarded. */
@@ -387,5 +398,29 @@ describe("workspace output relayed to a client that falls behind", () => {
     );
     expect(client.seen.some((line) => line.startsWith("exit:"))).toBe(false);
     expect(client.ssh.writableEnded).toBe(true);
+  });
+});
+
+describe("a forward whose SSH channel cannot be accepted", () => {
+  it("is closed on the workspace at once, not half-closed", () => {
+    const link = connection();
+    const channel = new Channel("ch_forward", link.transport);
+
+    bridgeForward(() => undefined, channel);
+
+    expect(channel.isClosed).toBe(true);
+    expect(link.released()).toBe(1);
+  });
+
+  it("is bridged when it is accepted", () => {
+    const link = connection();
+    const channel = new Channel("ch_forward", link.transport);
+    const ssh = sshChannel();
+
+    bridgeForward(() => ssh, channel);
+    ssh.emit("data", Buffer.from("GET /"));
+
+    expect(link.sent).toEqual(["GET /"]);
+    expect(link.released()).toBe(0);
   });
 });

@@ -1,13 +1,16 @@
 /**
  * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
  * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
- * ran, stderr reaches the client's stderr, and a command asked for with a terminal gets one. Only
- * the API is a stand-in, answering the routes the gateway calls.
+ * ran, stderr reaches the client's stderr, a command asked for with a terminal gets one, a slow
+ * reader gets all of a large forward, and a control connection that failed or dropped is opened
+ * again. Only the API is a stand-in, answering the routes the gateway calls; the gateway reaches
+ * the daemon through a relay the tests can cut.
  */
 import { spawn } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createServer as createNetServer } from "node:net";
+import { connect as connectSocket, createServer as createNetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -51,6 +54,11 @@ const freePort = () =>
   });
 
 let stopDaemon: (() => void) | undefined;
+let relay: Server | undefined;
+/** Every connection through the relay, gateway side, until it closes. */
+const relayed = new Set<Socket>();
+/** How many more `ssh-target` answers the stand-in API refuses, as an API restarting would. */
+let refuseTargets = 0;
 let api: Server | undefined;
 let gateway: { stop: () => Promise<void> } | undefined;
 let gatewayPort = 0;
@@ -73,10 +81,30 @@ beforeAll(async () => {
   }
   if (!existsSync(socketPath)) throw new Error("sealantd never created its control socket");
 
+  // The gateway's control connections go through this relay, so a test can cut them as a
+  // dropped network or a restarting workspace proxy would.
+  const relayPath = `${dir}/relay.sock`;
+  relay = createNetServer((gatewaySide) => {
+    const daemonSide = connectSocket(socketPath);
+    relayed.add(gatewaySide);
+    gatewaySide.once("close", () => {
+      relayed.delete(gatewaySide);
+      daemonSide.destroy();
+    });
+    daemonSide.once("close", () => gatewaySide.destroy());
+    gatewaySide.on("error", () => undefined);
+    daemonSide.on("error", () => undefined);
+    gatewaySide.pipe(daemonSide).pipe(gatewaySide);
+  });
+  await new Promise<void>((resolve) => relay?.listen(relayPath, resolve));
+
   api = createHttpServer((request, response) => {
     request.resume();
     request.on("end", () => {
-      response.writeHead(request.url === `/v1/workspaces/${WORKSPACE_ID}/ssh-target` ? 200 : 503, {
+      const isTarget = request.url === `/v1/workspaces/${WORKSPACE_ID}/ssh-target`;
+      const refused = isTarget && refuseTargets > 0;
+      if (refused) refuseTargets -= 1;
+      response.writeHead(isTarget && !refused ? 200 : 503, {
         "content-type": "application/json",
       });
       response.end(
@@ -88,7 +116,7 @@ beforeAll(async () => {
             resourceId: "container-1",
             reference: "container-1",
             status: "ready",
-            endpoint: `unix://${socketPath}`,
+            endpoint: `unix://${relayPath}`,
           },
           // Runs as whoever runs this sealantd.
           sessionUser: null,
@@ -119,6 +147,10 @@ afterAll(async () => {
   await new Promise<void>((resolve) =>
     api === undefined ? resolve() : api.close(() => resolve()),
   );
+  for (const socket of relayed) socket.destroy();
+  await new Promise<void>((resolve) =>
+    relay === undefined ? resolve() : relay.close(() => resolve()),
+  );
   stopDaemon?.();
 });
 
@@ -148,7 +180,11 @@ interface Finished {
  * opens: a short command's whole run can arrive with the open, and an exit nobody listens for
  * yet is not kept.
  */
-const execOn = (client: SshClient, command: string, options: { pty?: boolean } = {}) =>
+const execOn = (
+  client: SshClient,
+  command: string,
+  options: { pty?: boolean | string; env?: Record<string, string> } = {},
+) =>
   new Promise<{
     readonly channel: ClientChannel;
     /** What it printed so far. */
@@ -157,7 +193,12 @@ const execOn = (client: SshClient, command: string, options: { pty?: boolean } =
   }>((resolve, reject) => {
     client.exec(
       command,
-      options.pty === true ? { pty: { term: "xterm" } } : {},
+      {
+        ...(options.pty === undefined || options.pty === false
+          ? {}
+          : { pty: { term: options.pty === true ? "xterm" : options.pty } }),
+        ...(options.env === undefined ? {} : { env: options.env }),
+      },
       (error, channel) => {
         if (error !== undefined) {
           reject(error);
@@ -176,6 +217,14 @@ const execOn = (client: SshClient, command: string, options: { pty?: boolean } =
       },
     );
   });
+
+const until = async (condition: () => boolean, what: string, ms = 3_000) => {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
 
 /** The first number `output` holds after `label=`, once it does. */
 const printedNumber = async (output: () => string, label: string) => {
@@ -277,4 +326,138 @@ describe.skipIf(!hasSealantd)("a command's output through the gateway", () => {
       client.end();
     }
   });
+});
+
+describe.skipIf(!hasSealantd)("the terminal a command runs in", () => {
+  it("is the one the client's pty-req names when it sent no TERM", async () => {
+    const client = await connected();
+    try {
+      const { finished } = await execOn(client, 'echo "TERM=$TERM"', { pty: "vt220" });
+      expect((await finished).stdout).toContain("TERM=vt220");
+    } finally {
+      client.end();
+    }
+  });
+
+  it("is the TERM the client sent, over its pty-req's", async () => {
+    const client = await connected();
+    try {
+      const { finished } = await execOn(client, 'echo "TERM=$TERM"', {
+        pty: "vt220",
+        env: { TERM: "screen-256color" },
+      });
+      expect((await finished).stdout).toContain("TERM=screen-256color");
+    } finally {
+      client.end();
+    }
+  });
+});
+
+describe.skipIf(!hasSealantd)(
+  "a connection kept open while its control connection fails",
+  { timeout: 15_000 },
+  () => {
+    it("opens the next channel after the first could not reach the workspace", async () => {
+      const client = await connected();
+      try {
+        refuseTargets = 1;
+        const refused = await (await execOn(client, "echo first")).finished;
+        expect(refused.stderr).toContain("could not start the command");
+        expect(refused.code).toBe(1);
+
+        expect(await (await execOn(client, "echo second")).finished).toEqual({
+          stdout: "second\n",
+          stderr: "",
+          code: 0,
+        });
+      } finally {
+        refuseTargets = 0;
+        client.end();
+      }
+    });
+
+    it("opens the next channel after its control connection dropped", async () => {
+      const client = await connected();
+      try {
+        expect((await (await execOn(client, "echo before")).finished).stdout).toBe("before\n");
+        const dropped = relayed.size;
+        for (const socket of relayed) socket.destroy();
+        expect(dropped).toBeGreaterThan(0);
+        await until(() => relayed.size === 0, "the relay to close the dropped connection");
+        // The gateway sees its control connection close a moment after the relay does.
+        await new Promise((resolve) => setTimeout(resolve, 100));
+
+        expect(await (await execOn(client, "echo after")).finished).toEqual({
+          stdout: "after\n",
+          stderr: "",
+          code: 0,
+        });
+      } finally {
+        client.end();
+      }
+    });
+  },
+);
+
+/** 72 MiB: past the 64 MiB a daemon channel holds unread before it fails. */
+const LARGE = 72 * 1024 * 1024;
+
+describe.skipIf(!hasSealantd)("a large forward to a client that reads slowly", () => {
+  it("arrives whole and exact, with the workspace side held back while the client waits", async () => {
+    const payload = randomBytes(LARGE);
+    let written = 0;
+    let wroteAll = false;
+    const source = createNetServer((socket) => {
+      socket.on("error", () => undefined);
+      const CHUNK = 256 * 1024;
+      const pump = () => {
+        while (written < payload.length) {
+          const chunk = payload.subarray(written, written + CHUNK);
+          written += chunk.length;
+          if (!socket.write(chunk)) {
+            socket.once("drain", pump);
+            return;
+          }
+        }
+        socket.end(() => (wroteAll = true));
+      };
+      pump();
+    });
+    await new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve));
+    const address = source.address();
+    if (address === null || typeof address === "string") throw new Error("no port");
+    const client = await connected();
+    try {
+      const forward = await new Promise<ClientChannel>((resolve, reject) => {
+        client.forwardOut("127.0.0.1", 0, "127.0.0.1", address.port, (error, channel) =>
+          error === undefined ? resolve(channel) : reject(error),
+        );
+      });
+      // The client takes nothing for a while: the workspace must wait for it, not send on.
+      forward.pause();
+      const deadline = Date.now() + 3_000;
+      while (!wroteAll && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+      const writtenWhileWaiting = written;
+
+      const hash = createHash("sha256");
+      let received = 0;
+      await new Promise<void>((resolve) => {
+        forward.on("data", (chunk: Buffer) => {
+          received += chunk.length;
+          hash.update(chunk);
+        });
+        forward.once("close", () => resolve());
+        forward.resume();
+      });
+
+      expect(received).toBe(LARGE);
+      expect(hash.digest("hex")).toBe(createHash("sha256").update(payload).digest("hex"));
+      expect(writtenWhileWaiting).toBeLessThan(LARGE / 2);
+    } finally {
+      client.end();
+      source.close();
+    }
+  }, 60_000);
 });

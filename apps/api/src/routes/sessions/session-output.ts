@@ -147,7 +147,8 @@ const settledOrCut = (session: WorkspaceSession): SessionOutput =>
 
 /**
  * A daemon connection to the session's workspace, for as long as the stream's scope lives; none
- * when the workspace has no ready runtime or its daemon cannot be reached.
+ * when the workspace has no ready runtime or its daemon cannot be reached. It reads the session's
+ * journal and never events, so sealantd sends it none.
  */
 export const connectToSessionDaemon = (session: WorkspaceSession) =>
   Effect.gen(function* () {
@@ -156,7 +157,7 @@ export const connectToSessionDaemon = (session: WorkspaceSession) =>
     );
     if (target === undefined) return Option.none<SealantSession>();
     const runtime = yield* SealantRuntime;
-    return yield* runtime.connect(target).pipe(
+    return yield* runtime.connect(target, { muteEvents: true }).pipe(
       Effect.map(Option.some),
       Effect.catch((error) =>
         Effect.logWarning("could not reach the session's daemon; reading its record").pipe(

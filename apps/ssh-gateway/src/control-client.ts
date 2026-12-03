@@ -37,6 +37,26 @@ typed SDK wrapper yet, so we drive them through the SDK's low-level `request()` 
 /** Login-shell semantics (gateway-spec §3.5): reproduce the inner sshd's `login -l` / `login -lc`. */
 const LOGIN_SHELL = "/bin/bash";
 
+/**
+ * How far sealantd may run ahead of the SSH client on an attached terminal, an SFTP channel or a
+ * forward (`channel.output-window.v1`). 2 MiB keeps a 1 Gbit/s link with 15 ms of round trip busy,
+ * and at most that much waits in the gateway per channel however slowly the client reads.
+ */
+export const OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024;
+
+/**
+ * The connection carries requests and channels, never events: sealantd stops sending them
+ * (`events.mute.v1`), and every channel it opens through the client's openers takes an output
+ * window. An exec does not: it is opened through `request` and `openChannel` to carry `env` and
+ * `user`, which the client's windowed `execAttached` does not take, so it stays bounded by the
+ * channel's unread-bytes cap.
+ */
+const clientOptions = {
+  traceContext: callingFiberTraceparent,
+  muteEvents: true,
+  outputWindowBytes: OUTPUT_WINDOW_BYTES,
+} as const;
+
 /** The capability a daemon names when it starts executions and sessions as a user. */
 export const EXEC_USER_CAPABILITY = "exec.user";
 
@@ -85,18 +105,33 @@ const unexpectedResult = (expected: string, result: CommandResult["result"]): Er
 export class ControlClient {
   readonly #transport: ControlTransport;
   readonly #client: SealantClient;
+  /**
+   * Resolves once the connection has closed, from either end: the daemon or the network dropped
+   * it, the client gave up on a silent one, or `close()` was called. Nothing sent on it is
+   * answered after that, and a channel that needs the daemon needs a new connection.
+   */
+  readonly closed: Promise<void>;
 
   private constructor(transport: ControlTransport, client: SealantClient) {
     this.#transport = transport;
     this.#client = client;
+    const { stream } = transport;
+    this.closed = new Promise((resolve) => {
+      if (stream.destroyed) {
+        resolve();
+        return;
+      }
+      // A `docker exec -i` stdio Duplex may emit "end" without "close", as the client notes.
+      stream.once("close", () => resolve());
+      stream.once("end", () => resolve());
+      stream.once("error", () => resolve());
+    });
   }
 
   /** Open the transport for `target` and build a control client over its framed stream. */
   static open(target: SealantTarget): ControlClient {
     const transport = openControlTransport(target);
-    const client = SealantClient.fromStream(transport.stream, {
-      traceContext: callingFiberTraceparent,
-    });
+    const client = SealantClient.fromStream(transport.stream, clientOptions);
     return new ControlClient(transport, client);
   }
 
@@ -111,9 +146,7 @@ export class ControlClient {
         stream.destroy();
       },
     };
-    const client = SealantClient.fromStream(transport.stream, {
-      traceContext: callingFiberTraceparent,
-    });
+    const client = SealantClient.fromStream(transport.stream, clientOptions);
     return new ControlClient(transport, client);
   }
 
@@ -131,7 +164,9 @@ export class ControlClient {
   /**
    * Open a login interactive PTY session and attach to its output as a byte channel (§3.3 shell,
    * §3.5 login semantics). `openSession{shell:/bin/bash, args:["-l"]}` reproduces `login -l`, and
-   * with a `command`, `["-lc", command]` runs it in the terminal (`ssh -t host cmd`).
+   * with a `command`, `["-lc", command]` runs it in the terminal (`ssh -t host cmd`). The attach
+   * replays the session's journal from its start, so what it printed before the attach (a prompt,
+   * or all of a quick command's output) reaches the client too.
    */
   async openShell(input: {
     /** Run this in the terminal instead of an interactive login shell. */
@@ -357,9 +392,12 @@ export class ControlClient {
     this.#transport.close();
   }
 
-  /** Attach (interactive) to a session id and return its byte channel. */
+  /** Attach (interactive) to a new session from its journal's first record. */
   async #attachSession(sessionId: string): Promise<{ result: StreamAttached; channel: Channel }> {
-    return this.#client.attachSession(sessionId, AttachMode.INTERACTIVE);
+    return this.#client.attachSession(sessionId, {
+      mode: AttachMode.INTERACTIVE,
+      fromSequence: 0n,
+    });
   }
 
   /**

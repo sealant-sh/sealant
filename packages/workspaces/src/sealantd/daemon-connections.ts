@@ -11,25 +11,12 @@
  * calls at once run on connections of their own (up to `DAEMON_CONNECTION_LIMITS.perDaemon`), and
  * calls one after another reuse one.
  *
- * Only request/response calls borrow (`DaemonRpc`). sealantd sends every event to every control
- * connection, so a pooled connection drains its events to nowhere; anything that reads events,
- * attaches to a session's output or forwards a port opens a connection of its own with
+ * Only request/response calls borrow (`DaemonRpc`). A pooled connection reads no events, so it
+ * mutes them: sealantd sends it none, and its answers never queue behind them. Anything that reads
+ * events, attaches to a session's output or forwards a port opens a connection of its own with
  * `SealantRuntime.connect`.
  */
-import { logFailure } from "@sealant/observability";
-import {
-  Cause,
-  Context,
-  Duration,
-  Effect,
-  Equal,
-  Exit,
-  Hash,
-  Layer,
-  Pool,
-  RcMap,
-  Stream,
-} from "effect";
+import { Cause, Context, Duration, Effect, Equal, Exit, Hash, Layer, Pool, RcMap } from "effect";
 import * as Scope from "effect/Scope";
 
 import {
@@ -110,14 +97,11 @@ export class DaemonConnections extends Context.Service<
 
     const connect = (target: SealantTarget) =>
       Effect.gen(function* () {
-        const session = yield* runtime.connect(target);
-        // The daemon sends this connection every event of every process. Nothing here reads them,
-        // so they are drained, and the drain ending says the daemon closed the connection.
+        const session = yield* runtime.connect(target, { muteEvents: true });
+        // A muted connection's events end at once, so its close is watched instead: it says the
+        // daemon or the transport ended the connection.
         let lost = false;
-        yield* session.events.pipe(
-          Stream.runDrain,
-          Effect.ignore,
-          logFailure("daemon connection event drain failed"),
+        yield* session.closed.pipe(
           Effect.ensuring(
             Effect.sync(() => {
               lost = true;
@@ -171,7 +155,7 @@ export class DaemonConnections extends Context.Service<
 
 interface PooledConnection {
   readonly rpc: DaemonRpc;
-  /** The daemon closed the connection (its event drain ended). */
+  /** The daemon or the transport closed the connection. */
   readonly lost: () => boolean;
 }
 

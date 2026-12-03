@@ -234,7 +234,7 @@ export const SessionAttachRoute = HttpRouter.add(
               ? yield* connectToSessionDaemon(session).pipe(
                   Effect.catch(() => Effect.succeed(Option.none<SealantSession>())),
                 )
-              : yield* runtime.connect(target).pipe(Effect.option);
+              : yield* runtime.connect(target, { muteEvents: true }).pipe(Effect.option);
           const raw = yield* acceptWebSocket(attachSockets, incoming, head);
           const liveness = yield* WebSocketLiveness;
           yield* keepAlive(raw, liveness.pingEvery);
