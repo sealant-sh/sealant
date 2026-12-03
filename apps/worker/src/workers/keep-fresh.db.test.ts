@@ -70,6 +70,24 @@ const claudeSession = (refreshToken: string, expiresAt: number) =>
     },
   });
 
+/** A reconnect, or another worker's refresh, storing a new login over `listed`. */
+const rotate = (listed: ConnectedAccount, payload: object, expiresAt: number) =>
+  Effect.gen(function* () {
+    const plaintext = JSON.stringify(payload);
+    const rotated = yield* (yield* ConnectedAccountRepo).replacePayload({
+      id: listed.id,
+      expectedRevision: listed.credentialRevision,
+      kind: listed.kind,
+      encryptedPayload: `sealed:${plaintext}`,
+      encryptionKeyId: "k-test",
+      payloadSha256: sha256Hex(plaintext),
+      metadata: { expiresAt },
+    });
+    expect(rotated).toBeDefined();
+  });
+
+const stored = (id: string) => Effect.flatMap(ConnectedAccountRepo, (repo) => repo.getById(id));
+
 describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)", () => {
   let db: DB;
 
@@ -110,24 +128,6 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
         metadata: { expiresAt },
       });
     });
-
-  /** A reconnect, or another worker's refresh, storing a new login over `listed`. */
-  const rotate = (listed: ConnectedAccount, payload: object, expiresAt: number) =>
-    Effect.gen(function* () {
-      const plaintext = JSON.stringify(payload);
-      const rotated = yield* (yield* ConnectedAccountRepo).replacePayload({
-        id: listed.id,
-        expectedRevision: listed.credentialRevision,
-        kind: listed.kind,
-        encryptedPayload: `sealed:${plaintext}`,
-        encryptionKeyId: "k-test",
-        payloadSha256: sha256Hex(plaintext),
-        metadata: { expiresAt },
-      });
-      expect(rotated).toBeDefined();
-    });
-
-  const stored = (id: string) => Effect.flatMap(ConnectedAccountRepo, (repo) => repo.getById(id));
 
   it.effect(
     "leaves alone a login another refresher made fresh since the sweep listed it, never running the CLI",

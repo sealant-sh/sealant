@@ -204,6 +204,10 @@ describe("spooled events a daemon keeps until acknowledged", () => {
   );
 });
 
+/** The sequences from `from` through `to`. */
+const range = (from: bigint, to: bigint) =>
+  Array.from({ length: Number(to - from) + 1 }, (_, index) => from + BigInt(index));
+
 describe("a recorder that reconnects to a busy daemon", () => {
   /** Live event 121 first, then the spooled events `spooled` names, then an open connection. */
   const reconnect = (spooled: readonly bigint[]) =>
@@ -232,9 +236,6 @@ describe("a recorder that reconnects to a busy daemon", () => {
         ),
       };
     });
-  const range = (from: bigint, to: bigint) =>
-    Array.from({ length: Number(to - from) + 1 }, (_, index) => from + BigInt(index));
-
   it.effect("records no gap when a live event arrives before the spooled events it follows", () =>
     Effect.gen(function* () {
       const { losses, stored } = yield* reconnect(range(101n, 120n));
