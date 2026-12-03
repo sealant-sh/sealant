@@ -48,7 +48,10 @@ beforeAll(() => {
     const request = input instanceof Request ? input : new Request(input, init);
     const url = new URL(request.url);
     recorded.push({ method: request.method, url, headers: request.headers });
-    return answer(url, request.method, request.signal);
+    // Answer with the signal the client gave fetch. A `Request` built from `init` follows that
+    // signal only while the GC keeps the Request's own controller, which nothing here holds:
+    // collected mid-request, the copy's signal never aborts.
+    return answer(url, request.method, init?.signal ?? request.signal);
   });
 });
 afterAll(() => {
@@ -133,22 +136,20 @@ describe("RunOptions.signal", () => {
   it("an aborted start() cancels the create in flight and rejects with the caller's reason", async () => {
     const controller = new AbortController();
     const reason = new Error("the person closed the composer");
-    const aborted: boolean[] = [];
+    // The signal each create was sent with: the client aborts it before start() rejects.
+    const sent: AbortSignal[] = [];
     const { sealant } = scripted(async (_url, method, signal) => {
       if (method !== "POST") return json(workspace);
+      sent.push(signal);
       setTimeout(() => controller.abort(reason), 10);
-      try {
-        return await hanging(signal);
-      } finally {
-        aborted.push(signal.aborted);
-      }
+      return hanging(signal);
     });
     const handle = await sealant.workspaces.get("ws_1");
 
     await expect(handle.harness.start("fix it", { signal: controller.signal })).rejects.toBe(
       reason,
     );
-    expect(aborted).toEqual([true]);
+    expect(sent.map((signal) => signal.aborted)).toEqual([true]);
   });
 
   it("a signal aborted before the call sends nothing", async () => {
