@@ -29,9 +29,10 @@ This wraps the `@sealant/runtime-client` SDK (the request/response + channel dem
 client, which drops the control connection and tears down every daemon channel it owned (§0.3).
 
 The SDK exposes typed openers for the channel commands (attachSession / openForward / openSftp /
-execAttached), each opening its channel with the connection's output window. The PTY *session* lifecycle commands (openSession / resizePty / closeSession) have no
-typed SDK wrapper yet, so we drive them through the SDK's low-level `request()` with the generated
-`Command` oneof — still fully typed against the protobuf surface.
+execAttached), each opening its channel with the connection's output window. The PTY *session*
+lifecycle commands (openSession / resizePty / closeSession) have no typed SDK wrapper yet, so we
+drive them through the SDK's low-level `request()` with the generated `Command` oneof — still fully
+typed against the protobuf surface.
 */
 
 /** Login-shell semantics (gateway-spec §3.5): reproduce the inner sshd's `login -l` / `login -lc`. */
