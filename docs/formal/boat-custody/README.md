@@ -68,7 +68,8 @@ longer runs `markStopped`. It records the stop request and leaves the run to the
 the run to a stop once it records a VM; a run whose launch ended with none is recorded stopped as
 before. In the model, `StopJobReads` goes to `left` for such a run and runs again once a VM is on
 record or the launch has ended. A stop therefore no longer makes `launchInFlight` false, and P1-A's
-cases reach their schedule through one lapsed lease instead (`MaxLapses = 1`).
+cases reach their schedule through one lapsed lease instead (`MaxLapses = 1`). `sync` moves to
+`9f4638c2`, that change's code.
 
 ## The two promises
 

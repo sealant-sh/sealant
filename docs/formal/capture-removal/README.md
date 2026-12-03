@@ -45,7 +45,7 @@ change. Read again for SLNT-1479 (2026-12-03): `process-workspace-stop.ts` leave
 still holds it with no executor on record to that launch. It records the stop request and returns
 `busy` before it reads the drain record, takes the drain claim or asks anything of a runtime, and an
 executor the launch records later goes through the same stop as any other. No ledger transaction,
-removal, guard or order on an executor changed; no model change.
+removal, guard or order on an executor changed; no model change. `sync` moves to `9f4638c2`.
 
 ## The promise
 
