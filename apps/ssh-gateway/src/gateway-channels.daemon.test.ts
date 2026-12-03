@@ -1,0 +1,280 @@
+/**
+ * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
+ * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
+ * ran, stderr reaches the client's stderr, and a command asked for with a terminal gets one. Only
+ * the API is a stand-in, answering the routes the gateway calls.
+ */
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { createServer as createHttpServer, type Server } from "node:http";
+import { createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
+
+import ssh2 from "ssh2";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { parseAuthorizedKeys } from "./authorized-keys.js";
+import { startSshGatewayServer } from "./gateway-server.js";
+import { generateEd25519KeyPair } from "./host-key.js";
+
+const { Client } = ssh2;
+type SshClient = InstanceType<typeof Client>;
+type ClientChannel = Parameters<Parameters<SshClient["exec"]>[1]>[1];
+
+const SEALANTD_BIN =
+  process.env["SEALANTD_BIN"] ??
+  fileURLToPath(new URL("../../../../sealantd/target/debug/sealantd", import.meta.url));
+const hasSealantd = existsSync(SEALANTD_BIN);
+
+if (process.env["REQUIRE_SEALANTD"] === "1" && !hasSealantd) {
+  throw new Error(`REQUIRE_SEALANTD=1, and no sealantd at ${SEALANTD_BIN}; set SEALANTD_BIN.`);
+}
+
+const WORKSPACE_ID = "wks_channels";
+const person = generateEd25519KeyPair();
+
+const freePort = () =>
+  new Promise<number>((resolve, reject) => {
+    const probe = createNetServer();
+    probe.once("error", reject);
+    probe.listen(0, "127.0.0.1", () => {
+      const address = probe.address();
+      probe.close(() => {
+        if (address === null || typeof address === "string") {
+          reject(new Error("no port"));
+          return;
+        }
+        resolve(address.port);
+      });
+    });
+  });
+
+let stopDaemon: (() => void) | undefined;
+let api: Server | undefined;
+let gateway: { stop: () => Promise<void> } | undefined;
+let gatewayPort = 0;
+
+beforeAll(async () => {
+  if (!hasSealantd) return;
+  const dir = mkdtempSync(`${tmpdir()}/sealantd-gateway-channels-`);
+  const socketPath = `${dir}/control.sock`;
+  const child = spawn(
+    SEALANTD_BIN,
+    ["--socket", socketPath, "--workspace", dir, "--log-level", "warn"],
+    { stdio: ["ignore", "ignore", "inherit"] },
+  );
+  stopDaemon = () => {
+    child.kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true });
+  };
+  for (let attempt = 0; attempt < 400 && !existsSync(socketPath); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  if (!existsSync(socketPath)) throw new Error("sealantd never created its control socket");
+
+  api = createHttpServer((request, response) => {
+    request.resume();
+    request.on("end", () => {
+      response.writeHead(request.url === `/v1/workspaces/${WORKSPACE_ID}/ssh-target` ? 200 : 503, {
+        "content-type": "application/json",
+      });
+      response.end(
+        JSON.stringify({
+          workspaceId: WORKSPACE_ID,
+          attemptId: "run_1",
+          runtime: {
+            adapter: "docker",
+            resourceId: "container-1",
+            reference: "container-1",
+            status: "ready",
+            endpoint: `unix://${socketPath}`,
+          },
+          // Runs as whoever runs this sealantd.
+          sessionUser: null,
+        }),
+      );
+    });
+  });
+  const apiPort = await freePort();
+  await new Promise<void>((resolve) => api?.listen(apiPort, "127.0.0.1", resolve));
+
+  gatewayPort = await freePort();
+  gateway = await startSshGatewayServer({
+    host: "127.0.0.1",
+    port: gatewayPort,
+    hostKey: generateEd25519KeyPair().private,
+    allowedClientKeys: parseAuthorizedKeys(`${person.public.trim()} usr_alice`),
+    workspaceUsernamePrefix: "ws",
+    coreApiBaseUrl: `http://127.0.0.1:${String(apiPort)}`,
+    gatewayToken: "gateway-test-token",
+    lookupPrincipal: () => Promise.resolve({ kind: "not-found" }),
+    // The stand-in answers no run calls (recording unavailable), so a stop does not wait on them.
+    finishRunsGraceMs: 1_000,
+  });
+}, 30_000);
+
+afterAll(async () => {
+  await gateway?.stop().catch(() => undefined);
+  await new Promise<void>((resolve) =>
+    api === undefined ? resolve() : api.close(() => resolve()),
+  );
+  stopDaemon?.();
+});
+
+/** A logged-in SSH connection to the workspace. */
+const connected = () =>
+  new Promise<SshClient>((resolve, reject) => {
+    const client = new Client();
+    client.once("ready", () => resolve(client));
+    client.once("error", reject);
+    client.connect({
+      host: "127.0.0.1",
+      port: gatewayPort,
+      username: `ws-${WORKSPACE_ID}`,
+      privateKey: person.private,
+    });
+  });
+
+/** What a channel sent, by stream, and how its command ended. */
+interface Finished {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly code: number | null;
+}
+
+/**
+ * Runs `command` on a new channel. Its output and exit are watched from the moment the channel
+ * opens: a short command's whole run can arrive with the open, and an exit nobody listens for
+ * yet is not kept.
+ */
+const execOn = (client: SshClient, command: string, options: { pty?: boolean } = {}) =>
+  new Promise<{
+    readonly channel: ClientChannel;
+    /** What it printed so far. */
+    readonly stdout: () => string;
+    readonly finished: Promise<Finished>;
+  }>((resolve, reject) => {
+    client.exec(
+      command,
+      options.pty === true ? { pty: { term: "xterm" } } : {},
+      (error, channel) => {
+        if (error !== undefined) {
+          reject(error);
+          return;
+        }
+        let stdout = "";
+        let stderr = "";
+        let code: number | null = null;
+        channel.on("data", (chunk: Buffer) => (stdout += chunk.toString("utf8")));
+        channel.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+        channel.on("exit", (exitCode: number | null) => (code = exitCode));
+        const finished = new Promise<Finished>((done) => {
+          channel.on("close", () => done({ stdout, stderr, code }));
+        });
+        resolve({ channel, stdout: () => stdout, finished });
+      },
+    );
+  });
+
+/** The first number `output` holds after `label=`, once it does. */
+const printedNumber = async (output: () => string, label: string) => {
+  const pattern = new RegExp(`${label}=(\\d+)`);
+  for (;;) {
+    const match = pattern.exec(output());
+    if (match?.[1] !== undefined) return Number(match[1]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+};
+
+const isRunning = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/** Whether `pid` has gone within `ms`. */
+const goneWithin = async (pid: number, ms: number) => {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (!isRunning(pid)) return true;
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return !isRunning(pid);
+};
+
+describe.skipIf(!hasSealantd)(
+  "closing one channel of a connection that stays open",
+  { timeout: 15_000 },
+  () => {
+    it("ends the shell a closed terminal ran", async () => {
+      const client = await connected();
+      try {
+        const shell = await new Promise<ClientChannel>((resolve, reject) => {
+          client.shell({ term: "xterm", cols: 80, rows: 24 }, (error, channel) =>
+            error === undefined ? resolve(channel) : reject(error),
+          );
+        });
+        let seen = "";
+        shell.on("data", (chunk: Buffer) => (seen += chunk.toString("utf8")));
+        shell.write("echo SHELLPID=$$\n");
+        const shellPid = await printedNumber(() => seen, "SHELLPID");
+        expect(isRunning(shellPid)).toBe(true);
+
+        shell.close();
+
+        expect(await goneWithin(shellPid, 3_000)).toBe(true);
+      } finally {
+        client.end();
+      }
+    });
+
+    it("stops a command whose channel closed before it ended", async () => {
+      const client = await connected();
+      try {
+        const { channel, stdout } = await execOn(client, "echo PID=$$; exec sleep 300");
+        const commandPid = await printedNumber(stdout, "PID");
+        expect(isRunning(commandPid)).toBe(true);
+
+        channel.close();
+
+        expect(await goneWithin(commandPid, 3_000)).toBe(true);
+      } finally {
+        client.end();
+      }
+    });
+  },
+);
+
+describe.skipIf(!hasSealantd)("a command's output through the gateway", () => {
+  it("keeps stderr off stdout, and sends both before the exit", async () => {
+    const client = await connected();
+    try {
+      const { finished } = await execOn(client, "echo out1; echo err1 >&2; echo out2; exit 3");
+      expect(await finished).toEqual({
+        stdout: "out1\nout2\n",
+        stderr: "err1\n",
+        code: 3,
+      });
+    } finally {
+      client.end();
+    }
+  });
+
+  it("runs a command in a terminal when the client asked for one first", async () => {
+    const client = await connected();
+    try {
+      const { finished } = await execOn(client, "test -t 0 && test -t 1 && echo HAS_PTY", {
+        pty: true,
+      });
+      const result = await finished;
+      expect(result.stdout).toContain("HAS_PTY");
+      expect(result.code).toBe(0);
+    } finally {
+      client.end();
+    }
+  });
+});

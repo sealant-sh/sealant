@@ -84,7 +84,11 @@ beforeAll(async () => {
             ? parsed.publicKeyBase64
             : undefined;
         if (aliceRegistered && offered === aliceBlob.toString("base64")) {
-          reply(200, { principalId: OWNER, sshKeyId: "key_alice", fingerprint: aliceFingerprint });
+          reply(200, {
+            principalId: OWNER,
+            sshKeyId: "key_alice",
+            fingerprint: aliceFingerprint,
+          });
           return;
         }
         reply(404, { message: "No SSH key matches the offered public key." });
@@ -102,7 +106,9 @@ beforeAll(async () => {
           return;
         }
         if (request.headers["x-sealant-principal-id"] !== OWNER) {
-          reply(401, { message: "Principal is not authorized for this workspace." });
+          reply(401, {
+            message: "Principal is not authorized for this workspace.",
+          });
           return;
         }
         if (fingerprint !== undefined && !(aliceRegistered && fingerprint === aliceFingerprint)) {
@@ -144,7 +150,10 @@ beforeAll(async () => {
     workspaceUsernamePrefix: "ws",
     coreApiBaseUrl: apiBaseUrl,
     gatewayToken: "gateway-test-token",
-    lookupPrincipal: createPrincipalResolver({ apiBaseUrl, gatewayToken: "gateway-test-token" }),
+    lookupPrincipal: createPrincipalResolver({
+      apiBaseUrl,
+      gatewayToken: "gateway-test-token",
+    }),
     limits: {
       loginGraceMs: GRACE_MS,
       maxAuthTries: MAX_AUTH_TRIES,
@@ -166,7 +175,11 @@ afterAll(async () => {
 /** A TCP connection to the gateway from `source`, once connected. */
 const tcpFrom = (source: string) =>
   new Promise<Socket>((resolve, reject) => {
-    const socket = connect({ host: "127.0.0.1", port: gatewayPort, localAddress: source });
+    const socket = connect({
+      host: "127.0.0.1",
+      port: gatewayPort,
+      localAddress: source,
+    });
     socket.once("connect", () => resolve(socket));
     socket.once("error", reject);
   });
@@ -406,6 +419,38 @@ describe("after a key is removed", () => {
       expect(outcome.kind).toBe("out");
     } finally {
       aliceRegistered = true;
+    }
+  });
+});
+
+describe("a channel that cannot start", () => {
+  it("tells the person why on its stderr, not only with exit status 1", async () => {
+    aliceRegistered = true;
+    const outcome = await login("127.0.0.26", [alice.private]);
+    if (outcome.kind !== "in") throw new Error("Alice did not log in");
+    const { client } = outcome;
+    try {
+      const said = await new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
+        client.exec("true", (error, channel) => {
+          if (error !== undefined) {
+            reject(error);
+            return;
+          }
+          let stderr = "";
+          let code: number | null = null;
+          channel.on("data", () => undefined);
+          channel.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+          channel.on("exit", (exitCode: number | null) => (code = exitCode));
+          channel.on("close", () => resolve({ code, stderr }));
+        });
+      });
+      expect(said.code).toBe(1);
+      // No daemon answers at the workspace's endpoint here.
+      expect(said.stderr).toBe(
+        "sealant: could not start the command in this workspace: the workspace did not answer; it may be stopping or restarting. Try again in a moment.\n",
+      );
+    } finally {
+      client.end();
     }
   });
 });
