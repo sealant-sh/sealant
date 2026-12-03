@@ -30,7 +30,9 @@
  * Liveness: the server pings every 30 s and terminates a socket that missed a pong, so a client
  * gone without a close does not hold the daemon stream open. Output waits while more than 1 MiB
  * is unsent to the client, so a slow reader slows the journal read instead of the API's memory,
- * and a client that takes nothing for a minute is terminated (`web-sockets.ts`).
+ * and a client that takes nothing for a minute is terminated (`web-sockets.ts`). Input reaches
+ * the daemon in order, one write at a time; a client that sends faster than the session reads is
+ * held back by the socket, never answered with an `error` for input the daemon had no room for.
  *
  * Auth: `Authorization: Bearer` on the upgrade (what the SDK sends), else `?token=` for a browser
  * `WebSocket`, which cannot send headers, and SDKs that predate the header. `session:read` opens
@@ -54,7 +56,18 @@ import {
   SealantRuntime,
   type SealantSession,
 } from "@sealant/workspaces";
-import { Cause, Effect, FiberSet, Option, Ref, Result, Schema, Stream } from "effect";
+import {
+  Cause,
+  Effect,
+  FiberSet,
+  Option,
+  Queue,
+  Ref,
+  Result,
+  Schema,
+  Semaphore,
+  Stream,
+} from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { WebSocketServer } from "ws";
@@ -74,6 +87,48 @@ const decodeClientFrame = Schema.decodeUnknownOption(
 );
 
 const textFrame = (frame: SessionAttachServerFrame): string => JSON.stringify(frame);
+
+/** Input frames held for the daemon before the socket stops being read. */
+const INPUT_QUEUE_FRAMES = 32;
+
+/** The most input one daemon write carries: far under sealantd's 8 MiB frame limit. */
+const MAX_INPUT_WRITE_BYTES = 1024 * 1024;
+
+/** Resizes and signals sent to the daemon at once, well under its 256 requests per connection. */
+const MAX_CONTROL_IN_FLIGHT = 16;
+
+/**
+ * The input frames waiting, joined into as few writes as fit {@link MAX_INPUT_WRITE_BYTES}, in
+ * order. A frame larger than that goes alone.
+ */
+const joinInput = (frames: ReadonlyArray<Uint8Array>): ReadonlyArray<Uint8Array> => {
+  const writes: Uint8Array[] = [];
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  const flush = () => {
+    if (pending.length === 0) return;
+    const [only] = pending;
+    if (pending.length === 1 && only !== undefined) writes.push(only);
+    else {
+      const joined = new Uint8Array(pendingBytes);
+      let offset = 0;
+      for (const frame of pending) {
+        joined.set(frame, offset);
+        offset += frame.byteLength;
+      }
+      writes.push(joined);
+    }
+    pending = [];
+    pendingBytes = 0;
+  };
+  for (const frame of frames) {
+    if (pendingBytes + frame.byteLength > MAX_INPUT_WRITE_BYTES) flush();
+    pending.push(frame);
+    pendingBytes += frame.byteLength;
+  }
+  flush();
+  return writes;
+};
 
 /**
  * The socket frames for the session's output: `ready` with where the journal stood, each record as
@@ -221,6 +276,12 @@ export const SessionAttachRoute = HttpRouter.add(
             const loggedInputFailure = yield* Ref.make(false);
             const refuse = (message: string) =>
               write(textFrame({ t: "error", message })).pipe(Effect.ignore);
+            const refuseUndriven = (operation: string) =>
+              refuse(
+                settled
+                  ? `The session has ${session.status}; it takes no ${operation}.`
+                  : `This token lacks the session:input scope; it cannot send ${operation}.`,
+              );
             const onDaemon = (
               operation: string,
               call: (
@@ -229,11 +290,7 @@ export const SessionAttachRoute = HttpRouter.add(
               ) => Effect.Effect<void, unknown>,
             ): Effect.Effect<void> => {
               if (!drives || Option.isNone(connected) || daemonSessionId === null) {
-                return refuse(
-                  settled
-                    ? `The session has ${session.status}; it takes no ${operation}.`
-                    : `This token lacks the session:input scope; it cannot send ${operation}.`,
-                );
+                return refuseUndriven(operation);
               }
               return call(connected.value, daemonSessionId).pipe(
                 Effect.catch((error) =>
@@ -269,30 +326,63 @@ export const SessionAttachRoute = HttpRouter.add(
                 daemon.resizePty(id, frame.cols, frame.rows),
               );
             };
-            const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
-              if (typeof data !== "string") {
-                return onDaemon("input", (daemon, id) => daemon.writeSessionInput(id, data));
-              }
-              return Option.match(decodeClientFrame(data), {
-                onNone: () => refuse("Unknown control frame: expected resize or signal."),
-                onSome: onControl,
-              });
-            };
-
-            // A frame's daemon call runs on its own fiber, started in frame order, so a slow
-            // round trip never holds back the frames behind it. Every close, clean or not, fails
-            // the pull, which ends the loop and, with the scope, the output.
-            const { pull } = yield* socket.reader;
-            const inFlight = yield* FiberSet.make();
-            const runFrame = FiberSet.run(inFlight, { startImmediately: true });
-            yield* pull.pipe(
+            // Input goes to the daemon in order, one write at a time: sealantd holds a session's
+            // input until its leader has taken every byte, so writes side by side gain nothing,
+            // can land out of order, and past 256 on one connection are refused. While the queue
+            // is full the read loop stops pulling, the socket's reader pauses the connection once
+            // 64 KiB wait unread, and TCP holds the sender back.
+            const input = yield* Queue.bounded<Uint8Array>(INPUT_QUEUE_FRAMES);
+            yield* Queue.takeAll(input).pipe(
               Effect.flatMap((frames) =>
                 Effect.forEach(
-                  frames,
-                  (data) => runFrame(onFrame(data).pipe(logFailure("session attach frame failed"))),
+                  joinInput(frames),
+                  (data) => onDaemon("input", (daemon, id) => daemon.writeSessionInput(id, data)),
                   { discard: true },
                 ),
               ),
+              Effect.forever,
+              Effect.ignore,
+              logFailure("session attach input stopped"),
+              Effect.forkScoped,
+            );
+            // A resize or signal does not wait behind input a program is not reading: Ctrl-C sent
+            // as a signal must get through. Each runs on its own fiber, at most
+            // MAX_CONTROL_IN_FLIGHT at once; past that the read loop waits for one to finish.
+            const controls = yield* Semaphore.make(MAX_CONTROL_IN_FLIGHT);
+            const inFlight = yield* FiberSet.make();
+            const onFrame = (data: string | Uint8Array): Effect.Effect<void> => {
+              if (typeof data !== "string") {
+                // A live session's daemon is connected (else the socket closed with 1011 above).
+                return drives
+                  ? Queue.offer(input, data).pipe(Effect.asVoid)
+                  : refuseUndriven("input");
+              }
+              const control = Option.match(decodeClientFrame(data), {
+                onNone: () => refuse("Unknown control frame: expected resize or signal."),
+                onSome: onControl,
+              });
+              return controls
+                .take(1)
+                .pipe(
+                  Effect.andThen(
+                    FiberSet.run(
+                      inFlight,
+                      control.pipe(
+                        logFailure("session attach frame failed"),
+                        Effect.ensuring(controls.release(1)),
+                      ),
+                      { startImmediately: true },
+                    ),
+                  ),
+                  Effect.asVoid,
+                );
+            };
+
+            // Every close, clean or not, fails the pull, which ends the loop and, with the scope,
+            // the output and the input still queued.
+            const { pull } = yield* socket.reader;
+            yield* pull.pipe(
+              Effect.flatMap((frames) => Effect.forEach(frames, onFrame, { discard: true })),
               Effect.forever,
               Effect.ignore,
             );

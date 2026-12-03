@@ -13,7 +13,7 @@ import { Duration, Effect } from "effect";
 import { SealantEvents } from "../effect/events/service.js";
 import { getRunChangesOp, getRunOp } from "../effect/operations.js";
 import { awaitRunSettled, TERMINAL_RUN_STATUSES, untraced } from "../effect/runs/wait.js";
-import { SealantError, SealantNotImplementedError } from "../errors.js";
+import { SealantNotImplementedError, SealantTimeoutError } from "../errors.js";
 import type { Run, RunArtifacts, RunChanges, RunFileChange, RunResult } from "../types.js";
 import { captureTrace, type SdkContext } from "./context.js";
 import { makeRunRecord } from "./record.js";
@@ -42,6 +42,7 @@ export const toRunChangesData = (wire: RunChangesResponse): RunChangesData => ({
   ...(wire.unavailableReason === undefined ? {} : { unavailableReason: wire.unavailableReason }),
 });
 
+/** How long `wait()` waits for the run to finish when its caller sets no `timeoutMs`. */
 const WAIT_TIMEOUT_MS = 30 * 60 * 1_000;
 
 const toResult = (wire: WireRun): RunResult => ({
@@ -80,39 +81,45 @@ export const makeRun = (ctx: SdkContext, init: RunInit): Run => {
     artifacts: emptyArtifacts,
     record: makeRunRecord(ctx, runId),
 
-    wait: async () => {
+    wait: async (options) => {
       const ownerUserId = ctx.config.hostLocal.ownerUserId;
+      const timeoutMs = options?.timeoutMs ?? WAIT_TIMEOUT_MS;
+      const signal = options?.signal;
       // The reads while it waits are their own short traces; what wait() reads once the run is
       // terminal joins the trace it was called in.
       const trace = captureTrace(ctx);
+      const settle = Effect.scoped(
+        Effect.gen(function* () {
+          const events = yield* SealantEvents;
+          const wakeups = yield* events.watch({ ownerUserId, runId });
+          return yield* awaitRunSettled(wakeups, untraced(getRunOp(runId, ownerUserId)));
+        }),
+      );
       const current = TERMINAL_RUN_STATUSES.has(init.wire.status)
         ? init.wire
         : await ctx.runtime.run(
-            Effect.scoped(
-              Effect.gen(function* () {
-                const events = yield* SealantEvents;
-                const wakeups = yield* events.watch({ ownerUserId, runId });
-                return yield* awaitRunSettled(wakeups, untraced(getRunOp(runId, ownerUserId)));
-              }),
-            ).pipe(
-              Effect.timeoutOrElse({
-                duration: Duration.millis(WAIT_TIMEOUT_MS),
-                orElse: () =>
-                  Effect.fail(
-                    new SealantError(
-                      `Timed out waiting for run ${runId} to reach a terminal status.`,
-                      { code: "run_wait_timeout" },
-                    ),
-                  ),
-              }),
-            ),
+            timeoutMs === Infinity
+              ? settle
+              : settle.pipe(
+                  Effect.timeoutOrElse({
+                    duration: Duration.millis(timeoutMs),
+                    orElse: () =>
+                      Effect.fail(
+                        new SealantTimeoutError(
+                          `Timed out waiting for run ${runId} to reach a terminal status.`,
+                          { code: "run_wait_timeout", timeoutMs },
+                        ),
+                      ),
+                  }),
+                ),
             trace,
+            signal,
           );
       // Settle the changes: a handle from `harness.start()` or `runs.get()` has none captured yet,
       // so read the server-side capture now that the run is terminal.
       const settledChanges =
         changesData ??
-        toRunChangesData(await ctx.runtime.run(getRunChangesOp(runId, ownerUserId), trace));
+        toRunChangesData(await ctx.runtime.run(getRunChangesOp(runId, ownerUserId), trace, signal));
       return makeRun(ctx, { wire: current, changes: settledChanges });
     },
   };

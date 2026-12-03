@@ -1,11 +1,13 @@
 /**
  * Unit tests for the run/start execution paths and `wait()` settling, driven against a stub
  * contract client (no live API): `start()` must return the live handle without polling, and
- * `wait()` must fetch the server-side captured changes once the run is terminal.
+ * `wait()` must fetch the server-side captured changes once the run is terminal. `run()` and
+ * `wait()` give up after 30 minutes unless told otherwise, and `wait()` stops when its signal
+ * aborts.
  */
 import type { Run as WireRun, RunChangesResponse } from "@sealant/api-contracts";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ControlPlaneClient } from "./effect/api-client.js";
 import { runHarness, startHarness } from "./effect/run-harness.js";
@@ -181,5 +183,68 @@ describe("harness.run()", () => {
     const settled = await run.wait();
     expect(settled.changes.files).toEqual(run.changes.files);
     expect(calls.getRunChanges).toBe(1);
+  });
+});
+
+const MINUTE = 60 * 1_000;
+
+describe("how long a run is waited on", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("run() gives up after 30 minutes by default, and with Infinity waits for the run", async () => {
+    let status: WireRun["status"] = "running";
+    const { client } = makeStub({ getRun: () => wireRun(status) });
+    const ctx = makeCtx(client);
+
+    const bounded = runHarness(ctx, WORKSPACE, "build it").catch((error: unknown) => error);
+    const unbounded = runHarness(ctx, WORKSPACE, "build it", { timeoutMs: Infinity });
+    await vi.advanceTimersByTimeAsync(31 * MINUTE);
+    expect(await bounded).toMatchObject({
+      name: "SealantTimeoutError",
+      code: "run_timeout",
+      timeoutMs: 30 * MINUTE,
+    });
+
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    status = "completed";
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect((await unbounded).result.status).toBe("completed");
+  });
+
+  it("wait() gives up after 30 minutes by default, and with Infinity waits for the run", async () => {
+    let status: WireRun["status"] = "running";
+    const { client } = makeStub({ getRun: () => wireRun(status) });
+    const started = await startHarness(makeCtx(client), WORKSPACE, "build it");
+
+    const bounded = started.wait().catch((error: unknown) => error);
+    const unbounded = started.wait({ timeoutMs: Infinity });
+    await vi.advanceTimersByTimeAsync(31 * MINUTE);
+    expect(await bounded).toMatchObject({
+      name: "SealantTimeoutError",
+      code: "run_wait_timeout",
+      timeoutMs: 30 * MINUTE,
+    });
+
+    await vi.advanceTimersByTimeAsync(14 * MINUTE);
+    status = "completed";
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    expect((await unbounded).result.status).toBe("completed");
+  });
+
+  it("wait() rejects with the signal's reason as soon as it aborts", async () => {
+    const { client } = makeStub({ getRun: () => wireRun("running") });
+    const started = await startHarness(makeCtx(client), WORKSPACE, "build it");
+    const abort = new AbortController();
+
+    const waiting = started.wait({ signal: abort.signal }).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    abort.abort();
+
+    expect(await waiting).toMatchObject({ name: "AbortError" });
   });
 });

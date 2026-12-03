@@ -44,7 +44,9 @@ export class SealantApiError extends SealantError {
   /**
    * The stable reason the control plane gave in the error's body, when it gave one (`home-held`,
    * `connected-account-missing`, `connected-account-invalid`, `user-unsupported`, …). `code` is the
-   * error's type (`WorkspaceConflictError`); branch on this one.
+   * error's type (`WorkspaceConflictError`); branch on this one. For a `SessionAttachError`, why
+   * the attachment gave up: `initial-connect`, `disconnected`, `revoked`, `overflow`,
+   * `write-failed` or `defect`.
    */
   readonly reason?: string;
   /**

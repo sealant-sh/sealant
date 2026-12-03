@@ -1,5 +1,8 @@
-import { describe, expect, it } from "vitest";
+import { RunNotFoundError, WorkspaceConflictError } from "@sealant/api-contracts";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { Sealant } from "../client.js";
+import { SessionAttachError } from "../effect/errors.js";
 import { SealantApiError, SealantError } from "../errors.js";
 import { toSealantError } from "./map-error.js";
 
@@ -60,6 +63,22 @@ describe("toSealantError", () => {
     });
   });
 
+  it("gives a contract error the HTTP status its class is answered with", () => {
+    expect(toSealantError(new RunNotFoundError({ message: "gone" }))).toMatchObject({
+      code: "RunNotFoundError",
+      status: 404,
+    });
+    expect(
+      toSealantError(new WorkspaceConflictError({ message: "held", code: "home-held" })),
+    ).toMatchObject({ code: "WorkspaceConflictError", reason: "home-held", status: 409 });
+    // The SDK's own errors were never an HTTP answer: no status. An attachment's says why it failed.
+    expect(
+      toSealantError(
+        new SessionAttachError({ sessionId: "ses_1", message: "cut", reason: "disconnected" }),
+      ),
+    ).toMatchObject({ code: "SessionAttachError", reason: "disconnected", status: undefined });
+  });
+
   it("reads status from a nested HTTP response", () => {
     const mapped = toSealantError({
       _tag: "RequestError",
@@ -73,5 +92,23 @@ describe("toSealantError", () => {
     expect(toSealantError("boom").message).toBe("boom");
     expect(toSealantError(new Error("kaboom")).message).toBe("kaboom");
     expect(toSealantError(undefined).message).toBe("Sealant operation failed.");
+  });
+});
+
+describe("a contract error through the client", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects with the status the control plane answered", async () => {
+    vi.stubGlobal("fetch", async () =>
+      Response.json({ _tag: "RunNotFoundError", message: "Run run_x not found." }, { status: 404 }),
+    );
+    const sealant = new Sealant({ baseUrl: "http://stub.invalid" });
+
+    const error = await sealant.runs.get("run_x").catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SealantApiError);
+    expect(error).toMatchObject({ code: "RunNotFoundError", status: 404 });
   });
 });

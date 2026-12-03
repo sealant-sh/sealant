@@ -71,6 +71,7 @@ const openAttachment = async (
           ownerUserId: ctx.config.hostLocal.ownerUserId,
           fromSequence: options?.from ?? 0n,
           token: Option.getOrUndefined(config.apiKey),
+          maxReconnects: options?.maxReconnects,
         });
         opened.resolve(attached);
         // An attachment that gave up fails `exit`; its error reaches the consumer through

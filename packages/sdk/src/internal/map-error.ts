@@ -9,7 +9,7 @@ import {
   boatKeyReportSchema,
   BudgetExceededError,
 } from "@sealant/api-contracts";
-import { Option, Predicate, Schema } from "effect";
+import { Option, Predicate, Schema, SchemaAST } from "effect";
 
 import {
   SealantApiError,
@@ -22,9 +22,26 @@ import type { InferenceReceipt } from "../types.js";
 const asRecord = (value: unknown): Record<string, unknown> | undefined =>
   Predicate.isObject(value) ? value : undefined;
 
+const resolveHttpStatus = SchemaAST.resolveAt<number>("httpApiStatus");
+
+/**
+ * The HTTP status a contract error was answered with. The contract's errors carry it on their
+ * class (`{ httpApiStatus: 404 }`), not on the instance; an error with none says no status.
+ */
+const annotatedStatus = (cause: unknown): number | undefined => {
+  const errorClass: unknown = Predicate.isObject(cause) ? cause.constructor : undefined;
+  if (!Schema.isSchema(errorClass)) return undefined;
+  const status = resolveHttpStatus(errorClass.ast);
+  return typeof status === "number" ? status : undefined;
+};
+
 const extractStatus = (record: Record<string, unknown> | undefined): number | undefined => {
   if (record === undefined) {
     return undefined;
+  }
+  const annotated = annotatedStatus(record);
+  if (annotated !== undefined) {
+    return annotated;
   }
   if (typeof record["status"] === "number") {
     return record["status"];
@@ -105,7 +122,10 @@ export const toSealantError = (cause: unknown): SealantError => {
 
   if (typeof tag === "string") {
     const status = extractStatus(record);
-    const reason = nonEmptyString(record?.["code"]);
+    // A body's stable code, or why an attachment gave up.
+    const reason =
+      nonEmptyString(record?.["code"]) ??
+      (tag === "SessionAttachError" ? nonEmptyString(record?.["reason"]) : undefined);
     const provider = nonEmptyString(record?.["provider"]);
     const candidates = record?.["candidateAccountIds"];
     const candidateAccountIds = Array.isArray(candidates)

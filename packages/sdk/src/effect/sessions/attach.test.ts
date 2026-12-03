@@ -4,7 +4,8 @@
  * the `end` frame alone; a socket cut without `end` is reopened from the record after the last one
  * delivered, with nothing lost or repeated; closing the scope closes the socket. Output skipped
  * just before `end` gets a chunk of its own; a socket that stayed open 30 seconds before it was
- * cut does not count toward the cuts that end the attachment, and cuts in quick succession do.
+ * cut does not count toward the cuts that end the attachment, and cuts in quick succession do,
+ * up to the caller's `maxReconnects`. A failed attachment says why in its `reason`.
  * The replay target is the first `ready`, or none once another frame comes first or the
  * attachment ends.
  */
@@ -278,9 +279,37 @@ describe("Sessions.attach", () => {
 
       const error = yield* Fiber.join(exit);
       expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.reason).toBe("disconnected");
       expect(error.message).toBe(
         "The attach socket for session ses_1 was cut 8 times in a row without output.",
       );
+    }).pipe(Effect.scoped),
+  );
+
+  it.effect("with no limit on reconnects, rides out a long outage and resumes where it was", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1", { maxReconnects: Infinity });
+      const first = yield* server.next;
+      sendText(first.socket, { t: "seq", sequence: "0" });
+      sendRecord(first.socket, "a");
+      const record = yield* Stream.runHead(attached.output);
+      // Twenty cuts in a row with no output, each at once: a control plane down for minutes.
+      for (let cut = 0; cut < 20; cut += 1) {
+        const connection = cut === 0 ? first : yield* server.next;
+        connection.socket.close(1011);
+        yield* Effect.promise(() => connection.closed);
+        yield* TestClock.withLive(Effect.sleep("20 millis"));
+        yield* TestClock.adjust("6 seconds");
+      }
+      const back = yield* server.next;
+      sendText(back.socket, { t: "end", status: "exited", exitCode: 0 });
+      back.socket.close(1000);
+
+      expect(Option.map(record, (chunk) => text(chunk.data))).toEqual(Option.some("a"));
+      expect(back.url.searchParams.get("fromSequence")).toBe("1");
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
     }).pipe(Effect.scoped),
   );
 
@@ -294,6 +323,7 @@ describe("Sessions.attach", () => {
 
       const error = yield* attached.exit.pipe(Effect.flip);
       expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.reason).toBe("revoked");
       expect(error.closeCode).toBe(1008);
       expect(error.message).toContain("The access token was revoked.");
       // Not reopened: a reconnect would be refused every time.
@@ -337,6 +367,7 @@ describe("Sessions.attach", () => {
         Effect.flip,
       );
       expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.reason).toBe("overflow");
       expect(yield* Ref.get(read)).toBe(MAX_QUEUED_RECORDS);
     }),
   );
@@ -418,6 +449,7 @@ describe("Sessions.attach", () => {
       const sessions = yield* Effect.provide(Sessions, server.layer);
       const error = yield* sessions.attach("ses_gone").pipe(Effect.flip);
       expect(error).toBeInstanceOf(SessionAttachError);
+      expect(error.reason).toBe("initial-connect");
       yield* Effect.sleep("300 millis");
       expect(yield* Queue.size(server.upgrades)).toBe(1);
     }),

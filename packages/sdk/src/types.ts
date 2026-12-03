@@ -2142,6 +2142,24 @@ export interface RunOptions {
    * echoed on reads. No platform-side semantics.
    */
   readonly metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * How long `run()` waits for the run to finish, in milliseconds, before it rejects with
+   * `SealantTimeoutError` (`run_timeout`). Default 30 minutes; `Infinity` waits for as long as the
+   * run goes. The run itself goes on server-side either way. `start()` does not wait, so ignores it.
+   */
+  readonly timeoutMs?: number;
+}
+
+/** Options for {@link Run.wait}. */
+export interface RunWaitOptions {
+  /**
+   * How long to wait for the run to finish, in milliseconds, before rejecting with
+   * `SealantTimeoutError` (`run_wait_timeout`). Default 30 minutes; `Infinity` waits for as long
+   * as the run goes. The run itself goes on server-side either way.
+   */
+  readonly timeoutMs?: number;
+  /** Stops the wait: it rejects with `signal.reason`. The run goes on server-side. */
+  readonly signal?: AbortSignal;
 }
 
 /** Options for opening an interactive PTY session. */
@@ -2540,7 +2558,7 @@ export interface Run {
   /** The execution record. */
   readonly record: RunRecord;
   /** Resolves once the run has terminally completed (no-op if already settled). */
-  wait(): Promise<Run>;
+  wait(options?: RunWaitOptions): Promise<Run>;
 }
 
 /** Lifecycle status of an interactive session. */
@@ -2616,6 +2634,12 @@ export interface InteractiveSession {
 export interface SessionAttachOptions {
   /** Replay output from this journal sequence (inclusive; default `0n` = full history). */
   readonly from?: bigint;
+  /**
+   * Cuts in a row, each before a record arrived, after which the attachment gives up and `output`
+   * throws a `SealantApiError` whose `reason` is `disconnected`. Default 8, about 16 seconds of
+   * backoff. `Infinity` keeps reopening every 5 seconds or so until `close()`.
+   */
+  readonly maxReconnects?: number;
 }
 
 /** How a session ended: the control plane's `end` frame. */

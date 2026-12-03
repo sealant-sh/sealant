@@ -59,6 +59,13 @@ export interface AttachOptions {
    * `session:input` as well lets `write`, `resize` and `signal` through.
    */
   readonly accessToken?: Redacted.Redacted | undefined;
+  /**
+   * Cuts in a row, each before a record arrived, after which the attachment gives up with
+   * `SessionAttachError` (`reason: "disconnected"`). Default 8, about 16 seconds of backoff.
+   * `Infinity` keeps reopening every 5 seconds or so for as long as the scope lasts: for a
+   * supervised attachment that should ride out a control plane deploy.
+   */
+  readonly maxReconnects?: number | undefined;
 }
 
 /**

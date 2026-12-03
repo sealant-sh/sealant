@@ -265,6 +265,7 @@ export const make: Effect.Effect<
       ownerUserId,
       fromSequence: options.fromSequence ?? 0n,
       token: options.accessToken ?? Option.getOrUndefined(config.apiKey),
+      maxReconnects: options.maxReconnects,
     }).pipe(Effect.provideService(Socket.WebSocketConstructor, makeWebSocket));
   });
 

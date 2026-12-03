@@ -44,7 +44,7 @@ export {
   SessionEndedError,
   WorkspaceSettledError,
 } from "./errors.js";
-export type { SealantSdkError, Transported } from "./errors.js";
+export type { SealantSdkError, SessionAttachFailure, Transported } from "./errors.js";
 export type { EndpointError } from "./endpoint.js";
 
 // The services, each with its layers as a namespace (`WorkspacesLayer.layer`, `.layerNoDeps`).

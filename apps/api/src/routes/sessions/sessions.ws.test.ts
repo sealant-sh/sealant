@@ -25,6 +25,7 @@ import {
   session,
   sessionOutputServices,
   SESSION_ID,
+  slowInput,
   tokenSecret,
   tokenStore,
   type DaemonCalls,
@@ -224,6 +225,51 @@ describe("the session attach socket", () => {
       signals: [["session", DAEMON_SESSION_ID, 4]],
     });
     expect(frames.at(-1)).toEqual({ text: { t: "end", status: "exited", exitCode: 143 } });
+  });
+
+  it("hands piped input to a slow session whole and in order, one write at a time", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const slow = slowInput("2 millis");
+    const { journal, exit } = liveJournal([]);
+    const baseUrl = await serve({
+      session: session({ mode: "pipe" }),
+      journal,
+      calls,
+      slowInput: slow,
+    });
+    const { socket, frames, closed } = await attach(baseUrl, "from=0");
+    const { type } = drive(socket);
+
+    // Past sealantd's 256 requests per connection, sent faster than the session takes them.
+    const sent = Array.from({ length: 300 }, (_, index) => `${String(index)}\n`);
+    for (const line of sent) type(line);
+    await eventually(() => calls.input.join("") === sent.join(""));
+    exit(0);
+
+    expect(await closed).toBe(1000);
+    expect(slow.most).toBe(1);
+    expect(frames.filter((frame) => "text" in frame && isError(frame.text))).toEqual([]);
+  });
+
+  it("sends a signal while input waits on a session that is not reading", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const slow = slowInput("1 hour");
+    const { journal } = liveJournal([]);
+    const baseUrl = await serve({
+      session: session({ mode: "pipe" }),
+      journal,
+      calls,
+      slowInput: slow,
+    });
+    const { socket } = await attach(baseUrl, "from=0");
+    const { type, control } = drive(socket);
+
+    type("never read\n");
+    await eventually(() => slow.inFlight === 1);
+    control({ t: "signal", signal: 2 });
+
+    await eventually(() => calls.signals.length === 1);
+    expect(calls.signals).toEqual([["session", DAEMON_SESSION_ID, 2]]);
   });
 
   it("names records the journal rotated away before the next record's sequence", async () => {
