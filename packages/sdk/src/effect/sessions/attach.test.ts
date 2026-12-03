@@ -118,6 +118,10 @@ const sendText = (socket: ServerSocket, frame: unknown) => socket.send(JSON.stri
 const sendRecord = (socket: ServerSocket, data: string) => socket.send(Buffer.from(data));
 const text = (data: Uint8Array) => new TextDecoder().decode(data);
 
+/** Lets the socket's frames reach the client, then moves the test clock on. */
+const quiet = (duration: Duration.Input) =>
+  Effect.andThen(TestClock.withLive(Effect.sleep("20 millis")), TestClock.adjust(duration));
+
 describe("Sessions.attach", () => {
   it.live("streams a pipe session's output, sends stdin and a signal, and resolves on `end`", () =>
     Effect.gen(function* () {
@@ -328,10 +332,6 @@ describe("Sessions.attach", () => {
   );
 
   describe("heartbeats", () => {
-    /** Lets the socket's frames reach the client, then moves the test clock on. */
-    const quiet = (duration: Duration.Input) =>
-      Effect.andThen(TestClock.withLive(Effect.sleep("20 millis")), TestClock.adjust(duration));
-
     it.effect("attach again once a server that sent them goes quiet without a close", () =>
       Effect.gen(function* () {
         const server = yield* serve;
