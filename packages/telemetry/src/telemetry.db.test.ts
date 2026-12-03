@@ -167,6 +167,7 @@ const stubSession: SealantSession = {
   ackLiveEvents: () => Effect.die("unused in test"),
   ackSpooledEvents: Effect.die("unused in test"),
   eventsReadThrough: Effect.die("unused in test"),
+  closed: Effect.never,
 };
 
 const stubRuntime: SealantRuntimeService = {

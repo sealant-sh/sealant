@@ -6,7 +6,9 @@ import { tmpdir } from "node:os";
 import { Duplex, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
-import { EXEC_ATTACH_STDIN_CAPABILITY } from "@sealant/runtime-client";
+import { fromBinary } from "@bufbuild/protobuf";
+import { EXEC_ATTACH_STDIN_CAPABILITY, SealantClient } from "@sealant/runtime-client";
+import { asEvent, asResponse, ClientMessageSchema, FrameDecoder } from "@sealant/runtime-protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { bridgeChannel } from "./bridge-channel.js";
@@ -174,4 +176,123 @@ describe.skipIf(!hasSealantd)("a large stdin piped to an exec through a real sea
       client.close();
     }
   }, 30_000);
+});
+
+/**
+ * A connection to the test daemon's socket that counts what sealantd sends it: the events, and
+ * whether it has acknowledged the mute (`accepted`, the only one this connection is sent). Once it
+ * has, sealantd sends the connection no event.
+ */
+const countedConnection = () => {
+  const socket = connect(socketPath);
+  const decoder = new FrameDecoder();
+  const seen = { muteAcknowledged: false, eventsAfterMute: 0 };
+  socket.on("data", (chunk: Buffer) => {
+    for (const message of decoder.push(chunk)) {
+      if (asEvent(message) !== undefined && seen.muteAcknowledged) seen.eventsAfterMute += 1;
+      const outcome = asResponse(message)?.outcome?.outcome;
+      if (outcome?.case === "ok" && outcome.value.result.case === "accepted") {
+        seen.muteAcknowledged = true;
+      }
+    }
+  });
+  return { socket, seen };
+};
+
+const until = async (condition: () => boolean, what: string, ms = 3_000) => {
+  const deadline = Date.now() + ms;
+  while (!condition()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+
+describe.skipIf(!hasSealantd)("the gateway's control connection and events", () => {
+  it("is sent no events, while a connection that reads them still gets every one", async () => {
+    const { socket, seen } = countedConnection();
+    const gateway = ControlClient.fromStream(socket);
+    const reader = SealantClient.fromStream(connect(socketPath));
+    try {
+      await until(() => seen.muteAcknowledged, "sealantd to acknowledge the mute");
+      const events = reader.events();
+      const exec = await reader.execAttached({ executable: "/bin/echo", args: ["muted?"] });
+      // Read to its end, which comes after the process's events.
+      let output = "";
+      for await (const chunk of exec.channel) output += new TextDecoder().decode(chunk);
+      expect(output).toBe("muted?\n");
+      const first = await events.next();
+      expect(first.done).toBe(false);
+      await reader.health();
+      expect(seen.eventsAfterMute).toBe(0);
+    } finally {
+      reader.close();
+      gateway.close();
+    }
+  });
+});
+
+/**
+ * A connection that holds the gateway's `attachSession` back for `ms`, as a slow link or a busy
+ * daemon might, so the session's first output is written before the attach arrives.
+ */
+const slowAttachConnection = (ms: number): Duplex => {
+  const socket = connect(socketPath);
+  let pending = Buffer.alloc(0);
+  const proxy = new Duplex({
+    read: () => {},
+    write: (chunk: Buffer, _encoding, callback) => {
+      pending = Buffer.concat([pending, chunk]);
+      const frames: Buffer[] = [];
+      while (pending.length >= 4 && pending.length >= 4 + pending.readUInt32BE(0)) {
+        const length = pending.readUInt32BE(0);
+        frames.push(pending.subarray(0, 4 + length));
+        pending = pending.subarray(4 + length);
+      }
+      const attach = frames.some((frame) => {
+        const message = fromBinary(ClientMessageSchema, frame.subarray(4));
+        return (
+          message.message.case === "request" &&
+          message.message.value.command?.command.case === "attachSession"
+        );
+      });
+      const forward = () => {
+        for (const frame of frames) socket.write(frame);
+        callback();
+      };
+      if (attach) setTimeout(forward, ms);
+      else forward();
+    },
+    final: (callback) => {
+      socket.end();
+      callback();
+    },
+    destroy: (error, callback) => {
+      socket.destroy();
+      callback(error);
+    },
+  });
+  socket.on("data", (chunk: Buffer) => proxy.push(chunk));
+  socket.on("close", () => proxy.destroy());
+  return proxy;
+};
+
+describe.skipIf(!hasSealantd)("a command in a terminal (ssh -t host cmd)", () => {
+  it("keeps what it printed before the attach, and its exit, though it ended first", async () => {
+    const client = ControlClient.fromStream(slowAttachConnection(750));
+    try {
+      const shell = await client.openShell({
+        command: "printf 'EARLY-OUTPUT\\n'; exit 7",
+        cols: 80,
+        rows: 24,
+        env: {},
+      });
+      let output = "";
+      for await (const chunk of shell.channel) output += new TextDecoder().decode(chunk);
+      expect(output).toContain("EARLY-OUTPUT");
+      const cause = shell.channel.closeCause;
+      expect(cause?.kind === "remote" ? cause.end.exitCode : cause).toBe(7);
+    } finally {
+      client.close();
+    }
+  }, 15_000);
 });

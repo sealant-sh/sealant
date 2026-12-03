@@ -26,6 +26,7 @@ import {
 } from "./authorized-keys.js";
 import {
   bridgeChannel,
+  bridgeForward,
   closeQuietly,
   tellClient,
   type ClientDataSink,
@@ -172,6 +173,10 @@ const stopOnClientClose = (sshChannel: {
   };
 };
 
+/** Whether `target` names another executor than the one the connection first reached. */
+const startedAnotherExecutor = (target: WorkspaceSshTarget, first: WorkspaceSshTarget): boolean =>
+  target.attemptId !== first.attemptId || target.runtime.resourceId !== first.runtime.resourceId;
+
 /**
  * Why a channel could not start, in one line for the person. The runtime client names a control
  * connection that closed (or never opened) as "client is closed", which says nothing to them.
@@ -188,6 +193,23 @@ const setupFailureReason = (error: unknown): string => {
     .trim()
     .slice(0, 300);
 };
+
+/**
+ * The environment a terminal session starts with: the client's `env` requests, and `TERM` from its
+ * `pty-req` when no `env` request named one, as sshd sets it. Without it a client that sends no
+ * `SendEnv TERM` (OpenSSH's default) gets the daemon's default terminal, not the one it emulates.
+ */
+const terminalEnv = (
+  env: Readonly<Record<string, string>>,
+  ptyTerm: string | undefined,
+): Record<string, string> =>
+  env.TERM === undefined && ptyTerm !== undefined && ptyTerm !== ""
+    ? { ...env, TERM: ptyTerm }
+    : { ...env };
+
+/** The terminal a `pty-req` names: ssh2 passes it as `term`, which its type definitions omit. */
+const ptyTermOf = (info: PseudoTtyInfo): string | undefined =>
+  "term" in info && typeof info.term === "string" ? info.term : undefined;
 
 /** Ends a session channel whose setup failed, telling the person why on its stderr. */
 const refuseSetup = (sshChannel: SshChannelSide, what: string, error: unknown): void => {
@@ -238,17 +260,23 @@ const bindClientConnection = (
       socket.destroy();
     }, END_TO_DESTROY_MS).unref();
   };
-  // A single client connection gets a single control connection. Channels multiplex over it.
+  // A single client connection gets a single control connection at a time; channels multiplex
+  // over it. One that failed to open, or has closed since, is forgotten, so the next channel opens
+  // a new one: an OpenSSH ControlMaster or VS Code connection outlives a dropped control
+  // connection instead of refusing every channel until it reconnects.
   let controlPromise: Promise<ControlClient> | undefined;
   let controlClient: ControlClient | undefined;
-  // The target the control connection was opened for: a later answer naming another executor
-  // means the workspace restarted under this connection, and its channels are refused.
+  // The target the connection's first control connection was opened for: a later answer naming
+  // another executor means the workspace restarted under this connection, and its channels are
+  // refused. A control connection opened again goes to the same executor or not at all.
   let controlTarget: WorkspaceSshTarget | undefined;
   // What the daemon names beyond the schema (running processes as a user, an exec's stdin on its
-  // channel, ...), read once per connection when first needed.
+  // channel, ...), read once per control connection when first needed.
   let daemonSupports: Promise<ReadonlySet<string>> | undefined;
-  // The interactive run recording this connection (one SSH connection = one run). Undefined until
-  // the first channel opens, and stays undefined when recording is unavailable (best-effort).
+  // The interactive run recording this connection (one SSH connection = one run), registered once
+  // with its first control connection. Undefined until then, and stays undefined when recording is
+  // unavailable (best-effort).
+  let runRegistered: Promise<void> | undefined;
   let recordedRunId: string | undefined;
   let recordedRunOwner: string | undefined;
 
@@ -257,6 +285,9 @@ const bindClientConnection = (
    * capture as the connection closes), the answer comes only while the connection's key is still
    * registered; an outright refusal ends the connection, so nothing more opens on it.
    */
+  const executorChangedMessage = () =>
+    `Workspace ${String(workspaceId)} started another executor since this connection opened: reconnect.`;
+
   const resolveTarget = async (
     options: { readonly checkKey: boolean } = { checkKey: true },
   ): Promise<WorkspaceSshTarget> => {
@@ -288,27 +319,47 @@ const bindClientConnection = (
       // the API authorizes principal x workspace at resolve time (§3.4).
       const resolvedWorkspaceId = workspaceId;
       const resolvedPrincipalId = principalId;
-      controlPromise = (async () => {
+      const opening: Promise<ControlClient> = (async () => {
         const target = await resolveTarget();
-        controlTarget = target;
+        if (controlTarget === undefined) {
+          controlTarget = target;
+        } else if (startedAnotherExecutor(target, controlTarget)) {
+          throw new Error(executorChangedMessage());
+        }
         // Register the session's run BEFORE any daemon channel opens so its id can be threaded as
         // the execution id on every session/exec — that threading is what attributes the session's
         // telemetry to this run. Undefined (recording unavailable) never blocks access.
-        recordedRunId = await startInteractiveRun({
+        runRegistered ??= startInteractiveRun({
           config: {
             apiBaseUrl: config.coreApiBaseUrl,
             gatewayToken: config.gatewayToken,
           },
           workspaceId: resolvedWorkspaceId,
           ownerUserId: resolvedPrincipalId,
+        }).then((runId) => {
+          recordedRunId = runId;
+          recordedRunOwner = resolvedPrincipalId;
+          return undefined;
         });
-        recordedRunOwner = resolvedPrincipalId;
+        await runRegistered;
         const client = ControlClient.open(
           toControlTarget(target, config.controlTargetOptions ?? {}),
         );
         controlClient = client;
+        daemonSupports = undefined;
+        void client.closed.then(() => {
+          if (controlPromise !== opening) return undefined;
+          controlPromise = undefined;
+          controlClient = undefined;
+          daemonSupports = undefined;
+          return undefined;
+        });
         return client;
       })();
+      controlPromise = opening;
+      opening.catch(() => {
+        if (controlPromise === opening) controlPromise = undefined;
+      });
     }
 
     return controlPromise;
@@ -335,14 +386,8 @@ const bindClientConnection = (
   }> => {
     const control = await ensureControl();
     const target = await resolveTarget(options);
-    if (
-      controlTarget === undefined ||
-      target.attemptId !== controlTarget.attemptId ||
-      target.runtime.resourceId !== controlTarget.runtime.resourceId
-    ) {
-      throw new Error(
-        `Workspace ${String(workspaceId)} started another executor since this connection opened: reconnect.`,
-      );
+    if (controlTarget === undefined || startedAnotherExecutor(target, controlTarget)) {
+      throw new Error(executorChangedMessage());
     }
     return { control, target };
   };
@@ -421,12 +466,13 @@ const bindClientConnection = (
     },
   ): Promise<ShellSession | undefined> => {
     // §3.3 shell + §3.5 login semantics: openSession{login} -> attachSession{Interactive}.
+    const env = terminalEnv(input.env, ptyTermOf(pty));
     const shell = await control.openShell({
       command: input.command,
       cols: pty.cols,
       rows: pty.rows,
-      term: input.env.TERM,
-      env: input.env,
+      term: env.TERM,
+      env,
       executionId: recordedRunId,
       user: input.user,
     });
@@ -777,6 +823,7 @@ const bindClientConnection = (
           rejectChannel();
           return;
         }
+        const closing = stopOnClientClose(sshChannel);
 
         void (async () => {
           try {
@@ -800,6 +847,9 @@ const bindClientConnection = (
               ...(recordedRunId === undefined ? {} : { executionId: recordedRunId }),
               ...(user === null ? {} : { user }),
             });
+            // Destroying the channel has the client close it on sealantd, which stops the
+            // sftp-server: nothing else needs stopping.
+            if (!closing.running({ channel }, () => Promise.resolve())) return;
             bridgeChannel({
               sshChannel,
               channel,
@@ -832,17 +882,7 @@ const bindClientConnection = (
           // connects *through* the workspace to host:port (openForward connects from inside the
           // container), not from the gateway host.
           const { channel } = await control.openForward(info.destIP, info.destPort, recordedRunId);
-          const sshChannel = acceptChannel();
-          if (sshChannel === undefined) {
-            channel.end();
-            return;
-          }
-          bridgeChannel({
-            sshChannel,
-            channel,
-            clientData: "channel",
-            relayExit: false,
-          });
+          bridgeForward(acceptChannel, channel);
         } catch {
           // Connect failure (or unauthorized) -> deny this forwarded TCP request.
           rejectChannel();
@@ -863,48 +903,48 @@ const bindClientConnection = (
     if (recheckTimer !== undefined) {
       clearInterval(recheckTimer);
     }
-    if (controlPromise === undefined) {
+    if (controlPromise === undefined && runRegistered === undefined) {
       finished();
       return;
     }
-    // Finalize the run over the still-open control connection (diff capture is best-effort), THEN
-    // close it — closing tears down every daemon channel it owns (§0.3).
-    void controlPromise
-      .then(async (control) => {
-        if (recordedRunId !== undefined && recordedRunOwner !== undefined) {
-          // The working-tree capture is a login shell in the person's repository: it runs as the
-          // workspace's user now, never root (git's configured helpers and filters run in it). When
-          // who that is cannot be read, nothing is captured.
-          // The gateway's own capture of what was done, not the client's request: it runs even when
-          // the connection ended because its key was removed.
-          const user = await sessionChannel({ checkKey: false }).then(
-            (channel) => channel.user,
-            () => undefined,
-          );
-          await finalizeInteractiveRun({
-            config: {
-              apiBaseUrl: config.coreApiBaseUrl,
-              gatewayToken: config.gatewayToken,
-            },
-            runId: recordedRunId,
-            ownerUserId: recordedRunOwner,
-            captureOutput:
-              user === undefined
-                ? undefined
-                : async (command: string, cwd: string) => {
-                    const result = await control.execCapture({
-                      command,
-                      cwd,
-                      ...(user === null ? {} : { user }),
-                    });
-                    return { output: result.output, exitCode: result.exitCode };
-                  },
-          });
-        }
-        control.close();
+    // Finalize the run over the control connection (diff capture is best-effort), THEN close it —
+    // closing tears down every daemon channel it owns (§0.3). One that dropped since is opened
+    // again for the capture.
+    void (async () => {
+      await runRegistered;
+      if (recordedRunId === undefined || recordedRunOwner === undefined) return;
+      // The working-tree capture is a login shell in the person's repository: it runs as the
+      // workspace's user now, never root (git's configured helpers and filters run in it). When
+      // who that is cannot be read, nothing is captured.
+      // The gateway's own capture of what was done, not the client's request: it runs even when
+      // the connection ended because its key was removed.
+      const capture = await sessionChannel({ checkKey: false }).catch(() => undefined);
+      await finalizeInteractiveRun({
+        config: {
+          apiBaseUrl: config.coreApiBaseUrl,
+          gatewayToken: config.gatewayToken,
+        },
+        runId: recordedRunId,
+        ownerUserId: recordedRunOwner,
+        captureOutput:
+          capture === undefined
+            ? undefined
+            : async (command: string, cwd: string) => {
+                const result = await capture.control.execCapture({
+                  command,
+                  cwd,
+                  ...(capture.user === null ? {} : { user: capture.user }),
+                });
+                return { output: result.output, exitCode: result.exitCode };
+              },
+      });
+    })()
+      .catch(() => undefined)
+      .then(async () => {
+        const control = await controlPromise?.catch(() => undefined);
+        control?.close();
         return undefined;
       })
-      .catch(() => undefined)
       .finally(finished);
   });
 };

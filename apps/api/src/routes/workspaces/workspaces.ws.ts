@@ -167,8 +167,9 @@ export const WorkspaceForwardRoute = HttpRouter.add(
       // daemon connection and with it the forward's socket and pumps.
       return yield* Effect.scoped(
         Effect.gen(function* () {
+          // The connection carries the forward and nothing reads its events.
           const daemon = yield* runtime
-            .connect(target)
+            .connect(target, { muteEvents: true })
             .pipe(Effect.catch(() => Effect.succeed(undefined)));
           if (daemon === undefined) {
             return HttpServerResponse.text("The workspace runtime is not available.", {

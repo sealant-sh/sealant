@@ -275,6 +275,7 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     ackLiveEvents: () => Effect.die("unscripted call ackLiveEvents"),
     ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
     eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
+    closed: Effect.never,
   };
 
   const sink: TelemetrySinkService = {

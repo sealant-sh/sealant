@@ -25,7 +25,9 @@ import {
 interface FakeConnection {
   readonly id: number;
   closed: boolean;
-  /** The daemon closes this connection: its event stream ends. */
+  /** It was opened with its events muted: sealantd sends it none. */
+  readonly muted: boolean;
+  /** The daemon closes this connection. */
   readonly hangUp: Deferred.Deferred<void>;
 }
 
@@ -96,21 +98,26 @@ const fakeDaemon = Effect.sync(() => {
     captureReplan: unscripted("captureReplan"),
     dotfilesApply: unscripted("dotfilesApply"),
     shutdown: unscripted("shutdown"),
-    events: Stream.fromEffectDrain(Deferred.await(connection.hangUp)),
+    // As the client ends a muted connection's events at once.
+    events: connection.muted
+      ? Stream.empty
+      : Stream.fromEffectDrain(Deferred.await(connection.hangUp)),
     replaySpooledEvents: Effect.die("unscripted call replaySpooledEvents"),
     claimSpooledEvents: () => Effect.die("unscripted call claimSpooledEvents"),
     ackLiveEvents: () => Effect.die("unscripted call ackLiveEvents"),
     ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
     eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
+    closed: Deferred.await(connection.hangUp),
   });
 
   const runtime = SealantRuntime.of({
-    connect: () =>
+    connect: (_target, options) =>
       Effect.acquireRelease(
         Effect.sync(() => {
           const connection: FakeConnection = {
             id: opened.length + 1,
             closed: false,
+            muted: options?.muteEvents === true,
             hangUp: Deferred.makeUnsafe<void>(),
           };
           opened.push(connection);
@@ -152,7 +159,7 @@ describe("DaemonConnections", () => {
     }),
   );
 
-  it.effect("reuses one connection for calls one after another", () =>
+  it.effect("reuses one connection, muted, for calls one after another", () =>
     Effect.gen(function* () {
       const { bind, opened } = yield* setup;
       yield* bind("ok");
@@ -160,6 +167,7 @@ describe("DaemonConnections", () => {
       yield* bind("ok");
       expect(opened).toHaveLength(1);
       expect(opened[0]?.closed).toBe(false);
+      expect(opened[0]?.muted).toBe(true);
     }),
   );
 

@@ -91,6 +91,7 @@ const fakeDaemon = (script: Script) => {
     ackSpooledEvents: Effect.die("unscripted call ackSpooledEvents"),
     ackLiveEvents: unscripted("ackLiveEvents"),
     eventsReadThrough: Effect.die("unscripted call eventsReadThrough"),
+    closed: Effect.never,
   };
   const layer = Layer.succeed(
     SealantRuntime,

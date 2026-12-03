@@ -344,3 +344,21 @@ export const bridgeChannel = (
     }
   });
 };
+
+/**
+ * Accept the client's `direct-tcpip` channel once its forward has opened in the workspace, and
+ * bridge the two. When ssh2 hands back no channel (the open was already answered), the forward is
+ * destroyed, which has sealantd close it and its socket at once. Ending it would only half-close
+ * it, and the socket would stay open for as long as whatever it reached kept its side open.
+ */
+export const bridgeForward = (
+  acceptChannel: () => SshChannelSide | undefined,
+  channel: Channel,
+): void => {
+  const sshChannel = acceptChannel();
+  if (sshChannel === undefined) {
+    closeQuietly(() => channel.destroy());
+    return;
+  }
+  bridgeChannel({ sshChannel, channel, clientData: "channel", relayExit: false });
+};
