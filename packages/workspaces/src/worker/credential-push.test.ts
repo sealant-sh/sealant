@@ -17,7 +17,8 @@ import {
 } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow, runtimeInstanceRow } from "@sealant/db/testing/rows";
-import { Effect, Layer } from "effect";
+import { Effect, Fiber, Layer } from "effect";
+import { TestClock } from "effect/testing";
 
 import { HOME_SCRIPT_EXIT, type HomeCredentialChannel } from "../runtime/home-credentials.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
@@ -280,30 +281,67 @@ describe("pushCredentialCopy re-reads the account before writing at $HOME", () =
 });
 
 describe("pushCredentialCopy", () => {
-  it.effect("writes the copy into every holding workspace at once, and counts a failure", () => {
+  /** Workspace `b` fails its first `bFailures` writes; every other write lands. */
+  const flakyChannel = (bFailures: number) => {
     const written: Array<{ readonly endpoint: string; readonly content: string }> = [];
+    let bTries = 0;
     const channel: ControlChannel = {
       health: async () => {},
       writeCredentialFiles: async (target, files) => {
         const endpoint = JSON.stringify(target);
-        if (endpoint.includes("/b.sock")) throw new Error("the workspace did not answer");
+        if (endpoint.includes("/b.sock")) {
+          bTries += 1;
+          if (bTries <= bFailures) throw new Error("the workspace did not answer");
+        }
         for (const file of files) {
           written.push({ endpoint, content: Buffer.from(file.contentBase64, "base64").toString() });
         }
       },
     };
+    return { channel, written, bTries: () => bTries };
+  };
+  const push = (channel: ControlChannel) =>
+    pushCredentialCopy({
+      connectedAccountId: "cacc_1",
+      provider: "claude",
+      copyJson: JSON.stringify({ claudeAiOauth: { accessToken: "at-new" } }),
+      controlChannel: channel,
+    });
+  // Past every backoff of the retry (about 1 + 2 + 4 s, each up to 1.2 times that).
+  const pastEveryRetry = "10 seconds";
+
+  it.effect(
+    "writes a workspace whose first write failed on a later try, without holding up another",
+    () => {
+      const { channel, written, bTries } = flakyChannel(1);
+      return Effect.gen(function* () {
+        const pushing = yield* Effect.forkChild(push(channel));
+        yield* TestClock.adjust("1 millis");
+        // `a` is written while `b` waits out its backoff.
+        expect(written.map((row) => row.endpoint)).toEqual([expect.stringContaining("/a.sock")]);
+
+        yield* TestClock.adjust(pastEveryRetry);
+        const summary = yield* Fiber.join(pushing);
+        expect(summary).toEqual({ written: 2, failed: 0, unreachable: 0, released: 0 });
+        expect(bTries()).toBe(2);
+        expect(written.find((row) => row.endpoint.includes("/b.sock"))?.content).toContain(
+          "at-new",
+        );
+      }).pipe(Effect.provide(Layer.merge(repo, TestClock.layer())));
+    },
+  );
+
+  it.effect("counts a workspace failed once its retries are spent", () => {
+    const { channel, written, bTries } = flakyChannel(Number.POSITIVE_INFINITY);
     return Effect.gen(function* () {
-      const summary = yield* pushCredentialCopy({
-        connectedAccountId: "cacc_1",
-        provider: "claude",
-        copyJson: JSON.stringify({ claudeAiOauth: { accessToken: "at-new" } }),
-        controlChannel: channel,
-      });
+      const pushing = yield* Effect.forkChild(push(channel));
+      yield* TestClock.adjust(pastEveryRetry);
+      const summary = yield* Fiber.join(pushing);
       expect(summary).toEqual({ written: 1, failed: 1, unreachable: 0, released: 0 });
+      expect(bTries()).toBe(4);
       expect(written).toHaveLength(1);
       expect(written[0]?.endpoint).toContain("/a.sock");
-      expect(written[0]?.content).toContain("at-new");
-    }).pipe(Effect.provide(repo));
+    }).pipe(Effect.provide(Layer.merge(repo, TestClock.layer())));
   });
 });
 

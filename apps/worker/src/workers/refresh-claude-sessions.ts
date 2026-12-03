@@ -305,7 +305,7 @@ export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.cla
         yield* accounts
           .updateSyncState({
             id: account.id,
-            metadata: { ...account.metadata, lastRefreshOutcome: outcome },
+            metadataPatch: { lastRefreshOutcome: outcome },
           })
           .pipe(
             Effect.catchCause((cause) =>

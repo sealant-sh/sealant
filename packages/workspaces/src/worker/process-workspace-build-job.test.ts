@@ -3683,6 +3683,95 @@ describe("a launch never waits past its runtime's preservation start (review 4 #
   }, 15_000);
 });
 
+describe("a stop requested while the launch had recorded no executor", () => {
+  /**
+   * The launch's executor writes read back the row as the database holds it: with `stopped`, a
+   * stop arrived before the launch recorded its executor and left the request on the row.
+   */
+  const launchWith = (stopRequested: boolean) => {
+    const jobs = workspaceBuildJobRepoStub({
+      claimJobById: () =>
+        buildJobRow({
+          id: "job_stop_launch",
+          runId: "run_stop_launch",
+          repository: "sealant/workspaces/demo",
+          tag: "stop",
+          requestPayload: createWorkspaceBuildSpec({ osFamily: "nix" }),
+        }),
+    });
+    const runtimeInstances = {
+      ...workspaceRuntimeInstanceRepoStub(),
+      upsertRuntimeInstance: vi.fn((input: UpsertWorkspaceRuntimeInstanceInput) =>
+        Effect.succeed(
+          runtimeInstanceRow({
+            runId: input.runId,
+            status: input.status,
+            adapter: input.adapter ?? null,
+            resourceId: input.resourceId ?? null,
+            stopReason: stopRequested && input.resourceId !== undefined ? "user" : null,
+          }),
+        ),
+      ),
+    };
+    const identity = {
+      adapter: "docker" as const,
+      resourceId: "container-stop-launch",
+      reference: "sealant-stop-launch",
+    };
+    let toldBeforeReady = false;
+    const onLaunchStopRequested = vi.fn();
+    const runtimeAdapter = createRuntimeAdapterStub("docker", {
+      launch: vi.fn(async (_input, hooks) => {
+        await hooks?.onStarted?.(identity);
+        toldBeforeReady = onLaunchStopRequested.mock.calls.length > 0;
+        await hooks?.onReady?.(identity);
+        return { ...identity, status: "ready" as const };
+      }),
+    });
+    return {
+      onLaunchStopRequested,
+      toldBeforeReady: () => toldBeforeReady,
+      launch: processWorkspaceBuildJobEffect(
+        baseOptions({
+          jobId: "job_stop_launch",
+          runtimeAdapters: [runtimeAdapter],
+          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+          onLaunchStopRequested,
+        }),
+      ).pipe(
+        Effect.provide(
+          provideRepos({ jobs, runtimeInstances, attempts: workspaceAttemptRepoStub() }),
+        ),
+      ),
+    };
+  };
+
+  it.effect("hands the executor to the stop once, as soon as it is recorded", () => {
+    const { launch, onLaunchStopRequested, toldBeforeReady } = launchWith(true);
+    return Effect.gen(function* () {
+      yield* launch;
+      expect(onLaunchStopRequested).toHaveBeenCalledTimes(1);
+      expect(onLaunchStopRequested).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runId: "run_stop_launch",
+          adapter: "docker",
+          stopReason: "user",
+        }),
+      );
+      // At `onStarted`, before the launch waited on readiness.
+      expect(toldBeforeReady()).toBe(true);
+    });
+  });
+
+  it.effect("tells nobody when no stop was requested", () => {
+    const { launch, onLaunchStopRequested } = launchWith(false);
+    return Effect.gen(function* () {
+      yield* launch;
+      expect(onLaunchStopRequested).not.toHaveBeenCalled();
+    });
+  });
+});
+
 describe("the daemon build an executor boots, recorded at launch (review 3 #8)", () => {
   const launchWithDaemon = (sealantdImage: string) => {
     const jobs = workspaceBuildJobRepoStub({

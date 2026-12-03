@@ -62,7 +62,13 @@ ten idle minutes, instead of building them once into scopes of its own, and an a
 finished is dropped from the map; `adapter.ts` runs each step on a layer of those owners rather than
 a built context; `process-workspace-build-job.ts` lost its Promise wrapper. Every SQL statement and
 Boat call, and their guards and order, are as before; a released account's in-memory turns and
-hosted-access cache go only when no call holds its owners. No model change.
+hosted-access cache go only when no call holds its owners. No model change. Changed for SLNT-1479
+(2026-12-03): a stop that finds a run still `pending` under its launch with no VM on record no
+longer runs `markStopped`. It records the stop request and leaves the run to the launch, which hands
+the run to a stop once it records a VM; a run whose launch ended with none is recorded stopped as
+before. In the model, `StopJobReads` goes to `left` for such a run and runs again once a VM is on
+record or the launch has ended. A stop therefore no longer makes `launchInFlight` false, and P1-A's
+cases reach their schedule through one lapsed lease instead (`MaxLapses = 1`).
 
 ## The two promises
 
@@ -103,7 +109,8 @@ again (nothing in sealant looks for Boat VMs it has no row for). The ordering, a
    it skips the adapter and runs `markStopped`: `status = 'stopped'`, guarded only on
    `status <> 'stopped'`. The launch goes on. (A launch whose lease lapsed, because its worker
    stalled or could not reach the database for the two minutes of `DEFAULT_LAUNCH_LEASE_MS`, gets to
-   the same place: `ledger-lease-lapse` turns both on.)
+   the same place: `ledger-lease-lapse` turns both on.) Since SLNT-1479 a stop leaves a launch with
+   no VM on record `pending`, so only the lapsed lease is left, and the P1-A cases take that way in.
 3. A VM sweep reads the run: `launchInFlight` (status `pending` and a live lease) is false, so
    `resolve` loads it as `issued`.
 4. Boat refuses the first create for a reason in `DEFINITE_REFUSALS` (the plan's running limit,
@@ -329,13 +336,13 @@ which gives P2-B its form without a stall.
 
 ## Each property fails on a broken variant
 
-| Property                 | Broken variant (case)                                                                                                                                   | What the model finds                                                                                                                                                                      |
-| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `NoForgottenVM`          | `ledger-broken-pre634`: vm.ts before sealant#634's review round, where a replay refused for `DEFINITE_REFUSALS` recorded never-created                  | The first create makes the VM but answers 5xx; the listing lags; the replay is refused `api_key_expired`; `recordNeverCreated` (14 steps). The reviewer's leak.                           |
-| `NoForgottenVM`          | `ledger-broken-no-replay-mark`: vm.ts before sealant#648 (SLNT-825), with no `markReplay` and the first create's refusal recorded whatever a sweep sent | The owner stops the run while its first create is out; a sweep loads it, finds no VM and is about to replay; the refusal records never-created; the replay makes the VM (17 steps). P1-A. |
-| `KeyKeptWhileLeftover`   | `proof-broken-pre638`: removal and rotation before sealant#638's review round, which never read `boat_key_proofs`                                       | A check creates its VM; the owner rotates the key meanwhile (8 steps). The reviewer's finding.                                                                                            |
-| `NothingLeftWhenSettled` | `proof-broken-no-listing-lag`: the sweep trusts an empty label search at once                                                                           | The check's create reply is lost and it dies; the sweep's search, before the list shows the VM, settles the row (14 steps).                                                               |
-| `EventuallyDeleted`      | `proof-broken-no-pending-live`: `finish` never sets `cleanup_pending`                                                                                   | The check's cleanup misses its VM and finishes clean; no sweep looks again; the account can then be removed.                                                                              |
+| Property                 | Broken variant (case)                                                                                                                                   | What the model finds                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `NoForgottenVM`          | `ledger-broken-pre634`: vm.ts before sealant#634's review round, where a replay refused for `DEFINITE_REFUSALS` recorded never-created                  | The first create makes the VM but answers 5xx; the listing lags; the replay is refused `api_key_expired`; `recordNeverCreated` (14 steps). The reviewer's leak.                  |
+| `NoForgottenVM`          | `ledger-broken-no-replay-mark`: vm.ts before sealant#648 (SLNT-825), with no `markReplay` and the first create's refusal recorded whatever a sweep sent | The launch's lease lapses while its first create is out; a sweep loads it, finds no VM and is about to replay; the refusal records never-created; the replay makes the VM. P1-A. |
+| `KeyKeptWhileLeftover`   | `proof-broken-pre638`: removal and rotation before sealant#638's review round, which never read `boat_key_proofs`                                       | A check creates its VM; the owner rotates the key meanwhile (8 steps). The reviewer's finding.                                                                                   |
+| `NothingLeftWhenSettled` | `proof-broken-no-listing-lag`: the sweep trusts an empty label search at once                                                                           | The check's create reply is lost and it dies; the sweep's search, before the list shows the VM, settles the row (14 steps).                                                      |
+| `EventuallyDeleted`      | `proof-broken-no-pending-live`: `finish` never sets `cleanup_pending`                                                                                   | The check's cleanup misses its VM and finishes clean; no sweep looks again; the account can then be removed.                                                                     |
 
 The skill's own run on a scratch change (`running-limit` added to what `replayRejected` treats as
 definite) failed `ledger` with the same leak as the review's, and passed again once the change was
@@ -452,6 +459,12 @@ one worker under both checkers, reached the same count too, except `proof-broken
 | `proof-fixes` (deep)                        |         131 s |             8 s |             17,369,788 |
 | `proof-fixes-live` (deep)                   |         837 s |            10 s |             10,343,551 |
 | whole `check.sh --deep` (20 cases)          |        ~4.9 h |          16 min |                        |
+
+Since SLNT-1479 a stop leaves a launching run with no VM `pending`, and the P1-A cases take one
+lapsed lease, so the run-ledger counts moved (tlx, 2026-12-03): `ledger` 1,168,610,
+`ledger-finding-replay-during-first-create` 46,537,542, `ledger-fixes` 65,058,211,
+`ledger-lease-lapse` 84,026,904 and `ledger-two-sweeps` 30,692,928. Each case's `.cfg` pins the
+current count.
 
 On a hosted runner's four cores, where the nightly runs, tlx takes about 30 minutes for this model's
 `--deep` and about a minute and a half for capture-removal's.

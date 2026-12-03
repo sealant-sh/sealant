@@ -22,7 +22,7 @@ import {
   type CredentialPlacementTarget,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { Duration, Effect } from "effect";
+import { Duration, Effect, Schedule } from "effect";
 
 import {
   HOME_SCRIPT_EXIT,
@@ -50,8 +50,8 @@ request; a Claude refresh revokes the previous access token at once, which is wh
 after the refresh and writes every workspace at the same time. Codex reloads auth.json after a 401
 (and near expiry); its previous token keeps working, so it has no deadline.
 
-A workspace that cannot be written keeps its copy until its access token expires, then fails with a
-401 and a clear reason. Never fails: every outcome is logged.
+A workspace that cannot be written, after a few tries, keeps its copy until its access token
+expires, then fails with a 401 and a clear reason. Never fails: every outcome is logged.
 
 Homes (§6c): every subscription placement of the account in a home gets the copy too, at
 `<home>/<file>`, owned by the home's owner, ready or still being written by a put (which this push
@@ -64,6 +64,17 @@ a home another person has taken since.
 const HOME_PUSH_CONCURRENCY = 4;
 
 const PUSH_TIMEOUT = Duration.seconds(15);
+
+/**
+ * A write a workspace failed (it did not answer, or its connection dropped) is tried 3 more times,
+ * about 1, 2 and 4 s apart. A Claude refresh has revoked the copy the workspace holds, and nothing
+ * pushes again until the next refresh, hours later. Each workspace retries on its own, so one that
+ * is down holds up no other. Writing the same file again is harmless.
+ */
+const PUSH_RETRY = Schedule.exponential("1 second").pipe(
+  Schedule.jittered,
+  Schedule.upTo({ times: 3 }),
+);
 
 export type CredentialPushProvider = "claude" | "codex" | "antigravity";
 
@@ -176,10 +187,17 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
           };
           return Effect.tryPromise(() => channel.writeCredentialFiles(target, [file])).pipe(
             Effect.timeout(PUSH_TIMEOUT),
+            Effect.tapError((error) =>
+              Effect.logInfo(
+                `${describe}: writing workspace run ${instance.runId} failed; trying again.`,
+                error,
+              ),
+            ),
+            Effect.retry(PUSH_RETRY),
             Effect.as("written" as const),
             Effect.catchCause((cause) =>
               Effect.logWarning(
-                `${describe}: workspace run ${instance.runId} was not written.`,
+                `${describe}: workspace run ${instance.runId} was not written after 4 tries.`,
                 cause,
               ).pipe(Effect.as("failed" as const)),
             ),

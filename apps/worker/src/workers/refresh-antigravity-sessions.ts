@@ -274,7 +274,7 @@ export const refreshAntigravitySessionCredentials = Effect.fn(
       yield* accounts
         .updateSyncState({
           id: account.id,
-          metadata: { ...account.metadata, lastRefreshOutcome: outcome },
+          metadataPatch: { lastRefreshOutcome: outcome },
         })
         .pipe(
           Effect.catchCause((cause) =>

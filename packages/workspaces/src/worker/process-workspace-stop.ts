@@ -3,6 +3,7 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceStopReason,
 } from "@sealant/db";
 import { Effect, Schedule } from "effect";
@@ -89,7 +90,9 @@ export type WorkspaceStopPhase =
  *    kept`), or the executor ENDED with its disk and nothing proves that disk saved (`not saved ·
  *    executor exited · kept`: retained, and recovery is attempted). Nothing removes it until
  *    the preservation policy (`executor-preservation.ts`) finds evidence it may go.
- *  - `busy`: another drain of the same run is in flight (this worker or another).
+ *  - `busy`: another drain of the same run is in flight (this worker or another), or the run is
+ *    still launching and has recorded no executor: the stop request is on its row, and the
+ *    launch hands its executor to a stop once it records it.
  */
 export type WorkspaceStopOutcome = "stopped" | "draining" | "kept" | "busy";
 
@@ -165,6 +168,14 @@ const runtimeState = (
 };
 
 const stopOutcome = (outcome: WorkspaceStopOutcome): WorkspaceStopOutcome => outcome;
+
+/**
+ * A launch owns the row (`launch_owner`) and has recorded no executor yet: it may be creating one.
+ * A row whose launch ownership lapsed counts too: the stranded-launch sweep looks for its executor,
+ * and records the launch lost or adopted.
+ */
+const launchHasNoExecutorYet = (instance: WorkspaceRuntimeInstance): boolean =>
+  instance.status === "pending" && instance.resourceId === null && instance.launchOwner !== null;
 
 /** How often a removal voided before its runtime call is decided again before it is kept. */
 const REMOVAL_DECISION_ATTEMPTS = 3;
@@ -381,12 +392,36 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
     yield* settleWorkspaceRow;
   });
 
-  const instance = yield* runtimeInstances
+  const readInstance = runtimeInstances
     .getRuntimeInstanceByRunId(options.runId)
     .pipe(Effect.mapError(toWorkspaceStopProcessingError));
+  const firstRead = yield* readInstance;
 
   // This stop acts on an executor another trace launched: point back at it.
-  yield* linkToLaunch(instance);
+  yield* linkToLaunch(firstRead);
+
+  // A launch still holds the run and has recorded no executor: one may be starting right now.
+  // Recording the row `stopped` would refuse every write the launch makes after it, its executor
+  // among them, and leave that executor running with nothing on record. The stop request is
+  // recorded instead (the row stays the launch's), and the row read again: an executor recorded
+  // in between is stopped below like any other; otherwise every write the launch makes of its
+  // executor finds the request, and the launch hands the executor to a stop as soon as it records
+  // it (`onLaunchStopRequested` in `process-workspace-build-job.ts`).
+  const instance =
+    firstRead !== undefined && launchHasNoExecutorYet(firstRead)
+      ? yield* runtimeInstances
+          .markStopRequested({ runId: options.runId, stopReason: options.stopReason })
+          .pipe(Effect.mapError(toWorkspaceStopProcessingError), Effect.andThen(readInstance))
+      : firstRead;
+
+  if (instance !== undefined && launchHasNoExecutorYet(instance)) {
+    yield* Effect.logInfo(
+      `Workspace stop: run ${options.runId} is still launching and has recorded no executor; the stop request is on its row, and the launch hands its executor to a stop once it records it.`,
+    );
+    // The launch's staged material stays: the launch is still reading it.
+    yield* settleWorkspaceRow;
+    return stopOutcome("busy");
+  }
 
   if (instance === undefined) {
     // Nothing was ever launched for this run; still settle the workspace row (guarded above) so a
