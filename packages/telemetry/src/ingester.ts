@@ -15,7 +15,10 @@
  * connection, so they arrive through the same pipeline. A daemon that names `events.spool-ack.v1`
  * keeps them until this connection acknowledges them, which it does only once every event it had
  * sent by then is stored; an older one that names `events.spool-replay.v1` counts them delivered
- * once sent.
+ * once sent. A live event can arrive before the spooled ones it follows (sealantd sends this
+ * connection live events from the moment it connects), so until the replay is stored the
+ * connection holds back gap detection, not the events, then checks what it held in sequence order:
+ * a spooled event that arrives behind a later live one is never recorded as lost.
  *
  * A daemon that also names `events.live-ack.v1` is asked to keep the live events too: after each
  * batch is committed the connection acknowledges the highest sequence of this runtime it has
@@ -39,6 +42,7 @@ import {
   Cause,
   Config,
   Context,
+  Deferred,
   Effect,
   Layer,
   Ref,
@@ -59,47 +63,57 @@ import {
   type TelemetryIngesterError,
   withTelemetryIngesterError,
 } from "./errors.js";
-import { detectGap, normalizeEnvelope } from "./normalize.js";
+import { advanceSequence, markerLossSpan, normalizeEnvelope } from "./normalize.js";
 import { applyOutputBudget, makeOutputBudgetState } from "./output-budget.js";
 import { TelemetrySink, type TelemetrySinkService } from "./sink.js";
-import type { GapDetectionState } from "./types.js";
+import type { GapDetectionState, LossSpanInput } from "./types.js";
 
 const BATCH_SIZE = 256;
 const BATCH_WINDOW = "250 millis";
 
 const NO_CAPABILITIES: ReadonlyArray<string> = [];
 
+/**
+ * The most events whose gap check waits for the spooled replay. Past it they are checked as they
+ * stand: a replay that large would be recorded with a gap, as before, rather than held in memory.
+ */
+const MAX_HELD_FOR_REPLAY = 65_536;
+
 /** How a write to the database is tried again before the ingest gives it up. */
 const DATABASE_RETRY = Schedule.max([Schedule.exponential("100 millis"), Schedule.recurs(5)]);
 
 /**
  * Asks sealantd for the events it spooled while no recorder was connected, and once it has sent
- * them, waits until `stored` reaches every event the connection had yielded by then before
- * acknowledging them. `stored` counts the events of `session.events` handled in order, stored or
- * deliberately left out.
+ * them, waits until `stored` reaches every event the connection had yielded by then, then settles
+ * `replayed` and, on a daemon that keeps them until told, acknowledges them. `stored` counts the
+ * events of `session.events` handled in order, stored or deliberately left out. `replayed` is
+ * settled however this ends: nothing waits on it for longer than the replay takes.
  */
 const takeSpooledEvents = (
   session: SealantSession,
   stored: SubscriptionRef.SubscriptionRef<bigint>,
   supports: ReadonlyArray<string>,
   liveAck: boolean,
+  replayed: Deferred.Deferred<void>,
 ) =>
   Effect.gen(function* () {
-    if (supports.includes(SPOOL_ACK_CAPABILITY)) {
-      // With `liveAck` the claim also makes this connection the one live events wait for: it is
-      // asked for even when nothing is spooled.
-      const claimed = yield* session.claimSpooledEvents(liveAck ? { liveAck: true } : undefined);
-      if (claimed === 0) return;
-      const sentThrough = yield* session.eventsReadThrough;
-      yield* SubscriptionRef.changes(stored).pipe(
-        Stream.filter((count) => count >= sentThrough),
-        Stream.runHead,
-      );
-      yield* session.ackSpooledEvents;
-    } else if (supports.includes(SPOOL_REPLAY_CAPABILITY)) {
-      yield* session.replaySpooledEvents;
-    }
+    const acks = supports.includes(SPOOL_ACK_CAPABILITY);
+    if (!acks && !supports.includes(SPOOL_REPLAY_CAPABILITY)) return;
+    // With `liveAck` the claim also makes this connection the one live events wait for: it is
+    // asked for even when nothing is spooled.
+    const sent = acks
+      ? yield* session.claimSpooledEvents(liveAck ? { liveAck: true } : undefined)
+      : yield* session.replaySpooledEvents;
+    if (sent === 0) return;
+    const sentThrough = yield* session.eventsReadThrough;
+    yield* SubscriptionRef.changes(stored).pipe(
+      Stream.filter((count) => count >= sentThrough),
+      Stream.runHead,
+    );
+    yield* Deferred.succeed(replayed, undefined);
+    if (acks) yield* session.ackSpooledEvents;
   }).pipe(
+    Effect.ensuring(Deferred.succeed(replayed, undefined)),
     // The events stay spooled for the next recorder; the live stream is not held up for them.
     Effect.catch((error) =>
       Effect.logWarning("telemetry: could not take the daemon's spooled events").pipe(
@@ -113,6 +127,18 @@ const takeSpooledEvents = (
         : Effect.logError("telemetry: taking the daemon's spooled events failed", cause),
     ),
   );
+
+/** What reaches the ingest's first stage: an event, or word that the spooled replay is stored. */
+type Arrival =
+  | { readonly kind: "event"; readonly env: EventEnvelope }
+  | { readonly kind: "replayed" };
+
+/** An event whose gap check waits for the replay: all the check needs of it. */
+interface HeldSequence {
+  readonly runtimeId: string;
+  readonly sequence: bigint;
+  readonly marker: boolean;
+}
 
 export interface TelemetryIngesterService {
   /** Ingest the full telemetry stream for `runId` from `target` until the connection ends. */
@@ -236,21 +262,72 @@ export const makeTelemetryIngester = (
             );
           });
 
-        const drain = session.events.pipe(
-          Stream.tap((env) =>
+        // Gap checks wait while the spooled replay may still bring events from before the live
+        // ones already here; `held` is undefined once they no longer wait.
+        const replayed = yield* Deferred.make<void>();
+        let held: HeldSequence[] | undefined =
+          supports.includes(SPOOL_ACK_CAPABILITY) || supports.includes(SPOOL_REPLAY_CAPABILITY)
+            ? []
+            : undefined;
+        const recordLoss = (span: LossSpanInput | undefined) =>
+          span === undefined ? Effect.void : sink.insertLossSpan({ runId, runtimeId, span });
+        /** Checks what was held in sequence order, and every event after it as it comes. */
+        const releaseHeld = Effect.suspend(() => {
+          const waiting = held ?? [];
+          held = undefined;
+          return Effect.forEach(
+            waiting.toSorted((a, b) =>
+              a.sequence < b.sequence ? -1 : a.sequence > b.sequence ? 1 : 0,
+            ),
+            (event) =>
+              recordLoss(advanceSequence(gapState, event.runtimeId, event.sequence, event.marker)),
+            { discard: true },
+          );
+        });
+        const checkForLoss = (env: EventEnvelope) =>
+          Effect.gen(function* () {
+            const marker = markerLossSpan(env);
+            // A marker's span is its own, whatever arrived before it.
+            yield* recordLoss(marker);
+            if (held === undefined) {
+              yield* recordLoss(
+                advanceSequence(gapState, env.runtimeId, env.sequence, marker !== undefined),
+              );
+              return;
+            }
+            held.push({
+              runtimeId: env.runtimeId,
+              sequence: env.sequence,
+              marker: marker !== undefined,
+            });
+            if (held.length >= MAX_HELD_FOR_REPLAY) yield* releaseHeld;
+          });
+
+        const arrivals = Stream.merge(
+          session.events.pipe(Stream.map((env): Arrival => ({ kind: "event", env }))),
+          Stream.fromEffect(Deferred.await(replayed)).pipe(
+            Stream.map((): Arrival => ({ kind: "replayed" })),
+          ),
+          // The connection's events decide when the ingest ends, never the replay's word.
+          { haltStrategy: "left" },
+        );
+
+        const drain = arrivals.pipe(
+          Stream.tap((arrival) =>
             Effect.gen(function* () {
+              if (arrival.kind === "replayed") return yield* releaseHeld;
+              const { env } = arrival;
               if (
                 env.payload.case === "runtimeStateChanged" &&
                 env.payload.value.state === RuntimeState.STOPPED
               ) {
                 yield* Ref.set(sawTerminalStop, true);
               }
-              const { lossSpan } = detectGap(gapState, env);
-              if (lossSpan !== undefined) {
-                yield* sink.insertLossSpan({ runId, runtimeId, span: lossSpan });
-              }
+              yield* checkForLoss(env);
             }),
           ),
+          Stream.filter((arrival) => arrival.kind === "event"),
+          Stream.map((arrival) => arrival.env),
           Stream.groupedWithin(BATCH_SIZE, BATCH_WINDOW),
           Stream.mapEffect((batch) =>
             Effect.gen(function* () {
@@ -281,7 +358,7 @@ export const makeTelemetryIngester = (
           Stream.runDrain,
         );
 
-        yield* Effect.forkScoped(takeSpooledEvents(session, stored, supports, liveAck));
+        yield* Effect.forkScoped(takeSpooledEvents(session, stored, supports, liveAck, replayed));
         yield* drain.pipe(
           Effect.ensuring(
             Effect.gen(function* () {

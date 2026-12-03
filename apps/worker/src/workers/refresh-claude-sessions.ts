@@ -31,10 +31,11 @@ import {
 import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistClaudeCredentialsIfNewer,
-  pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
 import { Clock, Effect, Predicate } from "effect";
+
+import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
 
 /** How often the sweeper scans for stale session credentials. */
 export const CLAUDE_SESSION_REFRESH_INTERVAL_MS = 15 * 60 * 1_000;
@@ -130,16 +131,48 @@ const dueForRefresh = (credentialsJson: string, now: number): string => {
   return JSON.stringify({ ...document, claudeAiOauth: { ...grant, expiresAt: now - 60_000 } });
 };
 
-/**
- * - `refreshed`: the CLI refreshed, the store has the new login, running workspaces got the copy.
- * - `refused`: the provider refused the refresh (the CLI cleared the file): the login is ended.
- * - `failed`: nothing was learned (a network fault, a crash); the next sweep tries again.
- */
-export type ClaudeSessionRefreshOutcome = "refreshed" | "refused" | "fresh" | "skipped" | "failed";
+export type ClaudeSessionRefreshOutcome = KeepFreshOutcome;
 
 /**
- * Refresh one account if (and only if) its stored session file is stale. Never fails; the shared
- * persist core logs the per-account outcome line, and abnormal conditions warn here.
+ * Whether the stored session file is due: an API key or a setup token has nothing to refresh, and
+ * a file whose expiry is past or near is due. Never the db `kind` column: a reconnect may have
+ * switched shapes.
+ */
+const lookAtClaudeLogin = (
+  account: ConnectedAccount,
+  credentialCipher: CredentialCipherService,
+  now: number,
+  describe: string,
+) =>
+  Effect.gen(function* () {
+    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
+    const payload = parseClaudeCredentialPayload(JSON.parse(plaintext));
+    if ("apiKey" in payload) {
+      yield* Effect.logInfo(`${describe} skipped: the account holds an API key.`);
+      return { kind: "skipped" } as const;
+    }
+    if ("token" in payload) {
+      yield* Effect.logInfo(
+        `${describe} skipped-not-session-file: stored payload is a setup token despite kind credentials-json.`,
+      );
+      return { kind: "skipped" } as const;
+    }
+    const storedParsed = parseClaudeCredentialsJson(payload.credentialsJson);
+    const storedExpiresAt =
+      (storedParsed.valid ? storedParsed.metadata.expiresAt : undefined) ??
+      readStoredClaudeExpiresAt(account.metadata);
+    return needsClaudeSessionRefresh(storedExpiresAt, now)
+      ? ({ kind: "due", login: payload.credentialsJson } as const)
+      : ({
+          kind: "fresh",
+          copyJson: () => claudeCredentialsCopy(payload.credentialsJson),
+        } as const);
+  });
+
+/**
+ * Refresh one account if (and only if) its stored session file is stale, from the file as it
+ * stands once claimed. Never fails; the shared persist core logs the per-account outcome line, and
+ * abnormal conditions warn here.
  */
 const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
   attributes: { "sealant.credential.provider": "claude" },
@@ -151,111 +184,84 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
 }) {
   const { account, credentialCipher, now } = input;
   const describe = `Claude credentials (keep-fresh sweeper): account ${account.id}`;
+  const push = {
+    provider: "claude",
+    credentialCipher,
+    targetOptions: input.targetOptions,
+  } as const;
 
-  const outcome: ClaudeSessionRefreshOutcome = yield* Effect.gen(function* () {
-    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
-    const payload = parseClaudeCredentialPayload(JSON.parse(plaintext));
-
-    // Shape dispatch, never the db `kind` column: a reconnect may have switched shapes.
-    if ("apiKey" in payload) {
-      yield* Effect.logInfo(`${describe} skipped: the account holds an API key.`);
-      return "skipped" as const;
-    }
-    if ("token" in payload) {
-      yield* Effect.logInfo(
-        `${describe} skipped-not-session-file: stored payload is a setup token despite kind credentials-json.`,
-      );
-      return "skipped" as const;
-    }
-
-    const storedParsed = parseClaudeCredentialsJson(payload.credentialsJson);
-    const storedExpiresAt =
-      (storedParsed.valid ? storedParsed.metadata.expiresAt : undefined) ??
-      readStoredClaudeExpiresAt(account.metadata);
-
-    if (!needsClaudeSessionRefresh(storedExpiresAt, now)) {
-      return "fresh" as const;
-    }
-
-    // One refresh per login at a time, across every worker: a second refresher would spend the
-    // refresh token this one is using.
-    const accounts = yield* ConnectedAccountRepo;
-    const claimed = yield* accounts.claimRefresh({
-      id: account.id,
-      until: new Date(now + REFRESH_CLAIM_MS),
-      now: new Date(now),
-    });
-    if (!claimed) {
-      yield* Effect.logInfo(`${describe} skipped-claimed: another refresher holds this login.`);
-      return "skipped" as const;
-    }
-
+  return yield* refreshUnderClaim({
+    account,
+    now,
+    claimMs: REFRESH_CLAIM_MS,
+    describe,
+    push,
+    look: (row) => lookAtClaudeLogin(row, credentialCipher, now, describe),
     // Materialize (refresh token included, due now) -> official-CLI ping -> read back -> persist
-    // newest-wins -> push the copy -> remove the dir -> release the claim.
-    const provisioned = provisionClaudeConfigDir({
-      credentialsJson: dueForRefresh(payload.credentialsJson, now),
-    });
-
-    return yield* Effect.gen(function* () {
-      const pingError = yield* Effect.tryPromise(() => runRefreshPing(provisioned.configDir)).pipe(
-        Effect.as(undefined),
-        Effect.catch((cause) => Effect.succeed(cause)),
-      );
-
-      if (pingError !== undefined) {
-        // Still read the file back below: the CLI may have rotated the session before failing.
-        yield* Effect.logWarning(
-          `${describe}: refresh ping did not complete cleanly; checking for a rotation anyway.`,
-          pingError,
-        );
-      }
-
-      const observed = readClaudeConfigDirCredentials(provisioned.configDir);
-
-      if (observed === undefined) {
-        yield* Effect.logWarning(
-          `${describe} failed-read: provisioned config dir has no readable .credentials.json after the ping.`,
-        );
-        return "failed" as const;
-      }
-
-      // A refused refresh clears the grant from the file (tested: "OAuth session expired and could
-      // not be refreshed" leaves no access or refresh token). The login is over: say so.
-      if (!claudeCredentialsCanRefresh(observed)) {
-        yield* accounts.markInvalid({ id: account.id, revision: account.credentialRevision });
-        yield* Effect.logWarning(
-          `${describe} refused: the provider refused the refresh and the CLI cleared the login — reconnect needed.`,
-        );
-        return "refused" as const;
-      }
-
-      const persisted = yield* persistClaudeCredentialsIfNewer({
-        connectedAccountId: account.id,
-        observedCredentialsJson: observed,
-        credentialCipher,
-        source: "keep-fresh sweeper",
-        sourceRevision: account.credentialRevision,
-      });
-      if (persisted === "skipped-superseded") return "skipped" as const;
-      if (persisted !== "synced") return "failed" as const;
-
-      // The previous access token is revoked now: running workspaces get the new copy at once.
-      yield* pushCredentialCopy({
-        connectedAccountId: account.id,
-        provider: "claude",
-        copyJson: claudeCredentialsCopy(observed),
-        targetOptions: input.targetOptions,
-        credentialCipher,
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning(`${describe}: pushing the refreshed copy failed.`, cause),
+    // newest-wins -> push the copy -> remove the dir.
+    refresh: (claimed, credentialsJson) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() =>
+          provisionClaudeConfigDir({ credentialsJson: dueForRefresh(credentialsJson, now) }),
         ),
-      );
-      return "refreshed" as const;
-    }).pipe(
-      Effect.ensuring(Effect.sync(() => removeClaudeConfigDir(provisioned.configDir))),
-      Effect.ensuring(accounts.releaseRefresh({ id: account.id }).pipe(Effect.ignore)),
-    );
+        (provisioned) =>
+          Effect.gen(function* () {
+            const pingError = yield* Effect.tryPromise(() =>
+              runRefreshPing(provisioned.configDir),
+            ).pipe(
+              Effect.as(undefined),
+              Effect.catch((cause) => Effect.succeed(cause)),
+            );
+
+            if (pingError !== undefined) {
+              // Still read the file back below: the CLI may have rotated the session before failing.
+              yield* Effect.logWarning(
+                `${describe}: refresh ping did not complete cleanly; checking for a rotation anyway.`,
+                pingError,
+              );
+            }
+
+            const observed = readClaudeConfigDirCredentials(provisioned.configDir);
+
+            if (observed === undefined) {
+              yield* Effect.logWarning(
+                `${describe} failed-read: provisioned config dir has no readable .credentials.json after the ping.`,
+              );
+              return "failed" as const;
+            }
+
+            // A refused refresh clears the grant from the file (tested: "OAuth session expired and
+            // could not be refreshed" leaves no access or refresh token). The login is over: say so.
+            if (!claudeCredentialsCanRefresh(observed)) {
+              const accounts = yield* ConnectedAccountRepo;
+              yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
+              yield* Effect.logWarning(
+                `${describe} refused: the provider refused the refresh and the CLI cleared the login — reconnect needed.`,
+              );
+              return "refused" as const;
+            }
+
+            const persisted = yield* persistClaudeCredentialsIfNewer({
+              connectedAccountId: claimed.id,
+              observedCredentialsJson: observed,
+              credentialCipher,
+              source: "keep-fresh sweeper",
+              sourceRevision: claimed.credentialRevision,
+            });
+            if (persisted === "skipped-superseded") return "skipped" as const;
+            if (persisted !== "synced") return "failed" as const;
+
+            // The previous access token is revoked now: running workspaces get the new copy at once.
+            yield* pushRefreshedCopy({
+              account: claimed,
+              copyJson: claudeCredentialsCopy(observed),
+              push,
+              describe,
+            });
+            return "refreshed" as const;
+          }),
+        (provisioned) => Effect.sync(() => removeClaudeConfigDir(provisioned.configDir)),
+      ),
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`${describe} failed: refresh crashed.`, cause).pipe(
@@ -263,8 +269,6 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
       ),
     ),
   );
-
-  return outcome;
 });
 
 export interface RefreshClaudeSessionCredentialsOptions {
@@ -285,10 +289,11 @@ export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.cla
       provider: "claude",
       kind: "credentials-json",
     });
-    const now = yield* Clock.currentTimeMillis;
-
     let refreshed = 0;
     for (const account of candidates) {
+      // Read when the account's turn comes: earlier accounts' refreshes can take minutes, and the
+      // claim and the staleness check both measure from now.
+      const now = yield* Clock.currentTimeMillis;
       const outcome = yield* refreshOneAccount({
         account,
         credentialCipher: options.credentialCipher,

@@ -32,10 +32,11 @@ import {
 import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistCodexAuthJsonIfNewer,
-  pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
 import { Clock, Effect, Predicate } from "effect";
+
+import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
 
 /** How often the sweeper scans. A Codex access token lives about ten days. */
 export const CODEX_SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1_000;
@@ -171,12 +172,43 @@ const runCodexRefresh = (codexHome: string): Promise<{ readonly refusedForGood: 
     });
   });
 
-/**
- * - `refreshed`: the CLI refreshed, the store has the new login, running workspaces got the copy.
- * - `refused`: the provider refused the refresh for good: the login is ended.
- * - `failed`: nothing was learned (a network fault, a crash); the next sweep tries again.
- */
-export type CodexSessionRefreshOutcome = "refreshed" | "refused" | "fresh" | "skipped" | "failed";
+export type CodexSessionRefreshOutcome = KeepFreshOutcome;
+
+/** Whether the stored login is due: an API key, or a login with no refresh token, is not. */
+const lookAtCodexLogin = (
+  account: ConnectedAccount,
+  credentialCipher: CredentialCipherService,
+  now: number,
+  describe: string,
+) =>
+  Effect.gen(function* () {
+    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
+    const payload = parseCodexCredentialPayload(JSON.parse(plaintext));
+    if ("apiKey" in payload) {
+      yield* Effect.logInfo(`${describe} skipped: the account holds an API key.`);
+      return { kind: "skipped" } as const;
+    }
+    const { authJson } = payload;
+
+    // An API-key login has nothing to refresh; a stored copy would be a bug to report, not refresh.
+    if (!codexAuthJsonCanRefresh(authJson)) {
+      yield* Effect.logInfo(`${describe} skipped: the stored login has no refresh token.`);
+      return { kind: "skipped" } as const;
+    }
+
+    const parsed = parseCodexAuthJson(authJson);
+    const lastRefresh =
+      parsed.valid && parsed.metadata.lastRefresh !== undefined
+        ? Date.parse(parsed.metadata.lastRefresh)
+        : undefined;
+    return needsCodexSessionRefresh({
+      accessExpiresAt: codexAccessTokenExpiresAt(authJson),
+      lastRefresh: Number.isNaN(lastRefresh ?? 0) ? undefined : lastRefresh,
+      now,
+    })
+      ? ({ kind: "due", login: authJson } as const)
+      : ({ kind: "fresh", copyJson: () => codexAuthJsonCopy(authJson) } as const);
+  });
 
 const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
   attributes: { "sealant.credential.provider": "codex" },
@@ -188,104 +220,69 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
 }) {
   const { account, credentialCipher, now } = input;
   const describe = `Codex auth.json (keep-fresh sweeper): account ${account.id}`;
+  const push = { provider: "codex", credentialCipher, targetOptions: input.targetOptions } as const;
 
-  const outcome: CodexSessionRefreshOutcome = yield* Effect.gen(function* () {
-    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
-    const payload = parseCodexCredentialPayload(JSON.parse(plaintext));
-    if ("apiKey" in payload) {
-      yield* Effect.logInfo(`${describe} skipped: the account holds an API key.`);
-      return "skipped" as const;
-    }
-    const { authJson } = payload;
+  return yield* refreshUnderClaim({
+    account,
+    now,
+    claimMs: REFRESH_CLAIM_MS,
+    describe,
+    push,
+    look: (row) => lookAtCodexLogin(row, credentialCipher, now, describe),
+    refresh: (claimed, authJson) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => provisionCodexHome({ authJson })),
+        (provisioned) =>
+          Effect.gen(function* () {
+            const result = yield* Effect.tryPromise(() =>
+              runCodexRefresh(provisioned.codexHome),
+            ).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
+                  Effect.as(undefined),
+                ),
+              ),
+            );
 
-    // An API-key login has nothing to refresh; a stored copy would be a bug to report, not refresh.
-    if (!codexAuthJsonCanRefresh(authJson)) {
-      yield* Effect.logInfo(`${describe} skipped: the stored login has no refresh token.`);
-      return "skipped" as const;
-    }
+            const observed = readCodexHomeAuthJson(provisioned.codexHome);
+            if (observed === undefined) {
+              yield* Effect.logWarning(
+                `${describe} failed-read: no readable auth.json after the refresh.`,
+              );
+              return "failed" as const;
+            }
 
-    const parsed = parseCodexAuthJson(authJson);
-    const lastRefresh =
-      parsed.valid && parsed.metadata.lastRefresh !== undefined
-        ? Date.parse(parsed.metadata.lastRefresh)
-        : undefined;
-    if (
-      !needsCodexSessionRefresh({
-        accessExpiresAt: codexAccessTokenExpiresAt(authJson),
-        lastRefresh: Number.isNaN(lastRefresh ?? 0) ? undefined : lastRefresh,
-        now,
-      })
-    ) {
-      return "fresh" as const;
-    }
+            const persisted = yield* persistCodexAuthJsonIfNewer({
+              connectedAccountId: claimed.id,
+              observedAuthJson: observed,
+              credentialCipher,
+              source: "keep-fresh sweeper",
+              sourceRevision: claimed.credentialRevision,
+            });
 
-    // One refresh per login at a time, across every worker.
-    const accounts = yield* ConnectedAccountRepo;
-    const claimed = yield* accounts.claimRefresh({
-      id: account.id,
-      until: new Date(now + REFRESH_CLAIM_MS),
-      now: new Date(now),
-    });
-    if (!claimed) {
-      yield* Effect.logInfo(`${describe} skipped-claimed: another refresher holds this login.`);
-      return "skipped" as const;
-    }
+            if (persisted === "synced") {
+              yield* pushRefreshedCopy({
+                account: claimed,
+                copyJson: codexAuthJsonCopy(observed),
+                push,
+                describe,
+              });
+              return "refreshed" as const;
+            }
+            if (persisted === "skipped-superseded") return "skipped" as const;
 
-    const provisioned = provisionCodexHome({ authJson });
-
-    return yield* Effect.gen(function* () {
-      const result = yield* Effect.tryPromise(() => runCodexRefresh(provisioned.codexHome)).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
-            Effect.as(undefined),
-          ),
-        ),
-      );
-
-      const observed = readCodexHomeAuthJson(provisioned.codexHome);
-      if (observed === undefined) {
-        yield* Effect.logWarning(
-          `${describe} failed-read: no readable auth.json after the refresh.`,
-        );
-        return "failed" as const;
-      }
-
-      const persisted = yield* persistCodexAuthJsonIfNewer({
-        connectedAccountId: account.id,
-        observedAuthJson: observed,
-        credentialCipher,
-        source: "keep-fresh sweeper",
-        sourceRevision: account.credentialRevision,
-      });
-
-      if (persisted === "synced") {
-        yield* pushCredentialCopy({
-          connectedAccountId: account.id,
-          provider: "codex",
-          copyJson: codexAuthJsonCopy(observed),
-          targetOptions: input.targetOptions,
-          credentialCipher,
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`${describe}: pushing the refreshed copy failed.`, cause),
-          ),
-        );
-        return "refreshed" as const;
-      }
-      if (persisted === "skipped-superseded") return "skipped" as const;
-
-      if (result?.refusedForGood === true) {
-        yield* accounts.markInvalid({ id: account.id, revision: account.credentialRevision });
-        yield* Effect.logWarning(
-          `${describe} refused: the provider refused the refresh for good — reconnect needed.`,
-        );
-        return "refused" as const;
-      }
-      return "failed" as const;
-    }).pipe(
-      Effect.ensuring(Effect.sync(() => removeCodexHome(provisioned.codexHome))),
-      Effect.ensuring(accounts.releaseRefresh({ id: account.id }).pipe(Effect.ignore)),
-    );
+            if (result?.refusedForGood === true) {
+              const accounts = yield* ConnectedAccountRepo;
+              yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
+              yield* Effect.logWarning(
+                `${describe} refused: the provider refused the refresh for good — reconnect needed.`,
+              );
+              return "refused" as const;
+            }
+            return "failed" as const;
+          }),
+        (provisioned) => Effect.sync(() => removeCodexHome(provisioned.codexHome)),
+      ),
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`${describe} failed: refresh crashed.`, cause).pipe(
@@ -293,8 +290,6 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
       ),
     ),
   );
-
-  return outcome;
 });
 
 export interface RefreshCodexSessionCredentialsOptions {
@@ -314,10 +309,10 @@ export const refreshCodexSessionCredentials = Effect.fn("sealant.credential.code
       provider: "codex",
       kind: "auth-json",
     });
-    const now = yield* Clock.currentTimeMillis;
-
     let refreshed = 0;
     for (const account of candidates) {
+      // Read when the account's turn comes: the claim and the staleness check measure from now.
+      const now = yield* Clock.currentTimeMillis;
       const outcome = yield* refreshOneAccount({
         account,
         credentialCipher: options.credentialCipher,

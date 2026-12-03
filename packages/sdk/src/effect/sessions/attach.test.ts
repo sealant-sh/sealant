@@ -5,12 +5,26 @@
  * delivered, with nothing lost or repeated; closing the scope closes the socket. Output skipped
  * just before `end` gets a chunk of its own; a socket that stayed open 30 seconds before it was
  * cut does not count toward the cuts that end the attachment, and cuts in quick succession do,
- * up to the caller's `maxReconnects`. A failed attachment says why in its `reason`.
+ * up to the caller's `maxReconnects`. A failed attachment says why in its `reason`. A server that
+ * sent heartbeats and then went quiet without a close is attached to again from where the output
+ * stopped; one that keeps sending them, or an older one that never sent any, keeps a quiet session.
  * The replay target is the first `ready`, or none once another frame comes first or the
  * attachment ends.
  */
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Exit, Fiber, Layer, Option, Queue, Redacted, Ref, Scope, Stream } from "effect";
+import {
+  type Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Ref,
+  Scope,
+  Stream,
+} from "effect";
 import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
@@ -312,6 +326,64 @@ describe("Sessions.attach", () => {
       expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
     }).pipe(Effect.scoped),
   );
+
+  describe("heartbeats", () => {
+    /** Lets the socket's frames reach the client, then moves the test clock on. */
+    const quiet = (duration: Duration.Input) =>
+      Effect.andThen(TestClock.withLive(Effect.sleep("20 millis")), TestClock.adjust(duration));
+
+    it.effect("attach again once a server that sent them goes quiet without a close", () =>
+      Effect.gen(function* () {
+        const server = yield* serve;
+        const sessions = yield* Effect.provide(Sessions, server.layer);
+        const attached = yield* sessions.attach("ses_1");
+        const vanished = yield* server.next;
+        sendText(vanished.socket, { t: "heartbeat" });
+        sendText(vanished.socket, { t: "seq", sequence: "0" });
+        sendRecord(vanished.socket, "a");
+        const record = yield* Stream.runHead(attached.output);
+        // The host is gone: no frame, no close, the TCP connection still up.
+        yield* quiet("91 seconds");
+        yield* quiet("1 second");
+
+        const back = yield* server.next;
+        expect(back.url.searchParams.get("fromSequence")).toBe("1");
+        expect(Option.map(record, (chunk) => text(chunk.data))).toEqual(Option.some("a"));
+        sendText(back.socket, { t: "end", status: "exited", exitCode: 0 });
+        back.socket.close(1000);
+        expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("keep a quiet session attached for as long as they come", () =>
+      Effect.gen(function* () {
+        const server = yield* serve;
+        const sessions = yield* Effect.provide(Sessions, server.layer);
+        yield* sessions.attach("ses_1");
+        const connection = yield* server.next;
+        for (let beat = 0; beat < 20; beat += 1) {
+          sendText(connection.socket, { t: "heartbeat" });
+          yield* quiet("30 seconds");
+        }
+
+        expect(yield* Queue.size(server.upgrades)).toBe(1);
+        expect(connection.socket.readyState).toBe(connection.socket.OPEN);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("never cut a quiet session on a server that sends none", () =>
+      Effect.gen(function* () {
+        const server = yield* serve;
+        const sessions = yield* Effect.provide(Sessions, server.layer);
+        yield* sessions.attach("ses_1");
+        const connection = yield* server.next;
+        for (let minute = 0; minute < 10; minute += 1) yield* quiet("1 minute");
+
+        expect(yield* Queue.size(server.upgrades)).toBe(1);
+        expect(connection.socket.readyState).toBe(connection.socket.OPEN);
+      }).pipe(Effect.scoped),
+    );
+  });
 
   it.live("gives up at once when the socket is closed for a revoked or expired credential", () =>
     Effect.gen(function* () {

@@ -363,17 +363,11 @@ export const deriveScrollbackRow = (
   };
 };
 
-/** Per-runtime sequence-gap + explicit-drop detection. Mutates+returns the threaded accumulator. */
-export const detectGap = (
-  state: GapDetectionState,
-  env: EventEnvelope,
-): { readonly nextState: GapDetectionState; readonly lossSpan: LossSpanInput | undefined } => {
-  const prev = state.lastSequenceByRuntime.get(env.runtimeId);
-  let lossSpan: LossSpanInput | undefined;
-
+/** The loss span a marker event (a drop count, a watch overflow) carries itself; none for others. */
+export const markerLossSpan = (env: EventEnvelope): LossSpanInput | undefined => {
   if (env.payload.case === "telemetryDropped") {
     const dropped = env.payload.value;
-    lossSpan = {
+    return {
       kind: "dropped_event",
       droppedCount: dropped.count,
       priority: dropped.priority,
@@ -381,28 +375,48 @@ export const detectGap = (
       detectedVia: "marker",
       atSequence: env.sequence,
     };
-  } else if (env.payload.case === "fileWatchOverflow") {
-    lossSpan = {
+  }
+  if (env.payload.case === "fileWatchOverflow") {
+    return {
       kind: "watch_overflow",
       reason: env.payload.value.root,
       detectedVia: "marker",
       atSequence: env.sequence,
     };
-  } else if (prev !== undefined && env.sequence > prev + 1n) {
-    lossSpan = {
-      kind: "sequence_gap",
-      fromSequence: prev + 1n,
-      toSequence: env.sequence - 1n,
-      droppedCount: env.sequence - prev - 1n,
-      detectedVia: "gap",
-    };
   }
+  return undefined;
+};
 
-  if (prev === undefined || env.sequence > prev) {
-    state.lastSequenceByRuntime.set(env.runtimeId, env.sequence);
-  }
+/**
+ * Moves the runtime's last seen sequence on to `sequence`, and answers the `sequence_gap` before it
+ * when one opened. `marker`: the event carries a loss span of its own, which stands for any gap.
+ */
+export const advanceSequence = (
+  state: GapDetectionState,
+  runtimeId: string,
+  sequence: bigint,
+  marker: boolean,
+): LossSpanInput | undefined => {
+  const prev = state.lastSequenceByRuntime.get(runtimeId);
+  if (prev === undefined || sequence > prev) state.lastSequenceByRuntime.set(runtimeId, sequence);
+  if (marker || prev === undefined || sequence <= prev + 1n) return undefined;
+  return {
+    kind: "sequence_gap",
+    fromSequence: prev + 1n,
+    toSequence: sequence - 1n,
+    droppedCount: sequence - prev - 1n,
+    detectedVia: "gap",
+  };
+};
 
-  return { nextState: state, lossSpan };
+/** Per-runtime sequence-gap + explicit-drop detection. Mutates+returns the threaded accumulator. */
+export const detectGap = (
+  state: GapDetectionState,
+  env: EventEnvelope,
+): { readonly nextState: GapDetectionState; readonly lossSpan: LossSpanInput | undefined } => {
+  const marker = markerLossSpan(env);
+  const gap = advanceSequence(state, env.runtimeId, env.sequence, marker !== undefined);
+  return { nextState: state, lossSpan: marker ?? gap };
 };
 
 /** Reassemble ordered byte runs by `streamOffset` (NOT arrival order); reports explicit gaps. */

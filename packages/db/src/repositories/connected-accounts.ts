@@ -271,14 +271,16 @@ export interface ConnectedAccountRepoService {
   }) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
   /**
    * One refresh per login at a time, across every worker (docs/connected-accounts-design.md §6a).
-   * True when this caller now holds the claim until `until`: no claim was held, or the one held has
-   * lapsed. A crashed pass's claim lapses on its own.
+   * The account as it stands once this caller holds the claim until `until` (no claim was held, or
+   * the one held has lapsed); `undefined` when another holds it or the account is archived. A
+   * refresher works from this row alone: one read before the claim may hold a refresh token another
+   * refresher or a reconnect has since spent. A crashed pass's claim lapses on its own.
    */
   readonly claimRefresh: (input: {
     readonly id: string;
     readonly until: Date;
     readonly now: Date;
-  }) => Effect.Effect<boolean, ConnectedAccountRepoError>;
+  }) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
   /** Give the claim back once the refresh (and its push) ended, whichever way. */
   readonly releaseRefresh: (input: {
     readonly id: string;
@@ -651,7 +653,7 @@ export const ConnectedAccountRepoLive = Layer.effect(
         withConnectedAccountRepoError(
           "claimRefresh",
           Effect.gen(function* () {
-            const claimed = yield* db
+            const [claimed] = yield* db
               .update(connectedAccounts)
               .set({ refreshClaimedUntil: input.until })
               .where(
@@ -664,9 +666,9 @@ export const ConnectedAccountRepoLive = Layer.effect(
                   ),
                 ),
               )
-              .returning({ id: connectedAccounts.id });
+              .returning();
 
-            return claimed.length === 1;
+            return claimed;
           }),
         ),
 

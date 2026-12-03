@@ -26,10 +26,16 @@ import {
 import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
 import {
   persistAntigravityTokenIfNewer,
-  pushCredentialCopy,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
 import { Clock, Effect, Predicate } from "effect";
+
+import {
+  pushRefreshedCopy,
+  refreshUnderClaim,
+  type KeepFreshOutcome,
+  type KeepFreshPush,
+} from "./keep-fresh.js";
 
 /** How often the sweeper scans. Google access tokens live 60 minutes. */
 export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1_000;
@@ -119,17 +125,30 @@ const defaultRunAntigravityRefresh: RunAntigravityRefresh = (home) =>
     });
   });
 
-/**
- * - `refreshed`: the CLI refreshed, the store has the new login, running workspaces got the copy.
- * - `refused`: Google refused the refresh token (revoked/expired): the login is marked invalid.
- * - `failed`: nothing was learned (network error, missing binary, crash); next sweep tries again.
- */
-export type AntigravitySessionRefreshOutcome =
-  | "refreshed"
-  | "refused"
-  | "fresh"
-  | "skipped"
-  | "failed";
+export type AntigravitySessionRefreshOutcome = KeepFreshOutcome;
+
+/** Whether the stored token is due: one with no `refresh_token` has nothing to refresh. */
+const lookAtAntigravityLogin = (
+  account: ConnectedAccount,
+  credentialCipher: CredentialCipherService,
+  now: number,
+  describe: string,
+) =>
+  Effect.gen(function* () {
+    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
+    const payload = parseAntigravityTokenPayload(JSON.parse(plaintext));
+    if (!antigravityTokenCanRefresh(payload.tokenJson)) {
+      yield* Effect.logInfo(`${describe} skipped: the stored login has no refresh_token.`);
+      return { kind: "skipped" } as const;
+    }
+    const parsed = parseAntigravityTokenJson(payload.tokenJson);
+    const storedExpiresAt =
+      (parsed.valid ? parsed.metadata.expiresAt : undefined) ??
+      readStoredAntigravityExpiresAt(account.metadata);
+    return needsAntigravitySessionRefresh(storedExpiresAt, now)
+      ? ({ kind: "due", login: payload.tokenJson } as const)
+      : ({ kind: "fresh", copyJson: () => antigravityTokenCopy(payload.tokenJson) } as const);
+  });
 
 const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
   attributes: { "sealant.credential.provider": "antigravity" },
@@ -139,97 +158,80 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
   readonly targetOptions: SealantTargetDerivationOptions;
   readonly now: number;
   readonly runRefresh?: RunAntigravityRefresh;
+  /** For tests; defaults to the live control channel. */
+  readonly controlChannel?: KeepFreshPush["controlChannel"];
 }) {
   const { account, credentialCipher, now } = input;
   const describe = `Antigravity OAuth token (keep-fresh sweeper): account ${account.id}`;
+  const push: KeepFreshPush = {
+    provider: "antigravity",
+    credentialCipher,
+    targetOptions: input.targetOptions,
+    ...(input.controlChannel === undefined ? {} : { controlChannel: input.controlChannel }),
+  };
 
-  const outcome: AntigravitySessionRefreshOutcome = yield* Effect.gen(function* () {
-    const plaintext = yield* credentialCipher.decrypt(account.encryptedPayload);
-    const payload = parseAntigravityTokenPayload(JSON.parse(plaintext));
-
-    if (!antigravityTokenCanRefresh(payload.tokenJson)) {
-      yield* Effect.logInfo(`${describe} skipped: the stored login has no refresh_token.`);
-      return "skipped" as const;
-    }
-
-    const parsed = parseAntigravityTokenJson(payload.tokenJson);
-    const storedExpiresAt =
-      (parsed.valid ? parsed.metadata.expiresAt : undefined) ??
-      readStoredAntigravityExpiresAt(account.metadata);
-
-    if (!needsAntigravitySessionRefresh(storedExpiresAt, now)) {
-      return "fresh" as const;
-    }
-
-    const accounts = yield* ConnectedAccountRepo;
-    const claimed = yield* accounts.claimRefresh({
-      id: account.id,
-      until: new Date(now + REFRESH_CLAIM_MS),
-      now: new Date(now),
-    });
-    if (!claimed) {
-      yield* Effect.logInfo(`${describe} skipped-claimed: another refresher holds this login.`);
-      return "skipped" as const;
-    }
-
-    const provisioned = provisionAntigravityHome({
-      tokenJson: antigravityDueForRefresh(payload.tokenJson, now),
-    });
-
-    return yield* Effect.gen(function* () {
-      const runRefresh = input.runRefresh ?? defaultRunAntigravityRefresh;
-      const result = yield* Effect.tryPromise(() => runRefresh(provisioned.home)).pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
-            Effect.as(undefined),
-          ),
+  return yield* refreshUnderClaim({
+    account,
+    now,
+    claimMs: REFRESH_CLAIM_MS,
+    describe,
+    push,
+    look: (row) => lookAtAntigravityLogin(row, credentialCipher, now, describe),
+    refresh: (claimed, tokenJson) =>
+      Effect.acquireUseRelease(
+        Effect.sync(() =>
+          provisionAntigravityHome({ tokenJson: antigravityDueForRefresh(tokenJson, now) }),
         ),
-      );
+        (provisioned) =>
+          Effect.gen(function* () {
+            const runRefresh = input.runRefresh ?? defaultRunAntigravityRefresh;
+            const result = yield* Effect.tryPromise(() => runRefresh(provisioned.home)).pipe(
+              Effect.catch((cause) =>
+                Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
+                  Effect.as(undefined),
+                ),
+              ),
+            );
 
-      const observed = readAntigravityHomeToken(provisioned.home);
-      if (observed === undefined) {
-        yield* Effect.logWarning(
-          `${describe} failed-read: no readable antigravity-oauth-token after the refresh.`,
-        );
-        return "failed" as const;
-      }
+            const observed = readAntigravityHomeToken(provisioned.home);
+            if (observed === undefined) {
+              yield* Effect.logWarning(
+                `${describe} failed-read: no readable antigravity-oauth-token after the refresh.`,
+              );
+              return "failed" as const;
+            }
 
-      const persisted = yield* persistAntigravityTokenIfNewer({
-        connectedAccountId: account.id,
-        observedTokenJson: observed,
-        credentialCipher,
-        source: "keep-fresh sweeper",
-        sourceRevision: account.credentialRevision,
-      });
+            const persisted = yield* persistAntigravityTokenIfNewer({
+              connectedAccountId: claimed.id,
+              observedTokenJson: observed,
+              credentialCipher,
+              source: "keep-fresh sweeper",
+              sourceRevision: claimed.credentialRevision,
+            });
 
-      if (persisted === "synced") {
-        yield* pushCredentialCopy({
-          connectedAccountId: account.id,
-          provider: "antigravity",
-          copyJson: antigravityTokenCopy(observed),
-          targetOptions: input.targetOptions,
-          credentialCipher,
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`${describe}: pushing the refreshed copy failed.`, cause),
-          ),
-        );
-        return "refreshed" as const;
-      }
-      if (persisted === "skipped-superseded") return "skipped" as const;
+            if (persisted === "synced") {
+              yield* pushRefreshedCopy({
+                account: claimed,
+                copyJson: antigravityTokenCopy(observed),
+                push,
+                describe,
+              });
+              return "refreshed" as const;
+            }
+            if (persisted === "skipped-superseded") return "skipped" as const;
 
-      if (result?.refusedForGood === true) {
-        yield* accounts.markInvalid({ id: account.id, revision: account.credentialRevision });
-        yield* Effect.logWarning(
-          `${describe} refused: Google refused the refresh token — reconnect needed.`,
-        );
-        return "refused" as const;
-      }
-      return "failed" as const;
-    }).pipe(
-      Effect.ensuring(Effect.sync(() => removeAntigravityHome(provisioned.home))),
-      Effect.ensuring(accounts.releaseRefresh({ id: account.id }).pipe(Effect.ignore)),
-    );
+            if (result?.refusedForGood === true) {
+              const accounts = yield* ConnectedAccountRepo;
+              yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
+              yield* Effect.logWarning(
+                `${describe} refused: Google refused the refresh token — reconnect needed.`,
+              );
+              return "refused" as const;
+            }
+            return "failed" as const;
+          }),
+        (provisioned) => Effect.sync(() => removeAntigravityHome(provisioned.home)),
+      ),
   }).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`${describe} failed: refresh crashed.`, cause).pipe(
@@ -237,8 +239,6 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
       ),
     ),
   );
-
-  return outcome;
 });
 
 export interface RefreshAntigravitySessionCredentialsOptions {
@@ -259,10 +259,10 @@ export const refreshAntigravitySessionCredentials = Effect.fn(
     provider: "antigravity",
     kind: "antigravity-token",
   });
-  const now = yield* Clock.currentTimeMillis;
-
   let refreshed = 0;
   for (const account of candidates) {
+    // Read when the account's turn comes: the claim and the staleness check measure from now.
+    const now = yield* Clock.currentTimeMillis;
     const outcome = yield* refreshOneAccount({
       account,
       credentialCipher: options.credentialCipher,

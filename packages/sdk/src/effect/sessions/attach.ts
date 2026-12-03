@@ -6,7 +6,8 @@
  *   server → client   binary = one output record; text `ready` = where the journal stood as the
  *                     socket opened, `seq` = the next binary frame's sequence,
  *                     `skipped` = records the journal no longer holds were passed over,
- *                     `error` = a client frame was refused, `end` = the session ended (then close)
+ *                     `error` = a client frame was refused, `heartbeat` = the server is there,
+ *                     `end` = the session ended (then close)
  *   client → server   binary = input; text `resize` | `signal`
  *
  * One `Socket` dials a new WebSocket for each connection, its URL read when it dials: every
@@ -22,6 +23,12 @@
  * {@link MAX_RECONNECTS}, about 16 s of backoff) the attachment gives up; `Infinity` keeps
  * reopening every {@link RECONNECT_MAX} or so for as long as the scope lasts. Every
  * `SessionAttachError` says why in its `reason`.
+ *
+ * A server gone without a close (a host lost, a network cut) leaves a WebSocket open with nothing
+ * arriving, until the operating system gives up on it many minutes later. A control plane that
+ * sends `heartbeat` frames sends one every 30 s; once a connection has had one, hearing nothing for
+ * {@link HEARTBEAT_SILENCE} cuts it, and it is reopened like any other cut. A connection that has
+ * had no heartbeat (an older control plane sends none) waits for as long as the session is quiet.
  *
  * `replayTarget` is the first connection's `ready`, or none once any other frame comes first (a
  * control plane that predates it, or a replay from the run's record) or the attachment ends. A
@@ -78,6 +85,8 @@ const HEALTHY_CONNECTION = Duration.seconds(30);
 const RECONNECT_FIRST = Duration.millis(100);
 const RECONNECT_MAX = Duration.seconds(5);
 const OPEN_TIMEOUT = Duration.seconds(10);
+/** Three heartbeats missed: the server is taken for gone. */
+const HEARTBEAT_SILENCE = Duration.seconds(90);
 
 const reconnectDelay = (attempt: number): Effect.Effect<Duration.Duration> =>
   Effect.map(Random.nextBetween(0.8, 1.2), (factor) =>
@@ -186,13 +195,28 @@ export const attachSession = (
         yield* Deferred.succeed(opened, undefined);
         // The sequence a `seq` frame named for the binary frame after it.
         let named: bigint | undefined;
+        // Whether this connection's server sends heartbeats, so silence from it means it is gone.
+        let heartbeats = false;
         for (;;) {
-          const frames = yield* reader.pull;
-          for (const frame of frames) {
+          const pulled = heartbeats
+            ? yield* reader.pull.pipe(Effect.timeoutOption(HEARTBEAT_SILENCE))
+            : Option.some(yield* reader.pull);
+          if (Option.isNone(pulled)) {
+            yield* Effect.logWarning(
+              "The attach socket went quiet past its heartbeats; attaching again",
+            ).pipe(Effect.annotateLogs({ sessionId }));
+            return { kind: "cut", closeCode: undefined, closeReason: undefined } as const;
+          }
+          for (const frame of pulled.value) {
             if (typeof frame === "string") {
               const decoded = decodeServerFrame(frame);
               if (Option.isNone(decoded)) continue;
               const server = decoded.value;
+              // Says nothing about the output, and does not settle the replay.
+              if (server.t === "heartbeat") {
+                heartbeats = true;
+                continue;
+              }
               if (server.t === "ready") {
                 yield* Deferred.succeed(replayTarget, journalSequence(server.nextSequence));
                 continue;

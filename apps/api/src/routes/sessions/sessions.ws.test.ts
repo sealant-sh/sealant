@@ -251,6 +251,30 @@ describe("the session attach socket", () => {
     expect(frames.filter((frame) => "text" in frame && isError(frame.text))).toEqual([]);
   });
 
+  it("cuts one input frame past sealantd's frame limit into ordered writes of at most 1 MiB", async () => {
+    const calls: DaemonCalls = daemonCalls();
+    const { journal, exit } = liveJournal([]);
+    const baseUrl = await serve({ session: session({ mode: "pipe" }), journal, calls });
+    const { socket, frames, closed } = await attach(baseUrl, "from=0");
+
+    // 9 MiB in one binary frame, numbered lines so a write reordered or dropped shows.
+    const lines = (9 * 1024 * 1024) / 9;
+    const sent = Array.from(
+      { length: lines },
+      (_, index) => `${String(index).padStart(8, "0")}\n`,
+    ).join("");
+    socket.send(Buffer.from(sent), { binary: true });
+    await eventually(
+      () => calls.input.reduce((bytes, write) => bytes + write.length, 0) >= sent.length,
+    );
+    exit(0);
+
+    expect(await closed).toBe(1000);
+    expect(calls.input.join("")).toBe(sent);
+    expect(Math.max(...calls.input.map((write) => write.length))).toBeLessThanOrEqual(1024 * 1024);
+    expect(frames.filter((frame) => "text" in frame && isError(frame.text))).toEqual([]);
+  });
+
   it("sends a signal while input waits on a session that is not reading", async () => {
     const calls: DaemonCalls = daemonCalls();
     const slow = slowInput("1 hour");
@@ -527,6 +551,22 @@ describe("the session attach socket's liveness", () => {
 
     await eventually(() => answering.pings() >= 5);
     expect(answering.socket.readyState).toBe(WebSocket.OPEN);
+  });
+
+  it("sends heartbeats while the session is quiet", async () => {
+    const { journal } = liveJournal([]);
+    const baseUrl = await serve({
+      session: session(),
+      journal,
+      liveness: { pingEvery: "50 millis" },
+    });
+    const { frames } = await attach(baseUrl, "from=0");
+
+    const heartbeats = () =>
+      frames.filter(
+        (frame) => "text" in frame && JSON.stringify(frame.text) === '{"t":"heartbeat"}',
+      ).length;
+    await eventually(() => heartbeats() >= 3);
   });
 
   it("terminates a client that stopped answering its pings", async () => {
