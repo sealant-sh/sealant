@@ -505,6 +505,7 @@ describe("a session as a user, on the connection that opens it", () => {
     const daemon = fakeService<SealantSession>({
       // The pool drains every connection's events; this daemon sends none.
       events: Stream.never,
+      closed: Effect.never,
       capabilities: Effect.succeed(capabilitiesReport(["restore.owner_map"])),
       openSession: () => {
         openCalls += 1;

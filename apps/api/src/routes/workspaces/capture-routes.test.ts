@@ -83,6 +83,7 @@ const flushHarness = (
   const daemon = fakeService<SealantSession>({
     // The pool drains every connection's events; this daemon sends none.
     events: Stream.never,
+    closed: Effect.never,
     captureFlush: (request?: CaptureFlushRequest) => {
       flushRequests.push(request);
       calls.push("flush");

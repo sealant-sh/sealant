@@ -136,6 +136,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
   const live = fakeService<SealantSession>({
     // The pool drains every connection's events; this daemon sends none.
     events: Stream.never,
+    closed: Effect.never,
     capabilities: Effect.succeed(capabilitiesReport([])),
     openSession: (options: SealantOpenSessionOptions) =>
       Effect.suspend(() => {
