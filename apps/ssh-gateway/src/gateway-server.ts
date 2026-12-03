@@ -414,8 +414,8 @@ const bindClientConnection = (
   /**
    * Start a login-shell exec and bridge the SSH channel to it. On a sealantd that names
    * `exec.attach-stdin.v1` the client's stdin rides the exec's own channel, with its flow control,
-   * and the client's EOF ends the channel, which closes stdin after the last byte. An older one drops
-   * what is written on that channel, so stdin goes as control requests there. On one that names
+   * and the client's EOF ends the channel, which closes stdin after the last byte. On an older one
+   * that channel takes no input, so stdin goes as control requests there. On one that names
    * `exec.attach-stderr.v1` stderr comes on a channel of its own and goes to the client's stderr;
    * an older one mixes it into the output. The capabilities are read once per connection.
    * Undefined when the client closed the channel before the exec started: it is stopped again.

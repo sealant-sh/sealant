@@ -1,7 +1,7 @@
 {
-  "source": "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.235@sha256:9d72116aa2ab500cf8facbac9bab4f10d9160b96ad0810bc6f0290c1213324e6",
-  "index": "9d72116aa2ab500cf8facbac9bab4f10d9160b96ad0810bc6f0290c1213324e6",
-  "manifest": "65b112cd862eb2d33ce62c690c15ac1d95472ceace46e53ba43e82e34d56e78b",
-  "sealantd": "9f844daf4ebd7c5142e1cd40afc98df7d6121b622856fbb4243d6d442bc0f113",
+  "source": "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.237@sha256:8d4c21225da2ed2c887b02c385baf2c004696fb460e88ac8a66cda15a061f13a",
+  "index": "8d4c21225da2ed2c887b02c385baf2c004696fb460e88ac8a66cda15a061f13a",
+  "manifest": "92bd4292bcfecdf2f77dc67834f089a78e5f2751118bf52d1efd1471443652b5",
+  "sealantd": "27de875dc02b7c5c83d4fb5468d805f1ee9fe0c5c168118a3cf03a1ae827d95f",
   "sealantctl": "09ed63e312ae546302ec1a98d6395bd32821c4b7a97ed96314f1335152574c59"
 }

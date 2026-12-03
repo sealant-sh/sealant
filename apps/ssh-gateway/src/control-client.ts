@@ -29,7 +29,7 @@ This wraps the `@sealant/runtime-client` SDK (the request/response + channel dem
 client, which drops the control connection and tears down every daemon channel it owned (§0.3).
 
 The SDK exposes typed openers for the channel commands (attachSession / openForward / openSftp /
-execAttached). The PTY *session* lifecycle commands (openSession / resizePty / closeSession) have no
+execAttached), each opening its channel with the connection's output window. The PTY *session* lifecycle commands (openSession / resizePty / closeSession) have no
 typed SDK wrapper yet, so we drive them through the SDK's low-level `request()` with the generated
 `Command` oneof — still fully typed against the protobuf surface.
 */
@@ -38,18 +38,17 @@ typed SDK wrapper yet, so we drive them through the SDK's low-level `request()` 
 const LOGIN_SHELL = "/bin/bash";
 
 /**
- * How far sealantd may run ahead of the SSH client on an attached terminal, an SFTP channel or a
- * forward (`channel.output-window.v1`). 2 MiB keeps a 1 Gbit/s link with 15 ms of round trip busy,
- * and at most that much waits in the gateway per channel however slowly the client reads.
+ * How far sealantd may run ahead of the SSH client on an attached terminal, an exec's output and
+ * stderr, an SFTP channel or a forward (`channel.output-window.v1`). 2 MiB keeps a 1 Gbit/s link
+ * with 15 ms of round trip busy, and at most that much waits in the gateway per channel however
+ * slowly the client reads.
  */
 export const OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024;
 
 /**
  * The connection carries requests and channels, never events: sealantd stops sending them
  * (`events.mute.v1`), and every channel it opens through the client's openers takes an output
- * window. An exec does not: it is opened through `request` and `openChannel` to carry `env` and
- * `user`, which the client's windowed `execAttached` does not take, so it stays bounded by the
- * channel's unread-bytes cap.
+ * window.
  */
 const clientOptions = {
   traceContext: callingFiberTraceparent,
@@ -80,7 +79,7 @@ export interface ExecSession {
   /**
    * The byte channel carrying stdout inbound, and stderr too unless `stderrChannel` carries it. On
    * a sealantd that names `exec.attach-stdin.v1` it also takes stdin outbound, and its `end()`
-   * closes stdin; an older one drops what is written on it.
+   * closes stdin; on an older one it takes no input and `write` throws.
    */
   readonly channel: Channel;
   /**
@@ -208,8 +207,9 @@ export class ControlClient {
 
   /**
    * Run a command as a login shell with its stdio bound to a byte channel (§3.3 exec, §3.5).
-   * `exec{/bin/bash, ["-lc", command], attach:true}` reproduces `login -lc "$cmd"`. Driven through
-   * the low-level request (not the SDK's `execAttached`) so client-requested `env` is threaded.
+   * `exec{/bin/bash, ["-lc", command], attach:true}` reproduces `login -lc "$cmd"`. Its output and
+   * stderr channels take the connection's output window, so a client that reads slowly holds the
+   * process back instead of overflowing the channel.
    */
   async execLogin(input: {
     readonly command: string;
@@ -225,29 +225,17 @@ export class ControlClient {
      */
     readonly separateStderr?: boolean | undefined;
   }): Promise<ExecSession> {
-    const result = await this.#request({
-      case: "exec",
-      value: {
-        executionId: input.executionId,
-        user: input.user,
-        executable: LOGIN_SHELL,
-        args: ["-lc", input.command],
-        cwd: input.cwd,
-        env: toEnvVars(input.env),
-        stdin: true,
-        attach: true,
-        separateStderr: input.separateStderr ?? false,
-      },
+    const { result, channel, stderrChannel } = await this.#client.execAttached({
+      ...(input.executionId === undefined ? {} : { executionId: input.executionId }),
+      ...(input.user === undefined ? {} : { user: input.user }),
+      executable: LOGIN_SHELL,
+      args: ["-lc", input.command],
+      ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+      env: toEnvVars(input.env),
+      stdin: true,
+      separateStderr: input.separateStderr ?? false,
     });
-    if (result.case !== "processAttached") throw unexpectedResult("processAttached", result);
-    const attached = result.value;
-
-    const channel = this.#client.openChannel(attached.channelId);
-    const stderrChannel =
-      attached.stderrChannelId === undefined
-        ? undefined
-        : this.#client.openChannel(attached.stderrChannelId);
-    return { processId: attached.processId, channel, stderrChannel };
+    return { processId: result.processId, channel, stderrChannel };
   }
 
   /**
@@ -299,7 +287,7 @@ export class ControlClient {
 
   /**
    * Write stdin bytes to a non-PTY attached process as a `writeStdin{processId}` control request,
-   * for a sealantd without `exec.attach-stdin.v1`, whose exec channel drops what is written on it.
+   * for a sealantd without `exec.attach-stdin.v1`, whose exec channel takes no input.
    * Resolves once sealantd has taken the bytes; rejects when it refuses them, including when the
    * connection already runs as many requests as it takes.
    */
