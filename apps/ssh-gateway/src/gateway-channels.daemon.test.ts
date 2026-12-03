@@ -2,13 +2,21 @@
  * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
  * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
  * ran, stderr reaches the client's stderr, a command asked for with a terminal gets one, a slow
- * reader gets all of a large forward, and a control connection that failed or dropped is opened
- * again. Only the API is a stand-in, answering the routes the gateway calls; the gateway reaches
+ * reader gets all of a large forward or command output, and a control connection that failed or
+ * dropped is opened again. Only the API is a stand-in, answering the routes the gateway calls; the gateway reaches
  * the daemon through a relay the tests can cut.
  */
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import {
   connect as connectSocket,
@@ -463,3 +471,84 @@ describe.skipIf(!hasSealantd)("a large forward to a client that reads slowly", (
     }
   }, 60_000);
 });
+
+/**
+ * How far process `pid` has read into the file at `path`, from its open file's offset (which a
+ * `read`, `splice` or `copy_file_range` all move), or undefined once it has closed it.
+ */
+const offsetIn = (pid: number, path: string): number | undefined => {
+  try {
+    const fds = `/proc/${String(pid)}/fd`;
+    const fd = readdirSync(fds).find((name) => readlinkSync(`${fds}/${name}`) === path);
+    if (fd === undefined) return undefined;
+    const match = /^pos:\s+(\d+)$/m.exec(readFileSync(`/proc/${String(pid)}/fdinfo/${fd}`, "utf8"));
+    return match?.[1] === undefined ? undefined : Number(match[1]);
+  } catch {
+    return undefined;
+  }
+};
+
+describe.skipIf(!hasSealantd || process.platform !== "linux")(
+  "a command's large output to a client that reads slowly",
+  () => {
+    it("arrives whole and exact on stdout, with the command held back while the client waits", async () => {
+      const dir = mkdtempSync(`${tmpdir()}/gateway-exec-output-`);
+      const payloadPath = `${dir}/payload`;
+      const payload = randomBytes(LARGE);
+      writeFileSync(payloadPath, payload);
+      const client = await connected();
+      try {
+        // The file is named only by an env request, and the command's pid goes to stderr: a lost
+        // env prints nothing, and stderr mixed into stdout breaks the hash.
+        const channel = await new Promise<ClientChannel>((resolve, reject) => {
+          client.exec(
+            'printf \'pid=%s\\n\' "$$" >&2; exec cat "$SLNT_PAYLOAD"',
+            { env: { SLNT_PAYLOAD: payloadPath } },
+            (error, opened) => (error === undefined ? resolve(opened) : reject(error)),
+          );
+        });
+        let stderr = "";
+        let code: number | null = null;
+        channel.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+        channel.on("exit", (exitCode: number | null) => (code = exitCode));
+        // The client takes nothing for a while: the command must wait for it, not read on.
+        channel.pause();
+        await until(() => /pid=\d+/.test(stderr), "the command's pid", 10_000);
+        const pid = Number(/pid=(\d+)/.exec(stderr)?.[1]);
+
+        // Read until it has stopped for a second, or it read everything and exited.
+        let held = offsetIn(pid, payloadPath) ?? LARGE;
+        let stillSince = Date.now();
+        const deadline = Date.now() + 20_000;
+        while (Date.now() - stillSince < 1_000 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const now = offsetIn(pid, payloadPath) ?? LARGE;
+          if (now !== held) {
+            held = now;
+            stillSince = Date.now();
+          }
+        }
+
+        const hash = createHash("sha256");
+        let received = 0;
+        await new Promise<void>((resolve) => {
+          channel.on("data", (chunk: Buffer) => {
+            received += chunk.length;
+            hash.update(chunk);
+          });
+          channel.once("close", () => resolve());
+          channel.resume();
+        });
+
+        expect(held).toBeLessThan(LARGE / 4);
+        expect(received).toBe(LARGE);
+        expect(hash.digest("hex")).toBe(createHash("sha256").update(payload).digest("hex"));
+        expect(stderr).toBe(`pid=${String(pid)}\n`);
+        expect(code).toBe(0);
+      } finally {
+        client.end();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 120_000);
+  },
+);

@@ -64,7 +64,7 @@ export interface SshChannelSide extends SshOutput {
  *   `exec.attach-stdin.v1`, take input this way.
  * - a function: each chunk goes as its own control request (`writeStdin`), answered when it lands;
  *   `onClientEof` runs once every chunk sent before it has been answered. A PTY session takes input
- *   this way, and an exec on an older sealantd, whose exec channel drops what is written on it.
+ *   this way, and an exec on an older sealantd, whose exec channel takes no input.
  */
 export type ClientDataSink =
   | { readonly clientData: "channel" }
