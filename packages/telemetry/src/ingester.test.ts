@@ -2,8 +2,10 @@
  * The ingester against a fake daemon, sink and resolver: spooled events a daemon keeps until they
  * are acknowledged are acknowledged only once stored; on a daemon that keeps live events too, each
  * committed batch acknowledges this runtime's highest stored sequence and a batch never committed
- * acknowledges nothing, while an older daemon is never asked; and a run lookup the database could
- * not answer is asked again for the next batch instead of being remembered as "no run".
+ * acknowledges nothing, while an older daemon is never asked; a live event that arrives before the
+ * spooled events it follows leaves no gap once they are in, while events the replay never brings
+ * still do; and a run lookup the database could not answer is asked again for the next batch
+ * instead of being remembered as "no run".
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
@@ -28,7 +30,7 @@ import { ExecutionRunLookupError, type ExecutionRunResolverService } from "./att
 import { TelemetrySinkUnexpectedError } from "./errors.js";
 import { makeTelemetryIngester } from "./ingester.js";
 import type { TelemetrySinkService } from "./sink.js";
-import type { NormalizedEvent } from "./types.js";
+import type { LossSpanInput, NormalizedEvent } from "./types.js";
 
 const RUNTIME_ID = "rt_ingester";
 const RUN_ID = "run_default";
@@ -55,12 +57,17 @@ type Seen =
   | { readonly kind: "stored"; readonly events: readonly NormalizedEvent[] }
   | { readonly kind: "claim"; readonly liveAck: boolean }
   | { readonly kind: "ack" }
-  | { readonly kind: "live-ack"; readonly through: bigint };
+  | { readonly kind: "live-ack"; readonly through: bigint }
+  | { readonly kind: "loss"; readonly span: LossSpanInput };
 
 const world = (options: {
   readonly events: Stream.Stream<EventEnvelope>;
   readonly supports: readonly string[];
   readonly claimed?: number;
+  /** Every event the fake daemon sent before the claim answered. */
+  readonly readThrough?: bigint;
+  /** The highest sequence already stored for the runtime. */
+  readonly resume?: bigint;
   readonly sinkFails?: boolean;
   readonly resolver?: ExecutionRunResolverService;
 }) =>
@@ -80,15 +87,15 @@ const world = (options: {
           options.claimed ?? 0,
         ),
       ackLiveEvents: (through) => record({ kind: "live-ack", through }),
-      // Every event the fake daemon sent before the claim answered: the two below.
-      eventsReadThrough: Effect.succeed(2n),
+      // Unless told otherwise, the two events `spooledThenOpen` sends.
+      eventsReadThrough: Effect.succeed(options.readThrough ?? 2n),
       ackSpooledEvents: Effect.andThen(record({ kind: "ack" }), Deferred.succeed(acked, undefined)),
     });
     const runtime = fakeService<SealantRuntimeService>({ connect: () => Effect.succeed(session) });
     const sink = fakeService<TelemetrySinkService>({
       openEpoch: () => Effect.succeed({ epochId: "tep_1", resumeFromSequence: null }),
-      getMaxSequence: () => Effect.succeed(null),
-      insertLossSpan: () => Effect.void,
+      getMaxSequence: () => Effect.succeed(options.resume ?? null),
+      insertLossSpan: (input) => record({ kind: "loss", span: input.span }),
       closeEpoch: () => Effect.void,
       appendBatch: (input) =>
         options.sinkFails === true
@@ -130,6 +137,8 @@ const timeline = (all: readonly Seen[]) =>
         return "ack";
       case "live-ack":
         return `live-ack ${String(entry.through)}`;
+      case "loss":
+        return `loss ${entry.span.kind}`;
     }
   });
 
@@ -191,6 +200,64 @@ describe("spooled events a daemon keeps until acknowledged", () => {
       // The ingest gave up on the batch; sealantd still holds the events for the next recorder.
       expect(Exit.isFailure(exit)).toBe(true);
       expect((yield* Ref.get(seen)).filter((entry) => entry.kind !== "claim")).toEqual([]);
+    }),
+  );
+});
+
+/** The sequences from `from` through `to`. */
+const range = (from: bigint, to: bigint) =>
+  Array.from({ length: Number(to - from) + 1 }, (_, index) => from + BigInt(index));
+
+describe("a recorder that reconnects to a busy daemon", () => {
+  /** Live event 121 first, then the spooled events `spooled` names, then an open connection. */
+  const reconnect = (spooled: readonly bigint[]) =>
+    Effect.gen(function* () {
+      const hangUp = yield* Deferred.make<void>();
+      const { ingester, seen, acked } = yield* world({
+        events: Stream.concat(
+          Stream.fromIterable([event(121n), ...spooled.map((sequence) => event(sequence))]),
+          Stream.fromEffectDrain(Deferred.await(hangUp)),
+        ),
+        supports: [SPOOL_ACK_CAPABILITY],
+        claimed: spooled.length,
+        readThrough: BigInt(spooled.length + 1),
+        resume: 100n,
+      });
+      yield* driveClock;
+      const run = yield* Effect.forkChild(Effect.scoped(ingester.run(RUN_ID, TARGET)));
+      yield* Deferred.await(acked);
+      yield* Deferred.succeed(hangUp, undefined);
+      yield* Fiber.join(run);
+      const all = yield* Ref.get(seen);
+      return {
+        losses: all.flatMap((entry) => (entry.kind === "loss" ? [entry.span] : [])),
+        stored: all.flatMap((entry) =>
+          entry.kind === "stored" ? entry.events.map((stored) => stored.sequence) : [],
+        ),
+      };
+    });
+  it.effect("records no gap when a live event arrives before the spooled events it follows", () =>
+    Effect.gen(function* () {
+      const { losses, stored } = yield* reconnect(range(101n, 120n));
+
+      expect(losses).toEqual([]);
+      expect(stored.toSorted((a, b) => (a < b ? -1 : 1))).toEqual(range(101n, 121n));
+    }),
+  );
+
+  it.effect("still records the events the replay never brought as a gap", () =>
+    Effect.gen(function* () {
+      const { losses } = yield* reconnect(range(105n, 120n));
+
+      expect(losses).toEqual([
+        {
+          kind: "sequence_gap",
+          fromSequence: 101n,
+          toSequence: 104n,
+          droppedCount: 4n,
+          detectedVia: "gap",
+        },
+      ]);
     }),
   );
 });

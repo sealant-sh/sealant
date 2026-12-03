@@ -319,9 +319,9 @@ export type SessionEnded = typeof sessionEndedSchema.Type;
  * the one before;
  * `skipped` when records the journal no longer holds were passed over, before the record after
  * them (a `from` older than the journal, or a reader that fell behind its rotation); `error` when a
- * client frame is refused, with the socket left open; and `end`, the last frame before a clean
- * close, once the session has exited or failed. A close without `end` means the output was cut:
- * attach again from the last sequence + 1.
+ * client frame is refused, with the socket left open; `heartbeat` every 30 s while the socket is
+ * open; and `end`, the last frame before a clean close, once the session has exited or failed. A
+ * close without `end` means the output was cut: attach again from the last sequence + 1.
  *
  * Client to server, a binary frame is input: keystrokes for a `pty` session, stdin for a `pipe`
  * one. Text frames are JSON `resize` (a `pty` session only) and `signal`. Input takes
@@ -377,6 +377,15 @@ export const sessionAttachErrorFrameSchema = Schema.Struct({
   t: Schema.Literal("error"),
   message: Schema.String,
 });
+/**
+ * Sent every 30 s while the socket is open, carrying nothing. A WebSocket ping never reaches a
+ * browser's or Node's `WebSocket` reader, so without it a client cannot tell a quiet session from a
+ * server that is gone without a close. A client that has seen one and then hears nothing for a
+ * while can take the socket for cut and attach again. A client that does not know it ignores it.
+ */
+export const sessionAttachHeartbeatFrameSchema = Schema.Struct({
+  t: Schema.Literal("heartbeat"),
+});
 export const sessionAttachEndFrameSchema = Schema.Struct({
   t: Schema.Literal("end"),
   ...sessionEndedSchema.fields,
@@ -387,6 +396,7 @@ export const sessionAttachServerFrameSchema = Schema.Union([
   sessionAttachSeqFrameSchema,
   sessionAttachSkippedFrameSchema,
   sessionAttachErrorFrameSchema,
+  sessionAttachHeartbeatFrameSchema,
   sessionAttachEndFrameSchema,
 ]);
 export type SessionAttachServerFrame = typeof sessionAttachServerFrameSchema.Type;

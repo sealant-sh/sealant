@@ -20,6 +20,7 @@
  *                                    | `{"t":"skipped","from":"n","to":"m"}`, records n..m-1 are
  *                                      gone from the journal
  *                                    | `{"t":"error","message":...}`, a refused client frame
+ *                                    | `{"t":"heartbeat"}`, every 30 s while the socket is open
  *                                    | `{"t":"end","status":...,"exitCode":...}`, then close 1000
  *   client → server   binary frame = input: PTY keystrokes, or a pipe session's stdin
  *   client → server   text frame   = `{"t":"resize","cols":n,"rows":n}` | `{"t":"signal","signal":n}`
@@ -28,7 +29,9 @@
  * again from the last sequence + 1. A settled session still attaches: its output, then `end`.
  *
  * Liveness: the server pings every 30 s and terminates a socket that missed a pong, so a client
- * gone without a close does not hold the daemon stream open. Output waits while more than 1 MiB
+ * gone without a close does not hold the daemon stream open. It sends a `heartbeat` frame as often,
+ * the other way round: a ping never reaches a browser's or Node's `WebSocket` reader, and the
+ * heartbeat lets a client tell a quiet session from a server that is gone. Output waits while more than 1 MiB
  * is unsent to the client, so a slow reader slows the journal read instead of the API's memory,
  * and a client that takes nothing for a minute is terminated (`web-sockets.ts`). Input reaches
  * the daemon in order, one write at a time; a client that sends faster than the session reads is
@@ -99,7 +102,8 @@ const MAX_CONTROL_IN_FLIGHT = 16;
 
 /**
  * The input frames waiting, joined into as few writes as fit {@link MAX_INPUT_WRITE_BYTES}, in
- * order. A frame larger than that goes alone.
+ * order. A frame larger than that is cut into writes of at most that size: whole, a 9 MiB
+ * `write()` would pass sealantd's 8 MiB frame limit and end the daemon connection.
  */
 const joinInput = (frames: ReadonlyArray<Uint8Array>): ReadonlyArray<Uint8Array> => {
   const writes: Uint8Array[] = [];
@@ -121,10 +125,18 @@ const joinInput = (frames: ReadonlyArray<Uint8Array>): ReadonlyArray<Uint8Array>
     pending = [];
     pendingBytes = 0;
   };
+  const take = (piece: Uint8Array) => {
+    if (pendingBytes + piece.byteLength > MAX_INPUT_WRITE_BYTES) flush();
+    pending.push(piece);
+    pendingBytes += piece.byteLength;
+  };
   for (const frame of frames) {
-    if (pendingBytes + frame.byteLength > MAX_INPUT_WRITE_BYTES) flush();
-    pending.push(frame);
-    pendingBytes += frame.byteLength;
+    if (frame.byteLength <= MAX_INPUT_WRITE_BYTES) take(frame);
+    else {
+      for (let offset = 0; offset < frame.byteLength; offset += MAX_INPUT_WRITE_BYTES) {
+        take(frame.subarray(offset, offset + MAX_INPUT_WRITE_BYTES));
+      }
+    }
   }
   flush();
   return writes;
@@ -236,6 +248,13 @@ export const SessionAttachRoute = HttpRouter.add(
             return;
           }
           const socket = yield* Socket.fromWebSocket(Effect.succeed(raw));
+          // A write that fails means the socket is gone; the read loop below ends with it.
+          yield* write(textFrame({ t: "heartbeat" })).pipe(
+            Effect.delay(liveness.pingEvery),
+            Effect.forever,
+            Effect.ignore,
+            Effect.forkScoped,
+          );
           // The attach is set up: the request's span ends here, with the upgrade and the connect
           // beneath it. The socket's life is not the request's: each input frame's daemon call is
           // a short trace of its own, linked to the attach.

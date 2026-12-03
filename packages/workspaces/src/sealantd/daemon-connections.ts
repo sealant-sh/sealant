@@ -3,10 +3,13 @@
  * calls: a keystroke, a resize, a signal, a bind, a re-plan. Each used to dial its own connection
  * (a `docker exec` bridge, a TLS handshake, a WebSocket upgrade) and close it again.
  *
- * sealantd answers one control connection's requests one at a time, so one shared connection per
- * daemon would queue a keystroke behind a slow `capture.replan`. Each daemon instead gets a small
- * pool: a call borrows a connection to itself, calls at once run on connections of their own (up
- * to `DAEMON_CONNECTION_LIMITS.perDaemon`), and calls one after another reuse one.
+ * sealantd runs up to 256 requests side by side on one control connection, keeping order only
+ * where it matters: a process's or a session's requests one after another, and the capture
+ * commands in one line of their own. Past 256 it refuses the rest, and every answer shares the
+ * connection's one outbound queue with the events it forwards. So rather than one shared
+ * connection per daemon, each daemon gets a small pool: a call borrows a connection to itself,
+ * calls at once run on connections of their own (up to `DAEMON_CONNECTION_LIMITS.perDaemon`), and
+ * calls one after another reuse one.
  *
  * Only request/response calls borrow (`DaemonRpc`). sealantd sends every event to every control
  * connection, so a pooled connection drains its events to nowhere; anything that reads events,
