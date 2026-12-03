@@ -916,7 +916,7 @@ const finishWithin = async (finishing: ReadonlySet<Promise<void>>, graceMs: numb
     timer = setTimeout(() => resolve("timed-out"), graceMs);
   });
   try {
-    const outcome = await Promise.race([Promise.allSettled([...finishing]), timedOut]);
+    const outcome = await Promise.race([Promise.allSettled(finishing), timedOut]);
     if (outcome === "timed-out") {
       console.warn("[ssh-gateway] stopping with connections' runs still finishing", {
         connections: finishing.size,
