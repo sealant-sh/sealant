@@ -1,9 +1,10 @@
 /**
  * An SSH channel bridged to a real runtime-client `Channel` over a recording transport: client
  * bytes reach the channel only while it takes them, and no client frame can throw out of ssh2's
- * `data` handler, where a throw ends the gateway process for every connection.
+ * `data` handler, where a throw ends the gateway process for every connection. Workspace output
+ * reaches the client only as fast as it takes it, so a slow client cannot grow the gateway.
  */
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 
 import { create } from "@bufbuild/protobuf";
 import { Channel, type ChannelTransport } from "@sealant/runtime-client";
@@ -44,14 +45,26 @@ const sshChannel = () =>
         callback();
       },
     }),
-    { exit: () => {} },
+    {
+      stderr: new Writable({
+        write: (_chunk: Buffer, _encoding, callback) => {
+          callback();
+        },
+      }),
+      exit: () => {},
+    },
   );
 
 const bridged = (state: { full?: boolean; gone?: boolean } = {}) => {
   const link = connection(state);
   const channel = new Channel("ch_1", link.transport);
   const ssh = sshChannel();
-  bridgeChannel({ sshChannel: ssh, channel, clientData: "channel", relayExit: false });
+  bridgeChannel({
+    sshChannel: ssh,
+    channel,
+    clientData: "channel",
+    relayExit: false,
+  });
   return { ...link, channel, ssh };
 };
 
@@ -118,7 +131,10 @@ describe("an SFTP or forward channel bridged to the workspace", () => {
  */
 const requestSink = () => {
   const sent: string[] = [];
-  const waiting: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+  const waiting: Array<{
+    resolve: () => void;
+    reject: (error: Error) => void;
+  }> = [];
   const events: string[] = [];
   return {
     sent,
@@ -215,5 +231,161 @@ describe("stdin sent to the workspace as control requests", () => {
     await settle();
 
     expect(sink.events).toEqual(["eof"]);
+  });
+});
+
+/**
+ * The SSH side as a client reads it: what reaches its output and stderr, in order, and the exit.
+ * A side that is `behind` takes a write but does not finish it until `catchUp`, as ssh2 holds
+ * bytes past the client's SSH window: `write` then answers false, and `drain` comes on catching up.
+ */
+const sshClient = () => {
+  const seen: string[] = [];
+  const behind = { out: false, err: false };
+  const held: Array<() => void> = [];
+  const output = (name: "out" | "err") => ({
+    // Any unfinished write fills the buffer: `write` answers false until it finishes.
+    highWaterMark: 1,
+    write: (chunk: Buffer, _encoding: BufferEncoding, callback: () => void) => {
+      seen.push(`${name}:${chunk.toString("utf8")}`);
+      if (behind[name]) held.push(callback);
+      else callback();
+    },
+  });
+  const ssh = Object.assign(new Duplex({ read: () => {}, ...output("out") }), {
+    stderr: new Writable(output("err")),
+    exit: (status: number | string) => {
+      seen.push(`exit:${String(status)}`);
+    },
+  });
+  return {
+    ssh,
+    seen,
+    fallBehind: (name: "out" | "err") => {
+      behind[name] = true;
+    },
+    catchUp: () => {
+      behind.out = false;
+      behind.err = false;
+      for (const callback of held.splice(0)) callback();
+    },
+  };
+};
+
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+describe("workspace output relayed to a client that falls behind", () => {
+  it("reads no more from the workspace until the client catches up", async () => {
+    const client = sshClient();
+    const channel = new Channel("ch_out", connection().transport);
+    bridgeChannel({
+      sshChannel: client.ssh,
+      channel,
+      clientData: "channel",
+      relayExit: true,
+    });
+    client.fallBehind("out");
+
+    channel.pushData(bytes("first"));
+    channel.pushData(bytes("second"));
+    await settle();
+    expect(client.seen).toEqual(["out:first"]);
+    // The rest waits in the channel, which bounds it, rather than in ssh2, which would not.
+    expect(channel.queuedBytes).toBe("second".length);
+
+    client.catchUp();
+    await settle();
+    expect(client.seen).toEqual(["out:first", "out:second"]);
+    expect(channel.queuedBytes).toBe(0);
+  });
+
+  it("stops waiting when the client closes the channel, and lets the channel go", async () => {
+    const client = sshClient();
+    const channel = new Channel("ch_out", connection().transport);
+    bridgeChannel({
+      sshChannel: client.ssh,
+      channel,
+      clientData: "channel",
+      relayExit: true,
+    });
+    client.fallBehind("out");
+    channel.pushData(bytes("first"));
+    channel.pushData(bytes("second"));
+    await settle();
+
+    client.ssh.emit("close");
+    await settle();
+
+    expect(channel.isClosed).toBe(true);
+    expect(client.ssh.writableEnded).toBe(true);
+    expect(client.seen).toEqual(["out:first"]);
+  });
+
+  it("relays stderr to the client's stderr, and the exit only once both have reached it", async () => {
+    const client = sshClient();
+    const link = connection();
+    const channel = new Channel("ch_out", link.transport);
+    const stderrChannel = new Channel("ch_err", link.transport, {
+      writable: false,
+    });
+    bridgeChannel({
+      sshChannel: client.ssh,
+      channel,
+      stderrChannel,
+      clientData: "channel",
+      relayExit: true,
+    });
+    client.fallBehind("err");
+
+    channel.pushData(bytes("out1\n"));
+    stderrChannel.pushData(bytes("err1\n"));
+    stderrChannel.pushData(bytes("err2\n"));
+    // sealantd ends stderr before the output's End brings the exit.
+    stderrChannel.pushEnd(create(StreamEndSchema, {}));
+    channel.pushData(bytes("out2\n"));
+    channel.pushEnd(create(StreamEndSchema, { exitCode: 3 }));
+    await settle();
+    expect(client.seen).not.toContain("exit:3");
+    expect(client.seen).not.toContain("err:err2\n");
+
+    client.catchUp();
+    await settle();
+    expect(client.seen.filter((line) => line.startsWith("out:"))).toEqual([
+      "out:out1\n",
+      "out:out2\n",
+    ]);
+    expect(client.seen.filter((line) => line.startsWith("err:"))).toEqual([
+      "err:err1\n",
+      "err:err2\n",
+    ]);
+    expect(client.seen.at(-1)).toBe("exit:3");
+    expect(client.ssh.writableEnded).toBe(true);
+  });
+
+  it("tells a client that fell past the channel's bound why its output stopped, and claims no exit", async () => {
+    const client = sshClient();
+    const channel = new Channel("ch_out", connection().transport, {
+      maxInboundBytes: 8,
+    });
+    bridgeChannel({
+      sshChannel: client.ssh,
+      channel,
+      clientData: "channel",
+      relayExit: true,
+    });
+    client.fallBehind("out");
+    channel.pushData(bytes("first"));
+    await settle();
+
+    channel.pushData(bytes("more than"));
+    await settle();
+    client.catchUp();
+    await settle();
+
+    expect(client.seen.some((line) => line.startsWith("err:") && line.includes("behind"))).toBe(
+      true,
+    );
+    expect(client.seen.some((line) => line.startsWith("exit:"))).toBe(false);
+    expect(client.ssh.writableEnded).toBe(true);
   });
 });

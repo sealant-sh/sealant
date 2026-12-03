@@ -61,12 +61,18 @@ describe("finalizeInteractiveRun", () => {
     const { port } = tcpAddress(server);
 
     await finalizeInteractiveRun({
-      config: { apiBaseUrl: `http://127.0.0.1:${String(port)}`, gatewayToken: "t" },
+      config: {
+        apiBaseUrl: `http://127.0.0.1:${String(port)}`,
+        gatewayToken: "t",
+      },
       runId: "run_1",
       ownerUserId: "user_1",
       // The gateway runs the command in the workspace repo; here that is the temp repository.
       captureOutput: async (command) => ({
-        output: execFileSync("sh", ["-c", command], { cwd: dir, encoding: "utf8" }),
+        output: execFileSync("sh", ["-c", command], {
+          cwd: dir,
+          encoding: "utf8",
+        }),
         exitCode: 0,
       }),
     });
@@ -95,16 +101,48 @@ describe("finalizeInteractiveRun", () => {
       config: { apiBaseUrl, gatewayToken: "t" },
       runId: "run_1",
       ownerUserId: "user_1",
-      captureOutput: async () => ({ output: "\0sealant-name-status\0", exitCode: 0 }),
+      captureOutput: async () => ({
+        output: "\0sealant-name-status\0",
+        exitCode: 0,
+      }),
     });
     expect(bodies).toEqual([
-      expect.objectContaining({ status: "completed", diff: "", changedFiles: [] }),
+      expect.objectContaining({
+        status: "completed",
+        diff: "",
+        changedFiles: [],
+      }),
     ]);
+  });
+
+  it("marks the run completed again when the API did not take it, and not when it refused it", async () => {
+    const unavailable = await recordingApi([503, 502]);
+    await finalizeInteractiveRun({
+      config: { apiBaseUrl: unavailable.apiBaseUrl, gatewayToken: "t" },
+      runId: "run_1",
+      ownerUserId: "user_1",
+      captureOutput: undefined,
+    });
+    // Two the API failed to take, then the one it took.
+    expect(unavailable.bodies).toHaveLength(3);
+    expect(unavailable.bodies[2]).toMatchObject({ status: "completed" });
+
+    const refused = await recordingApi([404]);
+    await finalizeInteractiveRun({
+      config: { apiBaseUrl: refused.apiBaseUrl, gatewayToken: "t" },
+      runId: "run_1",
+      ownerUserId: "user_1",
+      captureOutput: undefined,
+    });
+    expect(refused.bodies).toHaveLength(1);
   });
 
   it("records a reading that exited nonzero, or could not run, as failed, with no changes", async () => {
     for (const captureOutput of [
-      async () => ({ output: "partial diff\0sealant-name-status\0", exitCode: 1 }),
+      async () => ({
+        output: "partial diff\0sealant-name-status\0",
+        exitCode: 1,
+      }),
       async () => {
         throw new Error("control connection closed");
       },
@@ -117,22 +155,32 @@ describe("finalizeInteractiveRun", () => {
         captureOutput,
       });
       expect(bodies).toHaveLength(1);
-      expect(bodies[0]).toMatchObject({ status: "completed", changesReadFailed: true });
+      expect(bodies[0]).toMatchObject({
+        status: "completed",
+        changesReadFailed: true,
+      });
       expect(bodies[0]).not.toHaveProperty("diff");
       expect(bodies[0]).not.toHaveProperty("changedFiles");
     }
   });
 });
 
-/** A stand-in sealant API that keeps every request body it was sent. */
-const recordingApi = async () => {
+/**
+ * A stand-in sealant API that keeps every request body it was sent, answering each with the next
+ * of `statuses` (200 once they run out).
+ */
+const recordingApi = async (statuses: number[] = []) => {
   const bodies: unknown[] = [];
   const server: Server = createServer((req, res) => {
     let raw = "";
     req.on("data", (chunk: Buffer) => (raw += chunk.toString("utf8")));
     req.on("end", () => {
       bodies.push(JSON.parse(raw));
-      res.writeHead(200, { "content-type": "application/json" }).end("{}");
+      res
+        .writeHead(statuses.shift() ?? 200, {
+          "content-type": "application/json",
+        })
+        .end("{}");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

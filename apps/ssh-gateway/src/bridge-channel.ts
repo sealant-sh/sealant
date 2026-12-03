@@ -1,4 +1,4 @@
-import type { Channel } from "@sealant/runtime-client";
+import { type Channel, ChannelOverflowError } from "@sealant/runtime-client";
 
 // POSIX signal names (as ssh2 delivers them, e.g. "INT") -> their POSIX numbers on Linux. Covers the
 // signals an interactive client realistically sends (Ctrl-C, Ctrl-\, kill, ...); `signals.ts` turns
@@ -30,9 +30,21 @@ const SIGNAL_NAMES: Record<number, string> = Object.fromEntries(
   Object.entries(SIGNAL_NUMBERS).map(([name, number]) => [number, name]),
 );
 
+/**
+ * One way out to the SSH client, its output or its stderr: `write` answers false once the client is
+ * behind (its SSH window is spent and ssh2 holds the rest), and `drain` says it caught up.
+ */
+export interface SshOutput {
+  /** False once ssh2 ended it (the client closed the channel): a write then would be an error. */
+  readonly writable: boolean;
+  write(data: Buffer | string): boolean;
+  once(event: "drain", listener: () => void): unknown;
+  removeListener(event: "drain", listener: () => void): unknown;
+}
+
 /** The side of an ssh2 `ServerChannel` the bridge drives. */
-export interface SshChannelSide {
-  write(data: Buffer): boolean;
+export interface SshChannelSide extends SshOutput {
+  readonly stderr: SshOutput;
   end(): unknown;
   exit(status: number): void;
   exit(signalName: string, coreDumped?: boolean, message?: string): void;
@@ -40,6 +52,8 @@ export interface SshChannelSide {
   resume(): unknown;
   on(event: "data", listener: (data: Buffer) => void): unknown;
   on(event: "end" | "close", listener: () => void): unknown;
+  once(event: "drain" | "close" | "error", listener: () => void): unknown;
+  removeListener(event: "drain" | "close" | "error", listener: () => void): unknown;
 }
 
 /**
@@ -74,7 +88,7 @@ const RESUME_AT = 16;
  * Ending or destroying a channel sends a frame, which throws once its connection has closed; the
  * channel then closes with the connection anyway.
  */
-const closeQuietly = (close: () => void): void => {
+export const closeQuietly = (close: () => void): void => {
   try {
     close();
   } catch {
@@ -158,6 +172,61 @@ const writeThroughRequests = (
 };
 
 /**
+ * Resolves once `output` has room again, or once the SSH channel closes or fails, when no `drain`
+ * will come.
+ */
+const roomOrGone = (output: SshOutput, sshChannel: SshChannelSide): Promise<void> =>
+  new Promise((resolve) => {
+    const done = () => {
+      output.removeListener("drain", done);
+      sshChannel.removeListener("close", done);
+      sshChannel.removeListener("error", done);
+      resolve();
+    };
+    output.once("drain", done);
+    sshChannel.once("close", done);
+    sshChannel.once("error", done);
+  });
+
+/**
+ * Hand a daemon channel's bytes to one of the SSH channel's outputs, reading the next chunk only
+ * once the client has taken the last. While the client is behind, the bytes wait unread in the
+ * daemon channel, which holds at most its `maxInboundBytes` and then fails; ssh2 would otherwise
+ * hold every byte the workspace sends a slow client, in the one process every connection shares.
+ * Answers what ended the reading early, if anything did.
+ */
+const relayOutput = async (
+  source: Channel,
+  output: SshOutput,
+  sshChannel: SshChannelSide,
+  sshClosed: () => boolean,
+): Promise<unknown> => {
+  try {
+    for await (const chunk of source) {
+      // ssh2 ends both outputs as the client's close arrives, a moment before it reports the
+      // close: a write then is emitted as an error nothing handles, which ends the process.
+      if (!output.writable) return undefined;
+      if (!output.write(Buffer.from(chunk)) && !sshClosed()) {
+        await roomOrGone(output, sshChannel);
+      }
+    }
+    return undefined;
+  } catch (error) {
+    // Iteration ends on close; the close cause is read from `channel.closeCause` after.
+    return error;
+  }
+};
+
+/** Write a line for the person on the channel's stderr, unless the client has closed it. */
+export const tellClient = (sshChannel: { readonly stderr: SshOutput }, text: string): void => {
+  if (sshChannel.stderr.writable) sshChannel.stderr.write(text);
+};
+
+/** What the client reads when it fell so far behind that its output was dropped. */
+const overflowNotice = (error: ChannelOverflowError) =>
+  `\nsealant: this connection fell more than ${String(Math.round(error.maxInboundBytes / (1024 * 1024)))} MiB behind the workspace's output, so the rest was dropped and the command stopped.\n`;
+
+/**
  * Bridge an SSH `ServerChannel` to a daemon byte `Channel`: inbound daemon bytes -> client channel,
  * client bytes -> `clientData`.
  *
@@ -175,11 +244,18 @@ export const bridgeChannel = (
   input: {
     readonly sshChannel: SshChannelSide;
     readonly channel: Channel;
+    /**
+     * An exec's stderr, on a channel of its own (a sealantd that names `exec.attach-stderr.v1`):
+     * relayed to the client's stderr, and ended before `channel`'s `End` brings the exit.
+     */
+    readonly stderrChannel?: Channel | undefined;
     /** Whether to translate the daemon `End.exit_code`/`signal` into an SSH exit (exec/shell only). */
     readonly relayExit: boolean;
   } & ClientDataSink,
 ): void => {
-  const { sshChannel, channel, relayExit } = input;
+  const { sshChannel, channel, stderrChannel, relayExit } = input;
+  let sshClosed = false;
+  const isSshClosed = () => sshClosed;
   let onClientData: (data: Uint8Array) => void;
   let onClientEof: () => void;
   if (input.clientData === "channel") {
@@ -213,14 +289,25 @@ export const bridgeChannel = (
   // short final payload (e.g. a 35-byte HTTP body) `closed` can resolve and close the SSH channel
   // before the trailing data chunk is flushed, truncating the response. (`channel.closed` resolving
   // does NOT imply inbound is drained — `#inbound` may still hold queued chunks.)
+  // With stderr on a channel of its own, both pumps finish before the exit goes, so no trailing
+  // stderr is cut off. One that fails takes the other down with it: what is left is not relayed.
   void (async () => {
-    try {
-      for await (const chunk of channel) {
-        sshChannel.write(Buffer.from(chunk));
+    const stdout = relayOutput(channel, sshChannel, sshChannel, isSshClosed).then((error) => {
+      if (error !== undefined && stderrChannel !== undefined) {
+        closeQuietly(() => stderrChannel.destroy());
       }
-    } catch {
-      // Iteration ends on close; the close cause is read from `channel.closeCause` below.
-    }
+      return error;
+    });
+    const stderr =
+      stderrChannel === undefined
+        ? undefined
+        : relayOutput(stderrChannel, sshChannel.stderr, sshChannel, isSshClosed).then((error) => {
+            if (error !== undefined) closeQuietly(() => channel.destroy());
+            return error;
+          });
+    const failures = await Promise.all([stdout, stderr]);
+    const overflow = failures.find((error) => error instanceof ChannelOverflowError);
+    if (relayExit && overflow !== undefined) tellClient(sshChannel, overflowNotice(overflow));
 
     // The pump has drained: every inbound byte is now flushed to the SSH client. Read why the channel
     // closed (set by the iterator completing) and relay the exit status before closing the SSH side.
@@ -248,8 +335,12 @@ export const bridgeChannel = (
   sshChannel.on("end", onClientEof);
   // SSH channel fully gone: full local teardown of the daemon channel.
   sshChannel.on("close", () => {
+    sshClosed = true;
     if (!channel.isClosed) {
       closeQuietly(() => channel.destroy());
+    }
+    if (stderrChannel !== undefined && !stderrChannel.isClosed) {
+      closeQuietly(() => stderrChannel.destroy());
     }
   });
 };

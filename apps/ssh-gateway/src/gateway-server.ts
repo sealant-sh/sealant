@@ -5,7 +5,12 @@ import ssh2 from "ssh2";
 const { Server, utils } = ssh2;
 
 import { captureProcessError } from "@sealant/observability";
-import { EXEC_ATTACH_STDIN_CAPABILITY } from "@sealant/runtime-client";
+import {
+  type Channel,
+  ConnectionLostError,
+  EXEC_ATTACH_STDERR_CAPABILITY,
+  EXEC_ATTACH_STDIN_CAPABILITY,
+} from "@sealant/runtime-client";
 import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
 
 import {
@@ -19,7 +24,13 @@ import {
   type AuthorizedKeyEntry,
   type VerifyFunction,
 } from "./authorized-keys.js";
-import { bridgeChannel, type ClientDataSink, type SshChannelSide } from "./bridge-channel.js";
+import {
+  bridgeChannel,
+  closeQuietly,
+  tellClient,
+  type ClientDataSink,
+  type SshChannelSide,
+} from "./bridge-channel.js";
 import {
   ControlClient,
   EXEC_USER_CAPABILITY,
@@ -76,6 +87,11 @@ export interface SshGatewayServerConfig {
    * most this long, instead of until every interactive session ends.
    */
   readonly shutdownGraceMs?: number;
+  /**
+   * How long `stop()` then waits for the closed connections' runs to be captured and marked
+   * completed. A process that exits first leaves them "running" until their workspaces stop.
+   */
+  readonly finishRunsGraceMs?: number;
 }
 
 /** Default for `keyRecheckIntervalMs`. */
@@ -83,6 +99,12 @@ export const DEFAULT_KEY_RECHECK_INTERVAL_MS = 60_000;
 
 /** Default for `shutdownGraceMs`: well inside Kubernetes' default 30 s termination grace. */
 export const DEFAULT_SHUTDOWN_GRACE_MS = 10_000;
+
+/**
+ * Default for `finishRunsGraceMs`: with `shutdownGraceMs`, still inside Kubernetes' default 30 s.
+ * Room for a run's capture (10 s at most) or for its completion and the retries of it.
+ */
+export const DEFAULT_FINISH_RUNS_GRACE_MS = 10_000;
 
 /** A key accepted for auth: who it belongs to + how to verify a signature made with it. */
 interface ResolvedClientKey {
@@ -103,6 +125,77 @@ const toOfferedKeyVerifier = (keyData: Buffer): VerifyFunction | undefined => {
   return parsed.verify.bind(parsed);
 };
 
+/** What an SSH session channel runs in the workspace: the daemon channels carrying its output. */
+interface RunningOnChannel {
+  readonly channel: Channel;
+  readonly stderrChannel?: Channel | undefined;
+}
+
+/**
+ * Stops what an SSH session channel ran once its client closes the channel, unless it already
+ * ended in the workspace (the workspace's `End` closed its daemon channel). Closing a terminal, or
+ * one channel of a shared connection (an OpenSSH ControlMaster, VS Code's), would otherwise leave
+ * its shell or command running until the whole connection closes: still counted against the
+ * workspace's sessions, and keeping it from going idle. Called as the channel is accepted, so a
+ * close that lands while the channel is still being set up is caught too.
+ */
+const stopOnClientClose = (sshChannel: {
+  once(event: "close", listener: () => void): unknown;
+}): {
+  /**
+   * Name what the channel now runs and how to stop it. Answers false, having stopped it, when the
+   * client already closed the channel: there is nothing left to bridge it to.
+   */
+  readonly running: (running: RunningOnChannel, stop: () => Promise<void>) => boolean;
+} => {
+  let closed = false;
+  let stopRunning: (() => void) | undefined;
+  sshChannel.once("close", () => {
+    closed = true;
+    stopRunning?.();
+  });
+  return {
+    running: (running, stop) => {
+      stopRunning = () => {
+        if (running.channel.closeCause?.kind === "remote") return;
+        closeQuietly(() => running.channel.destroy());
+        if (running.stderrChannel !== undefined) {
+          const stderrChannel = running.stderrChannel;
+          closeQuietly(() => stderrChannel.destroy());
+        }
+        // Best effort: it may have ended meanwhile, and the connection closing stops it anyway.
+        void stop().catch(() => undefined);
+      };
+      if (closed) stopRunning();
+      return !closed;
+    },
+  };
+};
+
+/**
+ * Why a channel could not start, in one line for the person. The runtime client names a control
+ * connection that closed (or never opened) as "client is closed", which says nothing to them.
+ */
+const setupFailureReason = (error: unknown): string => {
+  if (
+    error instanceof ConnectionLostError ||
+    (error instanceof Error && error.message === "client is closed")
+  ) {
+    return "the workspace did not answer; it may be stopping or restarting. Try again in a moment.";
+  }
+  return (error instanceof Error ? error.message : String(error))
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 300);
+};
+
+/** Ends a session channel whose setup failed, telling the person why on its stderr. */
+const refuseSetup = (sshChannel: SshChannelSide, what: string, error: unknown): void => {
+  tellClient(sshChannel, `sealant: could not start ${what}: ${setupFailureReason(error)}\n`);
+  sshChannel.exit(1);
+  sshChannel.end();
+};
+
 // One incoming client connection maps to exactly one workspace and one lazily-opened control
 // connection. SSH channels are then mapped onto control commands across that connection.
 /** How long an ended connection's client has to close before its socket is destroyed. */
@@ -113,6 +206,8 @@ const bindClientConnection = (
   config: SshGatewayServerConfig,
   ticket: AdmissionTicket,
   socket: Socket,
+  /** Called once the connection has closed and its run is finished (or it had none). */
+  finished: () => void,
 ) => {
   // The workspace routing decision comes from the SSH username (ws-<id>); the real per-workspace gate is
   // the API, keyed by the authenticated principal. Both are set once auth passes.
@@ -129,7 +224,11 @@ const bindClientConnection = (
     ended = true;
     // Only a logged-in connection's end is worth a line: before login, anyone can cause one.
     if (principalId !== undefined) {
-      console.warn("[ssh-gateway] ending a connection", { workspaceId, principalId, reason });
+      console.warn("[ssh-gateway] ending a connection", {
+        workspaceId,
+        principalId,
+        reason,
+      });
     }
     incomingConnection.end();
     // `end()` sends DISCONNECT and half-closes, and ssh2 goes on reading: a client that ignores the
@@ -196,7 +295,10 @@ const bindClientConnection = (
         // the execution id on every session/exec — that threading is what attributes the session's
         // telemetry to this run. Undefined (recording unavailable) never blocks access.
         recordedRunId = await startInteractiveRun({
-          config: { apiBaseUrl: config.coreApiBaseUrl, gatewayToken: config.gatewayToken },
+          config: {
+            apiBaseUrl: config.coreApiBaseUrl,
+            gatewayToken: config.gatewayToken,
+          },
           workspaceId: resolvedWorkspaceId,
           ownerUserId: resolvedPrincipalId,
         });
@@ -227,7 +329,10 @@ const bindClientConnection = (
    */
   const authorizedControl = async (
     options: { readonly checkKey: boolean } = { checkKey: true },
-  ): Promise<{ readonly control: ControlClient; readonly target: WorkspaceSshTarget }> => {
+  ): Promise<{
+    readonly control: ControlClient;
+    readonly target: WorkspaceSshTarget;
+  }> => {
     const control = await ensureControl();
     const target = await resolveTarget(options);
     if (
@@ -265,27 +370,74 @@ const bindClientConnection = (
    * Start a login-shell exec and bridge the SSH channel to it. On a sealantd that names
    * `exec.attach-stdin.v1` the client's stdin rides the exec's own channel, with its flow control,
    * and the client's EOF ends the channel, which closes stdin after the last byte. An older one drops
-   * what is written on that channel, so stdin goes as control requests there. The capability is
-   * read beside the exec, so it costs no round trip.
+   * what is written on that channel, so stdin goes as control requests there. On one that names
+   * `exec.attach-stderr.v1` stderr comes on a channel of its own and goes to the client's stderr;
+   * an older one mixes it into the output. The capabilities are read once per connection.
+   * Undefined when the client closed the channel before the exec started: it is stopped again.
    */
   const bridgeExec = async (
     sshChannel: SshChannelSide,
     control: ControlClient,
-    input: Parameters<ControlClient["execLogin"]>[0],
-  ): Promise<ExecSession> => {
+    closing: ReturnType<typeof stopOnClientClose>,
+    input: Omit<Parameters<ControlClient["execLogin"]>[0], "separateStderr">,
+  ): Promise<ExecSession | undefined> => {
     daemonSupports ??= control.supports();
-    const [exec, supports] = await Promise.all([
-      control.execLogin(input),
-      daemonSupports.catch(() => new Set<string>()),
-    ]);
+    const supports = await daemonSupports.catch(() => new Set<string>());
+    const exec = await control.execLogin({
+      ...input,
+      separateStderr: supports.has(EXEC_ATTACH_STDERR_CAPABILITY),
+    });
+    if (!closing.running(exec, () => control.killProcess(exec.processId))) return undefined;
     const stdin: ClientDataSink = supports.has(EXEC_ATTACH_STDIN_CAPABILITY)
       ? { clientData: "channel" }
       : {
           clientData: (data) => control.writeProcessStdin(exec.processId, data),
           onClientEof: () => control.closeProcessStdin(exec.processId),
         };
-    bridgeChannel({ sshChannel, channel: exec.channel, relayExit: true, ...stdin });
+    bridgeChannel({
+      sshChannel,
+      channel: exec.channel,
+      stderrChannel: exec.stderrChannel,
+      relayExit: true,
+      ...stdin,
+    });
     return exec;
+  };
+
+  /**
+   * Open a PTY session and bridge the SSH channel to it: a login shell, or with a `command`, that
+   * command in the terminal (`ssh -t host cmd`). Undefined when the client closed the channel
+   * before the session opened: it is closed again.
+   */
+  const bridgeTerminal = async (
+    sshChannel: SshChannelSide,
+    control: ControlClient,
+    closing: ReturnType<typeof stopOnClientClose>,
+    pty: PseudoTtyInfo,
+    input: {
+      readonly command?: string;
+      readonly env: Record<string, string>;
+      readonly user: string | undefined;
+    },
+  ): Promise<ShellSession | undefined> => {
+    // §3.3 shell + §3.5 login semantics: openSession{login} -> attachSession{Interactive}.
+    const shell = await control.openShell({
+      command: input.command,
+      cols: pty.cols,
+      rows: pty.rows,
+      term: input.env.TERM,
+      env: input.env,
+      executionId: recordedRunId,
+      user: input.user,
+    });
+    if (!closing.running(shell, () => control.closeSession(shell.sessionId))) return undefined;
+    bridgeChannel({
+      sshChannel,
+      channel: shell.channel,
+      clientData: (data) => control.writeSessionInput(shell.sessionId, data),
+      relayExit: true,
+    });
+    return shell;
   };
 
   // OpenSSH sends every offered key twice (an unsigned probe, then a signed proof), so the API
@@ -326,7 +478,10 @@ const bindClientConnection = (
         endConnection("its source spent its key lookups");
         return undefined;
       }
-      const lookup = await config.lookupPrincipal({ algo: offered.algo, data: offered.data });
+      const lookup = await config.lookupPrincipal({
+        algo: offered.algo,
+        data: offered.data,
+      });
 
       if (lookup.kind === "error") {
         // Lookup failure is NOT "unknown key": log loudly (fingerprint only — never key material)
@@ -523,6 +678,7 @@ const bindClientConnection = (
           rejectChannel();
           return;
         }
+        const closing = stopOnClientClose(sshChannel);
 
         void (async () => {
           try {
@@ -536,7 +692,7 @@ const bindClientConnection = (
               // over it (Remote-SSH sees its echoed marker strings as protocol messages).
               // Honor no-pty: a plain stdin-driven login shell over the byte-clean exec
               // path — no echo, no prompts, no terminal.
-              activeExec = await bridgeExec(sshChannel, control, {
+              activeExec = await bridgeExec(sshChannel, control, closing, {
                 command: 'exec "${SHELL:-/bin/sh}"',
                 env: sessionEnv,
                 executionId: recordedRunId,
@@ -544,21 +700,9 @@ const bindClientConnection = (
               });
               return;
             }
-            // §3.3 shell + §3.5 login semantics: openSession{login} -> attachSession{Interactive}.
-            const shell = await control.openShell({
-              cols: sessionPty.cols,
-              rows: sessionPty.rows,
-              term: sessionEnv.TERM,
+            activeShell = await bridgeTerminal(sshChannel, control, closing, sessionPty, {
               env: sessionEnv,
-              executionId: recordedRunId,
               user: sessionUser,
-            });
-            activeShell = shell;
-            bridgeChannel({
-              sshChannel,
-              channel: shell.channel,
-              clientData: (data) => control.writeSessionInput(shell.sessionId, data),
-              relayExit: true,
             });
           } catch (error) {
             console.error("[ssh-gateway] shell session setup failed", {
@@ -566,10 +710,12 @@ const bindClientConnection = (
               error: error instanceof Error ? error.message : String(error),
             });
             captureProcessError(error, {
-              tags: { "sealant.boundary": "ssh.shell", "sealant.workspace_id": workspaceId },
+              tags: {
+                "sealant.boundary": "ssh.shell",
+                "sealant.workspace_id": workspaceId,
+              },
             });
-            sshChannel.exit(1);
-            sshChannel.end();
+            refuseSetup(sshChannel, "a shell in this workspace", error);
           }
         })();
       });
@@ -580,13 +726,24 @@ const bindClientConnection = (
           rejectChannel();
           return;
         }
+        const closing = stopOnClientClose(sshChannel);
 
         void (async () => {
           try {
             const { control, user } = await sessionChannel();
             const sessionUser = user ?? undefined;
+            if (sessionPty !== undefined) {
+              // The client asked for a terminal before the command (`ssh -t host vim`): the
+              // command runs in one, as sshd runs it, rather than on pipes it would not expect.
+              activeShell = await bridgeTerminal(sshChannel, control, closing, sessionPty, {
+                command: info.command,
+                env: sessionEnv,
+                user: sessionUser,
+              });
+              return;
+            }
             // §3.3 exec + §3.5 login: exec{/bin/bash -lc <cmd>, attach:true}; End.exit_code -> exit.
-            activeExec = await bridgeExec(sshChannel, control, {
+            activeExec = await bridgeExec(sshChannel, control, closing, {
               command: info.command,
               env: sessionEnv,
               executionId: recordedRunId,
@@ -598,10 +755,12 @@ const bindClientConnection = (
               error: error instanceof Error ? error.message : String(error),
             });
             captureProcessError(error, {
-              tags: { "sealant.boundary": "ssh.exec", "sealant.workspace_id": workspaceId },
+              tags: {
+                "sealant.boundary": "ssh.exec",
+                "sealant.workspace_id": workspaceId,
+              },
             });
-            sshChannel.exit(1);
-            sshChannel.end();
+            refuseSetup(sshChannel, "the command in this workspace", error);
           }
         })();
       });
@@ -627,7 +786,8 @@ const bindClientConnection = (
               // as the workspace's user only on one that reports it does, and is refused elsewhere.
               daemonSupports ??= control.supports();
               if (!(await daemonSupports).has(SFTP_USER_CAPABILITY)) {
-                sshChannel.stderr.write(
+                tellClient(
+                  sshChannel,
                   "SFTP is not available in this workspace: it runs its sessions as your user, and its sealantd runs SFTP only as root. Use ssh to copy files (ssh host 'cat > file' < file).\n",
                 );
                 sshChannel.exit(1);
@@ -652,9 +812,12 @@ const bindClientConnection = (
               error: error instanceof Error ? error.message : String(error),
             });
             captureProcessError(error, {
-              tags: { "sealant.boundary": "ssh.sftp", "sealant.workspace_id": workspaceId },
+              tags: {
+                "sealant.boundary": "ssh.sftp",
+                "sealant.workspace_id": workspaceId,
+              },
             });
-            sshChannel.end();
+            refuseSetup(sshChannel, "SFTP in this workspace", error);
           }
         })();
       });
@@ -701,6 +864,7 @@ const bindClientConnection = (
       clearInterval(recheckTimer);
     }
     if (controlPromise === undefined) {
+      finished();
       return;
     }
     // Finalize the run over the still-open control connection (diff capture is best-effort), THEN
@@ -718,7 +882,10 @@ const bindClientConnection = (
             () => undefined,
           );
           await finalizeInteractiveRun({
-            config: { apiBaseUrl: config.coreApiBaseUrl, gatewayToken: config.gatewayToken },
+            config: {
+              apiBaseUrl: config.coreApiBaseUrl,
+              gatewayToken: config.gatewayToken,
+            },
             runId: recordedRunId,
             ownerUserId: recordedRunOwner,
             captureOutput:
@@ -737,8 +904,27 @@ const bindClientConnection = (
         control.close();
         return undefined;
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(finished);
   });
+};
+
+/** Waits for every closed connection to finish its run, for at most `graceMs`. */
+const finishWithin = async (finishing: ReadonlySet<Promise<void>>, graceMs: number) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<"timed-out">((resolve) => {
+    timer = setTimeout(() => resolve("timed-out"), graceMs);
+  });
+  try {
+    const outcome = await Promise.race([Promise.allSettled([...finishing]), timedOut]);
+    if (outcome === "timed-out") {
+      console.warn("[ssh-gateway] stopping with connections' runs still finishing", {
+        connections: finishing.size,
+      });
+    }
+  } finally {
+    clearTimeout(timer);
+  }
 };
 
 /** One TCP connection, as both the listener and ssh2's connection report name it. */
@@ -752,6 +938,8 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
   const admission = createAdmission(config.limits ?? DEFAULT_ADMISSION_LIMITS);
   // Accepted sockets by remote address and port, until ssh2 reports the connection they carry.
   const pending = new Map<string, { readonly socket: Socket; readonly ticket: AdmissionTicket }>();
+  // Each connection ssh2 reported, until it has closed and its run is finished.
+  const finishing = new Set<Promise<void>>();
 
   const server = new Server(
     {
@@ -767,7 +955,16 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
         incomingConnection.end();
         return;
       }
-      bindClientConnection(incomingConnection, config, admitted.ticket, admitted.socket);
+      const finished = Promise.withResolvers<void>();
+      finishing.add(finished.promise);
+      void finished.promise.then(() => finishing.delete(finished.promise));
+      bindClientConnection(
+        incomingConnection,
+        config,
+        admitted.ticket,
+        admitted.socket,
+        finished.resolve,
+      );
     },
   );
 
@@ -842,6 +1039,9 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
           } finally {
             clearTimeout(deadline);
           }
+          // Every connection has closed, and each is finishing its run over its control
+          // connection: the process exiting now would leave those runs "running".
+          await finishWithin(finishing, config.finishRunsGraceMs ?? DEFAULT_FINISH_RUNS_GRACE_MS);
         },
       });
     });

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
-import { Duplex } from "node:stream";
+import { Duplex, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 
 import { EXEC_ATTACH_STDIN_CAPABILITY } from "@sealant/runtime-client";
@@ -88,8 +88,14 @@ const pipeThroughSha256sum = async (
   client: ControlClient,
   payload: Buffer,
   stdin: "channel" | "requests",
-): Promise<{ readonly output: string; readonly exitCode: number | string | undefined }> => {
-  const exec = await client.execLogin({ command: "sleep 1; sha256sum", env: {} });
+): Promise<{
+  readonly output: string;
+  readonly exitCode: number | string | undefined;
+}> => {
+  const exec = await client.execLogin({
+    command: "sleep 1; sha256sum",
+    env: {},
+  });
   const output: Buffer[] = [];
   let exitCode: number | string | undefined;
   const ended = new Promise<void>((resolve) => {
@@ -106,6 +112,11 @@ const pipeThroughSha256sum = async (
         },
       }),
       {
+        stderr: new Writable({
+          write: (_chunk: Buffer, _encoding, callback) => {
+            callback();
+          },
+        }),
         exit: (status: number | string) => {
           exitCode = status;
         },

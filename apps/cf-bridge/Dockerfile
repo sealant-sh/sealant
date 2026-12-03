@@ -3,5 +3,5 @@
 # runtime family boots. Images are fixed at deploy time on Cloudflare, so per-blueprint image
 # builds do not apply here; the launch request's `image` field is recorded, not honored.
 FROM docker.io/cloudflare/sandbox:next
-COPY --chmod=755 --from=ghcr.io/sealant-sh/sealantd-next:0.21.0-next.233@sha256:c34e993f688315c888884c8624acd067c773f5e8922ffe7ee15a716fb27596e1 /usr/local/bin/sealantd /usr/local/bin/sealantd
-COPY --chmod=755 --from=ghcr.io/sealant-sh/sealantd-next:0.21.0-next.233@sha256:c34e993f688315c888884c8624acd067c773f5e8922ffe7ee15a716fb27596e1 /usr/local/bin/socat /usr/local/bin/socat
+COPY --chmod=755 --from=ghcr.io/sealant-sh/sealantd-next:0.21.0-next.234@sha256:7a8427d311790b7266e07a2c0a9eca0a6b5b6eb2c3a7dfa84544323de73a8fe3 /usr/local/bin/sealantd /usr/local/bin/sealantd
+COPY --chmod=755 --from=ghcr.io/sealant-sh/sealantd-next:0.21.0-next.234@sha256:7a8427d311790b7266e07a2c0a9eca0a6b5b6eb2c3a7dfa84544323de73a8fe3 /usr/local/bin/socat /usr/local/bin/socat

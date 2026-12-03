@@ -16,6 +16,8 @@
  *    so another person can edit it; a workspace without a user uploads as root, as before.
  * 6. A large file piped into a command (`ssh host cmd < file`, `ssh -T host` with it after a
  *    script) arrives whole, several at once, as VS Code's server install pipes its archive.
+ * 7. A command's stderr reaches the client's stderr, not its stdout, and `ssh -t host cmd` runs
+ *    the command in a terminal.
  *
  * Needs Docker, OpenSSH's `ssh`, `ssh-keygen` and `sftp`, and a managed per-person image whose
  * sealantd reports `exec.user`: `SEALANT_PROCESS_USER_E2E_IMAGE`, default
@@ -414,6 +416,20 @@ describe.skipIf(!runsAsUser)("a workspace's SSH sessions as its user", () => {
       Buffer.concat([Buffer.from(`${SLOW_SHA256SUM}\n`), file]),
     );
     expect({ code: shell.code, stdout: shell.stdout }).toEqual({ code: 0, stdout: sha256(file) });
+  });
+
+  it("keeps a command's stderr off its stdout, as sshd does", async () => {
+    workspaceUser = ALICE.name;
+    const split = await ssh(keys.alice, [], "echo out1; echo err1 >&2; echo out2");
+    expect(split).toEqual({ stdout: "out1\nout2\n", stderr: "err1\n", code: 0 });
+  });
+
+  it("runs a command in a terminal when the client asks for one (ssh -t host cmd)", async () => {
+    workspaceUser = ALICE.name;
+    // `-tt`: this test's stdin is a pipe, so `-t` alone would allocate nothing.
+    const terminal = await ssh(keys.alice, ["-tt"], "test -t 0 && test -t 1 && echo HAS_PTY");
+    expect(terminal.code, terminal.stderr).toBe(0);
+    expect(terminal.stdout).toContain("HAS_PTY");
   });
 
   it("refuses another person's key: only the workspace's owner opens a session", async () => {

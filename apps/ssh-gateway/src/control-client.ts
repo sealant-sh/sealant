@@ -58,11 +58,16 @@ export interface ExecSession {
   /** Daemon process id (for `signalProcess`). */
   readonly processId: string;
   /**
-   * The byte channel carrying stdout/stderr inbound. On a sealantd that names
-   * `exec.attach-stdin.v1` it also takes stdin outbound, and its `end()` closes stdin; an older one
-   * drops what is written on it.
+   * The byte channel carrying stdout inbound, and stderr too unless `stderrChannel` carries it. On
+   * a sealantd that names `exec.attach-stdin.v1` it also takes stdin outbound, and its `end()`
+   * closes stdin; an older one drops what is written on it.
    */
   readonly channel: Channel;
+  /**
+   * The process's stderr, when it was asked for apart (`separateStderr`) and sealantd names
+   * `exec.attach-stderr.v1`. It ends before `channel`'s `End` brings the exit.
+   */
+  readonly stderrChannel: Channel | undefined;
 }
 
 /** Convert an SSH env record into the daemon's repeated `EnvVar`. */
@@ -125,9 +130,12 @@ export class ControlClient {
 
   /**
    * Open a login interactive PTY session and attach to its output as a byte channel (§3.3 shell,
-   * §3.5 login semantics). `openSession{shell:/bin/bash, args:["-l"]}` reproduces `login -l`.
+   * §3.5 login semantics). `openSession{shell:/bin/bash, args:["-l"]}` reproduces `login -l`, and
+   * with a `command`, `["-lc", command]` runs it in the terminal (`ssh -t host cmd`).
    */
   async openShell(input: {
+    /** Run this in the terminal instead of an interactive login shell. */
+    readonly command?: string | undefined;
     readonly cols: number;
     readonly rows: number;
     readonly term?: string | undefined;
@@ -144,7 +152,7 @@ export class ControlClient {
         executionId: input.executionId,
         user: input.user,
         shell: LOGIN_SHELL,
-        args: ["-l"],
+        args: input.command === undefined ? ["-l"] : ["-lc", input.command],
         cols: input.cols,
         rows: input.rows,
         term: input.term,
@@ -156,7 +164,11 @@ export class ControlClient {
     const opened = result.value;
 
     const { channel } = await this.#attachSession(opened.sessionId);
-    return { sessionId: opened.sessionId, processId: opened.processId, channel };
+    return {
+      sessionId: opened.sessionId,
+      processId: opened.processId,
+      channel,
+    };
   }
 
   /**
@@ -172,6 +184,11 @@ export class ControlClient {
     readonly executionId?: string | undefined;
     /** The Linux user the command runs as (a daemon that names `exec.user`); absent: root. */
     readonly user?: string | undefined;
+    /**
+     * Ask for stderr on a channel of its own. Only for a daemon that names
+     * `exec.attach-stderr.v1`; an older one ignores it and mixes stderr into the output.
+     */
+    readonly separateStderr?: boolean | undefined;
   }): Promise<ExecSession> {
     const result = await this.#request({
       case: "exec",
@@ -184,13 +201,18 @@ export class ControlClient {
         env: toEnvVars(input.env),
         stdin: true,
         attach: true,
+        separateStderr: input.separateStderr ?? false,
       },
     });
     if (result.case !== "processAttached") throw unexpectedResult("processAttached", result);
     const attached = result.value;
 
     const channel = this.#client.openChannel(attached.channelId);
-    return { processId: attached.processId, channel };
+    const stderrChannel =
+      attached.stderrChannelId === undefined
+        ? undefined
+        : this.#client.openChannel(attached.stderrChannelId);
+    return { processId: attached.processId, channel, stderrChannel };
   }
 
   /**
@@ -204,7 +226,10 @@ export class ControlClient {
     readonly timeoutMs?: number;
     /** The workspace's SSH user, whose repository this reads: the capture runs as them. */
     readonly user?: string;
-  }): Promise<{ readonly exitCode: number | undefined; readonly output: string }> {
+  }): Promise<{
+    readonly exitCode: number | undefined;
+    readonly output: string;
+  }> {
     const exec = await this.execLogin({
       command: input.command,
       env: {},
@@ -266,7 +291,10 @@ export class ControlClient {
 
   /** Resize a session's PTY (§3.3 window-change -> resizePty). */
   async resizePty(sessionId: string, cols: number, rows: number): Promise<void> {
-    await this.#request({ case: "resizePty", value: { sessionId, cols, rows } });
+    await this.#request({
+      case: "resizePty",
+      value: { sessionId, cols, rows },
+    });
   }
 
   /** Deliver a signal to an interactive session's leader, through its session. */
@@ -279,9 +307,20 @@ export class ControlClient {
     await this.#client.signalProcess(processId, signal);
   }
 
-  /** Close a session (best-effort; teardown also happens when the control connection drops). */
+  /**
+   * Close a session: sealantd hangs up its terminal, and kills its leader if it is still running
+   * moments later. Teardown also happens when the control connection drops.
+   */
   async closeSession(sessionId: string): Promise<void> {
     await this.#request({ case: "closeSession", value: { sessionId } });
+  }
+
+  /**
+   * Kill a process (an exec) and its process group, as sealantd does to every attached exec when
+   * its control connection drops.
+   */
+  async killProcess(processId: string): Promise<void> {
+    await this.#request({ case: "killProcess", value: { processId } });
   }
 
   /** Open a direct-TCP forward to `host:port` as a byte channel (§3.3 direct-tcpip -> openForward). */
