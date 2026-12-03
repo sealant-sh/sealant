@@ -10,7 +10,12 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { connect as connectSocket, createServer as createNetServer, type Socket } from "node:net";
+import {
+  connect as connectSocket,
+  createServer as createNetServer,
+  type Server as NetServer,
+  type Socket,
+} from "node:net";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -54,7 +59,7 @@ const freePort = () =>
   });
 
 let stopDaemon: (() => void) | undefined;
-let relay: Server | undefined;
+let relay: NetServer | undefined;
 /** Every connection through the relay, gateway side, until it closes. */
 const relayed = new Set<Socket>();
 /** How many more `ssh-target` answers the stand-in API refuses, as an API restarting would. */
@@ -435,10 +440,7 @@ describe.skipIf(!hasSealantd)("a large forward to a client that reads slowly", (
       });
       // The client takes nothing for a while: the workspace must wait for it, not send on.
       forward.pause();
-      const deadline = Date.now() + 3_000;
-      while (!wroteAll && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 50));
-      }
+      await until(() => wroteAll, "the source to write everything").catch(() => undefined);
       const writtenWhileWaiting = written;
 
       const hash = createHash("sha256");

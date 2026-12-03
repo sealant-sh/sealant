@@ -7,7 +7,7 @@
  */
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
-import { createServer as createNetServer, type Socket } from "node:net";
+import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 
 import { fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
@@ -110,7 +110,7 @@ const serveControl = (socket: Socket) => {
 };
 
 let dir = "";
-let daemon: Server | undefined;
+let daemon: NetServer | undefined;
 let api: Server | undefined;
 let gateway: { stop: () => Promise<void> } | undefined;
 let gatewayPort = 0;
@@ -210,7 +210,10 @@ describe("an SFTP channel closed while it is being set up", () => {
 
       answerOpenSftp?.();
 
-      await until(() => asked.includes("closeSftp"), "the gateway to close the SFTP channel");
+      await until(() => asked.includes("closeSftp"), "the SFTP channel's close").catch(
+        () => undefined,
+      );
+      expect(asked).toContain("closeSftp");
     } finally {
       client.end();
     }

@@ -590,7 +590,8 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
                   if (tap.muteAcknowledged) tap.eventsAfterMute += 1;
                 }
                 // The only request answered `accepted` here is the mute.
-                if (asResponse(message)?.outcome?.outcome.value?.result.case === "accepted") {
+                const outcome = asResponse(message)?.outcome?.outcome;
+                if (outcome?.case === "ok" && outcome.value.result.case === "accepted") {
                   tap.muteAcknowledged = true;
                 }
               }
@@ -667,8 +668,7 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
             const forward = yield* session.openForward(address.port);
             return yield* Effect.promise(async () => {
               // The reader takes nothing for a while, as a WebSocket client that stopped reading.
-              const deadline = Date.now() + 3_000;
-              while (!wroteAll && Date.now() < deadline) await delay(50);
+              await until(() => wroteAll).catch(() => undefined);
               const writtenWhileWaiting = written;
               const hash = createHash("sha256");
               let received = 0;

@@ -190,7 +190,8 @@ const countedConnection = () => {
   socket.on("data", (chunk: Buffer) => {
     for (const message of decoder.push(chunk)) {
       if (asEvent(message) !== undefined && seen.muteAcknowledged) seen.eventsAfterMute += 1;
-      if (asResponse(message)?.outcome?.outcome.value?.result.case === "accepted") {
+      const outcome = asResponse(message)?.outcome?.outcome;
+      if (outcome?.case === "ok" && outcome.value.result.case === "accepted") {
         seen.muteAcknowledged = true;
       }
     }
@@ -215,9 +216,10 @@ describe.skipIf(!hasSealantd)("the gateway's control connection and events", () 
       await until(() => seen.muteAcknowledged, "sealantd to acknowledge the mute");
       const events = reader.events();
       const exec = await reader.execAttached({ executable: "/bin/echo", args: ["muted?"] });
-      for await (const _chunk of exec.channel) {
-        // Drained to its end, which comes after the process's events.
-      }
+      // Read to its end, which comes after the process's events.
+      let output = "";
+      for await (const chunk of exec.channel) output += new TextDecoder().decode(chunk);
+      expect(output).toBe("muted?\n");
       const first = await events.next();
       expect(first.done).toBe(false);
       await reader.health();

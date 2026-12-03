@@ -339,6 +339,7 @@ const bindClientConnection = (
         }).then((runId) => {
           recordedRunId = runId;
           recordedRunOwner = resolvedPrincipalId;
+          return undefined;
         });
         await runRegistered;
         const client = ControlClient.open(
@@ -347,10 +348,11 @@ const bindClientConnection = (
         controlClient = client;
         daemonSupports = undefined;
         void client.closed.then(() => {
-          if (controlPromise !== opening) return;
+          if (controlPromise !== opening) return undefined;
           controlPromise = undefined;
           controlClient = undefined;
           daemonSupports = undefined;
+          return undefined;
         });
         return client;
       })();
@@ -941,6 +943,7 @@ const bindClientConnection = (
       .then(async () => {
         const control = await controlPromise?.catch(() => undefined);
         control?.close();
+        return undefined;
       })
       .finally(finished);
   });
