@@ -280,36 +280,36 @@ describe("pushCredentialCopy re-reads the account before writing at $HOME", () =
   });
 });
 
-describe("pushCredentialCopy", () => {
-  /** Workspace `b` fails its first `bFailures` writes; every other write lands. */
-  const flakyChannel = (bFailures: number) => {
-    const written: Array<{ readonly endpoint: string; readonly content: string }> = [];
-    let bTries = 0;
-    const channel: ControlChannel = {
-      health: async () => {},
-      writeCredentialFiles: async (target, files) => {
-        const endpoint = JSON.stringify(target);
-        if (endpoint.includes("/b.sock")) {
-          bTries += 1;
-          if (bTries <= bFailures) throw new Error("the workspace did not answer");
-        }
-        for (const file of files) {
-          written.push({ endpoint, content: Buffer.from(file.contentBase64, "base64").toString() });
-        }
-      },
-    };
-    return { channel, written, bTries: () => bTries };
+/** Workspace `b` fails its first `bFailures` writes; every other write lands. */
+const flakyChannel = (bFailures: number) => {
+  const written: Array<{ readonly endpoint: string; readonly content: string }> = [];
+  let bTries = 0;
+  const channel: ControlChannel = {
+    health: async () => {},
+    writeCredentialFiles: async (target, files) => {
+      const endpoint = JSON.stringify(target);
+      if (endpoint.includes("/b.sock")) {
+        bTries += 1;
+        if (bTries <= bFailures) throw new Error("the workspace did not answer");
+      }
+      for (const file of files) {
+        written.push({ endpoint, content: Buffer.from(file.contentBase64, "base64").toString() });
+      }
+    },
   };
-  const push = (channel: ControlChannel) =>
-    pushCredentialCopy({
-      connectedAccountId: "cacc_1",
-      provider: "claude",
-      copyJson: JSON.stringify({ claudeAiOauth: { accessToken: "at-new" } }),
-      controlChannel: channel,
-    });
-  // Past every backoff of the retry (about 1 + 2 + 4 s, each up to 1.2 times that).
-  const pastEveryRetry = "10 seconds";
+  return { channel, written, bTries: () => bTries };
+};
+const push = (channel: ControlChannel) =>
+  pushCredentialCopy({
+    connectedAccountId: "cacc_1",
+    provider: "claude",
+    copyJson: JSON.stringify({ claudeAiOauth: { accessToken: "at-new" } }),
+    controlChannel: channel,
+  });
+// Past every backoff of the retry (about 1 + 2 + 4 s, each up to 1.2 times that).
+const pastEveryRetry = "10 seconds";
 
+describe("pushCredentialCopy", () => {
   it.effect(
     "writes a workspace whose first write failed on a later try, without holding up another",
     () => {

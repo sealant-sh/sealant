@@ -24,6 +24,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
+import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
@@ -70,7 +71,11 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
       WorkspaceAttemptRepoLive,
       WorkspaceRepoLive,
       ConnectedAccountRepoLive,
-    ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
+    ).pipe(
+      Layer.provide(Layer.succeed(SealantDB, db)),
+      // No runtime here has a daemon to reach: the stop's pre-removal sync-back finds none.
+      Layer.merge(fakeCaptureDaemon(["unreachable"]).layer),
+    );
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof repos>>>) =>
     Effect.runPromise(effect.pipe(Effect.provide(repos())));
   const instances = <A, E>(
