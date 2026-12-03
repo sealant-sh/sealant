@@ -2,7 +2,7 @@
  * What the session output routes read, faked for their tests: a session row, the daemon's output
  * journal for it (sealantd's rules: sequences from 0, the oldest rotated out, follow from a cursor,
  * `Exited` last) and the run's record of its output. The daemon fake records the input, resizes and
- * signals it is sent; the record fake counts its reads.
+ * signals it is sent, and can take its input slowly; the record fake counts its reads.
  */
 import { createHash } from "node:crypto";
 
@@ -82,7 +82,27 @@ export interface DaemonCalls {
 
 export const daemonCalls = (): DaemonCalls => ({ input: [], resizes: [], signals: [] });
 
-export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSession => {
+/**
+ * A daemon whose input writes each take `latency`, as they do for a session that reads its stdin
+ * slowly, counting how many were in flight at once.
+ */
+export interface SlowInput {
+  readonly latency: Duration.Input;
+  inFlight: number;
+  most: number;
+}
+
+export const slowInput = (latency: Duration.Input): SlowInput => ({
+  latency,
+  inFlight: 0,
+  most: 0,
+});
+
+export const fakeDaemon = (
+  journal: FakeJournal,
+  calls: DaemonCalls,
+  slow?: SlowInput,
+): SealantSession => {
   const next = journal.firstAvailable + BigInt(journal.records.length);
   return fakeService<SealantSession>({
     sessionOutputWindow: () =>
@@ -113,10 +133,24 @@ export const fakeDaemon = (journal: FakeJournal, calls: DaemonCalls): SealantSes
             : Stream.never;
       return Stream.concat(head, rest);
     },
-    writeSessionInput: (_sessionId, data) =>
-      Effect.sync(() => {
+    writeSessionInput: (_sessionId, data) => {
+      const record = Effect.sync(() => {
         calls.input.push(new TextDecoder().decode(data));
-      }),
+      });
+      if (slow === undefined) return record;
+      return Effect.sync(() => {
+        slow.inFlight += 1;
+        slow.most = Math.max(slow.most, slow.inFlight);
+      }).pipe(
+        Effect.andThen(Effect.sleep(slow.latency)),
+        Effect.andThen(record),
+        Effect.ensuring(
+          Effect.sync(() => {
+            slow.inFlight -= 1;
+          }),
+        ),
+      );
+    },
     resizePty: (_sessionId, cols, rows) =>
       Effect.sync(() => {
         calls.resizes.push([cols, rows]);
@@ -235,6 +269,7 @@ export interface Served {
   /** The daemon's journal; none when the workspace has no ready runtime. */
   readonly journal?: FakeJournal;
   readonly calls?: DaemonCalls;
+  readonly slowInput?: SlowInput;
   /** A getter, so a test can make the record grow, as ingestion would. */
   readonly record?: () => FakeRecord;
   readonly reads?: RecordReads;
@@ -275,7 +310,9 @@ export const sessionOutputServices = (served: Served) =>
         connect: () =>
           served.journal === undefined
             ? Effect.die(new Error("no daemon in this test"))
-            : Effect.succeed(fakeDaemon(served.journal, served.calls ?? daemonCalls())),
+            : Effect.succeed(
+                fakeDaemon(served.journal, served.calls ?? daemonCalls(), served.slowInput),
+              ),
       }),
     ),
     Layer.succeed(

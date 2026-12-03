@@ -11,7 +11,7 @@
 import { BudgetExceededError } from "@sealant/api-contracts";
 import { Effect } from "effect";
 
-import { SealantError } from "../errors.js";
+import { SealantError, SealantTimeoutError } from "../errors.js";
 import type { SdkContext } from "../facade/context.js";
 import { makeRun, toRunChangesData } from "../facade/run.js";
 import type { RunHarnessFn, WorkspaceInit } from "../facade/workspace.js";
@@ -23,6 +23,7 @@ import { createRunOp, getRunChangesOp, getRunOp, getWorkspaceOp } from "./operat
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled"]);
 const POLL_INTERVAL = "500 millis";
+/** How long `run()` waits for the run to finish when its caller sets no `timeoutMs`. */
 const RUN_TIMEOUT_MS = 30 * 60 * 1_000;
 
 /**
@@ -91,14 +92,16 @@ const runHarnessEffect = (
     const created = yield* createHarnessRunEffect(ctx, init, prompt, options);
     const runId = created.runId;
     return yield* Effect.gen(function* () {
-      // Block until the run is terminal, polling the control plane.
-      const deadline = elapsed() + RUN_TIMEOUT_MS;
+      // Block until the run is terminal, polling the control plane. `Infinity` never passes.
+      const timeoutMs = options?.timeoutMs ?? RUN_TIMEOUT_MS;
+      const deadline = elapsed() + timeoutMs;
       let wire = created;
       while (!TERMINAL_STATUSES.has(wire.status)) {
         if (elapsed() > deadline) {
           return yield* Effect.fail(
-            new SealantError(`Timed out waiting for run ${runId} to complete.`, {
+            new SealantTimeoutError(`Timed out waiting for run ${runId} to complete.`, {
               code: "run_timeout",
+              timeoutMs,
             }),
           );
         }
@@ -128,7 +131,7 @@ const runHarnessEffect = (
 
 /**
  * The BLOCKING `harness.run()` implementation, registered into the Workspace facade by the client.
- * `options.signal` interrupts the create and the wait.
+ * `options.signal` interrupts the create and the wait; `options.timeoutMs` bounds the wait.
  */
 export const runHarness: RunHarnessFn = (ctx, init, prompt, options): Promise<Run> =>
   ctx.runtime.run(runHarnessEffect(ctx, init, prompt, options), undefined, options?.signal);

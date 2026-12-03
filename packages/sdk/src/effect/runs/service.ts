@@ -54,7 +54,7 @@ export interface RunsShape {
   ) => Effect.Effect<Run, RunReadError | SealantWaitTimeoutError>;
   /**
    * The run's record as it is written: every entry from `from`, then each new one, until the run
-   * is terminal (with a final read for entries written as it ended). New entries are not pushed,
+   * is terminal and every entry written as it ended has been read, however many pages that takes. New entries are not pushed,
    * so while the run is going the record is read every half second; its end is pushed.
    */
   readonly stream: (

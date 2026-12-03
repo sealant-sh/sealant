@@ -112,8 +112,15 @@ export const make: Effect.Effect<
             );
             const last = entries.at(-1);
             const from = last === undefined ? cursor.from : BigInt(last.sequence) + 1n;
-            // The read after the run was seen terminal catches what was written as it ended.
-            if (cursor.read === "final") return [entries, Option.none<Cursor>()] as const;
+            // The reads after the run was seen terminal catch what was written as it ended, a
+            // page at a time, until one comes back empty.
+            if (cursor.read === "final") {
+              const more =
+                entries.length === 0
+                  ? Option.none<Cursor>()
+                  : Option.some<Cursor>({ from, read: "final" });
+              return [entries, more] as const;
+            }
             const run = yield* read(get(runId));
             const next: Cursor = {
               from,

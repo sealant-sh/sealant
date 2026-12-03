@@ -78,12 +78,37 @@ export class WorkspaceSettledError extends Schema.TaggedError<WorkspaceSettledEr
   },
 ) {}
 
+/**
+ * Why an attachment failed:
+ *
+ *  - `initial-connect`: the first socket never opened (the upgrade was refused, or timed out).
+ *  - `disconnected`: the socket was cut more times in a row than `maxReconnects` allows.
+ *  - `revoked`: the control plane closed it because its credential was revoked or expired (1008);
+ *    attaching again with the same credential is refused.
+ *  - `overflow`: `output`'s reader fell too far behind; the attachment itself goes on.
+ *  - `write-failed`: input, a resize or a signal could not be written to the socket.
+ *  - `defect`: the attachment broke unexpectedly.
+ *
+ * Every reason but `revoked` may succeed when attached again from the last sequence received.
+ */
+const sessionAttachFailureSchema = Schema.Literals([
+  "initial-connect",
+  "disconnected",
+  "revoked",
+  "overflow",
+  "write-failed",
+  "defect",
+]);
+export type SessionAttachFailure = typeof sessionAttachFailureSchema.Type;
+
 /** The attach socket could not be opened, or was cut more times in a row than the backoff allows. */
 export class SessionAttachError extends Schema.TaggedError<SessionAttachError>()(
   "SessionAttachError",
   {
     sessionId: Schema.String,
     message: Schema.String,
+    /** Why it failed. Every error the SDK raises sets it. */
+    reason: Schema.optional(sessionAttachFailureSchema),
     /** The last close code, when the socket closed rather than failed to open. */
     closeCode: Schema.optional(Schema.Number),
     cause: Schema.optional(Schema.Defect()),

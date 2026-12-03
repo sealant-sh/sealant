@@ -1,10 +1,11 @@
 /**
  * `Runs.wait` over a scripted control plane: it reads the run once, then again when its
  * `run.status` event says it changed, never on a timer while events are pushed; a bound the
- * caller set fails it with `SealantWaitTimeoutError`.
+ * caller set fails it with `SealantWaitTimeoutError`. `Runs.stream` of a finished run delivers its
+ * whole record, however many pages it takes.
  */
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber, Layer, Queue, Ref } from "effect";
+import { Effect, Fiber, Layer, Queue, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import {
@@ -86,6 +87,43 @@ describe("Runs.wait", () => {
         code: "run_wait_timeout",
         timeoutMs: 60_000,
       });
+    }),
+  );
+});
+
+/** A timeline entry at `sequence`, as the control plane writes it. */
+const entryWire = (sequence: number) => ({
+  eventId: `e${String(sequence)}`,
+  sequence: String(sequence),
+  kind: "ioChunk",
+  occurredAt: "2026-11-29T00:00:00.000Z",
+  summary: "ioChunk",
+  ref: { stream: 1, byteCount: "1" },
+  captureMethod: 2,
+  confidence: 1,
+});
+
+describe("Runs.stream", () => {
+  it.effect("delivers every entry of a finished run, over as many pages as it takes", () =>
+    Effect.gen(function* () {
+      // The control plane's default page: 500 entries from `fromSequence`.
+      const written = Array.from({ length: 1_250 }, (_, index) => entryWire(index));
+      const plane = yield* scriptedControlPlane((request) => {
+        if (request.path === "/v1/runs/run_1") return Effect.succeed(json(runWire("completed")));
+        if (request.path !== "/v1/runs/run_1/timeline") return undefined;
+        const from = Number(request.query["fromSequence"] ?? "0");
+        return Effect.succeed(json({ items: written.slice(from, from + 500) }));
+      });
+      yield* plane.openEvents;
+
+      const sequences = yield* Effect.flatMap(Runs, (runs) =>
+        runs.stream("run_1").pipe(
+          Stream.map((entry) => Number(entry.sequence)),
+          Stream.runCollect,
+        ),
+      ).pipe(runsOver(plane));
+
+      expect(sequences).toEqual(written.map((_, index) => index));
     }),
   );
 });

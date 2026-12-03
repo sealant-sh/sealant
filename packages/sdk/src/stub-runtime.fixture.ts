@@ -1,8 +1,9 @@
 /**
  * A facade runtime over a stub contract client, for tests that drive the facade without an API:
  * no push channel (every wait reads on its poll, as against a control plane without
- * `GET /v1/events`), failures mapped to `SealantError`s as the real runtime maps them, and the
- * monotonic clock read from `performance.now()` at each call, so fake timers move it.
+ * `GET /v1/events`), failures mapped to `SealantError`s and an abort to its reason as the real
+ * runtime maps them, and the monotonic clock read from `performance.now()` at each call, so fake
+ * timers move it.
  */
 import { Cause, Clock, Effect, Exit, Layer, type Stream } from "effect";
 
@@ -46,9 +47,18 @@ export const stubRuntime = (client: ControlPlaneClient): SdkRuntime => {
       effect.pipe(Effect.provide(services), Effect.provideService(Clock.Clock, clock)),
     );
   return {
-    run: async <A, E>(effect: Effect.Effect<A, E, SdkServices>): Promise<A> => {
-      const exit = await Effect.runPromiseExit(provide(effect));
+    run: async <A, E>(
+      effect: Effect.Effect<A, E, SdkServices>,
+      _trace?: unknown,
+      signal?: AbortSignal,
+    ): Promise<A> => {
+      const exit = await Effect.runPromiseExit(
+        provide(effect),
+        signal === undefined ? undefined : { signal },
+      );
       if (Exit.isSuccess(exit)) return exit.value;
+      // As the real runtime: an aborted call rejects with the signal's reason.
+      if (signal?.aborted === true && Cause.hasInterruptsOnly(exit.cause)) throw signal.reason;
       throw toSealantError(Cause.squash(exit.cause));
     },
     iterate: <A, E>(stream: Stream.Stream<A, E, SdkServices>): AsyncIterable<A> =>

@@ -18,7 +18,10 @@
  * across a cut is delivered once it is back. A close with 1008 (the credential was revoked or
  * expired) is not reopened. A connection that stayed open for {@link HEALTHY_CONNECTION} before
  * it was cut starts the count of cuts in a row again, so a session held open for hours behind a
- * proxy that closes idle sockets is not given up on.
+ * proxy that closes idle sockets is not given up on. Past `maxReconnects` cuts in a row (default
+ * {@link MAX_RECONNECTS}, about 16 s of backoff) the attachment gives up; `Infinity` keeps
+ * reopening every {@link RECONNECT_MAX} or so for as long as the scope lasts. Every
+ * `SessionAttachError` says why in its `reason`.
  *
  * `replayTarget` is the first connection's `ready`, or none once any other frame comes first (a
  * control plane that predates it, or a replay from the run's record) or the attachment ends. A
@@ -68,8 +71,8 @@ export const MAX_QUEUED_RECORDS = 8192;
 /** The close code the control plane ends a socket with once its credential no longer stands. */
 const POLICY_VIOLATION = 1008;
 
-/** Cuts in a row with no record received before the attachment gives up. */
-const MAX_RECONNECTS = 8;
+/** Cuts in a row with no record received before the attachment gives up, unless told otherwise. */
+export const MAX_RECONNECTS = 8;
 /** A connection open this long before it was cut was healthy: the count of cuts starts again. */
 const HEALTHY_CONNECTION = Duration.seconds(30);
 const RECONNECT_FIRST = Duration.millis(100);
@@ -96,6 +99,8 @@ export interface AttachTarget {
   readonly ownerUserId: string;
   readonly fromSequence: bigint;
   readonly token: Redacted.Redacted | undefined;
+  /** Cuts in a row before giving up. Default {@link MAX_RECONNECTS}; `Infinity` never gives up. */
+  readonly maxReconnects?: number | undefined;
 }
 
 /** The socket's URL for a connection that starts at `from`. The token never goes in it. */
@@ -129,6 +134,7 @@ export const attachSession = (
 ): Effect.Effect<AttachedSession, SessionAttachError, Scope.Scope | Socket.WebSocketConstructor> =>
   Effect.gen(function* () {
     const { sessionId } = target;
+    const maxReconnects = target.maxReconnects ?? MAX_RECONNECTS;
     // The next sequence the consumer has not been given: what a reconnect asks for.
     const next = yield* Ref.make(target.fromSequence);
     const cuts = yield* Ref.make(0);
@@ -240,6 +246,7 @@ export const attachSession = (
                 output,
                 new SessionAttachError({
                   sessionId,
+                  reason: "overflow",
                   message: `The reader of session ${sessionId}'s output fell more than ${String(MAX_QUEUED_RECORDS)} records behind; attach again from sequence ${String(wanted)}.`,
                 }),
               );
@@ -262,6 +269,7 @@ export const attachSession = (
         if (!everOpened) {
           const error = new SessionAttachError({
             sessionId,
+            reason: "initial-connect",
             message: `Could not attach to session ${sessionId}${
               ended.closeCode === undefined ? "" : ` (close ${String(ended.closeCode)})`
             }.`,
@@ -276,6 +284,7 @@ export const attachSession = (
           yield* failWith(
             new SessionAttachError({
               sessionId,
+              reason: "revoked",
               message: `The control plane closed the attach socket for session ${sessionId}: ${
                 ended.closeReason === undefined || ended.closeReason === ""
                   ? "its credential no longer admits it"
@@ -294,10 +303,11 @@ export const attachSession = (
         }
         openedAt = undefined;
         const attempt = yield* Ref.getAndUpdate(cuts, (n) => n + 1);
-        if (attempt >= MAX_RECONNECTS) {
+        if (attempt >= maxReconnects) {
           yield* failWith(
             new SessionAttachError({
               sessionId,
+              reason: "disconnected",
               message: `The attach socket for session ${sessionId} was cut ${String(attempt)} times in a row without output.`,
               ...(ended.closeCode === undefined ? {} : { closeCode: ended.closeCode }),
             }),
@@ -313,6 +323,7 @@ export const attachSession = (
       if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
       const error = new SessionAttachError({
         sessionId,
+        reason: "defect",
         message: `The attachment to session ${sessionId} failed unexpectedly; attach again.`,
       });
       return Effect.andThen(Deferred.fail(opened, error), failWith(error));
@@ -328,6 +339,7 @@ export const attachSession = (
             (cause) =>
               new SessionAttachError({
                 sessionId,
+                reason: "write-failed",
                 message: `Could not write to session ${sessionId}'s attach socket.`,
                 cause,
               }),
