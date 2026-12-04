@@ -2,13 +2,31 @@
  * The worker's real root, built against a migrated test database and closed again: every layer in
  * the graph is acquired, its consumers start and its sweeps fork, and closing the root's scope
  * releases all of it. Gated on SEALANT_TEST_DATABASE_URL (`pnpm verify db database` sets it).
+ *
+ * The root runs the worker's real sweeps (the stranded-run reaper among them) on the real clock, so
+ * it gets a database of its own: on the shared one it would settle rows other test files planted.
  */
-import { describe, expect, it } from "@effect/vitest";
+import { randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+
+import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
+import { makeSealantDBs } from "@sealant/db";
+import { runMigrations } from "@sealant/db/migrate";
 import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect";
 
 import { WorkerMainLayer } from "./worker-layer.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
+const migrationsFolder = join(
+  dirname(createRequire(import.meta.url).resolve("@sealant/db/migrate")),
+  "..",
+  "drizzle",
+);
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 /**
  * The worker's settings come from `process.env` (its schema reads the environment directly), so
@@ -33,7 +51,24 @@ const withWorkerEnv = (env: Record<string, string>) =>
   );
 
 describe.skipIf(DATABASE_URL === undefined)("the worker's root layer", () => {
-  const url = DATABASE_URL ?? "";
+  const databaseName = `sealant_worker_root_${randomUUID().replaceAll("-", "")}`;
+  const admin = new URL(DATABASE_URL ?? "postgresql://unused");
+  const own = new URL(admin);
+  own.pathname = `/${databaseName}`;
+  const url = own.toString();
+
+  beforeAll(async () => {
+    const adminDb = await databases.open(admin.toString());
+    await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
+    await runMigrations({ databaseUrl: url, migrationsFolder, log: () => {} });
+  });
+
+  afterAll(async () => {
+    const adminDb = await databases.open(admin.toString());
+    await Effect.runPromise(
+      adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`),
+    );
+  });
 
   it.live(
     "builds against the test database, then releases everything when its scope closes",
