@@ -435,7 +435,7 @@ const renderBase = (plan: ResolvedImagePlan, platform: WorkspaceImagePlatform): 
  */
 export const sealantdImageReference =
   process.env["SEALANT_SEALANTD_IMAGE"] ??
-  "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.238@sha256:783d116103a0c165feea9737c33ceec5b1f550083ea04502c7e316e7a852316e";
+  "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.239@sha256:467d6dc417eadf70a61aa326f23e353bf6ed38d23ec59b5f84b9b858a902371b";
 const dockerCliImageReference = process.env["SEALANT_DOCKER_CLI_IMAGE"] ?? "docker:27.5.1-cli";
 
 /**
