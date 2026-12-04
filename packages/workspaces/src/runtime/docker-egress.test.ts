@@ -26,6 +26,7 @@ import {
   prohibitRouteScript,
   prohibitedEgress,
   publicHostAddresses,
+  reversePathFilterOffArgs,
 } from "./docker-egress.js";
 
 const execFileAsync = promisify(execFile);
@@ -275,6 +276,35 @@ describe("the guard's inputs and script", () => {
         "fi",
       ].join("\n"),
     );
+  });
+
+  // SLNT-1510: a guarded container answers its gateways' ARP. Docker 27 and later take the
+  // interface's sysctl as an endpoint option; 25 and 26 take it as an interface-named `--sysctl`.
+  it("turns reverse-path filtering off on every interface, in the form the engine takes", () => {
+    expect(reversePathFilterOffArgs(["ws-network", "ws-egress"], true)).toEqual([
+      "--network",
+      "name=ws-network,driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.rp_filter=0",
+      "--network",
+      "name=ws-egress,driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.all.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.default.rp_filter=0",
+    ]);
+    expect(reversePathFilterOffArgs(["ws-network", "ws-egress"], false)).toEqual([
+      "--network",
+      "ws-network",
+      "--network",
+      "ws-egress",
+      "--sysctl",
+      "net.ipv4.conf.all.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.default.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.eth0.rp_filter=0",
+      "--sysctl",
+      "net.ipv4.conf.eth1.rp_filter=0",
+    ]);
   });
 
   it("reads the resolvers Docker forwards to from the namespace, not the host's", () => {

@@ -561,6 +561,59 @@ export const prohibitRouteScript = (blocks: ReadonlyArray<Cidr>): string => {
 };
 
 /**
+ * The first Docker Engine that sets a sysctl on each interface from an endpoint driver option
+ * (`com.docker.network.endpoint.sysctls`). Engines 25 and 26 ignore that option and set an
+ * interface-named `--sysctl` instead, which 27 and later refuse.
+ */
+export const ENDPOINT_SYSCTLS_MIN_ENGINE = { major: 27, minor: 0 } as const;
+
+const REVERSE_PATH_FILTER_OFF = "rp_filter=0";
+
+/**
+ * `--network` and `--sysctl` arguments that attach `networks` at creation to a container whose
+ * guard refuses their gateways, with reverse-path filtering off in its namespace, so it answers
+ * the ARP requests its gateways send (SLNT-1510).
+ *
+ * The host keeps its neighbour entry for the container valid only through those answers: nothing
+ * the container receives confirms it, forwarded replies from the internet included. The host's
+ * requests come from the gateway's own address, which the guard refuses with a `prohibit` route.
+ * A namespace that checks reverse paths (`rp_filter` 1 or 2, which a new namespace takes from the
+ * host, and many distributions set to 2) looks the sender up in its routes, finds that route and
+ * drops the request. A few seconds into a flow the container only receives, the entry fails, and
+ * the host drops what it forwards to the container until the container next sends something of its
+ * own. With the check off the container answers. The routes do not change, so a connection to a
+ * refused address still fails at once. A packet from a refused address now reaches the container's
+ * sockets instead of being dropped on arrival, but no reply to it can leave: a TCP connection
+ * from one never completes.
+ *
+ * The check in force is the larger of `all` and the interface's own value, so `all` is set, with
+ * `default` for interfaces a later `network connect` adds, and each interface present at creation
+ * in the form its engine takes (`endpointSysctls`, Docker 27 or newer).
+ */
+export const reversePathFilterOffArgs = (
+  networks: ReadonlyArray<string>,
+  endpointSysctls: boolean,
+): ReadonlyArray<string> => [
+  ...networks.flatMap((network) => [
+    "--network",
+    endpointSysctls
+      ? `name=${network},driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.${REVERSE_PATH_FILTER_OFF}`
+      : network,
+  ]),
+  "--sysctl",
+  `net.ipv4.conf.all.${REVERSE_PATH_FILTER_OFF}`,
+  "--sysctl",
+  `net.ipv4.conf.default.${REVERSE_PATH_FILTER_OFF}`,
+  // Docker names a container's interfaces eth0, eth1, … in the order it attaches its networks.
+  ...(endpointSysctls
+    ? []
+    : networks.flatMap((_, index) => [
+        "--sysctl",
+        `net.ipv4.conf.eth${String(index)}.${REVERSE_PATH_FILTER_OFF}`,
+      ])),
+];
+
+/**
  * `docker network create` of a workspace's own egress network: a plain bridge (it is the
  * workspace's route out) on the subnet sealant allocated, labelled with the workspace.
  */

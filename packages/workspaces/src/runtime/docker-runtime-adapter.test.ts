@@ -3271,6 +3271,8 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
       readonly guardFails?: boolean;
       /** The control socket never answers (readiness would wait out its whole timeout). */
       readonly socketNeverReady?: boolean;
+      /** What `docker version` reports as the engine's version; unset, nothing. */
+      readonly engine?: string;
     } = {},
   ) => {
     const networks = options.networks ?? new Set<string>();
@@ -3283,6 +3285,9 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     >(async (_command, args) => {
       calls.push([...args]);
       const target = args.at(-1) ?? "";
+      if (args[0] === "version" && options.engine !== undefined) {
+        return { stdout: `${options.engine}\n`, stderr: "" };
+      }
       if (
         args[0] === "network" &&
         args[1] === "inspect" &&
@@ -3444,7 +3449,7 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     expect(connect).toBeLessThan(workspaceRun);
     const workspaceArgs = docker.calls[workspaceRun] ?? [];
     const attached = workspaceArgs.flatMap((arg, index) =>
-      workspaceArgs[index - 1] === "--network" ? [arg] : [],
+      workspaceArgs[index - 1] === "--network" ? [arg.replace(/^name=([^,]+),.*$/, "$1")] : [],
     );
     expect(attached).toEqual(["sealant-run-1-network", "sealant-run-1-egress"]);
     expect(flag(workspaceArgs, "--cap-drop")).toBe("NET_RAW");
@@ -3497,6 +3502,128 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     const sidecar = docker.scripts.get("container:docker-service-id");
     expect(refuses(sidecar, "10.0.0.1")).toBe(true);
     expect(refuses(sidecar, "172.18.0.3")).toBe(false);
+  });
+
+  // SLNT-1510: the guard refuses each network's gateway by route, so the workspace and its Docker
+  // service are created with reverse-path filtering off, or they never answer that gateway's ARP.
+  it.each([
+    {
+      engine: "29.1.0",
+      workspace: [
+        "--network",
+        "name=sealant-run-1-network,driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.rp_filter=0",
+        "--network",
+        "name=sealant-run-1-egress,driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.all.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.default.rp_filter=0",
+      ],
+      service: [
+        "--network",
+        "name=sealant-run-1-network,driver-opt=com.docker.network.endpoint.sysctls=net.ipv4.conf.IFNAME.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.all.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.default.rp_filter=0",
+      ],
+    },
+    {
+      engine: "26.1.3",
+      workspace: [
+        "--network",
+        "sealant-run-1-network",
+        "--network",
+        "sealant-run-1-egress",
+        "--sysctl",
+        "net.ipv4.conf.all.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.default.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.eth0.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.eth1.rp_filter=0",
+      ],
+      service: [
+        "--network",
+        "sealant-run-1-network",
+        "--sysctl",
+        "net.ipv4.conf.all.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.default.rp_filter=0",
+        "--sysctl",
+        "net.ipv4.conf.eth0.rp_filter=0",
+      ],
+    },
+  ])(
+    "creates the workspace and its Docker service answering their gateways' ARP on Docker $engine",
+    async ({ engine, workspace, service }) => {
+      const docker = egressDocker({ engine });
+      const adapter = new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      });
+
+      await adapter.launch(
+        parseRuntimeAdapterLaunchInput({
+          ...createLaunchInput({
+            tooling: { packages: [], services: { docker: { enabled: true } } },
+          }),
+          runId: "run-1",
+        }),
+      );
+
+      const created = (name: string) => {
+        const args = docker.calls.find(
+          (call) => call[0] === "run" && flag(call, "--name") === name,
+        );
+        return (args ?? []).flatMap((arg, index) =>
+          (args ?? [])[index - 1] === "--network" || (args ?? [])[index - 1] === "--sysctl"
+            ? [(args ?? [])[index - 1] ?? "", arg]
+            : [],
+        );
+      };
+      expect(created("sealant-run-1")).toEqual(workspace);
+      expect(created("sealant-run-1-docker")).toEqual(service);
+      // The routes are the same: each gateway is still refused.
+      expect(refuses(docker.scripts.get("container:workspace-id"), "10.233.0.1")).toBe(true);
+      expect(refuses(docker.scripts.get("container:docker-service-id"), "172.18.0.1")).toBe(true);
+    },
+  );
+
+  it("leaves reverse-path filtering alone without per-workspace egress", async () => {
+    const calls: Array<ReadonlyArray<string>> = [];
+    const adapter = new DockerRuntimeAdapter({
+      commandRunner: async (_command, args) => {
+        calls.push([...args]);
+        if (args[0] === "run" && args.includes("--privileged")) {
+          return { stdout: "docker-service-id\n", stderr: "" };
+        }
+        if (args[0] === "run") return { stdout: "workspace-id\n", stderr: "" };
+        if (args[0] === "inspect" && args.at(-1)?.startsWith("sealant-run-1")) {
+          throw new Error("Error: No such object");
+        }
+        return { stdout: "", stderr: "" };
+      },
+      runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      verifyRunning: false,
+    });
+
+    await adapter.launch(
+      parseRuntimeAdapterLaunchInput({
+        ...createLaunchInput({
+          tooling: { packages: [], services: { docker: { enabled: true } } },
+        }),
+        runId: "run-1",
+      }),
+    );
+
+    const runs = calls.filter((call) => call[0] === "run" && !call.includes("NET_ADMIN"));
+    expect(runs.length).toBe(2);
+    for (const run of runs) expect(run.join(" ")).not.toContain("rp_filter");
+    expect(calls.some((call) => call[0] === "version")).toBe(false);
   });
 
   it("refuses private addresses even without a Docker service, and the metadata address by default", async () => {

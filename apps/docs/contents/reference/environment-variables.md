@@ -298,6 +298,15 @@ The workspace and its Docker service also get a wider guard than the metadata on
   binds on all addresses answers. Only packets addressed to the gateway are refused; traffic routed
   through it to the internet is not.
 
+The host finds a workspace on its network by ARP, and asks from the gateway's address. So the
+workspace and its Docker service are created with reverse-path filtering off (`rp_filter=0` on every
+interface). With the host's usual setting of 1 or 2, the refused gateway made them ignore those
+requests: a few seconds into a download or a reply stream, the host lost track of the workspace and
+dropped what came back for it for about a minute. The routes are the same, so every address above is
+still refused at once. A packet from a refused address can now reach the workspace, but no reply to
+it can leave, so no connection from one completes. A workspace created before the worker was
+upgraded keeps the old setting until it is created again.
+
 These stay reachable:
 
 - the rest of the workspace's own networks, and the mirrors on them;
