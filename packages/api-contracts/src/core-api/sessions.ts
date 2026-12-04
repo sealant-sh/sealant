@@ -315,12 +315,12 @@ export type SessionEnded = typeof sessionEndedSchema.Type;
  *
  * Server to client, a binary frame is one output record, replay then live. Text frames are JSON:
  * `ready` first, when the output is read from the session's journal, with where the journal stood
- * as the socket opened; `seq` before the first binary frame and before any that does not follow
+ * as the socket opened (only a `heartbeat` may come before it); `seq` before the first binary frame and before any that does not follow
  * the one before;
  * `skipped` when records the journal no longer holds were passed over, before the record after
  * them (a `from` older than the journal, or a reader that fell behind its rotation); `error` when a
- * client frame is refused, with the socket left open; `heartbeat` every 30 s while the socket is
- * open; and `end`, the last frame before a clean close, once the session has exited or failed. A
+ * client frame is refused, with the socket left open; `heartbeat` as the socket opens and every
+ * 30 s after, while it is open; and `end`, the last frame before a clean close, once the session has exited or failed. A
  * close without `end` means the output was cut: attach again from the last sequence + 1.
  *
  * Client to server, a binary frame is input: keystrokes for a `pty` session, stdin for a `pipe`

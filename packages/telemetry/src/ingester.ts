@@ -224,7 +224,7 @@ export const makeTelemetryIngester = (
 
         // Per-runtime gap-detection state. Mutated in-order by the single-fiber stream tap.
         // Seeding 0 when nothing is stored keeps the record HONEST about late attachment: the
-        // daemon numbers events from 1, so a first-seen sequence > 1 on a fresh runtime means the
+        // daemon numbers events from 0, so a first-seen sequence > 1 on a fresh runtime means the
         // head of the stream predates this connection (live-tail protocol, no replay yet) and is
         // recorded as a sequence-gap loss span instead of silently starting mid-stream.
         const outputBudget = makeOutputBudgetState();
@@ -233,8 +233,8 @@ export const makeTelemetryIngester = (
         const gapState: GapDetectionState = {
           lastSequenceByRuntime: new Map([[runtimeId, resume ?? 0n]]),
         };
-        // The highest live sequence sealantd has been told is stored.
-        let ackedThrough = 0n;
+        // The highest live sequence sealantd has been told is stored; below its first, 0, at first.
+        let ackedThrough = -1n;
 
         /**
          * After a batch is committed: every live event of this runtime up to the batch's highest
@@ -317,7 +317,10 @@ export const makeTelemetryIngester = (
             Effect.gen(function* () {
               if (arrival.kind === "replayed") return yield* releaseHeld;
               const { env } = arrival;
+              // Only this run of sealantd stopping ends the recording cleanly: a replayed STOPPED is
+              // an earlier run's, spooled before this one started.
               if (
+                env.runtimeId === runtimeId &&
                 env.payload.case === "runtimeStateChanged" &&
                 env.payload.value.state === RuntimeState.STOPPED
               ) {

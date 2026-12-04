@@ -2,7 +2,8 @@
  * The keep-fresh sweepers against a real, migrated Postgres: a login refreshes only from the
  * account as it stands once claimed, never from the row the sweep listed (a login rotated since is
  * left alone, or refreshed from its new token, so a spent refresh token never reaches the CLI); a
- * failure setting up the CLI's home still gives the claim back; and a refreshed copy a running
+ * failure setting up the CLI's home still gives the claim back, and a pass that outlived its claim
+ * leaves the next refresher's; and a refreshed copy a running
  * workspace missed is pushed again by the next sweep, though the login is fresh by then. Gated on
  * SEALANT_TEST_DATABASE_URL.
  */
@@ -230,6 +231,42 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       expect(ran).toEqual([]);
       // Released at once, not held for the claim's five minutes: the next sweep can try again.
       expect((yield* stored(listed.id))?.refreshClaimedUntil).toBeNull();
+    }).pipe(Effect.provide(layer())),
+  );
+
+  it.effect("leaves the claim a later refresher took once its own lapsed", () =>
+    Effect.gen(function* () {
+      const now = Date.now();
+      const listed = yield* account(
+        "antigravity",
+        { tokenJson: antigravityToken("rt-1", now + 5 * MINUTE) },
+        now + 5 * MINUTE,
+      );
+      const successorUntil = new Date(now + 20 * MINUTE);
+      const outcome = yield* refreshAntigravitySessionAccount({
+        account: listed,
+        credentialCipher: fakeCipher,
+        targetOptions: {},
+        now,
+        // This pass stalls past its claim, and another worker's sweep claims the login meanwhile.
+        runRefresh: async () => {
+          const successor = await Effect.runPromise(
+            Effect.flatMap(ConnectedAccountRepo, (repo) =>
+              repo.claimRefresh({
+                id: listed.id,
+                until: successorUntil,
+                now: new Date(now + 10 * MINUTE),
+              }),
+            ).pipe(Effect.provide(layer())),
+          );
+          expect(successor).toBeDefined();
+          return { exitCode: 1, refusedForGood: false };
+        },
+      });
+
+      expect(outcome).toBe("failed");
+      // Released, the second refresher would run beside a third that found the login unclaimed.
+      expect((yield* stored(listed.id))?.refreshClaimedUntil).toEqual(successorUntil);
     }).pipe(Effect.provide(layer())),
   );
 

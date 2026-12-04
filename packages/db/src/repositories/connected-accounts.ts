@@ -281,9 +281,14 @@ export interface ConnectedAccountRepoService {
     readonly until: Date;
     readonly now: Date;
   }) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
-  /** Give the claim back once the refresh (and its push) ended, whichever way. */
+  /**
+   * Give the claim back once the refresh (and its push) ended, whichever way. Only the claim this
+   * refresher took, named by the `refreshClaimedUntil` `claimRefresh` answered: one that stalled
+   * past its lease leaves the claim another refresher has taken since.
+   */
   readonly releaseRefresh: (input: {
     readonly id: string;
+    readonly claimedUntil: Date;
   }) => Effect.Effect<void, ConnectedAccountRepoError>;
   readonly archiveAndClearDefault: (
     input: ArchiveConnectedAccountInput,
@@ -678,7 +683,12 @@ export const ConnectedAccountRepoLive = Layer.effect(
           db
             .update(connectedAccounts)
             .set({ refreshClaimedUntil: null })
-            .where(eq(connectedAccounts.id, input.id))
+            .where(
+              and(
+                eq(connectedAccounts.id, input.id),
+                eq(connectedAccounts.refreshClaimedUntil, input.claimedUntil),
+              ),
+            )
             .pipe(Effect.asVoid),
         ),
 

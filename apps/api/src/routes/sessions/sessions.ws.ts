@@ -248,9 +248,11 @@ export const SessionAttachRoute = HttpRouter.add(
             return;
           }
           const socket = yield* Socket.fromWebSocket(Effect.succeed(raw));
-          // A write that fails means the socket is gone; the read loop below ends with it.
+          // A write that fails means the socket is gone; the read loop below ends with it. The first
+          // goes as the socket opens, so a client knows from the start that silence means it is
+          // gone, rather than only after the first interval.
           yield* write(textFrame({ t: "heartbeat" })).pipe(
-            Effect.delay(liveness.pingEvery),
+            Effect.andThen(Effect.sleep(liveness.pingEvery)),
             Effect.forever,
             Effect.ignore,
             Effect.forkScoped,

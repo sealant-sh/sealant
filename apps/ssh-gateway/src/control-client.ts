@@ -210,7 +210,14 @@ export class ControlClient {
     if (result.case !== "sessionOpened") throw unexpectedResult("sessionOpened", result);
     const opened = result.value;
 
-    const { channel } = await this.#attachSession(opened.sessionId, paceOutput);
+    // The session is open in the workspace: one the gateway cannot attach to would run on, with
+    // no SSH channel to stop it, until the whole connection closed.
+    const { channel } = await this.#attachSession(opened.sessionId, paceOutput).catch(
+      async (error: unknown) => {
+        await this.closeSession(opened.sessionId).catch(() => undefined);
+        throw error;
+      },
+    );
     return {
       sessionId: opened.sessionId,
       processId: opened.processId,

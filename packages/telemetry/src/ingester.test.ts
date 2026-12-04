@@ -4,8 +4,9 @@
  * committed batch acknowledges this runtime's highest stored sequence and a batch never committed
  * acknowledges nothing, while an older daemon is never asked; a live event that arrives before the
  * spooled events it follows leaves no gap once they are in, while events the replay never brings
- * still do; and a run lookup the database could not answer is asked again for the next batch
- * instead of being remembered as "no run".
+ * still do; a recording ends cleanly only on this run of sealantd's own STOPPED, never on one
+ * replayed from an earlier run's spool; and a run lookup the database could not answer is asked
+ * again for the next batch instead of being remembered as "no run".
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
@@ -15,6 +16,7 @@ import {
   CapabilitiesSchema,
   EventEnvelopeSchema,
   HealthReportSchema,
+  RuntimeState,
   type EventEnvelope,
 } from "@sealant/runtime-protocol";
 import {
@@ -73,6 +75,10 @@ const world = (options: {
 }) =>
   Effect.gen(function* () {
     const seen = yield* Ref.make<readonly Seen[]>([]);
+    // How each epoch the ingester opened was closed.
+    const closes = yield* Ref.make<
+      ReadonlyArray<{ readonly reason: string; readonly suspicious: boolean }>
+    >([]);
     const acked = yield* Deferred.make<void>();
     const record = (entry: Seen) => Ref.update(seen, (all) => [...all, entry]);
     const session = fakeService<SealantSession>({
@@ -96,7 +102,11 @@ const world = (options: {
       openEpoch: () => Effect.succeed({ epochId: "tep_1", resumeFromSequence: null }),
       getMaxSequence: () => Effect.succeed(options.resume ?? null),
       insertLossSpan: (input) => record({ kind: "loss", span: input.span }),
-      closeEpoch: () => Effect.void,
+      closeEpoch: (input) =>
+        Ref.update(closes, (all) => [
+          ...all,
+          { reason: input.closeReason, suspicious: input.suspicious },
+        ]),
       appendBatch: (input) =>
         options.sinkFails === true
           ? Effect.fail(
@@ -112,7 +122,7 @@ const world = (options: {
       options.resolver ??
       fakeService<ExecutionRunResolverService>({ resolve: () => Effect.succeed(new Map()) });
     const ingester = makeTelemetryIngester(runtime, sink, resolver);
-    return { ingester, seen, acked };
+    return { ingester, seen, acked, closes };
   });
 
 /** Moves the test clock on while the ingester batches and retries. */
@@ -296,6 +306,26 @@ describe("live events a daemon keeps until acknowledged", () => {
     }),
   );
 
+  it.effect("are acknowledged from the first, sequence 0, on its own batch", () =>
+    Effect.gen(function* () {
+      const incoming = yield* Queue.unbounded<EventEnvelope, Cause.Done>();
+      const { ingester, seen } = yield* world({
+        events: Stream.fromQueue(incoming),
+        supports: [SPOOL_ACK_CAPABILITY, LIVE_ACK_CAPABILITY],
+      });
+      yield* driveClock;
+      const run = yield* Effect.forkChild(Effect.scoped(ingester.run(RUN_ID, TARGET)));
+
+      // sealantd numbers a run's events from 0.
+      yield* Queue.offer(incoming, event(0n));
+      while ((yield* Ref.get(seen)).length < 3) yield* Effect.sleep("10 millis");
+      yield* Queue.end(incoming);
+      yield* Fiber.join(run);
+
+      expect(timeline(yield* Ref.get(seen))).toEqual(["claim live", "evt_0", "live-ack 0"]);
+    }),
+  );
+
   it.effect("are not acknowledged when the database could not store them", () =>
     Effect.gen(function* () {
       const hangUp = yield* Deferred.make<void>();
@@ -310,6 +340,40 @@ describe("live events a daemon keeps until acknowledged", () => {
       // Nothing was committed, so sealantd still holds every live event for the next claim.
       expect(Exit.isFailure(exit)).toBe(true);
       expect(timeline(yield* Ref.get(seen))).toEqual(["claim live"]);
+    }),
+  );
+});
+
+describe("the recording's end", () => {
+  const stopped = (runtimeId: string) =>
+    event(5n, {
+      runtimeId,
+      payload: { case: "runtimeStateChanged", value: { state: RuntimeState.STOPPED } },
+    });
+
+  it.effect("is a clean shutdown when this run of sealantd says it stopped", () =>
+    Effect.gen(function* () {
+      const { ingester, closes } = yield* world({
+        events: Stream.fromIterable([event(1n), stopped(RUNTIME_ID)]),
+        supports: [],
+      });
+      yield* driveClock;
+      yield* Effect.scoped(ingester.run(RUN_ID, TARGET));
+
+      expect(yield* Ref.get(closes)).toEqual([{ reason: "shutdown", suspicious: false }]);
+    }),
+  );
+
+  it.effect("is not, when the only STOPPED is an earlier run's, replayed from its spool", () =>
+    Effect.gen(function* () {
+      const { ingester, closes } = yield* world({
+        events: Stream.fromIterable([stopped("rt_earlier"), event(1n)]),
+        supports: [],
+      });
+      yield* driveClock;
+      yield* Effect.scoped(ingester.run(RUN_ID, TARGET));
+
+      expect(yield* Ref.get(closes)).toEqual([{ reason: "stream-end", suspicious: true }]);
     }),
   );
 });

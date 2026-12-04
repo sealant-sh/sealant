@@ -99,3 +99,6 @@ onlyBuiltDependencies:
 # re-resolves at build time; the override keeps a lockfile regenerated from scratch on the same line.
 overrides:
   "@effect/platform-node-shared": "catalog:"
+
+patchedDependencies:
+  ssh2@1.17.0: patches/ssh2@1.17.0.patch

@@ -35,10 +35,11 @@
  * connection cut before its first frame leaves it to the next. A frame refusing input (`error`)
  * says nothing about the replay and does not settle it.
  *
- * `output` holds at most {@link MAX_QUEUED_RECORDS} unread records. The socket is read whether or
- * not anyone reads `output`, so `end` always reaches `exit`; a reader that falls further behind
- * gets an error on `output` instead of a process that grows without bound, and `exit`, `write`,
- * `resize` and `signal` carry on.
+ * `output` holds at most {@link MAX_QUEUED_RECORDS} unread records and {@link MAX_QUEUED_BYTES} unread
+ * bytes. The socket is read whether or not anyone reads `output`, so `end` always reaches `exit`; a
+ * reader that falls further behind gets an error on `output` instead of a process that grows
+ * without bound, and `exit`, `write`, `resize` and `signal` carry on. A chunk that would not fit,
+ * the empty one naming output skipped before `end` included, is never dropped silently.
  */
 import {
   sessionAttachServerFrameSchema,
@@ -74,6 +75,12 @@ const decodeServerFrame = Schema.decodeUnknownOption(
  * 16 MiB segments) replayed in 4 KiB reads with nobody reading yet.
  */
 export const MAX_QUEUED_RECORDS = 8192;
+
+/**
+ * The most bytes `output` holds unread: twice sealantd's whole retained journal, so a full replay
+ * fits with nobody reading yet, where 8192 pipe reads of 64 KiB would otherwise hold 512 MiB.
+ */
+export const MAX_QUEUED_BYTES = 64 * 1024 * 1024;
 
 /** The close code the control plane ends a socket with once its credential no longer stands. */
 const POLICY_VIOLATION = 1008;
@@ -158,6 +165,8 @@ export const attachSession = (
     );
     // Once `output` has failed for a reader that fell behind, records are no longer queued.
     let overflowed = false;
+    // The bytes queued in `output` and not yet handed to its reader.
+    let queuedBytes = 0;
     const exit = yield* Deferred.make<SessionEnded, SessionAttachError>();
     const opened = yield* Deferred.make<void, SessionAttachError>();
     // Settled once, by the first frame or the attachment's end; later settles are no-ops.
@@ -186,6 +195,28 @@ export const attachSession = (
           discard: true,
         }),
       );
+
+    /**
+     * Queue `chunk` for the reader, or fail `output` once the reader is too far behind to take it:
+     * it must attach again from `wanted`, the first sequence it has not been given.
+     */
+    const enqueue = (chunk: SessionOutputChunk, wanted: bigint) =>
+      Effect.gen(function* () {
+        if (overflowed) return;
+        const size = chunk.data.length;
+        queuedBytes += size;
+        if (queuedBytes <= MAX_QUEUED_BYTES && (yield* Queue.offer(output, chunk))) return;
+        queuedBytes -= size;
+        overflowed = true;
+        yield* Queue.fail(
+          output,
+          new SessionAttachError({
+            sessionId,
+            reason: "overflow",
+            message: `The reader of session ${sessionId}'s output fell more than ${String(MAX_QUEUED_RECORDS)} records or ${String(MAX_QUEUED_BYTES / (1024 * 1024))} MiB behind; attach again from sequence ${String(wanted)}.`,
+          }),
+        );
+      });
 
     /** One connection: frames until the session's `end` or the socket closes. */
     const connection: Effect.Effect<ConnectionEnd> = Effect.scoped(
@@ -237,13 +268,9 @@ export const attachSession = (
                 ).pipe(Effect.annotateLogs({ sessionId, message: server.message }));
               } else {
                 // Records skipped just before the end are said by a chunk with no bytes.
-                if (skippedFrom !== undefined && !overflowed) {
+                if (skippedFrom !== undefined) {
                   const sequence = yield* Ref.get(next);
-                  yield* Queue.offer(output, {
-                    sequence,
-                    data: new Uint8Array(0),
-                    skippedFrom,
-                  });
+                  yield* enqueue({ sequence, data: new Uint8Array(0), skippedFrom }, skippedFrom);
                   skippedFrom = undefined;
                 }
                 const { t: _t, ...ended } = server;
@@ -264,17 +291,7 @@ export const attachSession = (
               from === undefined
                 ? { sequence, data: frame }
                 : { sequence, data: frame, skippedFrom: from };
-            if (!overflowed && !(yield* Queue.offer(output, chunk))) {
-              overflowed = true;
-              yield* Queue.fail(
-                output,
-                new SessionAttachError({
-                  sessionId,
-                  reason: "overflow",
-                  message: `The reader of session ${sessionId}'s output fell more than ${String(MAX_QUEUED_RECORDS)} records behind; attach again from sequence ${String(wanted)}.`,
-                }),
-              );
-            }
+            yield* enqueue(chunk, wanted);
             yield* Ref.set(next, sequence + 1n);
             yield* Ref.set(cuts, 0);
           }
@@ -378,7 +395,13 @@ export const attachSession = (
 
     return {
       sessionId,
-      output: Stream.fromQueue(output),
+      output: Stream.fromQueue(output).pipe(
+        Stream.tap((chunk) =>
+          Effect.sync(() => {
+            queuedBytes -= chunk.data.length;
+          }),
+        ),
+      ),
       // A copy: `WebSocket.send` refuses a view over a `SharedArrayBuffer`.
       write: (data) => send(typeof data === "string" ? encoder.encode(data) : new Uint8Array(data)),
       resize: (cols, rows) => control({ t: "resize", cols, rows }),
