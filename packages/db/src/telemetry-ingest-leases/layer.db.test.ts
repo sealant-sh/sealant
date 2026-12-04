@@ -9,44 +9,31 @@
  */
 import { randomUUID } from "node:crypto";
 
-import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
-import { Effect, Fiber, Layer, Redacted, Schedule, Stream } from "effect";
+import { Effect, Fiber, Layer, Stream } from "effect";
 
 import { SealantDB, SealantDBLive } from "../client.js";
 import * as ControlPlaneEventBusLayer from "../control-plane-events/layer.js";
-import {
-  CONTROL_PLANE_EVENTS_CHANNEL,
-  ControlPlaneEventBus,
-} from "../control-plane-events/service.js";
+import { ControlPlaneEventBus } from "../control-plane-events/service.js";
 import { user } from "../schema/auth.js";
 import { runs, workspaces } from "../schema/control-plane.js";
 import { telemetryRunEpochs } from "../schema/telemetry.js";
+import { ownPgClient } from "../testing/own-pg-client.js";
 import * as TelemetryIngestLeasesLayer from "./layer.js";
 import { TelemetryIngestLeases } from "./service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
+// Its own client: another suite's listener on the server can't stand in for this bus's.
+const { layer: PgLayer, awaitListening } = ownPgClient(DATABASE_URL ?? "");
+
 const TestLayer = Layer.mergeAll(
   TelemetryIngestLeasesLayer.layer,
   ControlPlaneEventBusLayer.layer,
-).pipe(
-  Layer.provideMerge(SealantDBLive),
-  Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
-);
+).pipe(Layer.provideMerge(SealantDBLive), Layer.provideMerge(PgLayer));
 
 const TTL = 30_000;
-
-/** Until a backend LISTENs on the channel: the bus's, so a NOTIFY from now on reaches it. */
-const awaitListening = Effect.gen(function* () {
-  const pg = yield* PgClient.PgClient;
-  return yield* pg<{ readonly pid: number }>`
-    SELECT pid FROM pg_stat_activity
-    WHERE pid <> pg_backend_pid() AND query ILIKE ${`LISTEN %${CONTROL_PLANE_EVENTS_CHANNEL}%`}`;
-}).pipe(
-  Effect.repeat({ schedule: Schedule.spaced("50 millis"), until: (found) => found.length > 0 }),
-);
 
 /** A fresh owner, workspace and run, removed with the owner when the test ends. */
 const seedRun = Effect.gen(function* () {
