@@ -69,7 +69,11 @@ the run to a stop once it records a VM; a run whose launch ended with none is re
 before. In the model, `StopJobReads` goes to `left` for such a run and runs again once a VM is on
 record or the launch has ended. A stop therefore no longer makes `launchInFlight` false, and P1-A's
 cases reach their schedule through one lapsed lease instead (`MaxLapses = 1`). `sync` moves to
-`9f4638c2`, that change's code.
+`9f4638c2`, that change's code. Read again for SLNT-1522 (2026-12-05): Boat's `get` and `create`
+fail with a typed `BoatAllocationError` where they failed untyped, and the convergence nudge and the
+stop's runtime calls with a typed wrapper; each failure leads where it did (`orElseSucceed`, the
+`unavailable` outcome), and the repositories' changes are types only. No statement, call, guard or
+order changed; no model change. `sync` moves to `5e232f04`.
 
 ## The two promises
 

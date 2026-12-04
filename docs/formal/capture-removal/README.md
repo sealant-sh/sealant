@@ -45,7 +45,14 @@ change. Read again for SLNT-1479 (2026-12-03): `process-workspace-stop.ts` leave
 still holds it with no executor on record to that launch. It records the stop request and returns
 `busy` before it reads the drain record, takes the drain claim or asks anything of a runtime, and an
 executor the launch records later goes through the same stop as any other. No ledger transaction,
-removal, guard or order on an executor changed; no model change. `sync` moves to `9f4638c2`.
+removal, guard or order on an executor changed; no model change. `sync` moves to `9f4638c2`. Read
+again for SLNT-1522 (2026-12-05): each ledger call now answers its fail-safe outcome on the
+repository's typed error only, and `sampleCapture` no longer turns a defect into an `unreachable`
+sample. A defect, or an interrupt, now ends the actor at that step, which the model already allows
+as a crash between any two steps (an open fence lapses), and the reconciler's per-run handler keeps
+that run's executor. The runtime and stager calls fail with a typed wrapper that keeps the original
+message and markers. No ledger transaction, runtime call, guard or order changed; no model change.
+`sync` moves to `5e232f04`.
 
 ## The promise
 

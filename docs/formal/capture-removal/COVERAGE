@@ -4,7 +4,7 @@
 # `sync` is the commit the model was last confirmed to describe. A pull request that changes a
 # covered path also changes the model or moves `sync` (CI's drift guard, `pnpm verify formal`).
 # Move it only after reading every covered hunk since it against the model.
-sync 9f4638c266cbda5d3058a86b8bd2bf257752eb11
+sync 5e232f041fba40313fa38bbea16156a414ea15b9
 
 path packages/db/src/repositories/workspace-capture-drains.ts
 path packages/workspaces/src/worker/capture-drain-ledger.ts
