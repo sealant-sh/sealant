@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 
 import { AccessTokenNotFoundError } from "@sealant/api-contracts";
 import {
+  accessTokens,
   AccessTokenRepo,
   AccessTokenRepoLive,
   createSealantDB,
@@ -50,18 +51,19 @@ describe.skipIf(DATABASE_URL === undefined)("revoking an access token (Postgres)
     );
 
   it("revokes the owner's oldest token behind more than 200 newer ones, and not another owner's", async () => {
-    // The oldest token first, then 250 newer ones.
+    // The oldest token first, then 250 newer ones, a second apart, in one statement: 251 inserts
+    // one after another left a loaded machine no time for the claim.
     const ids = Array.from({ length: 251 }, () => `tok_${randomUUID()}`);
-    await run(
-      Effect.flatMap(AccessTokenRepo, (tokens) =>
-        Effect.forEach(ids, (id) =>
-          tokens.createToken({
-            id,
-            ownerUserId: owner,
-            tokenHash: `hash_${id}`,
-            scopes: ["session:read"],
-          }),
-        ),
+    const start = Date.now() - ids.length * 1000;
+    await Effect.runPromise(
+      db.insert(accessTokens).values(
+        ids.map((id, index) => ({
+          id,
+          ownerUserId: owner,
+          tokenHash: `hash_${id}`,
+          scopes: ["session:read" as const],
+          createdAt: new Date(start + index * 1000),
+        })),
       ),
     );
     const oldest = ids[0] ?? "";

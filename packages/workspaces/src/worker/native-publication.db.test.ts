@@ -29,7 +29,8 @@ import {
   revokeImageScope,
   takeWorkspaceJobClaim,
   corruptWorkspacePublication,
-  withWorkspaceJobTestDatabase,
+  openWorkspaceJobTestDatabase,
+  type WorkspaceJobTestDatabase,
 } from "@sealant/db/testing/workspace-publications";
 import {
   nativeArtifactConsumerSchema,
@@ -38,7 +39,7 @@ import {
   type NativePublication,
 } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveWorkspacePublication, resolveWorkspacePublishedImage } from "../api/workspace.js";
 import { nativeBuilderFixture } from "../images/boat/builder.fixture.js";
@@ -220,9 +221,41 @@ const setup = async (
 
 const noop = async () => {};
 
+/** Runs `run` on a database a `beforeAll` opened, read when the test runs. */
+const on =
+  (name: string, database: () => WorkspaceJobTestDatabase | undefined) =>
+  <A>(run: (url: string) => Promise<A>): Promise<A> => {
+    const opened = database();
+    if (opened === undefined) throw new Error(`the ${name} database was not opened`);
+    return run(opened.url);
+  };
+
 describe.skipIf(!enabled)("native publication worker and persistence (disposable Postgres)", () => {
+  // Tests that need a database no other file writes to share one, made once for the file: making
+  // and migrating one takes about a thousand round trips, which on a loaded machine left a test's
+  // own work no room in its timeout. They run one after another, each under an owner and a
+  // deployment of its own. The lost-wakeup test reaps from the whole queue, so its queue holds only
+  // its own jobs.
+  let isolated: WorkspaceJobTestDatabase | undefined;
+  let emptyQueue: WorkspaceJobTestDatabase | undefined;
+  beforeAll(async () => {
+    const [first, second] = await Promise.allSettled([
+      openWorkspaceJobTestDatabase(databaseUrl ?? ""),
+      openWorkspaceJobTestDatabase(databaseUrl ?? ""),
+    ]);
+    // Keep whichever opened, so afterAll drops it even when the other failed.
+    if (first.status === "fulfilled") isolated = first.value;
+    if (second.status === "fulfilled") emptyQueue = second.value;
+    for (const opening of [first, second]) if (opening.status === "rejected") throw opening.reason;
+  });
+  afterAll(async () => {
+    await Promise.all([isolated?.drop(), emptyQueue?.drop()]);
+  });
+  const onIsolatedDatabase = on("isolated", () => isolated);
+  const onEmptyQueue = on("empty-queue", () => emptyQueue);
+
   it("accounts only for ready owned publication snapshots with the provider's exact immutable identity", async () => {
-    await withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
+    await onIsolatedDatabase(async (url) => {
       const s = await setup(undefined, undefined, url);
       const job = await s.enqueue();
       await processWorkspaceBuildJob(s.options(job.id));
@@ -262,7 +295,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     });
   });
   it("logs safe guest command diagnostics through the real failed build job", async () => {
-    await withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
+    await onIsolatedDatabase(async (url) => {
       const s = await setup(undefined, undefined, url, "command-failed");
       const job = await s.enqueue();
       await expect(processWorkspaceBuildJob(s.options(job.id))).rejects.toMatchObject({
@@ -286,7 +319,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
   it.each(["transport-failed", "provider-http-failed", "status-http-failed"] as const)(
     "logs safe provider failure through the real build job: %s",
     async (mode) => {
-      await withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
+      await onIsolatedDatabase(async (url) => {
         const s = await setup(undefined, undefined, url, mode);
         const job = await s.enqueue();
         const operation = mode === "status-http-failed" ? "commandStatus" : "execute";
@@ -325,7 +358,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
   );
 
   it("records exhausted native build recovery as failed jobs and runtimes instead of starting forever", async () => {
-    await withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
+    await onIsolatedDatabase(async (url) => {
       const s = await setup(undefined, undefined, url, "command-failed");
       for (let attempt = 1; attempt <= 3; attempt++) {
         const job = await s.enqueue();
@@ -398,7 +431,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
   });
 
   it("recovers a queued scoped job whose broker wakeup was lost", async () => {
-    await withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
+    await onEmptyQueue(async (url) => {
       const s = await setup(undefined, undefined, url);
       const domainId = `rdm:${randomUUID()}`;
       await Effect.runPromise(seedImageScope(s.db, domainId, s.owner));
