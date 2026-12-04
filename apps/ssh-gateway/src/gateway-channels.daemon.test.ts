@@ -552,3 +552,84 @@ describe.skipIf(!hasSealantd || process.platform !== "linux")(
     }, 120_000);
   },
 );
+
+/**
+ * 48 MiB of hex text: past the 32 MiB a terminal session's journal keeps, made of characters a
+ * terminal passes through unchanged and that no secret shape sealantd redacts can start with.
+ */
+const TERMINAL_PAYLOAD = 24 * 1024 * 1024;
+
+describe.skipIf(!hasSealantd || process.platform !== "linux")(
+  "a terminal's large output to a client that pauses",
+  () => {
+    it("arrives whole and exact, with the command held back while the client waits", async () => {
+      const dir = mkdtempSync(`${tmpdir()}/gateway-terminal-output-`);
+      const textPath = `${dir}/payload.hex`;
+      const pidPath = `${dir}/pid`;
+      const text = randomBytes(TERMINAL_PAYLOAD).toString("hex");
+      writeFileSync(textPath, text);
+      const client = await connected();
+      try {
+        // `ssh -t host cmd`: the markers fence the payload off from anything the login shell
+        // prints, and `cat`'s pid goes to a file, since a terminal has no stderr of its own.
+        const channel = await new Promise<ClientChannel>((resolve, reject) => {
+          client.exec(
+            `printf '<<<'; sh -c 'echo $$ > ${pidPath}; exec cat ${textPath}'; printf '>>>'`,
+            { pty: { term: "xterm" } },
+            (error, opened) => (error === undefined ? resolve(opened) : reject(error)),
+          );
+        });
+        let stderr = "";
+        let code: number | null = null;
+        channel.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString("utf8")));
+        channel.on("exit", (exitCode: number | null) => (code = exitCode));
+        // The client takes nothing for a while: the command must wait for it, not run on past
+        // what the session's journal keeps.
+        channel.pause();
+        await until(
+          () => existsSync(pidPath) && readFileSync(pidPath, "utf8").endsWith("\n"),
+          "cat's pid",
+          10_000,
+        );
+        const pid = Number(readFileSync(pidPath, "utf8").trim());
+
+        // Wait until it has stopped reading for two seconds, or read everything and exited.
+        let held = offsetIn(pid, textPath) ?? text.length;
+        let stillSince = Date.now();
+        const deadline = Date.now() + 30_000;
+        while (Date.now() - stillSince < 2_000 && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          const now = offsetIn(pid, textPath) ?? text.length;
+          if (now !== held) {
+            held = now;
+            stillSince = Date.now();
+          }
+        }
+
+        const chunks: Buffer[] = [];
+        await new Promise<void>((resolve) => {
+          channel.on("data", (chunk: Buffer) => chunks.push(chunk));
+          channel.once("close", () => resolve());
+          channel.resume();
+        });
+        const output = Buffer.concat(chunks).toString("latin1");
+        const start = output.indexOf("<<<");
+        const end = output.lastIndexOf(">>>");
+        const received = start === -1 || end < start ? "" : output.slice(start + 3, end);
+
+        expect({ received: received.length, stderr, code }).toEqual({
+          received: text.length,
+          stderr: "",
+          code: 0,
+        });
+        expect(createHash("sha256").update(received).digest("hex")).toBe(
+          createHash("sha256").update(text).digest("hex"),
+        );
+        expect(held).toBeLessThan(text.length / 2);
+      } finally {
+        client.end();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }, 180_000);
+  },
+);

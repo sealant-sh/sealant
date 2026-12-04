@@ -8,6 +8,10 @@ import { Duplex } from "node:stream";
 
 import { fromBinary, type MessageInitShape } from "@bufbuild/protobuf";
 import {
+  CHANNEL_OUTPUT_WINDOW_CAPABILITY,
+  SESSION_PACE_OUTPUT_CAPABILITY,
+} from "@sealant/runtime-client";
+import {
   create,
   encodeServer,
   encodeFrame,
@@ -21,7 +25,7 @@ import {
 import { DaemonProcessId, DaemonSessionId, DaemonSignals } from "@sealant/workspaces";
 import { describe, expect, it } from "vitest";
 
-import { ControlClient } from "./control-client.js";
+import { ControlClient, OUTPUT_WINDOW_BYTES } from "./control-client.js";
 
 // A FrameDecoder for ClientMessages (the SDK's decoder is ServerMessage-only). Mirrors its framing.
 class ClientFrameDecoder {
@@ -313,6 +317,47 @@ describe("ControlClient channel->command mapping", () => {
     expect(lastCommand(daemon)).toMatchObject({ case: "openSftp" });
     expect(channel.channelId).toBe(daemon.lastChannelId);
 
+    client.close();
+  });
+});
+
+describe("ControlClient terminals and the session's pacing", () => {
+  // A sealantd from 0.21.0-next.235 to .237 windows channels but cannot pace a session: a
+  // windowed attach there falls off the session's journal once the client is a few MB behind.
+  const olderDaemon = () => {
+    const daemon = new FakeDaemon();
+    daemon.supports = [CHANNEL_OUTPUT_WINDOW_CAPABILITY];
+    return daemon;
+  };
+  const openedSession = (daemon: FakeDaemon) => {
+    const command = daemon.commands.find((c) => c.case === "openSession");
+    return command?.case === "openSession" ? command.value : undefined;
+  };
+  const attached = (daemon: FakeDaemon) => {
+    const command = daemon.commands.find((c) => c.case === "attachSession");
+    return command?.case === "attachSession" ? command.value : undefined;
+  };
+
+  it("opens the session unpaced and attaches without a window unless asked to pace", async () => {
+    const daemon = olderDaemon();
+    const client = ControlClient.fromStream(daemon);
+
+    await client.openShell({ cols: 80, rows: 24, env: {} });
+
+    expect(openedSession(daemon)?.paceOutput).toBe(false);
+    expect(attached(daemon)?.outputWindowBytes).toBeUndefined();
+    client.close();
+  });
+
+  it("opens a paced session and attaches with the connection's window", async () => {
+    const daemon = olderDaemon();
+    daemon.supports.push(SESSION_PACE_OUTPUT_CAPABILITY);
+    const client = ControlClient.fromStream(daemon);
+
+    await client.openShell({ cols: 80, rows: 24, env: {}, paceOutput: true });
+
+    expect(openedSession(daemon)?.paceOutput).toBe(true);
+    expect(attached(daemon)?.outputWindowBytes).toBe(OUTPUT_WINDOW_BYTES);
     client.close();
   });
 });

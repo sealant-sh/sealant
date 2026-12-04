@@ -10,6 +10,7 @@ import {
   ConnectionLostError,
   EXEC_ATTACH_STDERR_CAPABILITY,
   EXEC_ATTACH_STDIN_CAPABILITY,
+  SESSION_PACE_OUTPUT_CAPABILITY,
 } from "@sealant/runtime-client";
 import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
 
@@ -451,8 +452,11 @@ const bindClientConnection = (
 
   /**
    * Open a PTY session and bridge the SSH channel to it: a login shell, or with a `command`, that
-   * command in the terminal (`ssh -t host cmd`). Undefined when the client closed the channel
-   * before the session opened: it is closed again.
+   * command in the terminal (`ssh -t host cmd`). On a sealantd that names
+   * `session.pace-output.v1` the session waits for the client, so a client that reads slowly or
+   * pauses still gets every byte; an older one keeps writing, and the terminal is attached without
+   * an output window. Undefined when the client closed the channel before the session opened: it
+   * is closed again.
    */
   const bridgeTerminal = async (
     sshChannel: SshChannelSide,
@@ -467,6 +471,8 @@ const bindClientConnection = (
   ): Promise<ShellSession | undefined> => {
     // §3.3 shell + §3.5 login semantics: openSession{login} -> attachSession{Interactive}.
     const env = terminalEnv(input.env, ptyTermOf(pty));
+    daemonSupports ??= control.supports();
+    const supports = await daemonSupports.catch(() => new Set<string>());
     const shell = await control.openShell({
       command: input.command,
       cols: pty.cols,
@@ -475,6 +481,7 @@ const bindClientConnection = (
       env,
       executionId: recordedRunId,
       user: input.user,
+      paceOutput: supports.has(SESSION_PACE_OUTPUT_CAPABILITY),
     });
     if (!closing.running(shell, () => control.closeSession(shell.sessionId))) return undefined;
     bridgeChannel({

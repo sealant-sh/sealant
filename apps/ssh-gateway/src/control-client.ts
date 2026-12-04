@@ -39,8 +39,8 @@ typed against the protobuf surface.
 const LOGIN_SHELL = "/bin/bash";
 
 /**
- * How far sealantd may run ahead of the SSH client on an attached terminal, an exec's output and
- * stderr, an SFTP channel or a forward (`channel.output-window.v1`). 2 MiB keeps a 1 Gbit/s link
+ * How far sealantd may run ahead of the SSH client on an exec's output and stderr, an SFTP channel,
+ * a forward, or a terminal opened paced (`channel.output-window.v1`). 2 MiB keeps a 1 Gbit/s link
  * with 15 ms of round trip busy, and at most that much waits in the gateway per channel however
  * slowly the client reads.
  */
@@ -167,6 +167,11 @@ export class ControlClient {
    * with a `command`, `["-lc", command]` runs it in the terminal (`ssh -t host cmd`). The attach
    * replays the session's journal from its start, so what it printed before the attach (a prompt,
    * or all of a quick command's output) reaches the client too.
+   *
+   * With `paceOutput` (a daemon that names `session.pace-output.v1`) the session waits for its one
+   * SSH client, so the attach takes the connection's output window. Without it the session writes
+   * its journal however far behind the client is, and a windowed attach would fall off the journal
+   * once the client was a few MB behind and lose the rest; the attach then takes no window.
    */
   async openShell(input: {
     /** Run this in the terminal instead of an interactive login shell. */
@@ -180,7 +185,13 @@ export class ControlClient {
     readonly executionId?: string | undefined;
     /** The Linux user the session runs as (a daemon that names `exec.user`); absent: root. */
     readonly user?: string | undefined;
+    /**
+     * Hold the session's output to the client. Only for a daemon that names
+     * `session.pace-output.v1`; an older one ignores it.
+     */
+    readonly paceOutput?: boolean | undefined;
   }): Promise<ShellSession> {
+    const paceOutput = input.paceOutput ?? false;
     const result = await this.#request({
       case: "openSession",
       value: {
@@ -193,12 +204,13 @@ export class ControlClient {
         term: input.term,
         cwd: input.cwd,
         env: toEnvVars(input.env),
+        paceOutput,
       },
     });
     if (result.case !== "sessionOpened") throw unexpectedResult("sessionOpened", result);
     const opened = result.value;
 
-    const { channel } = await this.#attachSession(opened.sessionId);
+    const { channel } = await this.#attachSession(opened.sessionId, paceOutput);
     return {
       sessionId: opened.sessionId,
       processId: opened.processId,
@@ -381,11 +393,18 @@ export class ControlClient {
     this.#transport.close();
   }
 
-  /** Attach (interactive) to a new session from its journal's first record. */
-  async #attachSession(sessionId: string): Promise<{ result: StreamAttached; channel: Channel }> {
+  /**
+   * Attach (interactive) to a new session from its journal's first record: with the connection's
+   * output window when the session was opened paced, and with none otherwise (see `openShell`).
+   */
+  async #attachSession(
+    sessionId: string,
+    paced: boolean,
+  ): Promise<{ result: StreamAttached; channel: Channel }> {
     return this.#client.attachSession(sessionId, {
       mode: AttachMode.INTERACTIVE,
       fromSequence: 0n,
+      outputWindowBytes: paced ? OUTPUT_WINDOW_BYTES : 0,
     });
   }
 
