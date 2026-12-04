@@ -36,6 +36,7 @@ import {
 } from "./docker-egress-proxy.js";
 import {
   attachedNetworks,
+  ENDPOINT_SYSCTLS_MIN_ENGINE,
   imageCommand,
   metadataDnsServer,
   mirrorConnectArgv,
@@ -45,12 +46,13 @@ import {
   prohibitRouteScript,
   prohibitedEgress,
   publicHostAddresses,
+  reversePathFilterOffArgs,
   workspaceEgressNetworkCreateArgv,
   workspaceEgressNetworkName,
   type DockerEgressPolicy,
   type WorkspaceMirrorContainer,
 } from "./docker-egress.js";
-import { probeIsolatedGatewaySupport } from "./docker-isolated-network.js";
+import { engineAtLeast, probeIsolatedGatewaySupport } from "./docker-isolated-network.js";
 import {
   dockerMemoryArgs,
   dockerMemoryPolicyNeedsHost,
@@ -1205,6 +1207,8 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
   private readonly proxies: EgressProxyOrchestrator | undefined;
   /** Whether the engine makes isolated internal bridges, once proved (`probeIsolatedGatewaySupport`). */
   private isolatedGatewayProved = false;
+  /** The Docker Engine's version, once read (`reversePathNetworkArgs`): a failed read is tried again. */
+  private engineVersionRead: string | undefined;
   /** Docker's namespace DNS servers and the host's detected public addresses, read lately. */
   private dnsServersRead:
     | { readonly at: number; readonly servers: ReadonlyArray<Cidr> }
@@ -1770,6 +1774,33 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
     this.isolatedGatewayProved = true;
   }
 
+  /**
+   * The `--network` arguments of a container its guard runs in. With per-workspace egress the
+   * guard refuses each network's gateway, so the container is created with reverse-path filtering
+   * off (`reversePathFilterOffArgs`) in the form this engine takes. An engine version that cannot
+   * be read is taken as 27 or newer: an older engine ignores that form, where a newer one refuses
+   * the other and fails the launch.
+   */
+  private async reversePathNetworkArgs(
+    networks: ReadonlyArray<string>,
+  ): Promise<ReadonlyArray<string>> {
+    if (this.egress === undefined) return networks.flatMap((network) => ["--network", network]);
+    if (this.engineVersionRead === undefined) {
+      const read = await this.commandRunner("docker", [
+        "version",
+        "--format",
+        "{{.Server.Version}}",
+      ]).catch(() => undefined);
+      const version = read?.stdout.trim();
+      if (version !== undefined && /^\d+\.\d+/.test(version)) this.engineVersionRead = version;
+    }
+    const version = this.engineVersionRead;
+    return reversePathFilterOffArgs(
+      networks,
+      version === undefined || engineAtLeast(version, ENDPOINT_SYSCTLS_MIN_ENGINE),
+    );
+  }
+
   /** The egress proxies this adapter runs, for the worker's lease and revocation sweep. */
   public get egressProxies(): EgressProxyOrchestrator | undefined {
     return this.proxies;
@@ -1904,8 +1935,9 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
       "--privileged",
       "--name",
       serviceName,
-      "--network",
-      networkName,
+      // Its guard refuses its network's gateway too: it answers that gateway's ARP or its pulls
+      // stall (`reversePathFilterOffArgs`).
+      ...(await this.reversePathNetworkArgs([networkName])),
       "--network-alias",
       "docker",
       "-e",
@@ -3513,6 +3545,11 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
               "-e",
               "SEALANT_SECRET_ENV_FILE=/run/sealant/secrets/env.json",
             ];
+      const workspaceNetworks = [
+        dockerNetworkName,
+        this.workspaceNetwork,
+        egressNetworkName,
+      ].filter((network): network is string => network !== undefined);
       const args = [
         "run",
         "-d",
@@ -3534,9 +3571,11 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         // DOCKER_HOST below resolves), then the deployment's shared network when configured. Two
         // `--network` flags on one `run` attach both at creation, so the daemon's boot — which may
         // fetch its plan over the shared network — never races a later `network connect`.
-        ...(dockerNetworkName === undefined ? [] : ["--network", dockerNetworkName]),
-        ...(this.workspaceNetwork === undefined ? [] : ["--network", this.workspaceNetwork]),
-        ...(egressNetworkName === undefined ? [] : ["--network", egressNetworkName]),
+        // Behind a proxy the workspace's own network is an isolated bridge, where the host has no
+        // address and never asks for the workspace's: its flags stay plain.
+        ...(proxied === undefined
+          ? await this.reversePathNetworkArgs(workspaceNetworks)
+          : workspaceNetworks.flatMap((network) => ["--network", network])),
         // The host itself stays reachable by name on every engine: a Linux daemon has no
         // `host.docker.internal` of its own, and `host-gateway` resolves to the bridge gateway.
         // Not behind a proxy: the isolated network has no gateway on the host to resolve to.

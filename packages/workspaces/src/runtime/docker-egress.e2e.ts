@@ -13,8 +13,9 @@
  * inside one of the guard's `prohibit` routes (SLNT-1342): reached by name, with nothing else of
  * the route opened, and the subnet refused again when the reach network goes.
  */
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -92,6 +93,34 @@ const LISTED_HOST_ADDRESS = "198.51.100.7";
 const mirror = `sealant-egress-e2e-mirror-${tag}`;
 const published = `sealant-egress-e2e-published-${tag}`;
 const hostService = `sealant-egress-e2e-host-${tag}`;
+/** A server that sends one line a second for a minute to whoever connects (SLNT-1510). */
+const streamer = `sealant-egress-e2e-stream-${tag}`;
+const STREAM_PORT = String(20_000 + (process.pid % 1000));
+const STREAM_LINES = 60;
+const neighbourWatch = `sealant-egress-e2e-neigh-${tag}`;
+
+/**
+ * The time each line of `docker exec <container> <command...>` arrived, from the moment it was
+ * started, until it exits or `timeoutMs` passes (then it is killed).
+ */
+const lineArrivals = async (
+  container: string,
+  command: readonly string[],
+  timeoutMs: number,
+): Promise<ReadonlyArray<number>> => {
+  const started = Date.now();
+  const arrivals: number[] = [];
+  const child = spawn("docker", ["exec", container, ...command], {
+    stdio: ["ignore", "pipe", "ignore"],
+  });
+  child.stdout.on("data", (chunk: Buffer) => {
+    for (const byte of chunk) if (byte === 0x0a) arrivals.push(Date.now() - started);
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+  await once(child, "close");
+  clearTimeout(timer);
+  return arrivals;
+};
 
 /**
  * sealant's resource subnet table, in memory: reach networks from the reach pool, a resource's
@@ -278,6 +307,22 @@ describe("per-workspace Docker egress", () => {
     await serve(mirror, [], "mirror-ok");
     await serve(published, ["-p", `${gateway}:${PUBLISHED_PORT}:80`], "published-ok");
     await serve(hostService, ["-p", `${HOST_PORT}:80`], "host-ok");
+    await docker("docker", [
+      "run",
+      "-d",
+      "--name",
+      streamer,
+      "-p",
+      `${gateway}:${STREAM_PORT}:80/udp`,
+      "busybox:1.37",
+      "sh",
+      "-c",
+      [
+        `printf '%s\\n' '#!/bin/sh' 'i=1' 'while [ $i -le ${String(STREAM_LINES)} ]; do echo $i; i=$((i + 1)); sleep 1; done' > /stream`,
+        "chmod +x /stream",
+        "exec nc -u -l -p 80 -e /stream",
+      ].join(" && "),
+    ]);
 
     const common = {
       commandRunner: docker,
@@ -318,7 +363,14 @@ describe("per-workspace Docker egress", () => {
         console.warn("e2e cleanup could not stop a workspace", { reference, error });
       });
     }
-    for (const name of [mirror, published, hostService, instanceContainerName(database.id)]) {
+    for (const name of [
+      mirror,
+      published,
+      hostService,
+      streamer,
+      neighbourWatch,
+      instanceContainerName(database.id),
+    ]) {
       await docker("docker", ["rm", "-f", name]).catch(() => undefined);
     }
     // Only what this run made: the reach network of each workspace it launched, and the
@@ -487,6 +539,54 @@ describe("per-workspace Docker egress", () => {
     expect(routes.stdout).toContain("prohibit 168.63.129.16");
   });
 
+  it("refuses the gateways, metadata and private addresses at once from a container its Docker service runs", async () => {
+    const gatewayOf = async (container: string, network: string) =>
+      (
+        await docker("docker", [
+          "inspect",
+          "--format",
+          `{{(index .NetworkSettings.Networks "${network}").Gateway}}`,
+          container,
+        ])
+      ).stdout.trim();
+    const serviceGateway = await gatewayOf(`${a.name}-docker`, `${a.name}-network`);
+    const egressGateway = await gatewayOf(a.id, `${a.name}-egress`);
+    expect(serviceGateway).toMatch(/^\d+\.\d+\.\d+\.\d+$/);
+    // Timed inside the nested container, so its own start does not count.
+    const probes = [
+      `${serviceGateway}:${HOST_PORT}`,
+      `${egressGateway}:${HOST_PORT}`,
+      "169.254.169.254",
+      "10.20.30.40",
+      "192.168.77.1",
+      `${gateway}:${PUBLISHED_PORT}`,
+    ]
+      .map(
+        (address) =>
+          `s=$(date +%s); wget -T 20 -qO- http://${address}/ 2>&1; echo "${address} rc=$? seconds=$(( $(date +%s) - s ))"`,
+      )
+      .join("; ");
+    const nested = await attempt([
+      "exec",
+      a.id,
+      "docker",
+      "run",
+      "--rm",
+      "busybox:1.37",
+      "sh",
+      "-c",
+      probes,
+    ]);
+    const results = [...nested.output.matchAll(/^(\S+) rc=(\d+) seconds=(\d+)$/gm)];
+    expect(results.length, nested.output).toBe(6);
+    for (const [, address, rc, seconds] of results) {
+      expect(rc, `${String(address)}: ${nested.output}`).not.toBe("0");
+      expect(Number(seconds), `${String(address)}: ${nested.output}`).toBeLessThan(5);
+    }
+    expect(nested.output).toContain("Connection refused");
+    expect(nested.output).not.toMatch(/host-ok|published-ok/);
+  }, 180_000);
+
   it("reaches the operator's exception from a workspace under it, and the public internet", async () => {
     const reply = await fetch(c.id, `http://${gateway}:${PUBLISHED_PORT}/`);
     expect(reply.output.trim()).toBe("published-ok");
@@ -505,6 +605,47 @@ describe("per-workspace Docker egress", () => {
     expect(outbound.output).not.toContain("Permission denied");
     expect(outbound.output).not.toContain("bad address");
   });
+
+  // SLNT-1510. The host sends into a workspace through its neighbour entry for it, and nothing
+  // the workspace only receives keeps that entry valid (forwarded traffic and a host socket's UDP
+  // never confirm it): the workspace's answers to the host's ARP probes do. Those probes come from
+  // the workspace's own gateway address. A workspace that refuses that address by route and
+  // checks reverse paths ignored every one, so a few seconds into a flow the entry failed, and a
+  // forwarded reply (from the internet, never from a host address) was dropped until the workspace
+  // next sent something of its own. A UDP stream through a published port is such a flow with no
+  // internet; a TCP one here ends on Docker's proxy, whose socket confirms the entry from the ACKs.
+  it("answers its gateway's ARP, so the host can always reach a workspace that only receives", async () => {
+    const address = await egressAddress(c);
+    // The host's entry for the workspace, twice a second for as long as the stream runs.
+    const states = docker("docker", [
+      "run",
+      "--rm",
+      "--name",
+      neighbourWatch,
+      "--network",
+      "host",
+      DEFAULT_NETWORK_GUARD_IMAGE,
+      "sh",
+      "-c",
+      `i=0; while [ $i -lt ${String(2 * (STREAM_LINES + 10))} ]; do ip neigh show ${address}; i=$((i + 1)); sleep 0.5; done`,
+    ]);
+    // One datagram opens the stream; nc then waits up to 10 s for each next line.
+    const arrivals = await lineArrivals(
+      c.id,
+      ["sh", "-c", `echo open | nc -u -w 10 ${gateway} ${STREAM_PORT}`],
+      90_000,
+    );
+    const gaps = arrivals.map((at, index) => at - (arrivals[index - 1] ?? 0));
+    const seenStates = [...new Set((await states).stdout.match(/[A-Z]+$/gm) ?? [])];
+    const seen = `${String(arrivals.length)} lines, gaps ${gaps.join(",")} ms; host entry: ${seenStates.join(" ")}`;
+    expect(arrivals.length, seen).toBe(STREAM_LINES);
+    expect(Math.max(...gaps), seen).toBeLessThan(5_000);
+    expect(seenStates.length, seen).toBeGreaterThan(0);
+    expect(
+      seenStates.filter((state) => state === "FAILED" || state === "INCOMPLETE"),
+      seen,
+    ).toEqual([]);
+  }, 120_000);
 
   describe("a resource attached after the guard ran (SLNT-1342)", () => {
     /** The workspace's IPv4 `prohibit` routes, read with the guard image. */

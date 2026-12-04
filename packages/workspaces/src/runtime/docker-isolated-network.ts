@@ -55,7 +55,10 @@ export type IsolatedGatewaySupport = (
   readonly leftover?: string;
 };
 
-const engineAtLeast = (version: string, minimum: { major: number; minor: number }): boolean => {
+export const engineAtLeast = (
+  version: string,
+  minimum: { readonly major: number; readonly minor: number },
+): boolean => {
   const match = /^(\d+)\.(\d+)/.exec(version);
   if (match === null) return false;
   const major = Number(match[1]);
