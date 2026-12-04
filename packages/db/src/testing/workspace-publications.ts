@@ -13,33 +13,60 @@ import { runMigrations } from "../migrate.js";
 import { workspaceBuildJobs } from "../schema.js";
 import { resourceDomains, resourceDomainMembers } from "../schema/resource-domains.js";
 
-/** An isolated migrated database for tests that sweep the entire durable job queue. */
-export const withWorkspaceJobTestDatabase = async <A>(
-  databaseUrl: string,
-  run: (url: string) => Promise<A>,
-): Promise<A> => {
-  const name = `boat_queue_${randomUUID().replaceAll("-", "")}`;
+/** An isolated migrated database, kept until `drop`. */
+export interface WorkspaceJobTestDatabase extends AsyncDisposable {
+  readonly url: string;
+  /** Drops the database, ending any connection still open to it. */
+  readonly drop: () => Promise<void>;
+}
+
+const withAdmin = async <A>(databaseUrl: string, run: (admin: Client) => Promise<A>) => {
   const admin = new Client({ connectionString: databaseUrl });
   await admin.connect();
-  let created = false;
   try {
-    await admin.query(`CREATE DATABASE "${name}"`);
-    created = true;
-    const isolated = new URL(databaseUrl);
-    isolated.pathname = `/${name}`;
+    return await run(admin);
+  } finally {
+    await admin.end();
+  }
+};
+
+/**
+ * An isolated migrated database for tests that sweep the entire durable job queue. Creating and
+ * migrating one takes about a thousand round trips, so a file that needs several tests isolated
+ * from other files opens one in `beforeAll` and drops it in `afterAll`, rather than paying for it
+ * inside each test's timeout.
+ */
+export const openWorkspaceJobTestDatabase = async (
+  databaseUrl: string,
+): Promise<WorkspaceJobTestDatabase> => {
+  const name = `boat_queue_${randomUUID().replaceAll("-", "")}`;
+  await withAdmin(databaseUrl, (admin) => admin.query(`CREATE DATABASE "${name}"`));
+  const drop = () =>
+    withAdmin(databaseUrl, async (admin) => {
+      await admin.query(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    });
+  const isolated = new URL(databaseUrl);
+  isolated.pathname = `/${name}`;
+  try {
     await runMigrations({
       databaseUrl: isolated.href,
       migrationsFolder: fileURLToPath(new URL("../../drizzle", import.meta.url)),
       log: () => undefined,
     });
-    return await run(isolated.href);
-  } finally {
-    try {
-      if (created) await admin.query(`DROP DATABASE "${name}" WITH (FORCE)`);
-    } finally {
-      await admin.end();
-    }
+  } catch (error) {
+    await drop();
+    throw error;
   }
+  return { url: isolated.href, drop, [Symbol.asyncDispose]: drop };
+};
+
+/** {@link openWorkspaceJobTestDatabase} for the length of `run`. */
+export const withWorkspaceJobTestDatabase = async <A>(
+  databaseUrl: string,
+  run: (url: string) => Promise<A>,
+): Promise<A> => {
+  await using database = await openWorkspaceJobTestDatabase(databaseUrl);
+  return await run(database.url);
 };
 
 /**
