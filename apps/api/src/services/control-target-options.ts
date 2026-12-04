@@ -1,6 +1,6 @@
 import {
-  BoatControlMaterial,
   boatConnectMaterial,
+  BoatRunControl,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
 import { Effect, Option } from "effect";
@@ -13,7 +13,7 @@ import { env } from "../runtime-env.js";
  * hosted access Boat gave the run in the last minute, or asks Boat for it.
  */
 export const requestTargetOptions = Effect.gen(function* () {
-  const boat = yield* Effect.serviceOption(BoatControlMaterial);
+  const boat = yield* Effect.serviceOption(BoatRunControl);
   return {
     ...targetDerivationOptionsFromEnv(env),
     ...(Option.isNone(boat) ? {} : { boatConnectMaterial: boatConnectMaterial(boat.value) }),

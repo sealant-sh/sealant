@@ -1,11 +1,7 @@
 import { Config, Context, Effect, Layer, Redacted, Schedule, Schema, type Scope } from "effect";
 
 import type { JobQueueConsumer } from "./consumer.js";
-import {
-  closeJobQueueSingleton,
-  getJobQueueSingleton,
-  type JobQueueSingleton,
-} from "./singleton.js";
+import { leaseJobQueue, type JobQueueSingleton } from "./singleton.js";
 
 export class JobQueueStartError extends Schema.TaggedError<JobQueueStartError>()(
   "JobQueueStartError",
@@ -52,18 +48,26 @@ const STOP_BOUND = "40 seconds";
 
 // The retry wraps the whole acquisition, not the acquire inside it: an acquire is uninterruptible,
 // and a sibling layer's failure (refused configuration) must be able to stop the waiting.
-const make = (options: JobQueueOptions) =>
+//
+// The release gives back this scope's own lease on the handle it was given, never whatever handle
+// the process holds by then: a second owner of the same database keeps its queue running.
+const make = (
+  options: JobQueueOptions,
+): Effect.Effect<JobQueueSingleton, JobQueueStartError, Scope.Scope> =>
   Effect.acquireRelease(
     Effect.tryPromise({
-      try: () => getJobQueueSingleton(Redacted.value(options.databaseUrl)),
+      try: () => leaseJobQueue(Redacted.value(options.databaseUrl)),
       catch: (cause) => new JobQueueStartError({ cause }),
     }),
-    () =>
-      Effect.promise(() => closeJobQueueSingleton()).pipe(
+    (lease) =>
+      Effect.promise(() => lease.release()).pipe(
         Effect.timeout(STOP_BOUND),
         Effect.catchCause((cause) => Effect.logError("Job queue did not stop cleanly", cause)),
       ),
-  ).pipe(Effect.retry(startRetry));
+  ).pipe(
+    Effect.map((lease) => lease.singleton),
+    Effect.retry(startRetry),
+  );
 
 export const layer = (options: JobQueueOptions): Layer.Layer<JobQueue, JobQueueStartError> =>
   Layer.effect(JobQueue, make(options));

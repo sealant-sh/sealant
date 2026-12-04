@@ -255,6 +255,7 @@ export const SessionAttachRoute = HttpRouter.add(
             Effect.andThen(Effect.sleep(liveness.pingEvery)),
             Effect.forever,
             Effect.ignore,
+            logFailure("session attach heartbeat stopped"),
             Effect.forkScoped,
           );
           // The attach is set up: the request's span ends here, with the upgrade and the connect

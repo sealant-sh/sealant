@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 
 import { EndpointUrl } from "@sealant/api-contracts";
 import { provisionClaudeKeyDir, removeClaudeConfigDir } from "@sealant/credentials";
-import { Effect, Schema } from "effect";
+import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -64,6 +64,19 @@ const start = (input: InferenceStartInput, options?: ClaudeEngineOptions) =>
   );
 
 const searchTool = { name: "search", inputSchema: { type: "object" } };
+
+/** Builds the engine into a scope the test closes itself. */
+const buildEngine = (options: ClaudeEngineOptions) =>
+  Effect.runSync(
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const context = yield* Layer.buildWithScope(
+        claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl, ...options }),
+        scope,
+      );
+      return { scope, engine: Context.get(context, InferenceEngine) };
+    }),
+  );
 
 const refusingQuery: NonNullable<ClaudeEngineOptions["query"]> = () => {
   throw new Error("the SDK refused its options");
@@ -128,24 +141,57 @@ describe("claude engine cleanup", () => {
   it("releases the key dir and the exchange when a parked exchange expires idle", async () => {
     fake.reply({ type: "toolUse", name: "mcp__caller__search", input: { q: "x" } });
     const input = { ...keyStart(), tools: [searchTool] };
-    const engine = Effect.runSync(
-      Effect.provide(
-        InferenceEngine,
-        claudeEngineLayer({
-          anthropicBaseUrl: fake.baseUrl,
-          sessionIdleTtlMs: 3_000,
-          sweepIntervalMs: 100,
-        }),
-      ),
+    const { scope, engine } = buildEngine({ sessionIdleTtlMs: 3_000, sweepIntervalMs: 100 });
+    try {
+      const turn = await Effect.runPromise(engine.start(input));
+      const held = engine.exchange(turn.sessionId);
+
+      expect(turn.turn).toMatchObject({ type: "toolCalls", calls: [{ name: "search" }] });
+      expect(held).toBe(input.exchange);
+      await expect.poll(() => existsSync(input.configDir), { timeout: 10_000 }).toBe(false);
+      expect(engine.exchange(turn.sessionId)).toBeUndefined();
+    } finally {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+    }
+  }, 60_000);
+
+  it("ends the exchanges it holds and stops its sweeper when its scope closes", async () => {
+    const idleTtlMs = 5_000;
+    const { scope, engine } = buildEngine({ sessionIdleTtlMs: idleTtlMs, sweepIntervalMs: 50 });
+
+    fake.reply({ type: "toolUse", name: "mcp__caller__search", input: { q: "x" } });
+    const parked = { ...keyStart(), tools: [searchTool] };
+    const first = await Effect.runPromise(engine.start(parked));
+    expect(engine.exchange(first.sessionId)).toBe(parked.exchange);
+
+    await Effect.runPromise(Scope.close(scope, Exit.void));
+
+    // The open exchange ended with the scope: its CLI closed and its key dir removed.
+    expect(engine.exchange(first.sessionId)).toBeUndefined();
+    await expect.poll(() => existsSync(parked.configDir), { timeout: 10_000 }).toBe(false);
+
+    // Nothing sweeps any more: an exchange left idle past the TTL is still held.
+    fake.reply({ type: "toolUse", name: "mcp__caller__search", input: { q: "y" } });
+    const idle = { ...keyStart(), tools: [searchTool] };
+    const second = await Effect.runPromise(engine.start(idle));
+    if (second.turn.type !== "toolCalls") {
+      throw new Error(`expected tool calls, got ${second.turn.type}`);
+    }
+    await new Promise((resolve) => setTimeout(resolve, idleTtlMs + 1_000));
+    expect(engine.exchange(second.sessionId)).toBe(idle.exchange);
+
+    // Finish it so its key dir goes too.
+    fake.reply({ type: "text", text: "done" });
+    const done = await Effect.runPromise(
+      engine.continueSession({
+        sessionId: second.sessionId,
+        toolResults: second.turn.calls.map((call) => ({
+          toolCallId: call.toolCallId,
+          content: "result",
+        })),
+      }),
     );
-
-    const turn = await Effect.runPromise(engine.start(input));
-    const held = engine.exchange(turn.sessionId);
-
-    expect(turn.turn).toMatchObject({ type: "toolCalls", calls: [{ name: "search" }] });
-    expect(held).toBe(input.exchange);
-    await expect.poll(() => existsSync(input.configDir), { timeout: 10_000 }).toBe(false);
-    expect(engine.exchange(turn.sessionId)).toBeUndefined();
+    expect(done.turn).toMatchObject({ type: "done" });
   }, 60_000);
 
   it("removes the key dir when the exchange cannot be started", async () => {

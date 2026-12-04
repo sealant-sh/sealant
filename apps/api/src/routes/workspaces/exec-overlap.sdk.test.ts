@@ -18,7 +18,8 @@ import { randomUUID } from "node:crypto";
 
 import { ControlPlaneAPI } from "@sealant/api-contracts";
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   RunExecDispatchRepo,
   RunExecDispatchRepoLive,
   RunRepoLive,
@@ -30,7 +31,6 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   workspaces,
-  type DB,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -59,11 +59,15 @@ import {
 } from "@sealant/workspaces";
 import { Deferred, Effect, Layer, ManagedRuntime, PubSub, Stream } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { RunsHandlersLive } from "../runs/runs.http-api.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const SERVICE_KEY = `slt_exec_overlap_${randomUUID()}`;
@@ -214,7 +218,7 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
   const owner = `user_exec_overlap_${randomUUID()}`;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: owner, name: "overlap", email: `${owner}@example.test` }),
     );

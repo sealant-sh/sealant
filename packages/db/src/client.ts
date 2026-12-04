@@ -60,16 +60,32 @@ export const openSealantDB = async (databaseUrl: string): Promise<SealantDBHandl
 };
 
 /**
- * A database handle for a host that keeps one for its whole life: its pool is never closed, so it
- * lasts as long as the process. Anything that ends sooner opens one with {@link openSealantDB}
- * and closes it.
+ * Opens the handle for the database the environment names (`DATABASE_URL`), for a host that is not
+ * Effect: the caller owns it and closes it.
  */
-export const createSealantDB = async (databaseUrl: string): Promise<DB> =>
-  (await openSealantDB(databaseUrl)).db;
-
-export const createSealantDBFromEnv = async (
+export const openSealantDBFromEnv = async (
   input: Record<string, string | undefined> = process.env,
-): Promise<DB> => {
-  const env = parseDatabaseEnv(input);
-  return createSealantDB(env.DATABASE_URL);
+): Promise<SealantDBHandle> => openSealantDB(parseDatabaseEnv(input).DATABASE_URL);
+
+/** Database handles opened by one owner (a test file) and closed together. */
+export interface SealantDBs {
+  /** Opens a handle, kept to be closed with the others. */
+  readonly open: (databaseUrl: string) => Promise<DB>;
+  /** Closes every handle opened so far. */
+  readonly close: () => Promise<void>;
+}
+
+/** Starts an empty set of handles; nothing is opened until `open`. */
+export const makeSealantDBs = (): SealantDBs => {
+  const handles: SealantDBHandle[] = [];
+  return {
+    open: async (databaseUrl) => {
+      const handle = await openSealantDB(databaseUrl);
+      handles.push(handle);
+      return handle.db;
+    },
+    close: async () => {
+      await Promise.all(handles.splice(0).map((handle) => handle.close()));
+    },
+  };
 };

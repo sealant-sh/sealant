@@ -4,8 +4,9 @@
  *
  * Layering mirrors the established package idiom (see `packages/db/src/repositories/workspaces.ts`,
  * `packages/jobs/src/service.ts`, `packages/source-integrations/src/github/{service,layer}.ts`):
- *   - service contracts are plain `interface`s whose methods return `Effect.Effect<A, Error>`;
- *   - the public handle is a `Context.Tag` class; the implementation is wired with `Layer.effect`;
+ *   - service contracts are plain `interface`s whose methods return `Effect.Effect<A, E>` with a
+ *     tagged error `E`;
+ *   - the public handle is a `Context.Service` class; the implementation is wired with `Layer.effect`;
  *   - failures are `Schema.TaggedError`s funnelled through a `map*Error`/`with*Error` helper so no
  *     raw exceptions escape the Effect channel.
  *

@@ -17,12 +17,12 @@ import {
   BoatKeyProofRepoLive,
   BoatRunRepo,
   BoatRunRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   schema,
   SealantDB,
   user,
   workspaceAttempts,
-  type DB,
 } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -31,6 +31,10 @@ import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -89,7 +93,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     beforeAll(async () => {
       routes = await import("./boat-accounts.module.js");
       availability = await import("../../services/boat-availability.js");
-      db = await createSealantDB(DATABASE_URL ?? "");
+      db = await databases.open(DATABASE_URL ?? "");
       await Promise.all([boat.start(), other.start()]);
     });
     afterAll(async () => {
@@ -311,7 +315,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     it("refuses a workspace in the install's own account while its worker reports it cannot launch there, naming account.read", () =>
       withWorkspaceJobTestDatabase(DATABASE_URL ?? "", async (url) => {
-        const own = await createSealantDB(url);
+        const own = await databases.open(url);
         const inOwn = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo | SealantDB>) =>
           Effect.runPromise(
             effect.pipe(

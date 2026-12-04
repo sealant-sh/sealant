@@ -131,7 +131,7 @@ import {
   selectRuntimeAdapter,
   type RuntimeAdapterLifecycle,
 } from "../runtime-adapter.js";
-import { boatAccountControlMaterialLayer } from "./account-control.js";
+import { boatRunControlLayer } from "./account-control.js";
 import {
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
   BOAT_INSPECT_READ_MS,
@@ -150,6 +150,7 @@ import {
   boatControlMaterialLayer,
   boatControlMaterialLayerNoDeps,
   boatDrainConnectMaterial,
+  BoatRunControl,
 } from "./control-material.js";
 import {
   BOAT_KEPT_REPORT_MS,
@@ -2083,7 +2084,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         const scope = await execute(Scope.make());
         const built = await execute(
           Layer.buildWithScope(
-            boatAccountControlMaterialLayer({
+            boatRunControlLayer({
               defaultAccount: {
                 deploymentId: "test",
                 credential: secret("test-provider-key-local-only"),
@@ -2094,7 +2095,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
           ),
         );
         return {
-          control: Context.get(built, BoatControlMaterial),
+          control: Context.get(built, BoatRunControl),
           close: () => execute(Scope.close(scope, Exit.void)),
         };
       };

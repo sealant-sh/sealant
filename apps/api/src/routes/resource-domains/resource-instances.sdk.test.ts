@@ -9,14 +9,14 @@ import { createHash, randomUUID } from "node:crypto";
  */
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   ResourceDomainRepoLive,
+  type ResourceInstanceRecord,
   ResourceInstanceRepoLive,
   schema,
   SealantDB,
   user,
-  type DB,
-  type ResourceInstanceRecord,
 } from "@sealant/db";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -42,6 +42,10 @@ import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.j
 import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
 import { ResourceInstanceExecRoute } from "./resource-instances.exec.js";
 import { ResourceInstancesHandlersLive } from "./resource-instances.http-api.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const TESTED_GROUPS: ReadonlyArray<"resourceDomains" | "resourceInstances"> = [
@@ -192,7 +196,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   };
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: person, name: "instances", email: `${person}@example.test` }),
     );

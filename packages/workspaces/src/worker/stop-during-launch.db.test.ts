@@ -9,23 +9,27 @@ import { randomUUID } from "node:crypto";
 
 import {
   ConnectedAccountRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepoLive,
-  WorkspaceRepoLive,
   workspaceAttempts,
+  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -85,7 +89,7 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
   ) => run(Effect.flatMap(WorkspaceRuntimeInstanceRepo, use));
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: userId, name: "stop", email: `${userId}@example.test` }),
     );

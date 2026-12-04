@@ -10,13 +10,13 @@ import { randomUUID } from "node:crypto";
 import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
-  SealantDB,
-  createSealantDB,
   type BoatKeyProofRepoService,
+  makeSealantDBs,
+  SealantDB,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat, type FakeBoatCall } from "../../../boat-harness/fake-boat.js";
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
@@ -28,6 +28,10 @@ import {
   sweepBoatKeyProofs,
   type BoatKeyProofClient,
 } from "./key-proof.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const KEY = "boat_live_fixture_proof_key_0007";
@@ -77,7 +81,7 @@ const withProof = (
     });
     await boat.start();
     try {
-      const db = await createSealantDB(url);
+      const db = await databases.open(url);
       const proofs = await Effect.runPromise(
         Effect.gen(function* () {
           return yield* BoatKeyProofRepo;

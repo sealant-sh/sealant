@@ -4,18 +4,22 @@ import { CredentialCipher, type CredentialCipherService } from "@sealant/credent
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
   DatabaseTransactionLive,
+  type DB,
+  makeSealantDBs,
   ProfileRepoLive,
   schema,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveSelectedConnectedAccount } from "../workspaces/connected-account-selection.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -40,7 +44,7 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
   beforeAll(async () => {
     accounts = await import("./connected-accounts.module.js");
     profileModule = await import("../profiles/profiles.module.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const person = async () => {
@@ -303,7 +307,7 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
 
   beforeAll(async () => {
     accounts = await import("./connected-accounts.module.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const person = async () => {
@@ -595,7 +599,7 @@ describe.skipIf(DATABASE_URL === undefined)("API keys on an endpoint (Postgres)"
 
   beforeAll(async () => {
     accounts = await import("./connected-accounts.module.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const person = async () => {

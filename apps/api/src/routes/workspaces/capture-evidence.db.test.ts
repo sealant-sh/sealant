@@ -11,18 +11,18 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
+  workspaceAttempts,
   WorkspaceBuildJobRepo,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
-  workspaceAttempts,
+  type WorkspaceCaptureDrainRepoService,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
-  type DB,
-  type WorkspaceCaptureDrainRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -40,7 +40,7 @@ import {
   type SealantSession,
 } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities.js";
 import {
@@ -48,6 +48,10 @@ import {
   getWorkspaceCaptureStatus,
   stopWorkspace,
 } from "./workspaces.module.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -90,7 +94,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     const owner = `user_capture_evidence_${randomUUID()}`;
 
     beforeAll(async () => {
-      db = await createSealantDB(DATABASE_URL ?? "");
+      db = await databases.open(DATABASE_URL ?? "");
       await Effect.runPromise(
         db.insert(user).values({ id: owner, name: "evidence", email: `${owner}@example.test` }),
       );

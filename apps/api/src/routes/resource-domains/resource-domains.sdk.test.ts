@@ -6,12 +6,12 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   ResourceDomainRepoLive,
   schema,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { Sealant, SealantApiError } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -19,6 +19,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const SERVICE_KEY = `slt_scopes_${randomUUID()}`;
@@ -29,7 +33,7 @@ describe.skipIf(DATABASE_URL === undefined)("sealant.scopes against the API", ()
   let sealant: Sealant;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     api = await gateControlPlane(
       controlPlaneRoutes({
         handlers: ResourceDomainsHandlersLive,

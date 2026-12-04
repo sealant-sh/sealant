@@ -16,18 +16,18 @@ import { promisify } from "node:util";
 
 import { ResourceInstanceKey, ResourceWorktreeKey } from "@sealant/api-contracts";
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   parseSubnetPool,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
+  type ResourceInstanceRecord,
   ResourceInstanceRepo,
   ResourceInstanceRepoLive,
+  type ResourceInstanceRepoService,
   schema,
   SealantDB,
   user,
-  type DB,
-  type ResourceInstanceRecord,
-  type ResourceInstanceRepoService,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -43,6 +43,10 @@ import { DockerResourceRuntime } from "./docker-resource-runtime.js";
 import { makeResourceReconciler, type ResourceReconciler } from "./reconciler.js";
 import { postgresSpec } from "./resource.fixture.js";
 import { repositorySubnets } from "./subnets.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const execFileAsync = promisify(execFile);
@@ -142,10 +146,10 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     );
 
   beforeAll(async () => {
-    adminDb = await createSealantDB(admin.toString());
+    adminDb = await databases.open(admin.toString());
     await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
     await runMigrations({ databaseUrl: fresh.toString(), migrationsFolder, log: () => {} });
-    db = await createSealantDB(fresh.toString());
+    db = await databases.open(fresh.toString());
     repo = await run(ResourceInstanceRepo);
     const third = 16 * Math.floor(Math.random() * 15);
     const runtime = new DockerResourceRuntime({

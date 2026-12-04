@@ -18,7 +18,8 @@ import {
   ConnectedAccountRepo,
   ControlPlaneDataAccessLive,
   CredentialPlacementRepo,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -26,7 +27,6 @@ import {
   WorkspaceCredentialHomeRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
-  type DB,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -38,6 +38,10 @@ import {
 } from "@sealant/workspaces";
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 /** The order `sort()` gives strings by default, as a comparator. */
 const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
@@ -132,7 +136,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
   beforeAll(async () => {
     ({ CurrentPrincipal } = await import("../../services/service-principals.js"));
     routes = await import("./workspace-credentials.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
   const layer = (using: CredentialCipherService = cipher) =>
     ControlPlaneDataAccessLive.pipe(
@@ -974,7 +978,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placements migration (Postgres)
   let db: DB;
 
   beforeAll(async () => {
-    adminDb = await createSealantDB(admin.toString());
+    adminDb = await databases.open(admin.toString());
     await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
     const earlier = migrationsWhere((entry) => entry < (PLACEMENTS_MIGRATION ?? ""));
     await runMigrations({
@@ -983,7 +987,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placements migration (Postgres)
       log: () => {},
     });
     rmSync(earlier, { recursive: true, force: true });
-    db = await createSealantDB(fresh.toString());
+    db = await databases.open(fresh.toString());
   }, 120_000);
 
   afterAll(async () => {
@@ -1123,7 +1127,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placement logins migration (Pos
   let db: DB;
 
   beforeAll(async () => {
-    adminDb = await createSealantDB(admin.toString());
+    adminDb = await databases.open(admin.toString());
     await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
     const earlier = migrationsWhere((entry) => entry < (LOGINS_MIGRATION ?? ""));
     await runMigrations({
@@ -1132,7 +1136,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placement logins migration (Pos
       log: () => {},
     });
     rmSync(earlier, { recursive: true, force: true });
-    db = await createSealantDB(fresh.toString());
+    db = await databases.open(fresh.toString());
   }, 120_000);
 
   afterAll(async () => {

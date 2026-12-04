@@ -9,27 +9,31 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
   DatabaseTransaction,
   DatabaseTransactionLive,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
+  workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
-  workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
 import { reconcileRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -63,7 +67,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       );
 
     beforeAll(async () => {
-      db = await createSealantDB(DATABASE_URL ?? "");
+      db = await databases.open(DATABASE_URL ?? "");
       await Effect.runPromise(
         db.insert(user).values({ id: userId, name: "exit", email: `${userId}@example.test` }),
       );

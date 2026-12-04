@@ -14,13 +14,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  type DB,
+  makeSealantDBs,
   NativePublicationRepo,
   NativePublicationRepoLive,
-  SealantDB,
-  createSealantDB,
-  schema,
-  type DB,
   type NativePublicationRepoService,
+  schema,
+  SealantDB,
 } from "@sealant/db";
 import { expireNativeClaim } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -33,7 +33,7 @@ import {
   type NewWorkspace,
 } from "@sealant/validators";
 import { Effect, Layer, ManagedRuntime } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
@@ -52,6 +52,10 @@ import {
 } from "./catalog.js";
 import { createNativeRecipe } from "./recipe.js";
 import { NativeBuildError, VerifiedRuntimeBundle } from "./runtime-bundle.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const bundleDirectory = process.env.SEALANT_BOAT_RUNTIME_BUNDLE;
@@ -169,7 +173,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
       deletionWithdrawnMs: 20,
     });
     await boat.start();
-    const db = await createSealantDB(url);
+    const db = await databases.open(url);
     const journals: string[] = [];
     const runtimes: { dispose: () => Promise<void> }[] = [];
     try {

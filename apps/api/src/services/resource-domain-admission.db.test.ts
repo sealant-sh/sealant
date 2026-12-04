@@ -8,24 +8,28 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  RESOURCE_DOMAIN_ADMISSION_ISOLATION,
-  SealantDB,
-  user,
   type DB,
+  makeSealantDBs,
+  RESOURCE_DOMAIN_ADMISSION_ISOLATION,
   type ResourceDomainAdmissionRequest,
   type ResourceDomainAllocationEvent,
   type ResourceDomainBudget,
+  ResourceDomainRepo,
+  ResourceDomainRepoLive,
+  SealantDB,
+  user,
 } from "@sealant/db";
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   admitToResourceDomain,
   recordResourceDomainAllocation,
 } from "./resource-domain-admission.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -76,7 +80,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domain admission (Postgres
   let db: DB;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const provided = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>

@@ -11,15 +11,15 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
+  workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
-  workspaceAttempts,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { beforeAll } from "vitest";
@@ -34,6 +34,10 @@ import {
   type CaptureDrainObservation,
   type DeletionTicket,
 } from "./capture-drain.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -369,8 +373,8 @@ describe.skipIf(DATABASE_URL === undefined)("capture removal ledger (Postgres)",
   const userId = `user_conformance_${randomUUID()}`;
 
   beforeAll(async () => {
-    dbA = await createSealantDB(DATABASE_URL ?? "");
-    dbB = await createSealantDB(DATABASE_URL ?? "");
+    dbA = await databases.open(DATABASE_URL ?? "");
+    dbB = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       dbA.insert(user).values({ id: userId, name: "conformance", email: `${userId}@example.test` }),
     );

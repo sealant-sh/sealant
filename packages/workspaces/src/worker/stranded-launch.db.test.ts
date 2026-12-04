@@ -8,29 +8,33 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
   LAUNCH_OWNERSHIP_LOST_MESSAGE,
   LAUNCH_RETAINED_ERROR_CODE,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
+  workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
-  workspaceAttempts,
-  workspaceRuntimeInstances,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
+  workspaceRuntimeInstances,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
 import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
 import { reconcileRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -125,7 +129,7 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     );
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: userId, name: "stranded", email: `${userId}@example.test` }),
     );

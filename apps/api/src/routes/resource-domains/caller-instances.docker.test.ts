@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { ResourceInstanceKey } from "@sealant/api-contracts";
 import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
 import {
-  createSealantDB,
+  makeSealantDBs,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   ResourceInstanceRepo,
@@ -23,7 +23,7 @@ import {
 } from "@sealant/workspaces";
 import { Context, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities.js";
 import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
@@ -32,6 +32,10 @@ import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
 import { ResourceInstanceBackupRoute } from "./resource-instances.backup.js";
 import { ResourceInstanceExecRoute } from "./resource-instances.exec.js";
 import { ResourceInstancesHandlersLive } from "./resource-instances.http-api.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const docker = async (...args: string[]) =>
   (
@@ -45,7 +49,7 @@ const enabled =
 
 describe.skipIf(!enabled)("caller instances through the public SDK on real Docker", () => {
   it("owns, budgets, isolates, upgrades, restarts, stops and backs up a retained service", async () => {
-    const db = await createSealantDB(process.env.SEALANT_TEST_DATABASE_URL ?? "");
+    const db = await databases.open(process.env.SEALANT_TEST_DATABASE_URL ?? "");
     const dbLayer = Layer.succeed(SealantDB, db);
     const cipherLayer = credentialCipherLayer({
       key: Buffer.alloc(32, 29).toString("base64"),

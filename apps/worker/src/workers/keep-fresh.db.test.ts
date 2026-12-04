@@ -11,23 +11,23 @@ import { randomUUID } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   ANTIGRAVITY_TOKEN_REL_PATH,
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
 import {
+  type ConnectedAccount,
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
   CredentialPlacementRepo,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceCredentialHomeRepo,
   WorkspaceRuntimeInstanceRepo,
-  type ConnectedAccount,
-  type DB,
   type WorkspaceRuntimeInstanceRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
@@ -40,6 +40,10 @@ import { beforeAll } from "vitest";
 
 import { refreshAntigravitySessionAccount } from "./refresh-antigravity-sessions.js";
 import { refreshClaudeSessionAccount } from "./refresh-claude-sessions.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -93,7 +97,7 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
   let db: DB;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   /** The repos live, and the running workspaces `running` lists: none unless given. */

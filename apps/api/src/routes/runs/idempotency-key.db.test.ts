@@ -6,17 +6,21 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   RunRepo,
   RunRepoLive,
   SealantDB,
   user,
   WorkspaceRepo,
   WorkspaceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -38,7 +42,7 @@ describe.skipIf(DATABASE_URL === undefined)("run idempotency key (Postgres)", ()
     );
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     for (const id of [owner, other]) {
       await Effect.runPromise(
         db.insert(user).values({ id, name: "idem", email: `${id}@example.test` }),

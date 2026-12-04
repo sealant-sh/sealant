@@ -7,18 +7,22 @@ import { randomUUID } from "node:crypto";
 
 import { AccessTokenNotFoundError } from "@sealant/api-contracts";
 import {
-  accessTokens,
   AccessTokenRepo,
   AccessTokenRepoLive,
-  createSealantDB,
+  accessTokens,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { revokeAccessToken } from "./access-tokens.module.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -28,7 +32,7 @@ describe.skipIf(DATABASE_URL === undefined)("revoking an access token (Postgres)
   const other = `user_tokens_${randomUUID()}`;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db
         .insert(user)

@@ -12,23 +12,27 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  createSealantDB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
+  workspaceAttempts,
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  workspaceAttempts,
 } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { processWorkspaceBuildJob } from "./build-job.fixture.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -39,7 +43,7 @@ describe.skipIf(DATABASE_URL === undefined)(
   "build job success is fenced by its claim (Postgres)",
   () => {
     it("lets only the current claimant commit success after a lease expired and was taken over", async () => {
-      const db = await createSealantDB(DATABASE_URL ?? "");
+      const db = await databases.open(DATABASE_URL ?? "");
       const id = randomUUID();
       const owner = `user_build_claim_${id}`;
       const run = `run_build_claim_${id}`;
@@ -110,7 +114,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     // launched the run. The failure is as fenced as success: the loser writes nothing over the
     // winner's job, attempt or runtime.
     it("keeps the winner's job, attempt and runtime when the expired claimant's build fails", async () => {
-      const db = await createSealantDB(DATABASE_URL ?? "");
+      const db = await databases.open(DATABASE_URL ?? "");
       const id = randomUUID();
       const owner = `user_build_fail_${id}`;
       const runId = `run_build_fail_${id}`;
@@ -277,7 +281,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     });
 
     it("stops claiming a job at its maxAttempts, and the reaper's failure of it takes", async () => {
-      const db = await createSealantDB(DATABASE_URL ?? "");
+      const db = await databases.open(DATABASE_URL ?? "");
       const id = randomUUID();
       const owner = `user_build_attempts_${id}`;
       const runId = `run_build_attempts_${id}`;

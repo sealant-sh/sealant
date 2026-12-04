@@ -6,11 +6,11 @@ import {
   BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
-  type DB,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -18,6 +18,10 @@ import { HttpBoatApi } from "@sealant/workspaces";
 import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -48,7 +52,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
   beforeAll(async () => {
     routes = await import("./boat-accounts.module.js");
     availability = await import("../../services/boat-availability.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     boatA.acceptsOnly = [KEY_A, KEY_A_NEXT];
     boatB.acceptsOnly = [KEY_B];
     const atA = await boatA.listen();

@@ -7,9 +7,10 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
   DatabaseTransaction,
   DatabaseTransactionLive,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -18,12 +19,15 @@ import {
   WorkspaceCreateReservationRepoLive,
   WorkspaceRepo,
   WorkspaceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer, Result } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { isUniqueConstraintError } from "./workspaces.module.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -33,7 +37,7 @@ describe.skipIf(DATABASE_URL === undefined)("workspace idempotency key (Postgres
   const other = `user_idem_${randomUUID()}`;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     for (const id of [owner, other]) {
       await Effect.runPromise(
         db.insert(user).values({ id, name: "idem", email: `${id}@example.test` }),

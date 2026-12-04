@@ -10,14 +10,18 @@ import {
   BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
-  createSealantDB,
-  SealantDB,
   type DB,
+  makeSealantDBs,
+  SealantDB,
 } from "@sealant/db";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -62,7 +66,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
   beforeAll(async () => {
     routes = await import("./boat-accounts.module.js");
     availability = await import("../../services/boat-availability.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Promise.all([account.start(), install.start()]);
   });
   afterAll(async () => {

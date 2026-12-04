@@ -10,19 +10,23 @@ import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   BoatAccountRepoLive,
-  SealantDB,
-  createSealantDB,
   type DB,
+  makeSealantDBs,
+  SealantDB,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
 import { BOAT_KEY_REFRESH_MS, refreshBoatKeyReports } from "./key-refresh.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const ACCOUNT_KEY = "boat_live_fixture_refresh_key_0005";
@@ -56,7 +60,7 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         docker,
       });
       await Promise.all([account.start(), install.start()]);
-      const db: DB = await createSealantDB(url);
+      const db: DB = await databases.open(url);
       const repo = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
         Effect.runPromise(
           effect.pipe(

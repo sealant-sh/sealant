@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import { createSealantDB, type DB } from "@sealant/db";
+import { type DB, makeSealantDBs } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { parseWorkerEnv } from "@sealant/validators/env";
 import {
@@ -16,6 +16,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assembleBoatFor } from "./boat-assembly.fixture.js";
 import type { BoatAssembly, BoatResourceDockerHost } from "./boat-assembly.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -83,7 +87,7 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
   const closes: (() => Promise<void>)[] = [];
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     state = await mkdtemp(join(tmpdir(), "boat-assembly-"));
   });
   afterAll(async () => {
