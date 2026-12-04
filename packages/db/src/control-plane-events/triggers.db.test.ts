@@ -15,7 +15,7 @@ import { randomUUID } from "node:crypto";
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
-import { Effect, Layer, Queue, Redacted, Schedule, Stream } from "effect";
+import { Effect, Layer, Queue, Stream } from "effect";
 
 import { SealantDB, SealantDBLive } from "../client.js";
 import { user } from "../schema/auth.js";
@@ -28,32 +28,17 @@ import {
   workspaces,
 } from "../schema/control-plane.js";
 import { workspaceRuntimeInstances } from "../schema/workspace-build-jobs.js";
+import { ownPgClient } from "../testing/own-pg-client.js";
 import * as ControlPlaneEventBusLayer from "./layer.js";
-import {
-  CONTROL_PLANE_EVENTS_CHANNEL,
-  ControlPlaneEventBus,
-  type ControlPlaneBusEvent,
-} from "./service.js";
+import { ControlPlaneEventBus, type ControlPlaneBusEvent } from "./service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
+// Its own client: the backend it kills is this bus's listen, never another suite's on the server.
+const { layer: PgLayer, listenBackends, awaitListening } = ownPgClient(DATABASE_URL ?? "");
+
 const TestLayer = Layer.mergeAll(ControlPlaneEventBusLayer.layer, SealantDBLive).pipe(
-  Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
-);
-
-/** The backends whose last statement was a LISTEN on the channel: the bus's. */
-const listenBackends = Effect.gen(function* () {
-  const pg = yield* PgClient.PgClient;
-  return yield* pg<{ readonly pid: number }>`
-    SELECT pid FROM pg_stat_activity
-    WHERE pid <> pg_backend_pid() AND query ILIKE ${`LISTEN %${CONTROL_PLANE_EVENTS_CHANNEL}%`}`;
-});
-
-const awaitListening = listenBackends.pipe(
-  Effect.repeat({
-    schedule: Schedule.spaced("50 millis"),
-    until: (backends) => backends.length > 0,
-  }),
+  Layer.provideMerge(PgLayer),
 );
 
 describe.skipIf(DATABASE_URL === undefined)("control-plane event triggers (Postgres)", () => {
