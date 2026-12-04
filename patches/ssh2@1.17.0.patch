@@ -1,0 +1,38 @@
+diff --git a/lib/server.js b/lib/server.js
+index 306d6584c2514fd5238136049f02725fce09f91e..f162fc8933b4040ea88938b5d6d31bfed9d3c90a 100644
+--- a/lib/server.js
++++ b/lib/server.js
+@@ -781,16 +781,26 @@ class Client extends EventEmitter {
+           if (channel._waitWindow) {
+             channel._waitWindow = false;
+ 
++            // Each held chunk is taken before it is resumed: one left in place
++            // would be written again, and its callback called twice, the next
++            // time either stream waits for window. Stdout goes first, and
++            // stderr follows on the same adjustment when window is left, so a
++            // held stderr chunk is not stranded behind stdout.
+             if (channel._chunk) {
+-              channel._write(channel._chunk, null, channel._chunkcb);
++              const chunk = channel._chunk;
++              const cb = channel._chunkcb;
++              channel._chunk = undefined;
++              channel._chunkcb = undefined;
++              channel._write(chunk, null, cb);
+             } else if (channel._chunkcb) {
+               channel._chunkcb();
+-            } else if (channel._chunkErr) {
+-              channel.stderr._write(channel._chunkErr,
+-                                    null,
+-                                    channel._chunkcbErr);
+-            } else if (channel._chunkcbErr) {
+-              channel._chunkcbErr();
++            }
++            if (!channel._waitWindow && channel._chunkErr) {
++              const chunk = channel._chunkErr;
++              const cb = channel._chunkcbErr;
++              channel._chunkErr = undefined;
++              channel._chunkcbErr = undefined;
++              channel.stderr._write(chunk, null, cb);
+             }
+           }
+         },

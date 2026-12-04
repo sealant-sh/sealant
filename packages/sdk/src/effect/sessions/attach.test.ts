@@ -32,7 +32,7 @@ import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "w
 import { SealantConfig } from "../config.js";
 import { SessionAttachError, SessionEndedError } from "../errors.js";
 import { WebSocketConstructorLayer } from "../websocket.js";
-import { MAX_QUEUED_RECORDS } from "./attach.js";
+import { MAX_QUEUED_BYTES, MAX_QUEUED_RECORDS } from "./attach.js";
 import * as SessionsLayer from "./layer.js";
 import { Sessions } from "./service.js";
 
@@ -441,6 +441,57 @@ describe("Sessions.attach", () => {
       expect(error).toBeInstanceOf(SessionAttachError);
       expect(error.reason).toBe("overflow");
       expect(yield* Ref.get(read)).toBe(MAX_QUEUED_RECORDS);
+    }),
+  );
+
+  it.live("fails the output, rather than drop it, when the gap before `end` finds it full", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      sendText(connection.socket, { t: "seq", sequence: "0" });
+      for (let index = 0; index < MAX_QUEUED_RECORDS; index++) sendRecord(connection.socket, "x");
+      const last = String(MAX_QUEUED_RECORDS);
+      sendText(connection.socket, { t: "skipped", from: last, to: String(MAX_QUEUED_RECORDS + 3) });
+      sendText(connection.socket, { t: "end", status: "exited", exitCode: 0 });
+      connection.socket.close(1000);
+
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+      const read = yield* Ref.make(0);
+      const error = yield* attached.output.pipe(
+        Stream.runForEach(() => Ref.update(read, (n) => n + 1)),
+        Effect.flip,
+      );
+      // Every record fit; the chunk saying the last three are gone did not, and is not lost.
+      expect(yield* Ref.get(read)).toBe(MAX_QUEUED_RECORDS);
+      expect(error.reason).toBe("overflow");
+      expect(error.message).toContain(`from sequence ${last}`);
+    }),
+  );
+
+  it.live("fails the output of a reader that fell more bytes behind than it holds", () =>
+    Effect.gen(function* () {
+      const server = yield* serve;
+      const sessions = yield* Effect.provide(Sessions, server.layer);
+      const attached = yield* sessions.attach("ses_1");
+      const connection = yield* server.next;
+      // 64 KiB pipe reads, far fewer than the records it holds, but more bytes.
+      const read = "x".repeat(64 * 1024);
+      const fit = MAX_QUEUED_BYTES / read.length;
+      sendText(connection.socket, { t: "seq", sequence: "0" });
+      for (let index = 0; index <= fit; index++) sendRecord(connection.socket, read);
+      sendText(connection.socket, { t: "end", status: "exited", exitCode: 0 });
+      connection.socket.close(1000);
+
+      expect(yield* attached.exit).toEqual({ status: "exited", exitCode: 0 });
+      const taken = yield* Ref.make(0);
+      const error = yield* attached.output.pipe(
+        Stream.runForEach(() => Ref.update(taken, (n) => n + 1)),
+        Effect.flip,
+      );
+      expect(error.reason).toBe("overflow");
+      expect(yield* Ref.get(taken)).toBe(fit);
     }),
   );
 

@@ -98,14 +98,22 @@ const attach = async (
     { headers },
   );
   sockets.push(socket);
+  // Heartbeats say only that the server is there: counted apart, so `frames` is the output.
   const frames: Frame[] = [];
+  let heartbeats = 0;
   socket.on("message", (data, isBinary) => {
     const bytes = Buffer.isBuffer(data)
       ? data
       : Array.isArray(data)
         ? Buffer.concat(data)
         : Buffer.from(data);
-    frames.push(isBinary ? { binary: bytes.toString() } : { text: JSON.parse(bytes.toString()) });
+    if (isBinary) {
+      frames.push({ binary: bytes.toString() });
+      return;
+    }
+    const text: unknown = JSON.parse(bytes.toString());
+    if (JSON.stringify(text) === '{"t":"heartbeat"}') heartbeats += 1;
+    else frames.push({ text });
   });
   const ended = new Promise<{ readonly code: number; readonly reason: string }>((resolve) =>
     socket.on("close", (code, reason) => resolve({ code, reason: reason.toString() })),
@@ -115,7 +123,7 @@ const attach = async (
     socket.once("open", () => resolve());
     socket.once("error", reject);
   });
-  return { socket, frames, closed, ended };
+  return { socket, frames, closed, ended, heartbeats: () => heartbeats };
 };
 
 /** A memory bus built once for the test, so it can announce a revocation as the database would. */
@@ -560,13 +568,18 @@ describe("the session attach socket's liveness", () => {
       journal,
       liveness: { pingEvery: "50 millis" },
     });
-    const { frames } = await attach(baseUrl, "from=0");
+    const { heartbeats } = await attach(baseUrl, "from=0");
 
-    const heartbeats = () =>
-      frames.filter(
-        (frame) => "text" in frame && JSON.stringify(frame.text) === '{"t":"heartbeat"}',
-      ).length;
     await eventually(() => heartbeats() >= 3);
+  });
+
+  it("sends a heartbeat as the socket opens, before the first interval", async () => {
+    const { journal } = liveJournal([]);
+    // The interval far past the test: only a heartbeat sent on opening can arrive.
+    const baseUrl = await serve({ session: session(), journal, liveness: { pingEvery: "1 hour" } });
+    const { heartbeats } = await attach(baseUrl, "from=0");
+
+    await eventually(() => heartbeats() === 1);
   });
 
   it("terminates a client that stopped answering its pings", async () => {

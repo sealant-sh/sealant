@@ -119,9 +119,10 @@ export const refreshUnderClaim = <Login, E1, R1, E2, R2>(input: {
     // One refresh per login at a time, across every worker: a second refresher would spend the
     // refresh token this one is using.
     const accounts = yield* ConnectedAccountRepo;
+    const until = new Date(input.now + input.claimMs);
     const claimed = yield* accounts.claimRefresh({
       id: input.account.id,
-      until: new Date(input.now + input.claimMs),
+      until,
       now: new Date(input.now),
     });
     if (claimed === undefined) {
@@ -142,5 +143,10 @@ export const refreshUnderClaim = <Login, E1, R1, E2, R2>(input: {
         return current.kind;
       }
       return yield* input.refresh(claimed, current.login);
-    }).pipe(Effect.ensuring(accounts.releaseRefresh({ id: claimed.id }).pipe(Effect.ignore)));
+    }).pipe(
+      // A pass that outlived its claim gives back only its own, never the next refresher's.
+      Effect.ensuring(
+        accounts.releaseRefresh({ id: claimed.id, claimedUntil: until }).pipe(Effect.ignore),
+      ),
+    );
   });

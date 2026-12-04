@@ -42,9 +42,20 @@ export interface SshOutput {
   removeListener(event: "drain", listener: () => void): unknown;
 }
 
+/**
+ * The client's stderr. ssh2 holds up to 2 MiB of it past the client's SSH window while `write` still
+ * answers true, and sends none of that once the channel closes: `end` it and wait for `finish`
+ * before the channel's own end.
+ */
+export interface SshStderr extends SshOutput {
+  end(): unknown;
+  once(event: "drain" | "finish", listener: () => void): unknown;
+  removeListener(event: "drain" | "finish", listener: () => void): unknown;
+}
+
 /** The side of an ssh2 `ServerChannel` the bridge drives. */
 export interface SshChannelSide extends SshOutput {
-  readonly stderr: SshOutput;
+  readonly stderr: SshStderr;
   end(): unknown;
   exit(status: number): void;
   exit(signalName: string, coreDumped?: boolean, message?: string): void;
@@ -217,6 +228,37 @@ const relayOutput = async (
   }
 };
 
+/**
+ * Resolves once everything written to the client's stderr has been sent to it, or once the SSH
+ * channel closes or fails, when it never will be. Ends stderr: nothing more is written to it.
+ */
+const stderrSent = (sshChannel: SshChannelSide, sshClosed: () => boolean): Promise<void> =>
+  new Promise((resolve) => {
+    const { stderr } = sshChannel;
+    if (!stderr.writable || sshClosed()) {
+      resolve();
+      return;
+    }
+    const done = () => {
+      stderr.removeListener("finish", done);
+      sshChannel.removeListener("close", done);
+      sshChannel.removeListener("error", done);
+      resolve();
+    };
+    stderr.once("finish", done);
+    sshChannel.once("close", done);
+    sshChannel.once("error", done);
+    stderr.end();
+  });
+
+/** Why sealantd ended `channel` early, when it named a reason (output may be missing). */
+const remoteFailure = (channel: Channel | undefined): string | undefined => {
+  const cause = channel?.closeCause;
+  if (cause?.kind !== "remote") return undefined;
+  const { error } = cause.end;
+  return error === undefined || error === "" ? undefined : error;
+};
+
 /** Write a line for the person on the channel's stderr, unless the client has closed it. */
 export const tellClient = (sshChannel: { readonly stderr: SshOutput }, text: string): void => {
   if (sshChannel.stderr.writable) sshChannel.stderr.write(text);
@@ -309,27 +351,36 @@ export const bridgeChannel = (
     const overflow = failures.find((error) => error instanceof ChannelOverflowError);
     if (relayExit && overflow !== undefined) tellClient(sshChannel, overflowNotice(overflow));
 
-    // The pump has drained: every inbound byte is now flushed to the SSH client. Read why the channel
-    // closed (set by the iterator completing) and relay the exit status before closing the SSH side.
+    // The pump has drained: every inbound byte is now handed to ssh2. Read why the channel closed
+    // (set by the iterator completing) to relay the exit status before closing the SSH side.
     const cause = channel.closeCause;
-    if (relayExit && cause?.kind === "remote") {
-      const { exitCode, signal } = cause.end;
-      // sealantd ended the stream with a reason, such as an attachment that fell behind the
-      // session's journal: output may be missing, so it must not read as a clean exit.
-      const failure =
-        cause.end.error === undefined || cause.end.error === "" ? undefined : cause.end.error;
-      if (typeof signal === "number" && SIGNAL_NAMES[signal] !== undefined) {
+    const end = relayExit && cause?.kind === "remote" ? cause.end : undefined;
+    // sealantd ended a stream with a reason, such as an attachment that fell behind the session's
+    // journal, or stderr cut short while the output ended cleanly: output may be missing, so it
+    // must not read as a clean exit.
+    const failure =
+      [...new Set([remoteFailure(channel), remoteFailure(stderrChannel)])]
+        .filter((reason) => reason !== undefined)
+        .join("; ") || undefined;
+    const signalName =
+      typeof end?.signal === "number" ? (SIGNAL_NAMES[end.signal] ?? undefined) : undefined;
+    if (end !== undefined && signalName === undefined && failure !== undefined) {
+      tellClient(sshChannel, `\nsealant: ${failure}\n`);
+    }
+    // ssh2 sends the exit at once but holds stderr past the client's window, and closing the
+    // channel drops what it holds: the stderr tail goes first.
+    await stderrSent(sshChannel, isSshClosed);
+    if (end !== undefined) {
+      const { exitCode, signal } = end;
+      if (signalName !== undefined) {
         // Process died from a signal: relay a proper SSH `exit-signal`.
-        sshChannel.exit(SIGNAL_NAMES[signal], false, failure ?? "");
-      } else {
-        if (failure !== undefined) tellClient(sshChannel, `\nsealant: ${failure}\n`);
-        if (typeof exitCode === "number" && (exitCode !== 0 || failure === undefined)) {
-          sshChannel.exit(exitCode);
-        } else if (failure !== undefined || typeof signal === "number") {
-          // A cut-off stream, or an unknown signal number: a non-zero exit-status, so the client
-          // sees failure.
-          sshChannel.exit(1);
-        }
+        sshChannel.exit(signalName, false, failure ?? "");
+      } else if (typeof exitCode === "number" && (exitCode !== 0 || failure === undefined)) {
+        sshChannel.exit(exitCode);
+      } else if (failure !== undefined || typeof signal === "number") {
+        // A cut-off stream, or an unknown signal number: a non-zero exit-status, so the client
+        // sees failure.
+        sshChannel.exit(1);
       }
     }
     sshChannel.end();

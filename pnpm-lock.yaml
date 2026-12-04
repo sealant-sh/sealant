@@ -163,6 +163,9 @@ catalogs:
 overrides:
   '@effect/platform-node-shared': 4.0.5
 
+patchedDependencies:
+  ssh2@1.17.0: 82e934966a1b26e5ad94a5b6ba49499a8233453d54a1f8a213f0f671ad5ad373
+
 importers:
 
   .:
@@ -586,7 +589,7 @@ importers:
         version: link:../../packages/workspaces
       ssh2:
         specifier: ^1.17.0
-        version: 1.17.0
+        version: 1.17.0(patch_hash=82e934966a1b26e5ad94a5b6ba49499a8233453d54a1f8a213f0f671ad5ad373)
       ws:
         specifier: 'catalog:'
         version: 8.22.0
@@ -15169,7 +15172,7 @@ snapshots:
 
   srvx@1.0.6: {}
 
-  ssh2@1.17.0:
+  ssh2@1.17.0(patch_hash=82e934966a1b26e5ad94a5b6ba49499a8233453d54a1f8a213f0f671ad5ad373):
     dependencies:
       asn1: 0.2.6
       bcrypt-pbkdf: 1.0.2

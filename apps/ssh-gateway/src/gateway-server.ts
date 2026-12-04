@@ -94,7 +94,25 @@ export interface SshGatewayServerConfig {
    * completed. A process that exits first leaves them "running" until their workspaces stop.
    */
   readonly finishRunsGraceMs?: number;
+  /**
+   * How often the gateway asks a quiet client whether it is still there. A client that misses
+   * {@link KEEPALIVE_COUNT_MAX} answers in a row has gone (a laptop asleep, a dropped network), and
+   * its connection is ended, with the shells and commands it ran.
+   */
+  readonly keepaliveIntervalMs?: number;
 }
+
+/** Default for `keepaliveIntervalMs`: a vanished client is let go after about 90 s. */
+export const DEFAULT_KEEPALIVE_INTERVAL_MS = 30_000;
+
+/** Keepalives a client may leave unanswered before its connection ends. */
+const KEEPALIVE_COUNT_MAX = 3;
+
+/**
+ * How long an accepted socket stays quiet before the kernel probes it: it closes one whose peer
+ * vanished even when SSH is not speaking on it yet.
+ */
+const TCP_KEEPALIVE_DELAY_MS = 30_000;
 
 /** Default for `keyRecheckIntervalMs`. */
 export const DEFAULT_KEY_RECHECK_INTERVAL_MS = 60_000;
@@ -159,7 +177,12 @@ const stopOnClientClose = (sshChannel: {
   return {
     running: (running, stop) => {
       stopRunning = () => {
-        if (running.channel.closeCause?.kind === "remote") return;
+        // Ended cleanly in the workspace: nothing is left to stop. A stream sealantd ended with an
+        // error (an attachment that fell behind) may have left the session or process running.
+        const cause = running.channel.closeCause;
+        if (cause?.kind === "remote" && (cause.end.error === undefined || cause.end.error === "")) {
+          return;
+        }
         closeQuietly(() => running.channel.destroy());
         if (running.stderrChannel !== undefined) {
           const stderrChannel = running.stderrChannel;
@@ -691,6 +714,18 @@ const bindClientConnection = (
       // The active exec session (for signal) once an exec channel is open.
       let activeExec: ExecSession | undefined;
 
+      /** A resize that came while the terminal was opening reaches it once it is open. */
+      const resizeIfChangedSince = (
+        shell: ShellSession | undefined,
+        control: ControlClient,
+        opened: { readonly cols: number; readonly rows: number },
+      ) => {
+        if (shell === undefined || sessionPty === undefined) return;
+        const { cols, rows } = sessionPty;
+        if (cols === opened.cols && rows === opened.rows) return;
+        void control.resizePty(shell.sessionId, cols, rows).catch(() => {});
+      };
+
       session.on("pty", (acceptPty, _rejectPty, info) => {
         // Client asked for a terminal. Remember dimensions/term for openSession.
         sessionPty = info;
@@ -707,6 +742,10 @@ const bindClientConnection = (
 
       session.on("window-change", (acceptWindowChange, _rejectWindowChange, info) => {
         // Keep terminal resize events flowing to the daemon PTY (§3.3 window-change -> resizePty).
+        // Before the terminal is open, the size is kept for it.
+        if (sessionPty !== undefined) {
+          sessionPty = { ...sessionPty, cols: info.cols, rows: info.rows };
+        }
         if (activeShell !== undefined && controlClient !== undefined) {
           void controlClient.resizePty(activeShell.sessionId, info.cols, info.rows).catch(() => {});
         }
@@ -753,10 +792,12 @@ const bindClientConnection = (
               });
               return;
             }
+            const opened = { cols: sessionPty.cols, rows: sessionPty.rows };
             activeShell = await bridgeTerminal(sshChannel, control, closing, sessionPty, {
               env: sessionEnv,
               user: sessionUser,
             });
+            resizeIfChangedSince(activeShell, control, opened);
           } catch (error) {
             console.error("[ssh-gateway] shell session setup failed", {
               workspaceId,
@@ -788,11 +829,13 @@ const bindClientConnection = (
             if (sessionPty !== undefined) {
               // The client asked for a terminal before the command (`ssh -t host vim`): the
               // command runs in one, as sshd runs it, rather than on pipes it would not expect.
+              const opened = { cols: sessionPty.cols, rows: sessionPty.rows };
               activeShell = await bridgeTerminal(sshChannel, control, closing, sessionPty, {
                 command: info.command,
                 env: sessionEnv,
                 user: sessionUser,
               });
+              resizeIfChangedSince(activeShell, control, opened);
               return;
             }
             // §3.3 exec + §3.5 login: exec{/bin/bash -lc <cmd>, attach:true}; End.exit_code -> exit.
@@ -899,6 +942,12 @@ const bindClientConnection = (
   });
 
   incomingConnection.on("error", (error) => {
+    // ssh2 ends a connection whose client stopped answering keepalives, but a peer that vanished
+    // never answers the end either: the socket goes after a moment, so its shells end with it.
+    if ("level" in error && error.level === "client-timeout") {
+      endConnection("the client stopped answering keepalives");
+      return;
+    }
     console.error("[ssh-gateway] incoming connection error", {
       error: error.message,
       workspaceId,
@@ -992,6 +1041,8 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
     {
       hostKeys: [config.hostKey],
       ...(config.banner === undefined ? {} : { banner: config.banner }),
+      keepaliveInterval: config.keepaliveIntervalMs ?? DEFAULT_KEEPALIVE_INTERVAL_MS,
+      keepaliveCountMax: KEEPALIVE_COUNT_MAX,
     },
     (incomingConnection, info) => {
       const key = socketKey(info.ip, info.port);
@@ -1025,6 +1076,7 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
   // Every accepted socket until it closes, so `stop()` can close what is still open at its deadline.
   const open = new Set<Socket>();
   const listener = createNetServer((socket) => {
+    socket.setKeepAlive(true, TCP_KEEPALIVE_DELAY_MS);
     open.add(socket);
     socket.once("close", () => {
       open.delete(socket);

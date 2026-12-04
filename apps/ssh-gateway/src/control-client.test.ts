@@ -57,7 +57,10 @@ class FakeDaemon extends Duplex {
       if (message.message.case === "request") {
         const req = message.message.value;
         const command = req.command?.command;
-        this.commands.push({ requestId: req.requestId, ...(command ?? { case: undefined }) });
+        this.commands.push({
+          requestId: req.requestId,
+          ...(command ?? { case: undefined }),
+        });
         this.#handleRequest(req.requestId, command?.case, command?.value);
       } else if (message.message.case === "stream") {
         this.streamFramesOut.push(message);
@@ -97,6 +100,26 @@ class FakeDaemon extends Duplex {
         break;
       }
       case "attachSession": {
+        if (this.refuseAttach) {
+          this.#send(
+            create(ServerMessageSchema, {
+              message: {
+                case: "response",
+                value: {
+                  schemaVersion: 1,
+                  requestId,
+                  outcome: {
+                    outcome: {
+                      case: "error",
+                      value: { code: 5, message: "no such session" },
+                    },
+                  },
+                },
+              },
+            }),
+          );
+          break;
+        }
         const channelId = `chan-${++this.#channelCounter}`;
         this.lastChannelId = channelId;
         this.#okResult(requestId, {
@@ -153,6 +176,9 @@ class FakeDaemon extends Duplex {
 
   lastChannelId: string | undefined;
 
+  /** Answer `attachSession` with an error, as a daemon does once the session is gone. */
+  refuseAttach = false;
+
   /** What `runtimeGetCapabilities` names under `supports`. */
   supports: string[] = [];
 
@@ -162,7 +188,11 @@ class FakeDaemon extends Duplex {
       create(ServerMessageSchema, {
         message: {
           case: "stream",
-          value: { channelId, seq: 0n, payload: { case: "data", value: new Uint8Array(bytes) } },
+          value: {
+            channelId,
+            seq: 0n,
+            payload: { case: "data", value: new Uint8Array(bytes) },
+          },
         },
       }),
     );
@@ -174,7 +204,11 @@ class FakeDaemon extends Duplex {
       create(ServerMessageSchema, {
         message: {
           case: "stream",
-          value: { channelId, seq: 1n, payload: { case: "end", value: { exitCode } } },
+          value: {
+            channelId,
+            seq: 1n,
+            payload: { case: "end", value: { exitCode } },
+          },
         },
       }),
     );
@@ -232,7 +266,10 @@ describe("ControlClient channel->command mapping", () => {
     // an exclusive choice and the session path is what delivers SSH keystrokes to a live PTY.
     const writeStdin = lastCommand(daemon);
     expect(writeStdin).toBeDefined();
-    expect(writeStdin).toMatchObject({ case: "writeStdin", value: { sessionId: "sess-1" } });
+    expect(writeStdin).toMatchObject({
+      case: "writeStdin",
+      value: { sessionId: "sess-1" },
+    });
     if (writeStdin?.case !== "writeStdin") throw new Error("expected a writeStdin command");
     expect(writeStdin.value.processId).toBeUndefined();
     expect(writeStdin.value.sessionId).toBe("sess-1");
@@ -266,7 +303,12 @@ describe("ControlClient channel->command mapping", () => {
     const exec = await client.execLogin({ command: "exit 7", env: {} });
     expect(lastCommand(daemon)).toMatchObject({
       case: "exec",
-      value: { executable: "/bin/bash", args: ["-lc", "exit 7"], attach: true, stdin: true },
+      value: {
+        executable: "/bin/bash",
+        args: ["-lc", "exit 7"],
+        attach: true,
+        stdin: true,
+      },
     });
     expect(exec.processId).toBe("proc-2");
 
@@ -337,6 +379,23 @@ const attached = (daemon: FakeDaemon) => {
   return command?.case === "attachSession" ? command.value : undefined;
 };
 
+describe("ControlClient opening a terminal it cannot attach to", () => {
+  it("closes the session it opened, and fails", async () => {
+    const daemon = new FakeDaemon();
+    daemon.refuseAttach = true;
+    const client = ControlClient.fromStream(daemon);
+
+    await expect(client.openShell({ cols: 80, rows: 24, env: {} })).rejects.toThrow(
+      "no such session",
+    );
+
+    expect(daemon.commands.find((c) => c.case === "closeSession")?.value).toMatchObject({
+      sessionId: "sess-1",
+    });
+    client.close();
+  });
+});
+
 describe("ControlClient terminals and the session's pacing", () => {
   it("opens the session unpaced and attaches without a window unless asked to pace", async () => {
     const daemon = olderDaemon();
@@ -376,7 +435,11 @@ describe("ControlClient as a workspace's user", () => {
     await client.execLogin({ command: "id -un", env: {}, user: "mabcdefgh" });
     expect(lastCommand(daemon)).toMatchObject({
       case: "exec",
-      value: { user: "mabcdefgh", executable: "/bin/bash", args: ["-lc", "id -un"] },
+      value: {
+        user: "mabcdefgh",
+        executable: "/bin/bash",
+        args: ["-lc", "id -un"],
+      },
     });
     await client.execLogin({ command: "id -un", env: {} });
     expect(lastCommand(daemon)?.value).not.toHaveProperty("user", expect.any(String));
@@ -401,7 +464,10 @@ describe("ControlClient as a workspace's user", () => {
     const client = ControlClient.fromStream(daemon);
 
     await client.openSftp({ user: "40001" });
-    expect(lastCommand(daemon)).toMatchObject({ case: "openSftp", value: { user: "40001" } });
+    expect(lastCommand(daemon)).toMatchObject({
+      case: "openSftp",
+      value: { user: "40001" },
+    });
     await client.openSftp();
     expect(lastCommand(daemon)?.value).not.toHaveProperty("user", expect.any(String));
 
