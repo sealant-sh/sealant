@@ -9,23 +9,23 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
+  workspaceAttempts,
+  type WorkspaceCaptureDeletionRequest,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
-  workspaceAttempts,
+  type WorkspaceCaptureDrainRepoService,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
-  type WorkspaceCaptureDeletionRequest,
-  type WorkspaceCaptureDrainRepoService,
 } from "@sealant/db";
 import * as ledgerWrites from "@sealant/db/testing/capture-ledger-writes";
 import * as review9 from "@sealant/db/testing/review9-capture-drains";
 import * as review11 from "@sealant/db/testing/review11-capture-drains";
 import { Deferred, Effect, Exit, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removalRefused } from "../runtime/runtime-adapter.js";
 import type { SealantTarget } from "../sealantd/runtime.js";
@@ -38,6 +38,10 @@ import {
   removeUnderDeletion,
   type CaptureDrainLedger,
 } from "./capture-drain.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 /** The executor a rolling-deploy case reads completion for: the run itself, no runtime. */
@@ -91,8 +95,8 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
   };
 
   beforeAll(async () => {
-    dbA = await createSealantDB(DATABASE_URL ?? "");
-    dbB = await createSealantDB(DATABASE_URL ?? "");
+    dbA = await databases.open(DATABASE_URL ?? "");
+    dbB = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       dbA.insert(user).values({ id: userId, name: "ledger", email: `${userId}@example.test` }),
     );

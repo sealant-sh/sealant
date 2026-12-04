@@ -125,7 +125,7 @@ const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Laye
       ),
     ),
   );
-  return Layer.mergeAll(sampling, errors).pipe(Layer.provideMerge(otlp), Layer.orDie);
+  return Layer.mergeAll(sampling, errors).pipe(Layer.provideMerge(otlp));
 };
 
 /**

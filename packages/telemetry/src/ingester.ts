@@ -381,7 +381,11 @@ export const makeTelemetryIngester = (
     ),
 });
 
-export const TelemetryIngesterLive = Layer.effect(
+export const TelemetryIngesterLive: Layer.Layer<
+  TelemetryIngester,
+  Config.ConfigError,
+  SealantRuntime | TelemetrySink | ExecutionRunResolver
+> = Layer.effect(
   TelemetryIngester,
   Effect.gen(function* () {
     const runtime = yield* SealantRuntime;
@@ -389,7 +393,6 @@ export const TelemetryIngesterLive = Layer.effect(
     const resolver = yield* ExecutionRunResolver;
     const runOutputBudgetBytes = yield* Config.Int("SEALANT_BUDGET_RUN_OUTPUT_BYTES").pipe(
       Config.withDefault(DEFAULT_RUN_OUTPUT_BUDGET_BYTES),
-      Effect.orDie,
     );
     return makeTelemetryIngester(runtime, sink, resolver, runOutputBudgetBytes);
   }),

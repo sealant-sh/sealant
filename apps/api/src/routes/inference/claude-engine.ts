@@ -34,7 +34,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { EndpointUrl } from "@sealant/api-contracts";
 import { resolveClaudeCodeExecutable } from "@sealant/credentials";
-import { Context, Effect, Layer, Predicate } from "effect";
+import { Cause, Context, Duration, Effect, Layer, Predicate, Schedule, type Scope } from "effect";
 
 import type { Exchange } from "./exchange.js";
 import {
@@ -281,30 +281,33 @@ export interface ClaudeEngineOptions {
   readonly sweepIntervalMs?: number;
 }
 
-const makeClaudeEngine = (options: ClaudeEngineOptions = {}): InferenceEngineService => {
-  const runQuery = options.query ?? query;
-  const turnTimeoutMs = options.turnTimeoutMs ?? TURN_TIMEOUT_MS;
-  const sessionIdleTtlMs = options.sessionIdleTtlMs ?? SESSION_IDLE_TTL_MS;
-  const sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
-  const sessions = new Map<string, LiveSession>();
+/**
+ * Builds the engine in the caller's scope: the idle sweeper runs as a fiber of that scope, and
+ * closing the scope ends every exchange still open (its CLI closed, its end-of-session hook run).
+ */
+const makeClaudeEngine = (
+  options: ClaudeEngineOptions = {},
+): Effect.Effect<InferenceEngineService, never, Scope.Scope> =>
+  Effect.gen(function* () {
+    const runQuery = options.query ?? query;
+    const turnTimeoutMs = options.turnTimeoutMs ?? TURN_TIMEOUT_MS;
+    const sessionIdleTtlMs = options.sessionIdleTtlMs ?? SESSION_IDLE_TTL_MS;
+    const sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
+    const sessions = new Map<string, LiveSession>();
 
-  const dropSession = (id: string): void => {
-    const session = sessions.get(id);
-    if (session !== undefined) {
-      sessions.delete(id);
-      session.close();
-      // The CLI writes its transcript into the config dir while it shuts down (observed on
-      // 2.1.201), so a hook that removes the dir waits for the process to exit.
-      void session.exited().then(() => runSessionEnd(session.onSessionEnd));
-    }
-  };
+    const dropSession = (id: string): void => {
+      const session = sessions.get(id);
+      if (session !== undefined) {
+        sessions.delete(id);
+        session.close();
+        // The CLI writes its transcript into the config dir while it shuts down (observed on
+        // 2.1.201), so a hook that removes the dir waits for the process to exit.
+        void session.exited().then(() => runSessionEnd(session.onSessionEnd));
+      }
+    };
 
-  let sweeper: NodeJS.Timeout | undefined;
-  const ensureSweeper = (): void => {
-    if (sweeper !== undefined) {
-      return;
-    }
-    sweeper = setInterval(() => {
+    // Session state stamps activity with the wall clock (`Date.now`), so expiry is judged by it too.
+    const sweepIdle = Effect.sync(() => {
       const now = Date.now();
       for (const [id, session] of sessions) {
         if (now - session.state.lastActivityAt > sessionIdleTtlMs) {
@@ -312,215 +315,255 @@ const makeClaudeEngine = (options: ClaudeEngineOptions = {}): InferenceEngineSer
           dropSession(id);
         }
       }
-    }, sweepIntervalMs);
-    sweeper.unref?.();
-  };
-
-  const startExchange = async (input: InferenceStartInput): Promise<InferenceEngineTurn> => {
-    ensureSweeper();
-    const sessionId = `inf_${randomUUID()}`;
-    const state = new InferenceSessionState(sessionId);
-
-    const nativeSchema =
-      input.responseFormat?.type === "json" && Predicate.isObject(input.responseFormat.schema)
-        ? input.responseFormat.schema
-        : undefined;
-    const useNativeStructuredOutput = nativeSchema !== undefined;
-    const jsonByInstruction = input.responseFormat?.type === "json" && !useNativeStructuredOutput;
-
-    const system = [
-      ...(input.system === undefined ? [] : [input.system]),
-      ...(jsonByInstruction
-        ? [
-            "Respond ONLY with a single valid JSON value — no prose, no markdown fences around anything else.",
-          ]
-        : []),
-    ].join("\n\n");
-
-    let exited: Promise<void> = Promise.resolve();
-    const spawnClaudeCodeProcess = (spawnOptions: SpawnOptions) => {
-      const child = spawn(spawnOptions.command, spawnOptions.args, {
-        cwd: spawnOptions.cwd,
-        env: spawnOptions.env,
-        signal: spawnOptions.signal,
-        stdio: ["pipe", "pipe", "ignore"],
-      });
-      exited = new Promise((resolve) => {
-        child.once("exit", () => resolve());
-        child.once("error", () => resolve());
-      });
-      return child;
-    };
-
-    let messages: ReturnType<typeof query>;
-    try {
-      const pathToClaudeCodeExecutable = resolveClaudeCodeExecutable(import.meta.url);
-      messages = runQuery({
-        prompt: input.prompt,
-        options: {
-          pathToClaudeCodeExecutable,
-          spawnClaudeCodeProcess,
-          env: buildEnv(input.auth, options.anthropicBaseUrl),
-          ...authSettings(input.auth),
-          cwd: tmpdir(),
-          // Inference, not an agent workspace: no built-in tools, no filesystem settings, no partials.
-          tools: [],
-          settingSources: [],
-          includePartialMessages: false,
-          ...(system.length > 0 ? { systemPrompt: system } : {}),
-          ...(input.model === undefined ? {} : { model: input.model }),
-          maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
-          mcpServers: {
-            [CALLER_SERVER_NAME]: {
-              type: "sdk",
-              name: CALLER_SERVER_NAME,
-              instance: buildCallerToolServer(state, input.tools),
-            },
-          },
-          // Auto-approve exactly the caller's tools; nothing else exists to approve.
-          allowedTools: input.tools.map((tool) => `mcp__${CALLER_SERVER_NAME}__${tool.name}`),
-          ...(nativeSchema === undefined
-            ? {}
-            : { outputFormat: { type: "json_schema" as const, schema: nativeSchema } }),
-        },
-      });
-    } catch (error) {
-      runSessionEnd(input.onSessionEnd);
-      throw toEngineError(error, input.exchange.redact);
-    }
-
-    sessions.set(sessionId, {
-      exchange: input.exchange,
-      state,
-      close: () => messages.close(),
-      exited: () => exited,
-      onSessionEnd: input.onSessionEnd,
     });
 
-    // Drive the exchange in the background; the session state is the rendezvous point.
-    void (async () => {
-      try {
-        let assistantError: SDKAssistantMessageError | undefined;
-        for await (const message of messages) {
-          // The CLI retries a 401 and reruns a key's helper, which reads the same file, so a key's
-          // first 401 settles the exchange instead of waiting out the backoff. A setup token is
-          // judged by the final answer: the CLI's retry can still succeed on it.
-          if (
-            input.auth.kind === "api-key" &&
-            message.type === "system" &&
-            message.subtype === "api_retry" &&
-            message.error_status === 401
-          ) {
-            state.fail(turnFailure(401, assistantError, "", input.exchange.redact));
-          }
-          if (message.type === "assistant" && message.error !== undefined) {
-            assistantError = message.error;
-          }
-          if (message.type !== "result") {
-            continue;
-          }
-          if (message.subtype === "success" && !message.is_error) {
-            const json = useNativeStructuredOutput
-              ? message.structured_output
-              : jsonByInstruction
-                ? extractJson(message.result)
-                : undefined;
-            state.finish({
-              text: message.result,
-              ...(json === undefined ? {} : { json }),
-              usage: {
-                inputTokens: message.usage.input_tokens,
-                outputTokens: message.usage.output_tokens,
-              },
-            });
-          } else if (message.subtype === "success") {
-            state.fail(
-              turnFailure(
-                message.api_error_status,
-                assistantError,
-                message.result,
-                input.exchange.redact,
-              ),
-            );
-          } else {
-            const detail = message.errors.length > 0 ? message.errors.join("; ") : message.subtype;
-            state.fail(turnFailure(undefined, assistantError, detail, input.exchange.redact));
-          }
-        }
-        if (!state.isSettled) {
-          state.fail(
-            new InferenceEngineError("engine", "Inference ended without producing a result."),
-          );
-        }
-      } catch (error) {
-        state.fail(toEngineError(error, input.exchange.redact));
-      }
-    })();
-
-    return awaitTurn(sessionId, state, input.exchange.redact);
-  };
-
-  const awaitTurn = async (
-    sessionId: string,
-    state: InferenceSessionState,
-    redact: (text: string) => string,
-  ): Promise<InferenceEngineTurn> => {
-    try {
-      const turn = await state.nextTurn(turnTimeoutMs);
-      if (turn.type === "done") {
-        dropSession(sessionId);
-      }
-      return { sessionId, turn };
-    } catch (error) {
-      state.expire("Inference exchange failed.");
-      dropSession(sessionId);
-      throw toEngineError(error, redact);
-    }
-  };
-
-  const continueExchange = async (input: InferenceContinueInput): Promise<InferenceEngineTurn> => {
-    const session = sessions.get(input.sessionId);
-    if (session === undefined) {
-      throw new InferenceEngineError(
-        "session-not-found",
-        `Inference session not found (or expired): ${input.sessionId}. Start the exchange over.`,
-      );
-    }
-    const refused = session.state.resolveToolResults(
-      input.toolResults.map((result) => ({
-        toolCallId: result.toolCallId,
-        result: { content: result.content, isError: result.isError === true },
-      })),
+    yield* sweepIdle.pipe(
+      Effect.repeat(Schedule.spaced(Duration.millis(sweepIntervalMs))),
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logError("Inference session sweeper stopped", cause),
+      ),
+      Effect.forkScoped,
     );
-    if (refused.length > 0) {
-      throw new InferenceEngineError(
-        "bad-tool-result",
-        `Unknown, repeated or already-settled toolCallId: ${refused.join(", ")}. No result was delivered.`,
-      );
-    }
-    return awaitTurn(input.sessionId, session.state, session.exchange.redact);
-  };
 
-  return {
-    exchange: (sessionId) => sessions.get(sessionId)?.exchange,
-    start: (input) =>
-      Effect.tryPromise({
-        try: () => startExchange(input),
-        catch: (error) => toEngineError(error, input.exchange.redact),
+    // Closing the engine ends every exchange it still holds, as idle expiry would.
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        for (const [id, session] of sessions) {
+          session.state.expire("Inference engine shut down.");
+          dropSession(id);
+        }
       }),
-    continueSession: (input) =>
-      Effect.tryPromise({
-        try: () => continueExchange(input),
-        catch: (error) =>
-          toEngineError(
-            error,
-            sessions.get(input.sessionId)?.exchange.redact ?? ((text: string) => text),
-          ),
-      }),
-  };
-};
+    );
+
+    const startExchange = async (
+      input: InferenceStartInput,
+      signal: AbortSignal,
+    ): Promise<InferenceEngineTurn> => {
+      const sessionId = `inf_${randomUUID()}`;
+      const state = new InferenceSessionState(sessionId);
+
+      const nativeSchema =
+        input.responseFormat?.type === "json" && Predicate.isObject(input.responseFormat.schema)
+          ? input.responseFormat.schema
+          : undefined;
+      const useNativeStructuredOutput = nativeSchema !== undefined;
+      const jsonByInstruction = input.responseFormat?.type === "json" && !useNativeStructuredOutput;
+
+      const system = [
+        ...(input.system === undefined ? [] : [input.system]),
+        ...(jsonByInstruction
+          ? [
+              "Respond ONLY with a single valid JSON value — no prose, no markdown fences around anything else.",
+            ]
+          : []),
+      ].join("\n\n");
+
+      let exited: Promise<void> = Promise.resolve();
+      const spawnClaudeCodeProcess = (spawnOptions: SpawnOptions) => {
+        const child = spawn(spawnOptions.command, spawnOptions.args, {
+          cwd: spawnOptions.cwd,
+          env: spawnOptions.env,
+          signal: spawnOptions.signal,
+          stdio: ["pipe", "pipe", "ignore"],
+        });
+        exited = new Promise((resolve) => {
+          child.once("exit", () => resolve());
+          child.once("error", () => resolve());
+        });
+        return child;
+      };
+
+      let messages: ReturnType<typeof query>;
+      try {
+        const pathToClaudeCodeExecutable = resolveClaudeCodeExecutable(import.meta.url);
+        messages = runQuery({
+          prompt: input.prompt,
+          options: {
+            pathToClaudeCodeExecutable,
+            spawnClaudeCodeProcess,
+            env: buildEnv(input.auth, options.anthropicBaseUrl),
+            ...authSettings(input.auth),
+            cwd: tmpdir(),
+            // Inference, not an agent workspace: no built-in tools, no filesystem settings, no partials.
+            tools: [],
+            settingSources: [],
+            includePartialMessages: false,
+            ...(system.length > 0 ? { systemPrompt: system } : {}),
+            ...(input.model === undefined ? {} : { model: input.model }),
+            maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
+            mcpServers: {
+              [CALLER_SERVER_NAME]: {
+                type: "sdk",
+                name: CALLER_SERVER_NAME,
+                instance: buildCallerToolServer(state, input.tools),
+              },
+            },
+            // Auto-approve exactly the caller's tools; nothing else exists to approve.
+            allowedTools: input.tools.map((tool) => `mcp__${CALLER_SERVER_NAME}__${tool.name}`),
+            ...(nativeSchema === undefined
+              ? {}
+              : { outputFormat: { type: "json_schema" as const, schema: nativeSchema } }),
+          },
+        });
+      } catch (error) {
+        runSessionEnd(input.onSessionEnd);
+        throw toEngineError(error, input.exchange.redact);
+      }
+
+      sessions.set(sessionId, {
+        exchange: input.exchange,
+        state,
+        close: () => messages.close(),
+        exited: () => exited,
+        onSessionEnd: input.onSessionEnd,
+      });
+
+      // Drive the exchange in the background; the session state is the rendezvous point.
+      void (async () => {
+        try {
+          let assistantError: SDKAssistantMessageError | undefined;
+          for await (const message of messages) {
+            // The CLI retries a 401 and reruns a key's helper, which reads the same file, so a key's
+            // first 401 settles the exchange instead of waiting out the backoff. A setup token is
+            // judged by the final answer: the CLI's retry can still succeed on it.
+            if (
+              input.auth.kind === "api-key" &&
+              message.type === "system" &&
+              message.subtype === "api_retry" &&
+              message.error_status === 401
+            ) {
+              state.fail(turnFailure(401, assistantError, "", input.exchange.redact));
+            }
+            if (message.type === "assistant" && message.error !== undefined) {
+              assistantError = message.error;
+            }
+            if (message.type !== "result") {
+              continue;
+            }
+            if (message.subtype === "success" && !message.is_error) {
+              const json = useNativeStructuredOutput
+                ? message.structured_output
+                : jsonByInstruction
+                  ? extractJson(message.result)
+                  : undefined;
+              state.finish({
+                text: message.result,
+                ...(json === undefined ? {} : { json }),
+                usage: {
+                  inputTokens: message.usage.input_tokens,
+                  outputTokens: message.usage.output_tokens,
+                },
+              });
+            } else if (message.subtype === "success") {
+              state.fail(
+                turnFailure(
+                  message.api_error_status,
+                  assistantError,
+                  message.result,
+                  input.exchange.redact,
+                ),
+              );
+            } else {
+              const detail =
+                message.errors.length > 0 ? message.errors.join("; ") : message.subtype;
+              state.fail(turnFailure(undefined, assistantError, detail, input.exchange.redact));
+            }
+          }
+          if (!state.isSettled) {
+            state.fail(
+              new InferenceEngineError("engine", "Inference ended without producing a result."),
+            );
+          }
+        } catch (error) {
+          state.fail(toEngineError(error, input.exchange.redact));
+        }
+      })();
+
+      return awaitTurn(sessionId, state, input.exchange.redact, signal);
+    };
+
+    /**
+     * Waits for the session's next turn. A caller that goes away mid-wait (its request interrupted)
+     * ends the session: the turn it was waiting for has nobody left to receive it.
+     */
+    const awaitTurn = async (
+      sessionId: string,
+      state: InferenceSessionState,
+      redact: (text: string) => string,
+      signal: AbortSignal,
+    ): Promise<InferenceEngineTurn> => {
+      const abandon = (): void => {
+        state.expire("Inference exchange abandoned by its caller.");
+        dropSession(sessionId);
+      };
+      if (signal.aborted) {
+        abandon();
+        throw signal.reason;
+      }
+      signal.addEventListener("abort", abandon, { once: true });
+      try {
+        const turn = await state.nextTurn(turnTimeoutMs);
+        if (turn.type === "done") {
+          dropSession(sessionId);
+        }
+        return { sessionId, turn };
+      } catch (error) {
+        state.expire("Inference exchange failed.");
+        dropSession(sessionId);
+        throw toEngineError(error, redact);
+      } finally {
+        signal.removeEventListener("abort", abandon);
+      }
+    };
+
+    const continueExchange = async (
+      input: InferenceContinueInput,
+      signal: AbortSignal,
+    ): Promise<InferenceEngineTurn> => {
+      const session = sessions.get(input.sessionId);
+      if (session === undefined) {
+        throw new InferenceEngineError(
+          "session-not-found",
+          `Inference session not found (or expired): ${input.sessionId}. Start the exchange over.`,
+        );
+      }
+      const refused = session.state.resolveToolResults(
+        input.toolResults.map((result) => ({
+          toolCallId: result.toolCallId,
+          result: { content: result.content, isError: result.isError === true },
+        })),
+      );
+      if (refused.length > 0) {
+        throw new InferenceEngineError(
+          "bad-tool-result",
+          `Unknown, repeated or already-settled toolCallId: ${refused.join(", ")}. No result was delivered.`,
+        );
+      }
+      return awaitTurn(input.sessionId, session.state, session.exchange.redact, signal);
+    };
+
+    return {
+      exchange: (sessionId) => sessions.get(sessionId)?.exchange,
+      start: (input) =>
+        Effect.tryPromise({
+          try: (signal) => startExchange(input, signal),
+          catch: (error) => toEngineError(error, input.exchange.redact),
+        }),
+      continueSession: (input) =>
+        Effect.tryPromise({
+          try: (signal) => continueExchange(input, signal),
+          catch: (error) =>
+            toEngineError(
+              error,
+              sessions.get(input.sessionId)?.exchange.redact ?? ((text: string) => text),
+            ),
+        }),
+    };
+  });
 
 export const claudeEngineLayer = (options?: ClaudeEngineOptions): Layer.Layer<InferenceEngine> =>
-  Layer.succeed(InferenceEngine, makeClaudeEngine(options));
+  Layer.effect(InferenceEngine, makeClaudeEngine(options));
 
 export const InferenceEngineLive: Layer.Layer<InferenceEngine> = claudeEngineLayer();

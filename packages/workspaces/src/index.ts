@@ -116,7 +116,7 @@ export {
   type BoatAccountStack,
   type BoatAccountStacks,
 } from "./runtime/boat/account-router.js";
-export { boatAccountControlMaterialLayer } from "./runtime/boat/account-control.js";
+export { boatRunControlLayer } from "./runtime/boat/account-control.js";
 export {
   readBoatInstallNames,
   boatProviderFromEnv,
@@ -129,6 +129,7 @@ export {
   boatConnectMaterial,
   boatDrainConnectMaterial,
   boatControlMaterialLayer,
+  BoatRunControl,
 } from "./runtime/boat/control-material.js";
 export {
   BoatRuntimeAdapter,

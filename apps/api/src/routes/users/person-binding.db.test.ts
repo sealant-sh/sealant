@@ -6,9 +6,13 @@
  */
 import { randomInt, randomUUID } from "node:crypto";
 
-import { createSealantDB, SealantDB, user, UserRepo, UserRepoLive, type DB } from "@sealant/db";
+import { type DB, makeSealantDBs, SealantDB, user, UserRepo, UserRepoLive } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -22,7 +26,7 @@ describe.skipIf(DATABASE_URL === undefined)("person binding (Postgres)", () => {
   const BOB = { personId: `acct_b_${randomUUID()}`, uid: base + 1, home: "/home/mbob000000" };
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     for (const id of [alice, bob]) {
       await Effect.runPromise(
         db.insert(user).values({ id, name: "person", email: `${id}@example.test` }),

@@ -6,16 +6,20 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
+  type ResourceDomainMemberDecision,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   SealantDB,
   user,
-  type DB,
-  type ResourceDomainMemberDecision,
 } from "@sealant/db";
 import { Deferred, Effect, Exit, Fiber } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -23,7 +27,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domain members (Postgres)"
   let db: DB;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo>) =>

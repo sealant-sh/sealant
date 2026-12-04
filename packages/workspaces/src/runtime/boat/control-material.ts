@@ -57,6 +57,16 @@ export class BoatControlMaterial extends Context.Service<
   }
 >()("@sealant/workspaces/boat/BoatControlMaterial") {}
 
+/**
+ * Control material for any run of the install, opened with the key of the account the run was
+ * created under: the API's routing over each account's own {@link BoatControlMaterial}. A tag of its
+ * own, so a consumer that yields one account's control never gets the router, nor the reverse.
+ */
+export class BoatRunControl extends Context.Service<
+  BoatRunControl,
+  BoatControlMaterial["Service"]
+>()("@sealant/workspaces/boat/BoatRunControl") {}
+
 const refused = () => new BoatControlError("refused");
 const unavailable = () => new BoatControlError("unavailable");
 /** Execution failures that mean "not this run" refuse; every other failure is unavailability. */

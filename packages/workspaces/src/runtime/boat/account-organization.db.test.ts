@@ -6,14 +6,18 @@
 import { randomUUID } from "node:crypto";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, BoatAccountRepoLive, SealantDB, createSealantDB } from "@sealant/db";
+import { BoatAccountRepo, BoatAccountRepoLive, makeSealantDBs, SealantDB } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
 import { BoatAccountDirectory } from "./accounts.js";
 import { HttpBoatApi } from "./api.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const KEY = "boat_live_fixture_pinned_key_0003";
@@ -38,7 +42,7 @@ describe.skipIf(databaseUrl === undefined)("a stored account's organization", ()
         }),
       });
       await boat.start();
-      const db = await createSealantDB(url);
+      const db = await databases.open(url);
       try {
         const id = randomUUID();
         await Effect.runPromise(

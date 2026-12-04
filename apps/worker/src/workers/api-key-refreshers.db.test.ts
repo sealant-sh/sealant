@@ -9,20 +9,24 @@ import {
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
   CredentialPlacementRepoLive,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceCredentialHomeRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { persistClaudeCredentialsIfNewer, persistCodexAuthJsonIfNewer } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { refreshClaudeSessionAccount } from "./refresh-claude-sessions.js";
 import { refreshCodexSessionAccount } from "./refresh-codex-sessions.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -41,7 +45,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     let db: DB;
 
     beforeAll(async () => {
-      db = await createSealantDB(DATABASE_URL ?? "");
+      db = await databases.open(DATABASE_URL ?? "");
     });
 
     const layer = () =>

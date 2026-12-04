@@ -5,6 +5,9 @@
  * passes the CLI no ambient environment to carry it). The "echo" mode reports its argv and env back
  * through the agent message so tests can assert the spawn contract without a network.
  */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 const [, , modeArgument, ...argv] = process.argv;
 const mode = modeArgument?.replace(/^--fake-mode=/, "") ?? "echo";
 const emit = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -59,6 +62,8 @@ if (mode === "turn-failed") {
 }
 
 if (mode === "hang") {
+  // Tests read the pid to see whether the engine stopped this process.
+  writeFileSync(join(process.env.CODEX_HOME ?? ".", "fake-codex.pid"), String(process.pid));
   emit({ type: "thread.started", thread_id: "thread_fixture" });
   setTimeout(() => process.exit(0), 60_000);
 }

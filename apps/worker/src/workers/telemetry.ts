@@ -28,7 +28,7 @@ import {
   TelemetryQueryLive,
 } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
-import { Effect, Layer } from "effect";
+import { type Config, Effect, Layer } from "effect";
 
 import {
   SETTLE_INTERACTIVE_RUNS_EVERY,
@@ -75,7 +75,7 @@ const SettleInteractiveRuns = Layer.effectDiscard(
 
 export const layer: Layer.Layer<
   never,
-  never,
+  Config.ConfigError,
   | SealantDB
   | PgClient.PgClient
   | WorkspaceAssembly

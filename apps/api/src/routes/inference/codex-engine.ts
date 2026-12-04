@@ -182,6 +182,7 @@ const startExchange = async (
   input: CodexInferenceStartInput,
   command: readonly string[],
   timeoutMs: number,
+  signal: AbortSignal,
 ): Promise<InferenceEngineTurn> => {
   const sessionId = `inf_${randomUUID()}`;
 
@@ -242,6 +243,7 @@ const startExchange = async (
         mode: 0o600,
       });
     }
+    signal.throwIfAborted();
     return await new Promise<InferenceEngineTurn>((resolve, reject) => {
       const state: ParsedExchange = { text: undefined, usage: undefined, errorDetail: undefined };
       let stderrTail = "";
@@ -255,13 +257,22 @@ const startExchange = async (
         stdio: ["ignore", "pipe", "pipe"],
       });
 
-      const fail = (error: InferenceEngineError): void => {
+      const fail = (error: unknown): void => {
         if (!settled) {
           settled = true;
           clearTimeout(timeout);
+          signal.removeEventListener("abort", abort);
           reject(error);
         }
       };
+
+      // The caller was interrupted (its request went away): the CLI stops now rather than running
+      // on, unobserved, until the deadline.
+      const abort = (): void => {
+        child.kill("SIGKILL");
+        fail(signal.reason);
+      };
+      signal.addEventListener("abort", abort, { once: true });
 
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
@@ -309,6 +320,7 @@ const startExchange = async (
         }
         settled = true;
         clearTimeout(timeout);
+        signal.removeEventListener("abort", abort);
 
         if (stdoutBuffer.trim().length > 0) {
           foldEventLine(state, stdoutBuffer.trim());
@@ -392,11 +404,12 @@ export const codexEngineLayer = (options?: {
   Layer.succeed(CodexInferenceEngine, {
     start: (input) =>
       Effect.tryPromise({
-        try: () =>
+        try: (signal) =>
           startExchange(
             input,
             options?.command ?? defaultCommand(),
             options?.timeoutMs ?? EXCHANGE_TIMEOUT_MS,
+            signal,
           ),
         catch: (error) => toEngineError(error, input.redact),
       }),

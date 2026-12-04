@@ -4,15 +4,19 @@ import { CredentialCipher, type CredentialCipherService } from "@sealant/credent
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   ProfileRepo,
   ProfileRepoLive,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -30,7 +34,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
 
   beforeAll(async () => {
     workspaces = await import("./workspaces.module.js");
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const layer = () =>

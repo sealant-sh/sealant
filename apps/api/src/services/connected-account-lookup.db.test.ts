@@ -5,13 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import {
+  type ConnectedAccountProvider,
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
-  type ConnectedAccountProvider,
-  type DB,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -19,6 +19,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveSelectedConnectedAccount } from "../routes/workspaces/connected-account-selection.js";
 import { lookupConnectedAccount } from "./connected-account-lookup.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const POINTER_MIGRATION = "20261024184909_connected_account_defaults";
@@ -81,14 +85,14 @@ describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Post
   ];
 
   beforeAll(async () => {
-    adminDb = await createSealantDB(admin.toString());
+    adminDb = await databases.open(admin.toString());
     await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
 
     const earlier = migrationsWhere((entry) => entry < POINTER_MIGRATION);
     await runMigrations({ databaseUrl: fresh.toString(), migrationsFolder: earlier, log: silent });
     rmSync(earlier, { recursive: true, force: true });
 
-    db = await createSealantDB(fresh.toString());
+    db = await databases.open(fresh.toString());
     for (const id of ["alice", "bob", "carol", "dave"]) {
       await Effect.runPromise(
         db.insert(user).values({ id, name: id, email: `${id}@example.test` }),

@@ -12,15 +12,19 @@ import {
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
   CredentialPlacementRepoLive,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -61,10 +65,10 @@ describe.skipIf(DATABASE_URL === undefined)(
     beforeAll(async () => {
       conversion = await import("./codex-api-key-conversion.js");
       accountsModule = await import("../routes/connected-accounts/connected-accounts.module.js");
-      adminDb = await createSealantDB(admin.toString());
+      adminDb = await databases.open(admin.toString());
       await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
       await runMigrations({ databaseUrl: own.toString(), migrationsFolder, log: () => {} });
-      db = await createSealantDB(own.toString());
+      db = await databases.open(own.toString());
     });
 
     afterAll(async () => {

@@ -13,21 +13,25 @@ import { randomUUID } from "node:crypto";
 import {
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
+  makeWorkspaceCredentialHomeRepoLayer,
   SealantDB,
   user,
   workspaceAttempts,
+  type WorkspaceCredentialHome,
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoLive,
-  makeWorkspaceCredentialHomeRepoLayer,
+  workspaceCredentialPlacements,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
-  workspaceCredentialPlacements,
-  type WorkspaceCredentialHome,
 } from "@sealant/db";
 import { Deferred, Effect, Fiber, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -39,7 +43,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
   const userId = `user_homes_${randomUUID()}`;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: userId, name: "homes", email: `${userId}@example.test` }),
     );

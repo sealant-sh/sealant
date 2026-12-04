@@ -4,16 +4,20 @@ import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   SealantDB,
   user,
-  type DB,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { persistClaudeCredentialsIfNewer } from "./claude-credentials-sync-back.js";
 import { persistCodexAuthJsonIfNewer } from "./codex-auth-sync-back.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -44,7 +48,7 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
   let db: DB;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
   });
 
   const run = <A, E>(effect: Effect.Effect<A, E, ConnectedAccountRepo>) =>

@@ -1,6 +1,6 @@
 import type { NativeCatalogStoreError } from "@sealant/db";
 import type { NativeBuildOwnership, NativePublication } from "@sealant/validators";
-import { Effect } from "effect";
+import { Effect, type Scope } from "effect";
 
 import {
   NativeCatalogError,
@@ -212,21 +212,29 @@ export const boatAccountCatalog = (input: {
  * of this install has.
  */
 export const boatAccountControl = (
-  ofRun: (runId: string) => Effect.Effect<BoatControlMaterial["Service"] | undefined, unknown>,
+  /**
+   * The control of the account a run was created under, held for the call's scope: a map of
+   * account controls keeps the one in use until the call has finished with it.
+   */
+  ofRun: (
+    runId: string,
+  ) => Effect.Effect<BoatControlMaterial["Service"] | undefined, unknown, Scope.Scope>,
 ): BoatControlMaterial["Service"] => {
-  const routed = (runId: string) =>
+  const routed = <A>(
+    runId: string,
+    use: (control: BoatControlMaterial["Service"]) => Effect.Effect<A, BoatControlError>,
+  ) =>
     ofRun(runId).pipe(
       Effect.mapError(() => new BoatControlError("unavailable")),
       Effect.flatMap((control) =>
-        control === undefined
-          ? Effect.fail(new BoatControlError("refused"))
-          : Effect.succeed(control),
+        control === undefined ? Effect.fail(new BoatControlError("refused")) : use(control),
       ),
+      Effect.scoped,
     );
   return {
     connectMaterial: (runId, sandboxId) =>
-      routed(runId).pipe(Effect.flatMap((control) => control.connectMaterial(runId, sandboxId))),
+      routed(runId, (control) => control.connectMaterial(runId, sandboxId)),
     drainMaterial: (runId, sandboxId) =>
-      routed(runId).pipe(Effect.flatMap((control) => control.drainMaterial(runId, sandboxId))),
+      routed(runId, (control) => control.drainMaterial(runId, sandboxId)),
   };
 };

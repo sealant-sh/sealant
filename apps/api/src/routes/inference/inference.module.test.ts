@@ -37,7 +37,7 @@ import {
   type ProfileRepoService,
 } from "@sealant/db";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
-import { Cause, Effect, Fiber, Layer, Logger, Predicate } from "effect";
+import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
@@ -1068,12 +1068,16 @@ describe("inference.module 401 feedback", () => {
 describe("inference.module on a Claude key, against the real CLI", () => {
   let fake: FakeAnthropic;
   let engineLayer: Layer.Layer<InferenceEngine>;
+  let engineScope: Scope.Closeable;
   const configDirs: string[] = [];
 
   beforeEach(async () => {
     fake = await startFakeAnthropic();
+    engineScope = Effect.runSync(Scope.make());
     const realEngine = Effect.runSync(
-      Effect.provide(InferenceEngine, claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl })),
+      Layer.buildWithScope(claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl }), engineScope).pipe(
+        Effect.map((context) => Context.get(context, InferenceEngine)),
+      ),
     );
     engineLayer = Layer.succeed(InferenceEngine, {
       exchange: realEngine.exchange,
@@ -1086,6 +1090,7 @@ describe("inference.module on a Claude key, against the real CLI", () => {
   });
 
   afterEach(async () => {
+    await Effect.runPromise(Scope.close(engineScope, Exit.void));
     await expect
       .poll(() => configDirs.filter((dir) => existsSync(dir)), { timeout: 10_000 })
       .toEqual([]);

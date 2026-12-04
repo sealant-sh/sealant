@@ -4,7 +4,7 @@ import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { relations } from "./schema/relations.js";
 
 // Better Auth's Drizzle adapter expects promise-based query execution.
-// Keep this client scoped to auth flows only; use `createSealantDB*` for Effect services.
+// Keep this client scoped to auth flows only; use `makeSealantDBLayer` for Effect services.
 export type BetterAuthDatabaseClient = NodePgDatabase<typeof relations>;
 
 export const createBetterAuthDatabaseClient = (databaseUrl: string): BetterAuthDatabaseClient => {

@@ -8,7 +8,8 @@ import { randomUUID } from "node:crypto";
 
 import { RESOURCE_DOMAIN_ID_PREFIX } from "@sealant/api-contracts";
 import {
-  createSealantDB,
+  type DB,
+  makeSealantDBs,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   schema,
@@ -17,10 +18,13 @@ import {
   workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { Cause, Effect, Exit, Layer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -41,7 +45,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domains (Postgres)", () =>
   const person = `user_domains_${randomUUID()}`;
 
   beforeAll(async () => {
-    db = await createSealantDB(DATABASE_URL ?? "");
+    db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
       db.insert(user).values({ id: person, name: "domains", email: `${person}@example.test` }),
     );

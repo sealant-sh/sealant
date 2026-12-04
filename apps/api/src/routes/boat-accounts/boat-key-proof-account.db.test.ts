@@ -14,9 +14,9 @@ import {
   BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
-  createSealantDB,
-  SealantDB,
   type DB,
+  makeSealantDBs,
+  SealantDB,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import {
@@ -29,6 +29,10 @@ import {
 import { FakeBoat, type FakeBoatCall } from "@sealant/workspaces/testing/fake-boat";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
@@ -82,7 +86,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     const fresh = (body: () => Promise<void>) => () =>
       withWorkspaceJobTestDatabase(DATABASE_URL ?? "", async (url) => {
-        db = await createSealantDB(url);
+        db = await databases.open(url);
         boat.faults = {};
         await body();
       });

@@ -31,7 +31,7 @@ import { urlForDisplay } from "@sealant/validators/url-for-display";
 import {
   DaemonConnections,
   SealantRuntimeControlLive,
-  boatAccountControlMaterialLayer,
+  boatRunControlLayer,
   boatProviderFromEnv,
 } from "@sealant/workspaces";
 import { Config, Effect, Layer, Option, Redacted, Runtime, Schema } from "effect";
@@ -209,9 +209,9 @@ const boatProvider = boatProviderFromEnv(env);
 const boatControlLayer =
   env.SEALANT_CREDENTIALS_KEY === undefined
     ? Layer.empty
-    : boatAccountControlMaterialLayer(
-        boatProvider === undefined ? {} : { defaultAccount: boatProvider },
-      ).pipe(Layer.provide(Layer.mergeAll(databaseClientLayer, credentialCipher)));
+    : boatRunControlLayer(boatProvider === undefined ? {} : { defaultAccount: boatProvider }).pipe(
+        Layer.provide(Layer.mergeAll(databaseClientLayer, credentialCipher)),
+      );
 
 /**
  * Warm daemon connections for the short control calls (session input, resize, signal, close, a
@@ -236,8 +236,8 @@ export const RequestServicesLayer = Layer.mergeAll(
   // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
   SealantRuntimeControlLive,
   DaemonConnectionsLayer,
-  // The engine layer is a thin facade over module-level session state (sessions must survive
-  // across requests regardless of this layer's lifecycle), so providing it here is safe.
+  // Built once per process with these services: its open exchanges and idle sweeper live in
+  // this layer's scope and end when it closes.
   InferenceEngineLive,
   // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
   CodexInferenceEngineLive,

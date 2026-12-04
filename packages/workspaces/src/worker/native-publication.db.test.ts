@@ -5,10 +5,9 @@ import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
   ConnectedAccountRepoLive,
-  WorkspaceCaptureDrainRepoLive,
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
-  createSealantDB,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -16,12 +15,13 @@ import {
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoLive,
   WorkspaceBuildJobRepoUnexpectedError,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
-  WorkspaceRepo,
-  WorkspaceRepoLive,
+  WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoLive,
+  WorkspaceRepo,
+  WorkspaceRepoLive,
+  WorkspaceRuntimeInstanceRepo,
+  WorkspaceRuntimeInstanceRepoLive,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -63,6 +63,10 @@ import { BoatResourcesError } from "./boat-resources.js";
 import { processWorkspaceBuildJob, reapStaleWorkspaceBuildJobs } from "./build-job.fixture.js";
 import { processWorkspaceBuildJobEffect } from "./process-workspace-build-job.js";
 
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
+
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;
 const forbidden = async (): Promise<never> => {
@@ -85,7 +89,7 @@ const setup = async (
   url: string = databaseUrl ?? "",
   mode: Parameters<typeof nativeBuilderFixture>[0] = "normal",
 ) => {
-  const db = await createSealantDB(url);
+  const db = await databases.open(url);
   const owner = `usr_stage2b_${randomUUID()}`;
   await Effect.runPromise(
     db.insert(user).values({ id: owner, name: "stage2b", email: `${owner}@example.invalid` }),

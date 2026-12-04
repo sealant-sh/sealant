@@ -10,35 +10,35 @@ import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credent
 import {
   BoatAccountRepo,
   ConnectedAccountRepo,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  createSealantDB,
-  SealantDB,
-  user,
+  DatabaseTransaction,
   GitHubInstallationRepo,
   GitHubInstallationRepositoryCacheRepo,
+  makeSealantDBs,
+  type PersonBinding,
   ProfileRepo,
-  WorkspaceAttemptRepo,
-  WorkspaceControlScopeTakenError,
-  WorkspaceBuildJobRepo,
-  WorkspaceRepo,
-  WorkspaceRepoUnexpectedError,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceCreateReservationRepo,
-  DatabaseTransaction,
-  type WorkspaceCreateReservation,
+  ResourceDomainRepo,
+  ResourceDomainRepoLive,
+  SealantDB,
+  user,
+  UserRepo,
   type Workspace,
   type WorkspaceAttempt,
+  WorkspaceAttemptRepo,
   type WorkspaceAttemptRepoService,
   type WorkspaceAttemptSnapshot,
   type WorkspaceBuildJob,
+  WorkspaceBuildJobRepo,
   type WorkspaceBuildJobRepoService,
-  type WorkspaceRepoService,
-  type WorkspaceRuntimeInstance,
   WorkspaceCaptureDrainRepo,
+  WorkspaceControlScopeTakenError,
+  type WorkspaceCreateReservation,
+  WorkspaceCreateReservationRepo,
   WorkspaceEgressRepo,
-  UserRepo,
-  type PersonBinding,
+  WorkspaceRepo,
+  type WorkspaceRepoService,
+  WorkspaceRepoUnexpectedError,
+  type WorkspaceRuntimeInstance,
+  WorkspaceRuntimeInstanceRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -62,7 +62,7 @@ import {
   type PackageStandardizer,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { BoatConfigured } from "../../services/boat-availability.js";
@@ -73,6 +73,10 @@ import {
 import { listWorkspaceRuntimes, runtimeInstall } from "../../services/runtime-support.js";
 import { CurrentPrincipal, type RequestPrincipal } from "../../services/service-principals.js";
 import { cancelWorkspaceCreate, createWorkspace, getWorkspaceCreate } from "./workspaces.module.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const now = new Date("2026-09-16T12:00:00.000Z");
 
@@ -1277,7 +1281,7 @@ describe("createWorkspace image scope and Boat refusals", () => {
   it.skipIf(process.env.SEALANT_TEST_DATABASE_URL === undefined)(
     "refuses missing, fenced, archived, unauthorized and revoked scopes through the real authorization repository",
     async () => {
-      const db = await createSealantDB(process.env.SEALANT_TEST_DATABASE_URL ?? "");
+      const db = await databases.open(process.env.SEALANT_TEST_DATABASE_URL ?? "");
       const owner = `usr_stage2b_scope_${randomUUID()}`;
       const other = `usr_stage2b_other_${randomUUID()}`;
       await Effect.runPromise(

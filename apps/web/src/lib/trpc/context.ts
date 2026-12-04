@@ -1,6 +1,6 @@
 import { createSealantAuth, type SealantAuth } from "@sealant/auth/server";
 import { getAuthSession, type MaybeAuthSession } from "@sealant/auth/session";
-import { createSealantDBFromEnv, type DB } from "@sealant/db";
+import { openSealantDBFromEnv, type DB } from "@sealant/db";
 import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
 
 import { createCoreApiClient, type CoreApiClient } from "@/lib/api/core-api-client";
@@ -38,13 +38,12 @@ const parseCookies = (cookieHeader: string | null): ReadonlyMap<string, string> 
   return parsedCookies;
 };
 
-const createDatabaseFromEnv = (): Promise<DB> => createSealantDBFromEnv();
-
 let trpcServerResourcesPromise: Promise<TrpcServerResources> | undefined;
 
 const getTrpcServerResources = (): Promise<TrpcServerResources> => {
   trpcServerResourcesPromise ??= (async () => {
-    const db = await createDatabaseFromEnv();
+    // One pool for the server's whole life, made on the first request; it ends with the process.
+    const { db } = await openSealantDBFromEnv();
     const auth = await createSealantAuth();
     const coreApi = createCoreApiClient();
 

@@ -4,15 +4,15 @@
  * so one exchange asserts the whole spawn contract: flags, sandbox, model passthrough, schema
  * file, CODEX_HOME injection, and ambient-identity stripping.
  */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { EndpointUrl } from "@sealant/api-contracts";
 import { codexApiKeyAuthJson } from "@sealant/credentials";
-import { Effect, Schema } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { Effect, Fiber, Schema } from "effect";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { InferenceEngineError, type InferenceEngineTurn } from "./claude-engine.js";
 import {
@@ -196,6 +196,60 @@ describe("codex engine", () => {
   it("kills the subprocess and fails with reason 'timeout' past the deadline", async () => {
     const error = await startExpectingFailure("hang", {}, { timeoutMs: 300 });
     expect(error.reason).toBe("timeout");
+  });
+});
+
+/** Whether a process is still running (signal 0 checks without sending anything). */
+const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+describe("codex engine interruption", () => {
+  it("kills the subprocess as soon as the exchange is interrupted", async () => {
+    const pidFile = join(codexHome, "fake-codex.pid");
+    let sessionEnds = 0;
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const engine = yield* CodexInferenceEngine;
+        const exchange = yield* Effect.forkChild(
+          engine.start({
+            codexHome,
+            redact: (text) => text,
+            prompt: "name this session",
+            onSessionEnd: () => {
+              sessionEnds += 1;
+              return Promise.resolve();
+            },
+          }),
+        );
+        yield* Effect.promise(() =>
+          vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 10_000 }),
+        );
+        const pid = Number(readFileSync(pidFile, "utf8"));
+        expect(isRunning(pid)).toBe(true);
+
+        yield* Fiber.interrupt(exchange);
+
+        // Well inside the exchange's 60 s deadline: the interrupt, not the timeout, stopped it.
+        yield* Effect.promise(() =>
+          vi.waitFor(() => expect(isRunning(pid)).toBe(false), { timeout: 5_000 }),
+        );
+      }).pipe(
+        Effect.provide(
+          codexEngineLayer({
+            command: [process.execPath, fixturePath, "--fake-mode=hang"],
+            timeoutMs: 60_000,
+          }),
+        ),
+      ),
+    );
+    await settle();
+    expect(sessionEnds).toBe(1);
   });
 });
 

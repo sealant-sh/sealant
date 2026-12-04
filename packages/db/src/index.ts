@@ -5,12 +5,13 @@ export {
 } from "./better-auth-client.js";
 
 export {
-  createSealantDB,
-  createSealantDBFromEnv,
   makeSealantDBLayer,
+  makeSealantDBs,
   openSealantDB,
+  openSealantDBFromEnv,
   SealantDB,
   type SealantDBHandle,
+  type SealantDBs,
   SealantDBLive,
   type TSealantDB,
   type DB,

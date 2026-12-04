@@ -63,6 +63,13 @@ a home another person has taken since.
 /** At most this many homes are written at once: each holds a database connection while it writes. */
 const HOME_PUSH_CONCURRENCY = 4;
 
+/**
+ * At most this many running workspaces are written at once. Each write opens a control connection
+ * to that workspace's daemon and holds it for up to four tries; an account with many workspaces
+ * running would otherwise open them all at the same moment.
+ */
+const WORKSPACE_PUSH_CONCURRENCY = 8;
+
 const PUSH_TIMEOUT = Duration.seconds(15);
 
 /**
@@ -203,7 +210,7 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
             ),
           );
         },
-        { concurrency: "unbounded" },
+        { concurrency: WORKSPACE_PUSH_CONCURRENCY },
       ),
       Effect.forEach(homes, (target) => pushIntoHome({ ...input, describe, target }), {
         concurrency: HOME_PUSH_CONCURRENCY,

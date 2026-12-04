@@ -16,20 +16,20 @@ import { dirname, join } from "node:path";
 
 import {
   ConnectedAccountRepoLive,
-  createSealantDB,
+  type DB,
   LAUNCH_LOST_ERROR_CODE,
   LAUNCH_RETAINED_ERROR_CODE,
+  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
+  workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRepoLive,
-  workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
-  type DB,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -43,6 +43,10 @@ import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
 import { fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
+
+/** Every database handle this file opens, closed once its tests are done. */
+const databases = makeSealantDBs();
+afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const migrationsFolder = join(
@@ -141,10 +145,10 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
     );
 
   beforeAll(async () => {
-    adminDb = await createSealantDB(admin.toString());
+    adminDb = await databases.open(admin.toString());
     await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
     await runMigrations({ databaseUrl: own.toString(), migrationsFolder, log: () => {} });
-    db = await createSealantDB(own.toString());
+    db = await databases.open(own.toString());
     await Effect.runPromise(
       db.insert(user).values({ id: userId, name: "crash", email: `${userId}@example.test` }),
     );

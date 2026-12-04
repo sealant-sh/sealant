@@ -160,9 +160,9 @@ That is the full stack, from Drizzle repository implementation to served HTTP ha
   framework's server context) that need a plain `DB`. It answers `{ db, close }`, and is
   `AsyncDisposable`: the handle owns its connection pool, and `close()` (or the end of an
   `await using` block) closes it.
-- `createSealantDB(databaseUrl)` / `createSealantDBFromEnv(env)` — the same, for a host that keeps
-  one handle for its whole life: the pool is never closed. Anything that ends sooner uses
-  `openSealantDB` and closes it.
+- `openSealantDBFromEnv(env)` — the same, for the database `DATABASE_URL` names.
+- `makeSealantDBs()` — for a test file that opens several handles: `open(url)` answers a `DB` and
+  keeps its handle, and one `close()` in `afterAll` closes them all.
 
 Repository services (`packages/db/src/repositories/*.ts`) depend only on `SealantDB`, never on
 `PgClient` directly — that keeps the Postgres/pooling concern isolated to one place while repository
