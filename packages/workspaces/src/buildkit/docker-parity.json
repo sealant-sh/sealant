@@ -1,962 +1,962 @@
 [
   {
     "name": "fedora/bash/none/codex",
-    "sha256": "e0344da8d11ea0bf8f7e0dbaf9ad149b2993b7b4ff0fea5246abc747bbf5f90b"
+    "sha256": "c7ea00f8ea1cdbbdd2bc59d3f00839fcee3271e703392c04b386cc3465df391a"
   },
   {
     "name": "fedora/bash/none/claude-code",
-    "sha256": "e0344da8d11ea0bf8f7e0dbaf9ad149b2993b7b4ff0fea5246abc747bbf5f90b"
+    "sha256": "c7ea00f8ea1cdbbdd2bc59d3f00839fcee3271e703392c04b386cc3465df391a"
   },
   {
     "name": "fedora/bash/none/opencode",
-    "sha256": "e0344da8d11ea0bf8f7e0dbaf9ad149b2993b7b4ff0fea5246abc747bbf5f90b"
+    "sha256": "c7ea00f8ea1cdbbdd2bc59d3f00839fcee3271e703392c04b386cc3465df391a"
   },
   {
     "name": "fedora/bash/none/pi",
-    "sha256": "e0344da8d11ea0bf8f7e0dbaf9ad149b2993b7b4ff0fea5246abc747bbf5f90b"
+    "sha256": "c7ea00f8ea1cdbbdd2bc59d3f00839fcee3271e703392c04b386cc3465df391a"
   },
   {
     "name": "fedora/bash/none/antigravity",
-    "sha256": "e0344da8d11ea0bf8f7e0dbaf9ad149b2993b7b4ff0fea5246abc747bbf5f90b"
+    "sha256": "c7ea00f8ea1cdbbdd2bc59d3f00839fcee3271e703392c04b386cc3465df391a"
   },
   {
     "name": "fedora/bash/public/codex",
-    "sha256": "fe8b01de3dfae4936bcd708e09dc08098c01ff27d3a964c08b3f0480d77c93f1"
+    "sha256": "41dc6eb0ae98158607ac7a9497a521b914d9916e825b552d313064134382e96f"
   },
   {
     "name": "fedora/bash/public/claude-code",
-    "sha256": "fe8b01de3dfae4936bcd708e09dc08098c01ff27d3a964c08b3f0480d77c93f1"
+    "sha256": "41dc6eb0ae98158607ac7a9497a521b914d9916e825b552d313064134382e96f"
   },
   {
     "name": "fedora/bash/public/opencode",
-    "sha256": "fe8b01de3dfae4936bcd708e09dc08098c01ff27d3a964c08b3f0480d77c93f1"
+    "sha256": "41dc6eb0ae98158607ac7a9497a521b914d9916e825b552d313064134382e96f"
   },
   {
     "name": "fedora/bash/public/pi",
-    "sha256": "fe8b01de3dfae4936bcd708e09dc08098c01ff27d3a964c08b3f0480d77c93f1"
+    "sha256": "41dc6eb0ae98158607ac7a9497a521b914d9916e825b552d313064134382e96f"
   },
   {
     "name": "fedora/bash/public/antigravity",
-    "sha256": "fe8b01de3dfae4936bcd708e09dc08098c01ff27d3a964c08b3f0480d77c93f1"
+    "sha256": "41dc6eb0ae98158607ac7a9497a521b914d9916e825b552d313064134382e96f"
   },
   {
     "name": "fedora/bash/secret/codex",
-    "sha256": "6aff13f15e837f49ed110e3e03ef6ad7f57f6913f9ae56b353b5a70da29e9d0e"
+    "sha256": "66e5ce44b46d8dfc7f6d75d253b2a5277e5c496bb8bb25e704a4754e795ed670"
   },
   {
     "name": "fedora/bash/secret/claude-code",
-    "sha256": "6aff13f15e837f49ed110e3e03ef6ad7f57f6913f9ae56b353b5a70da29e9d0e"
+    "sha256": "66e5ce44b46d8dfc7f6d75d253b2a5277e5c496bb8bb25e704a4754e795ed670"
   },
   {
     "name": "fedora/bash/secret/opencode",
-    "sha256": "6aff13f15e837f49ed110e3e03ef6ad7f57f6913f9ae56b353b5a70da29e9d0e"
+    "sha256": "66e5ce44b46d8dfc7f6d75d253b2a5277e5c496bb8bb25e704a4754e795ed670"
   },
   {
     "name": "fedora/bash/secret/pi",
-    "sha256": "6aff13f15e837f49ed110e3e03ef6ad7f57f6913f9ae56b353b5a70da29e9d0e"
+    "sha256": "66e5ce44b46d8dfc7f6d75d253b2a5277e5c496bb8bb25e704a4754e795ed670"
   },
   {
     "name": "fedora/bash/secret/antigravity",
-    "sha256": "6aff13f15e837f49ed110e3e03ef6ad7f57f6913f9ae56b353b5a70da29e9d0e"
+    "sha256": "66e5ce44b46d8dfc7f6d75d253b2a5277e5c496bb8bb25e704a4754e795ed670"
   },
   {
     "name": "fedora/bash/runtime/codex",
-    "sha256": "f7342862ecef9b8aa9e6bdbcea54d80f55c6079e79bd5e3ef7f3d130843e1ee5"
+    "sha256": "df40f0e40571e27055e124d7ddf0b53ad852f3b00caadf65ba84920065434bc8"
   },
   {
     "name": "fedora/bash/runtime/claude-code",
-    "sha256": "f7342862ecef9b8aa9e6bdbcea54d80f55c6079e79bd5e3ef7f3d130843e1ee5"
+    "sha256": "df40f0e40571e27055e124d7ddf0b53ad852f3b00caadf65ba84920065434bc8"
   },
   {
     "name": "fedora/bash/runtime/opencode",
-    "sha256": "f7342862ecef9b8aa9e6bdbcea54d80f55c6079e79bd5e3ef7f3d130843e1ee5"
+    "sha256": "df40f0e40571e27055e124d7ddf0b53ad852f3b00caadf65ba84920065434bc8"
   },
   {
     "name": "fedora/bash/runtime/pi",
-    "sha256": "f7342862ecef9b8aa9e6bdbcea54d80f55c6079e79bd5e3ef7f3d130843e1ee5"
+    "sha256": "df40f0e40571e27055e124d7ddf0b53ad852f3b00caadf65ba84920065434bc8"
   },
   {
     "name": "fedora/bash/runtime/antigravity",
-    "sha256": "f7342862ecef9b8aa9e6bdbcea54d80f55c6079e79bd5e3ef7f3d130843e1ee5"
+    "sha256": "df40f0e40571e27055e124d7ddf0b53ad852f3b00caadf65ba84920065434bc8"
   },
   {
     "name": "fedora/zsh/none/codex",
-    "sha256": "37955b2e07c01971236bbcad42a7a0e471d30fad464236f6cbc8a3132d3e96c1"
+    "sha256": "032ccef02216d1fb0fd26d9234bc58e9b245221cfe838ad4330dd28756001345"
   },
   {
     "name": "fedora/zsh/none/claude-code",
-    "sha256": "37955b2e07c01971236bbcad42a7a0e471d30fad464236f6cbc8a3132d3e96c1"
+    "sha256": "032ccef02216d1fb0fd26d9234bc58e9b245221cfe838ad4330dd28756001345"
   },
   {
     "name": "fedora/zsh/none/opencode",
-    "sha256": "37955b2e07c01971236bbcad42a7a0e471d30fad464236f6cbc8a3132d3e96c1"
+    "sha256": "032ccef02216d1fb0fd26d9234bc58e9b245221cfe838ad4330dd28756001345"
   },
   {
     "name": "fedora/zsh/none/pi",
-    "sha256": "37955b2e07c01971236bbcad42a7a0e471d30fad464236f6cbc8a3132d3e96c1"
+    "sha256": "032ccef02216d1fb0fd26d9234bc58e9b245221cfe838ad4330dd28756001345"
   },
   {
     "name": "fedora/zsh/none/antigravity",
-    "sha256": "37955b2e07c01971236bbcad42a7a0e471d30fad464236f6cbc8a3132d3e96c1"
+    "sha256": "032ccef02216d1fb0fd26d9234bc58e9b245221cfe838ad4330dd28756001345"
   },
   {
     "name": "fedora/zsh/public/codex",
-    "sha256": "faec2ce06c17fba238496feeab3dc73d53d5a8ea6bb31220bdff31b9064f79f9"
+    "sha256": "bda7474d81c3db1ac906b3d08239009f8f0e69381ded663761e8d3f95da7b5c4"
   },
   {
     "name": "fedora/zsh/public/claude-code",
-    "sha256": "faec2ce06c17fba238496feeab3dc73d53d5a8ea6bb31220bdff31b9064f79f9"
+    "sha256": "bda7474d81c3db1ac906b3d08239009f8f0e69381ded663761e8d3f95da7b5c4"
   },
   {
     "name": "fedora/zsh/public/opencode",
-    "sha256": "faec2ce06c17fba238496feeab3dc73d53d5a8ea6bb31220bdff31b9064f79f9"
+    "sha256": "bda7474d81c3db1ac906b3d08239009f8f0e69381ded663761e8d3f95da7b5c4"
   },
   {
     "name": "fedora/zsh/public/pi",
-    "sha256": "faec2ce06c17fba238496feeab3dc73d53d5a8ea6bb31220bdff31b9064f79f9"
+    "sha256": "bda7474d81c3db1ac906b3d08239009f8f0e69381ded663761e8d3f95da7b5c4"
   },
   {
     "name": "fedora/zsh/public/antigravity",
-    "sha256": "faec2ce06c17fba238496feeab3dc73d53d5a8ea6bb31220bdff31b9064f79f9"
+    "sha256": "bda7474d81c3db1ac906b3d08239009f8f0e69381ded663761e8d3f95da7b5c4"
   },
   {
     "name": "fedora/zsh/secret/codex",
-    "sha256": "fb0e7a6f6df1ae9e41659b8a5cc04d0ba5c3a6cd4bb36ddfe2dbab75eb40182f"
+    "sha256": "90d2e39240fe7aa8eefb623f584ffdb6f2cefdbeb069f02944c88ece19c87372"
   },
   {
     "name": "fedora/zsh/secret/claude-code",
-    "sha256": "fb0e7a6f6df1ae9e41659b8a5cc04d0ba5c3a6cd4bb36ddfe2dbab75eb40182f"
+    "sha256": "90d2e39240fe7aa8eefb623f584ffdb6f2cefdbeb069f02944c88ece19c87372"
   },
   {
     "name": "fedora/zsh/secret/opencode",
-    "sha256": "fb0e7a6f6df1ae9e41659b8a5cc04d0ba5c3a6cd4bb36ddfe2dbab75eb40182f"
+    "sha256": "90d2e39240fe7aa8eefb623f584ffdb6f2cefdbeb069f02944c88ece19c87372"
   },
   {
     "name": "fedora/zsh/secret/pi",
-    "sha256": "fb0e7a6f6df1ae9e41659b8a5cc04d0ba5c3a6cd4bb36ddfe2dbab75eb40182f"
+    "sha256": "90d2e39240fe7aa8eefb623f584ffdb6f2cefdbeb069f02944c88ece19c87372"
   },
   {
     "name": "fedora/zsh/secret/antigravity",
-    "sha256": "fb0e7a6f6df1ae9e41659b8a5cc04d0ba5c3a6cd4bb36ddfe2dbab75eb40182f"
+    "sha256": "90d2e39240fe7aa8eefb623f584ffdb6f2cefdbeb069f02944c88ece19c87372"
   },
   {
     "name": "fedora/zsh/runtime/codex",
-    "sha256": "1950cfc0cdd2130d205851e5f2df333a6feb76b4f6bec24b536ce5b38ba3b7bc"
+    "sha256": "abb477835cd32545411a5520c4baf746c4152269d9b03e8b7ff0980cd4f74ec3"
   },
   {
     "name": "fedora/zsh/runtime/claude-code",
-    "sha256": "1950cfc0cdd2130d205851e5f2df333a6feb76b4f6bec24b536ce5b38ba3b7bc"
+    "sha256": "abb477835cd32545411a5520c4baf746c4152269d9b03e8b7ff0980cd4f74ec3"
   },
   {
     "name": "fedora/zsh/runtime/opencode",
-    "sha256": "1950cfc0cdd2130d205851e5f2df333a6feb76b4f6bec24b536ce5b38ba3b7bc"
+    "sha256": "abb477835cd32545411a5520c4baf746c4152269d9b03e8b7ff0980cd4f74ec3"
   },
   {
     "name": "fedora/zsh/runtime/pi",
-    "sha256": "1950cfc0cdd2130d205851e5f2df333a6feb76b4f6bec24b536ce5b38ba3b7bc"
+    "sha256": "abb477835cd32545411a5520c4baf746c4152269d9b03e8b7ff0980cd4f74ec3"
   },
   {
     "name": "fedora/zsh/runtime/antigravity",
-    "sha256": "1950cfc0cdd2130d205851e5f2df333a6feb76b4f6bec24b536ce5b38ba3b7bc"
+    "sha256": "abb477835cd32545411a5520c4baf746c4152269d9b03e8b7ff0980cd4f74ec3"
   },
   {
     "name": "fedora/fish/none/codex",
-    "sha256": "b28badef48772eb93b4cf37f38e17c9ce7c7cccb8e21e7661fbc943bb5d4b10a"
+    "sha256": "020f19ac12ee034b0517d9101ebb09e7cc1a1a3e0f9b15a9153612c0fbe5c2af"
   },
   {
     "name": "fedora/fish/none/claude-code",
-    "sha256": "b28badef48772eb93b4cf37f38e17c9ce7c7cccb8e21e7661fbc943bb5d4b10a"
+    "sha256": "020f19ac12ee034b0517d9101ebb09e7cc1a1a3e0f9b15a9153612c0fbe5c2af"
   },
   {
     "name": "fedora/fish/none/opencode",
-    "sha256": "b28badef48772eb93b4cf37f38e17c9ce7c7cccb8e21e7661fbc943bb5d4b10a"
+    "sha256": "020f19ac12ee034b0517d9101ebb09e7cc1a1a3e0f9b15a9153612c0fbe5c2af"
   },
   {
     "name": "fedora/fish/none/pi",
-    "sha256": "b28badef48772eb93b4cf37f38e17c9ce7c7cccb8e21e7661fbc943bb5d4b10a"
+    "sha256": "020f19ac12ee034b0517d9101ebb09e7cc1a1a3e0f9b15a9153612c0fbe5c2af"
   },
   {
     "name": "fedora/fish/none/antigravity",
-    "sha256": "b28badef48772eb93b4cf37f38e17c9ce7c7cccb8e21e7661fbc943bb5d4b10a"
+    "sha256": "020f19ac12ee034b0517d9101ebb09e7cc1a1a3e0f9b15a9153612c0fbe5c2af"
   },
   {
     "name": "fedora/fish/public/codex",
-    "sha256": "60fd4b6f98bf74d065ef892493cc81622c924fc5bd11671fcefb64ae9f090f97"
+    "sha256": "83aee19e6dba63d8878208184e63819054bc6073942953bd01a5bac9229c79fe"
   },
   {
     "name": "fedora/fish/public/claude-code",
-    "sha256": "60fd4b6f98bf74d065ef892493cc81622c924fc5bd11671fcefb64ae9f090f97"
+    "sha256": "83aee19e6dba63d8878208184e63819054bc6073942953bd01a5bac9229c79fe"
   },
   {
     "name": "fedora/fish/public/opencode",
-    "sha256": "60fd4b6f98bf74d065ef892493cc81622c924fc5bd11671fcefb64ae9f090f97"
+    "sha256": "83aee19e6dba63d8878208184e63819054bc6073942953bd01a5bac9229c79fe"
   },
   {
     "name": "fedora/fish/public/pi",
-    "sha256": "60fd4b6f98bf74d065ef892493cc81622c924fc5bd11671fcefb64ae9f090f97"
+    "sha256": "83aee19e6dba63d8878208184e63819054bc6073942953bd01a5bac9229c79fe"
   },
   {
     "name": "fedora/fish/public/antigravity",
-    "sha256": "60fd4b6f98bf74d065ef892493cc81622c924fc5bd11671fcefb64ae9f090f97"
+    "sha256": "83aee19e6dba63d8878208184e63819054bc6073942953bd01a5bac9229c79fe"
   },
   {
     "name": "fedora/fish/secret/codex",
-    "sha256": "cfd8091a9e2075701195a73efc1e7bea0b2b843b2178007c5384716c3b722b25"
+    "sha256": "eed3ae853f0fa05c18360ff48e1aa629d213f714a0bf739439dde9196aecbdc6"
   },
   {
     "name": "fedora/fish/secret/claude-code",
-    "sha256": "cfd8091a9e2075701195a73efc1e7bea0b2b843b2178007c5384716c3b722b25"
+    "sha256": "eed3ae853f0fa05c18360ff48e1aa629d213f714a0bf739439dde9196aecbdc6"
   },
   {
     "name": "fedora/fish/secret/opencode",
-    "sha256": "cfd8091a9e2075701195a73efc1e7bea0b2b843b2178007c5384716c3b722b25"
+    "sha256": "eed3ae853f0fa05c18360ff48e1aa629d213f714a0bf739439dde9196aecbdc6"
   },
   {
     "name": "fedora/fish/secret/pi",
-    "sha256": "cfd8091a9e2075701195a73efc1e7bea0b2b843b2178007c5384716c3b722b25"
+    "sha256": "eed3ae853f0fa05c18360ff48e1aa629d213f714a0bf739439dde9196aecbdc6"
   },
   {
     "name": "fedora/fish/secret/antigravity",
-    "sha256": "cfd8091a9e2075701195a73efc1e7bea0b2b843b2178007c5384716c3b722b25"
+    "sha256": "eed3ae853f0fa05c18360ff48e1aa629d213f714a0bf739439dde9196aecbdc6"
   },
   {
     "name": "fedora/fish/runtime/codex",
-    "sha256": "2b7d501d30d34294473634be0ded399389e4a9c2f97d368e58b0ef030adc8750"
+    "sha256": "f122db62d2d5d4d5cec2b34e65655f2ee701893521ccb8e60cf5c51f515573d6"
   },
   {
     "name": "fedora/fish/runtime/claude-code",
-    "sha256": "2b7d501d30d34294473634be0ded399389e4a9c2f97d368e58b0ef030adc8750"
+    "sha256": "f122db62d2d5d4d5cec2b34e65655f2ee701893521ccb8e60cf5c51f515573d6"
   },
   {
     "name": "fedora/fish/runtime/opencode",
-    "sha256": "2b7d501d30d34294473634be0ded399389e4a9c2f97d368e58b0ef030adc8750"
+    "sha256": "f122db62d2d5d4d5cec2b34e65655f2ee701893521ccb8e60cf5c51f515573d6"
   },
   {
     "name": "fedora/fish/runtime/pi",
-    "sha256": "2b7d501d30d34294473634be0ded399389e4a9c2f97d368e58b0ef030adc8750"
+    "sha256": "f122db62d2d5d4d5cec2b34e65655f2ee701893521ccb8e60cf5c51f515573d6"
   },
   {
     "name": "fedora/fish/runtime/antigravity",
-    "sha256": "2b7d501d30d34294473634be0ded399389e4a9c2f97d368e58b0ef030adc8750"
+    "sha256": "f122db62d2d5d4d5cec2b34e65655f2ee701893521ccb8e60cf5c51f515573d6"
   },
   {
     "name": "arch/bash/none/codex",
-    "sha256": "bcdda13adfb1be00bf4d121c26f3087c7a64c27750d1d6c91ba24708a90112c8"
+    "sha256": "b64cab922554545daed52c1629beea08fc794385740cb17fef21d8a1169b5d0b"
   },
   {
     "name": "arch/bash/none/claude-code",
-    "sha256": "bcdda13adfb1be00bf4d121c26f3087c7a64c27750d1d6c91ba24708a90112c8"
+    "sha256": "b64cab922554545daed52c1629beea08fc794385740cb17fef21d8a1169b5d0b"
   },
   {
     "name": "arch/bash/none/opencode",
-    "sha256": "bcdda13adfb1be00bf4d121c26f3087c7a64c27750d1d6c91ba24708a90112c8"
+    "sha256": "b64cab922554545daed52c1629beea08fc794385740cb17fef21d8a1169b5d0b"
   },
   {
     "name": "arch/bash/none/pi",
-    "sha256": "bcdda13adfb1be00bf4d121c26f3087c7a64c27750d1d6c91ba24708a90112c8"
+    "sha256": "b64cab922554545daed52c1629beea08fc794385740cb17fef21d8a1169b5d0b"
   },
   {
     "name": "arch/bash/none/antigravity",
-    "sha256": "bcdda13adfb1be00bf4d121c26f3087c7a64c27750d1d6c91ba24708a90112c8"
+    "sha256": "b64cab922554545daed52c1629beea08fc794385740cb17fef21d8a1169b5d0b"
   },
   {
     "name": "arch/bash/public/codex",
-    "sha256": "461d6724be4b57eed2c4503cbafbc1963ec5ffc591480153ddd90002b5952c69"
+    "sha256": "ac5bc1d86a1e95d73f6feed35bfa780f20b472d2aff04870319b2674683b8f38"
   },
   {
     "name": "arch/bash/public/claude-code",
-    "sha256": "461d6724be4b57eed2c4503cbafbc1963ec5ffc591480153ddd90002b5952c69"
+    "sha256": "ac5bc1d86a1e95d73f6feed35bfa780f20b472d2aff04870319b2674683b8f38"
   },
   {
     "name": "arch/bash/public/opencode",
-    "sha256": "461d6724be4b57eed2c4503cbafbc1963ec5ffc591480153ddd90002b5952c69"
+    "sha256": "ac5bc1d86a1e95d73f6feed35bfa780f20b472d2aff04870319b2674683b8f38"
   },
   {
     "name": "arch/bash/public/pi",
-    "sha256": "461d6724be4b57eed2c4503cbafbc1963ec5ffc591480153ddd90002b5952c69"
+    "sha256": "ac5bc1d86a1e95d73f6feed35bfa780f20b472d2aff04870319b2674683b8f38"
   },
   {
     "name": "arch/bash/public/antigravity",
-    "sha256": "461d6724be4b57eed2c4503cbafbc1963ec5ffc591480153ddd90002b5952c69"
+    "sha256": "ac5bc1d86a1e95d73f6feed35bfa780f20b472d2aff04870319b2674683b8f38"
   },
   {
     "name": "arch/bash/secret/codex",
-    "sha256": "7ce0c0639a71ccdc8a5a1de29206552e194012efa7b361a5b451ff6497631cbe"
+    "sha256": "9cb2d78bfb969934014ace857e72abe83e229b4d5e22abb2e31984f05db6e276"
   },
   {
     "name": "arch/bash/secret/claude-code",
-    "sha256": "7ce0c0639a71ccdc8a5a1de29206552e194012efa7b361a5b451ff6497631cbe"
+    "sha256": "9cb2d78bfb969934014ace857e72abe83e229b4d5e22abb2e31984f05db6e276"
   },
   {
     "name": "arch/bash/secret/opencode",
-    "sha256": "7ce0c0639a71ccdc8a5a1de29206552e194012efa7b361a5b451ff6497631cbe"
+    "sha256": "9cb2d78bfb969934014ace857e72abe83e229b4d5e22abb2e31984f05db6e276"
   },
   {
     "name": "arch/bash/secret/pi",
-    "sha256": "7ce0c0639a71ccdc8a5a1de29206552e194012efa7b361a5b451ff6497631cbe"
+    "sha256": "9cb2d78bfb969934014ace857e72abe83e229b4d5e22abb2e31984f05db6e276"
   },
   {
     "name": "arch/bash/secret/antigravity",
-    "sha256": "7ce0c0639a71ccdc8a5a1de29206552e194012efa7b361a5b451ff6497631cbe"
+    "sha256": "9cb2d78bfb969934014ace857e72abe83e229b4d5e22abb2e31984f05db6e276"
   },
   {
     "name": "arch/bash/runtime/codex",
-    "sha256": "74b916120b64b9b663475b0e4c9598bf7a307625634d8af91230fdec17d81b87"
+    "sha256": "00e213c02c5b106f698a18d820b820524efb0565adf760cb8fb6f0fd4d47c47f"
   },
   {
     "name": "arch/bash/runtime/claude-code",
-    "sha256": "74b916120b64b9b663475b0e4c9598bf7a307625634d8af91230fdec17d81b87"
+    "sha256": "00e213c02c5b106f698a18d820b820524efb0565adf760cb8fb6f0fd4d47c47f"
   },
   {
     "name": "arch/bash/runtime/opencode",
-    "sha256": "74b916120b64b9b663475b0e4c9598bf7a307625634d8af91230fdec17d81b87"
+    "sha256": "00e213c02c5b106f698a18d820b820524efb0565adf760cb8fb6f0fd4d47c47f"
   },
   {
     "name": "arch/bash/runtime/pi",
-    "sha256": "74b916120b64b9b663475b0e4c9598bf7a307625634d8af91230fdec17d81b87"
+    "sha256": "00e213c02c5b106f698a18d820b820524efb0565adf760cb8fb6f0fd4d47c47f"
   },
   {
     "name": "arch/bash/runtime/antigravity",
-    "sha256": "74b916120b64b9b663475b0e4c9598bf7a307625634d8af91230fdec17d81b87"
+    "sha256": "00e213c02c5b106f698a18d820b820524efb0565adf760cb8fb6f0fd4d47c47f"
   },
   {
     "name": "arch/zsh/none/codex",
-    "sha256": "868071d09b96fcecec1421cba659ab699bb1e2fcbede43b9ab753bc70e4840c5"
+    "sha256": "4fa9c3eab0b1000c27f0d22163f95d2974df4cb9cde8a3cd5d9f3043b3e700ac"
   },
   {
     "name": "arch/zsh/none/claude-code",
-    "sha256": "868071d09b96fcecec1421cba659ab699bb1e2fcbede43b9ab753bc70e4840c5"
+    "sha256": "4fa9c3eab0b1000c27f0d22163f95d2974df4cb9cde8a3cd5d9f3043b3e700ac"
   },
   {
     "name": "arch/zsh/none/opencode",
-    "sha256": "868071d09b96fcecec1421cba659ab699bb1e2fcbede43b9ab753bc70e4840c5"
+    "sha256": "4fa9c3eab0b1000c27f0d22163f95d2974df4cb9cde8a3cd5d9f3043b3e700ac"
   },
   {
     "name": "arch/zsh/none/pi",
-    "sha256": "868071d09b96fcecec1421cba659ab699bb1e2fcbede43b9ab753bc70e4840c5"
+    "sha256": "4fa9c3eab0b1000c27f0d22163f95d2974df4cb9cde8a3cd5d9f3043b3e700ac"
   },
   {
     "name": "arch/zsh/none/antigravity",
-    "sha256": "868071d09b96fcecec1421cba659ab699bb1e2fcbede43b9ab753bc70e4840c5"
+    "sha256": "4fa9c3eab0b1000c27f0d22163f95d2974df4cb9cde8a3cd5d9f3043b3e700ac"
   },
   {
     "name": "arch/zsh/public/codex",
-    "sha256": "565b6c71fa6575f7012022555eb8a5c583efb5bbcd389d3b795021ca6178dca4"
+    "sha256": "136d0785ed3c7275971c350ba502610c70109453da1b7162e5c5279d1f9df098"
   },
   {
     "name": "arch/zsh/public/claude-code",
-    "sha256": "565b6c71fa6575f7012022555eb8a5c583efb5bbcd389d3b795021ca6178dca4"
+    "sha256": "136d0785ed3c7275971c350ba502610c70109453da1b7162e5c5279d1f9df098"
   },
   {
     "name": "arch/zsh/public/opencode",
-    "sha256": "565b6c71fa6575f7012022555eb8a5c583efb5bbcd389d3b795021ca6178dca4"
+    "sha256": "136d0785ed3c7275971c350ba502610c70109453da1b7162e5c5279d1f9df098"
   },
   {
     "name": "arch/zsh/public/pi",
-    "sha256": "565b6c71fa6575f7012022555eb8a5c583efb5bbcd389d3b795021ca6178dca4"
+    "sha256": "136d0785ed3c7275971c350ba502610c70109453da1b7162e5c5279d1f9df098"
   },
   {
     "name": "arch/zsh/public/antigravity",
-    "sha256": "565b6c71fa6575f7012022555eb8a5c583efb5bbcd389d3b795021ca6178dca4"
+    "sha256": "136d0785ed3c7275971c350ba502610c70109453da1b7162e5c5279d1f9df098"
   },
   {
     "name": "arch/zsh/secret/codex",
-    "sha256": "0435467971e32d0e2b7d46de003e320f961393ba953d04fbd73c9218578d6c04"
+    "sha256": "81cd0b06a7e588a477f6f51f55fc19c6e0660c23bf8a84cb89fd06ff79940815"
   },
   {
     "name": "arch/zsh/secret/claude-code",
-    "sha256": "0435467971e32d0e2b7d46de003e320f961393ba953d04fbd73c9218578d6c04"
+    "sha256": "81cd0b06a7e588a477f6f51f55fc19c6e0660c23bf8a84cb89fd06ff79940815"
   },
   {
     "name": "arch/zsh/secret/opencode",
-    "sha256": "0435467971e32d0e2b7d46de003e320f961393ba953d04fbd73c9218578d6c04"
+    "sha256": "81cd0b06a7e588a477f6f51f55fc19c6e0660c23bf8a84cb89fd06ff79940815"
   },
   {
     "name": "arch/zsh/secret/pi",
-    "sha256": "0435467971e32d0e2b7d46de003e320f961393ba953d04fbd73c9218578d6c04"
+    "sha256": "81cd0b06a7e588a477f6f51f55fc19c6e0660c23bf8a84cb89fd06ff79940815"
   },
   {
     "name": "arch/zsh/secret/antigravity",
-    "sha256": "0435467971e32d0e2b7d46de003e320f961393ba953d04fbd73c9218578d6c04"
+    "sha256": "81cd0b06a7e588a477f6f51f55fc19c6e0660c23bf8a84cb89fd06ff79940815"
   },
   {
     "name": "arch/zsh/runtime/codex",
-    "sha256": "b37fc8eb3e49c26424f494e4b24bea3fc5b5ec73b55384a25d7c7670ce29c807"
+    "sha256": "96d0f02e232901b305758fe037fc45e1a57d92d8e6017d64e8b653206f6ccb66"
   },
   {
     "name": "arch/zsh/runtime/claude-code",
-    "sha256": "b37fc8eb3e49c26424f494e4b24bea3fc5b5ec73b55384a25d7c7670ce29c807"
+    "sha256": "96d0f02e232901b305758fe037fc45e1a57d92d8e6017d64e8b653206f6ccb66"
   },
   {
     "name": "arch/zsh/runtime/opencode",
-    "sha256": "b37fc8eb3e49c26424f494e4b24bea3fc5b5ec73b55384a25d7c7670ce29c807"
+    "sha256": "96d0f02e232901b305758fe037fc45e1a57d92d8e6017d64e8b653206f6ccb66"
   },
   {
     "name": "arch/zsh/runtime/pi",
-    "sha256": "b37fc8eb3e49c26424f494e4b24bea3fc5b5ec73b55384a25d7c7670ce29c807"
+    "sha256": "96d0f02e232901b305758fe037fc45e1a57d92d8e6017d64e8b653206f6ccb66"
   },
   {
     "name": "arch/zsh/runtime/antigravity",
-    "sha256": "b37fc8eb3e49c26424f494e4b24bea3fc5b5ec73b55384a25d7c7670ce29c807"
+    "sha256": "96d0f02e232901b305758fe037fc45e1a57d92d8e6017d64e8b653206f6ccb66"
   },
   {
     "name": "arch/fish/none/codex",
-    "sha256": "61714817afd2291dc06c49aa69458b779e2fc34c33fcd3daa365f8f6c2059b9b"
+    "sha256": "14f10b7d0a87d2609425371797ed0df49a25598f95c2d16f67ef1ae23cb4d218"
   },
   {
     "name": "arch/fish/none/claude-code",
-    "sha256": "61714817afd2291dc06c49aa69458b779e2fc34c33fcd3daa365f8f6c2059b9b"
+    "sha256": "14f10b7d0a87d2609425371797ed0df49a25598f95c2d16f67ef1ae23cb4d218"
   },
   {
     "name": "arch/fish/none/opencode",
-    "sha256": "61714817afd2291dc06c49aa69458b779e2fc34c33fcd3daa365f8f6c2059b9b"
+    "sha256": "14f10b7d0a87d2609425371797ed0df49a25598f95c2d16f67ef1ae23cb4d218"
   },
   {
     "name": "arch/fish/none/pi",
-    "sha256": "61714817afd2291dc06c49aa69458b779e2fc34c33fcd3daa365f8f6c2059b9b"
+    "sha256": "14f10b7d0a87d2609425371797ed0df49a25598f95c2d16f67ef1ae23cb4d218"
   },
   {
     "name": "arch/fish/none/antigravity",
-    "sha256": "61714817afd2291dc06c49aa69458b779e2fc34c33fcd3daa365f8f6c2059b9b"
+    "sha256": "14f10b7d0a87d2609425371797ed0df49a25598f95c2d16f67ef1ae23cb4d218"
   },
   {
     "name": "arch/fish/public/codex",
-    "sha256": "d8ddba3ae348eacc93e5ea5075bc9083870ee990e9a9f87f74f2615b495dca30"
+    "sha256": "fb3b83096ba9f2cd782e304399557df3520d587e0b50ed09dcee7a8a433d0aff"
   },
   {
     "name": "arch/fish/public/claude-code",
-    "sha256": "d8ddba3ae348eacc93e5ea5075bc9083870ee990e9a9f87f74f2615b495dca30"
+    "sha256": "fb3b83096ba9f2cd782e304399557df3520d587e0b50ed09dcee7a8a433d0aff"
   },
   {
     "name": "arch/fish/public/opencode",
-    "sha256": "d8ddba3ae348eacc93e5ea5075bc9083870ee990e9a9f87f74f2615b495dca30"
+    "sha256": "fb3b83096ba9f2cd782e304399557df3520d587e0b50ed09dcee7a8a433d0aff"
   },
   {
     "name": "arch/fish/public/pi",
-    "sha256": "d8ddba3ae348eacc93e5ea5075bc9083870ee990e9a9f87f74f2615b495dca30"
+    "sha256": "fb3b83096ba9f2cd782e304399557df3520d587e0b50ed09dcee7a8a433d0aff"
   },
   {
     "name": "arch/fish/public/antigravity",
-    "sha256": "d8ddba3ae348eacc93e5ea5075bc9083870ee990e9a9f87f74f2615b495dca30"
+    "sha256": "fb3b83096ba9f2cd782e304399557df3520d587e0b50ed09dcee7a8a433d0aff"
   },
   {
     "name": "arch/fish/secret/codex",
-    "sha256": "97064332bd4345b43dcf83e74f7ee86f2c6d2ebc307688e6bed46ad968802c40"
+    "sha256": "63ae58b37e7574b85a55e413591504e38f186f0109152a9843ece5d3aeda768a"
   },
   {
     "name": "arch/fish/secret/claude-code",
-    "sha256": "97064332bd4345b43dcf83e74f7ee86f2c6d2ebc307688e6bed46ad968802c40"
+    "sha256": "63ae58b37e7574b85a55e413591504e38f186f0109152a9843ece5d3aeda768a"
   },
   {
     "name": "arch/fish/secret/opencode",
-    "sha256": "97064332bd4345b43dcf83e74f7ee86f2c6d2ebc307688e6bed46ad968802c40"
+    "sha256": "63ae58b37e7574b85a55e413591504e38f186f0109152a9843ece5d3aeda768a"
   },
   {
     "name": "arch/fish/secret/pi",
-    "sha256": "97064332bd4345b43dcf83e74f7ee86f2c6d2ebc307688e6bed46ad968802c40"
+    "sha256": "63ae58b37e7574b85a55e413591504e38f186f0109152a9843ece5d3aeda768a"
   },
   {
     "name": "arch/fish/secret/antigravity",
-    "sha256": "97064332bd4345b43dcf83e74f7ee86f2c6d2ebc307688e6bed46ad968802c40"
+    "sha256": "63ae58b37e7574b85a55e413591504e38f186f0109152a9843ece5d3aeda768a"
   },
   {
     "name": "arch/fish/runtime/codex",
-    "sha256": "71210d88bd393e7b193aa5137fb787084feb170ce83f7b0b58281953dff595f5"
+    "sha256": "9ed3994170f62e6948392b8847c7d02051f285fbebf458e21edf41e37fd78fe7"
   },
   {
     "name": "arch/fish/runtime/claude-code",
-    "sha256": "71210d88bd393e7b193aa5137fb787084feb170ce83f7b0b58281953dff595f5"
+    "sha256": "9ed3994170f62e6948392b8847c7d02051f285fbebf458e21edf41e37fd78fe7"
   },
   {
     "name": "arch/fish/runtime/opencode",
-    "sha256": "71210d88bd393e7b193aa5137fb787084feb170ce83f7b0b58281953dff595f5"
+    "sha256": "9ed3994170f62e6948392b8847c7d02051f285fbebf458e21edf41e37fd78fe7"
   },
   {
     "name": "arch/fish/runtime/pi",
-    "sha256": "71210d88bd393e7b193aa5137fb787084feb170ce83f7b0b58281953dff595f5"
+    "sha256": "9ed3994170f62e6948392b8847c7d02051f285fbebf458e21edf41e37fd78fe7"
   },
   {
     "name": "arch/fish/runtime/antigravity",
-    "sha256": "71210d88bd393e7b193aa5137fb787084feb170ce83f7b0b58281953dff595f5"
+    "sha256": "9ed3994170f62e6948392b8847c7d02051f285fbebf458e21edf41e37fd78fe7"
   },
   {
     "name": "ubuntu/bash/none/codex",
-    "sha256": "86b3f867f566b022229ab7994ae65ff221fb039dcd348688dbcd26aa323a05d7"
+    "sha256": "8e841e815c7fa530bf86362490d89ae807b6060c8b6d8b6ea03bc624e184f5cd"
   },
   {
     "name": "ubuntu/bash/none/claude-code",
-    "sha256": "86b3f867f566b022229ab7994ae65ff221fb039dcd348688dbcd26aa323a05d7"
+    "sha256": "8e841e815c7fa530bf86362490d89ae807b6060c8b6d8b6ea03bc624e184f5cd"
   },
   {
     "name": "ubuntu/bash/none/opencode",
-    "sha256": "86b3f867f566b022229ab7994ae65ff221fb039dcd348688dbcd26aa323a05d7"
+    "sha256": "8e841e815c7fa530bf86362490d89ae807b6060c8b6d8b6ea03bc624e184f5cd"
   },
   {
     "name": "ubuntu/bash/none/pi",
-    "sha256": "86b3f867f566b022229ab7994ae65ff221fb039dcd348688dbcd26aa323a05d7"
+    "sha256": "8e841e815c7fa530bf86362490d89ae807b6060c8b6d8b6ea03bc624e184f5cd"
   },
   {
     "name": "ubuntu/bash/none/antigravity",
-    "sha256": "86b3f867f566b022229ab7994ae65ff221fb039dcd348688dbcd26aa323a05d7"
+    "sha256": "8e841e815c7fa530bf86362490d89ae807b6060c8b6d8b6ea03bc624e184f5cd"
   },
   {
     "name": "ubuntu/bash/public/codex",
-    "sha256": "cdde8b346004389483071d83efb6658cf96825b07540daf8359a8f72c2210b57"
+    "sha256": "e324e242e8badbd4f87201f99caf1f680d79d2edc95ffd5cd75b51c20d31dd33"
   },
   {
     "name": "ubuntu/bash/public/claude-code",
-    "sha256": "cdde8b346004389483071d83efb6658cf96825b07540daf8359a8f72c2210b57"
+    "sha256": "e324e242e8badbd4f87201f99caf1f680d79d2edc95ffd5cd75b51c20d31dd33"
   },
   {
     "name": "ubuntu/bash/public/opencode",
-    "sha256": "cdde8b346004389483071d83efb6658cf96825b07540daf8359a8f72c2210b57"
+    "sha256": "e324e242e8badbd4f87201f99caf1f680d79d2edc95ffd5cd75b51c20d31dd33"
   },
   {
     "name": "ubuntu/bash/public/pi",
-    "sha256": "cdde8b346004389483071d83efb6658cf96825b07540daf8359a8f72c2210b57"
+    "sha256": "e324e242e8badbd4f87201f99caf1f680d79d2edc95ffd5cd75b51c20d31dd33"
   },
   {
     "name": "ubuntu/bash/public/antigravity",
-    "sha256": "cdde8b346004389483071d83efb6658cf96825b07540daf8359a8f72c2210b57"
+    "sha256": "e324e242e8badbd4f87201f99caf1f680d79d2edc95ffd5cd75b51c20d31dd33"
   },
   {
     "name": "ubuntu/bash/secret/codex",
-    "sha256": "2a15632efe5d7988bb62b49af53ed8e475647940904fb611c1cde6ff23c88e46"
+    "sha256": "0815267e87284e8e545cc3a5fc0a814d4d525eaba6a0a684c30d45bcd16b11c4"
   },
   {
     "name": "ubuntu/bash/secret/claude-code",
-    "sha256": "2a15632efe5d7988bb62b49af53ed8e475647940904fb611c1cde6ff23c88e46"
+    "sha256": "0815267e87284e8e545cc3a5fc0a814d4d525eaba6a0a684c30d45bcd16b11c4"
   },
   {
     "name": "ubuntu/bash/secret/opencode",
-    "sha256": "2a15632efe5d7988bb62b49af53ed8e475647940904fb611c1cde6ff23c88e46"
+    "sha256": "0815267e87284e8e545cc3a5fc0a814d4d525eaba6a0a684c30d45bcd16b11c4"
   },
   {
     "name": "ubuntu/bash/secret/pi",
-    "sha256": "2a15632efe5d7988bb62b49af53ed8e475647940904fb611c1cde6ff23c88e46"
+    "sha256": "0815267e87284e8e545cc3a5fc0a814d4d525eaba6a0a684c30d45bcd16b11c4"
   },
   {
     "name": "ubuntu/bash/secret/antigravity",
-    "sha256": "2a15632efe5d7988bb62b49af53ed8e475647940904fb611c1cde6ff23c88e46"
+    "sha256": "0815267e87284e8e545cc3a5fc0a814d4d525eaba6a0a684c30d45bcd16b11c4"
   },
   {
     "name": "ubuntu/bash/runtime/codex",
-    "sha256": "0352bd8638231c1a5395a4ac26beb9321f10add906209f57d8c7105463834e79"
+    "sha256": "6c73a45fd74ca300ff4fd468d78393122a0a23087ffa44950f0f2e6c1cc39c15"
   },
   {
     "name": "ubuntu/bash/runtime/claude-code",
-    "sha256": "0352bd8638231c1a5395a4ac26beb9321f10add906209f57d8c7105463834e79"
+    "sha256": "6c73a45fd74ca300ff4fd468d78393122a0a23087ffa44950f0f2e6c1cc39c15"
   },
   {
     "name": "ubuntu/bash/runtime/opencode",
-    "sha256": "0352bd8638231c1a5395a4ac26beb9321f10add906209f57d8c7105463834e79"
+    "sha256": "6c73a45fd74ca300ff4fd468d78393122a0a23087ffa44950f0f2e6c1cc39c15"
   },
   {
     "name": "ubuntu/bash/runtime/pi",
-    "sha256": "0352bd8638231c1a5395a4ac26beb9321f10add906209f57d8c7105463834e79"
+    "sha256": "6c73a45fd74ca300ff4fd468d78393122a0a23087ffa44950f0f2e6c1cc39c15"
   },
   {
     "name": "ubuntu/bash/runtime/antigravity",
-    "sha256": "0352bd8638231c1a5395a4ac26beb9321f10add906209f57d8c7105463834e79"
+    "sha256": "6c73a45fd74ca300ff4fd468d78393122a0a23087ffa44950f0f2e6c1cc39c15"
   },
   {
     "name": "ubuntu/zsh/none/codex",
-    "sha256": "a2e76265c5969513d45a805691cbf9f9ad437f0260ad888fc61a8c483429cd3b"
+    "sha256": "36a63ec77eb6d9ffac4e5dcfaea045c96d41cf5e0b694c299c19d0427c865ffd"
   },
   {
     "name": "ubuntu/zsh/none/claude-code",
-    "sha256": "a2e76265c5969513d45a805691cbf9f9ad437f0260ad888fc61a8c483429cd3b"
+    "sha256": "36a63ec77eb6d9ffac4e5dcfaea045c96d41cf5e0b694c299c19d0427c865ffd"
   },
   {
     "name": "ubuntu/zsh/none/opencode",
-    "sha256": "a2e76265c5969513d45a805691cbf9f9ad437f0260ad888fc61a8c483429cd3b"
+    "sha256": "36a63ec77eb6d9ffac4e5dcfaea045c96d41cf5e0b694c299c19d0427c865ffd"
   },
   {
     "name": "ubuntu/zsh/none/pi",
-    "sha256": "a2e76265c5969513d45a805691cbf9f9ad437f0260ad888fc61a8c483429cd3b"
+    "sha256": "36a63ec77eb6d9ffac4e5dcfaea045c96d41cf5e0b694c299c19d0427c865ffd"
   },
   {
     "name": "ubuntu/zsh/none/antigravity",
-    "sha256": "a2e76265c5969513d45a805691cbf9f9ad437f0260ad888fc61a8c483429cd3b"
+    "sha256": "36a63ec77eb6d9ffac4e5dcfaea045c96d41cf5e0b694c299c19d0427c865ffd"
   },
   {
     "name": "ubuntu/zsh/public/codex",
-    "sha256": "9bf3ae9926ef4fd83d702d41aad6f0b31fb944f5468a1372eb7fd6e651fca46c"
+    "sha256": "d37c9c8d4b86e65b9482ebc03d129adf9805f2ef9e5622d2406f6321cd7e00e4"
   },
   {
     "name": "ubuntu/zsh/public/claude-code",
-    "sha256": "9bf3ae9926ef4fd83d702d41aad6f0b31fb944f5468a1372eb7fd6e651fca46c"
+    "sha256": "d37c9c8d4b86e65b9482ebc03d129adf9805f2ef9e5622d2406f6321cd7e00e4"
   },
   {
     "name": "ubuntu/zsh/public/opencode",
-    "sha256": "9bf3ae9926ef4fd83d702d41aad6f0b31fb944f5468a1372eb7fd6e651fca46c"
+    "sha256": "d37c9c8d4b86e65b9482ebc03d129adf9805f2ef9e5622d2406f6321cd7e00e4"
   },
   {
     "name": "ubuntu/zsh/public/pi",
-    "sha256": "9bf3ae9926ef4fd83d702d41aad6f0b31fb944f5468a1372eb7fd6e651fca46c"
+    "sha256": "d37c9c8d4b86e65b9482ebc03d129adf9805f2ef9e5622d2406f6321cd7e00e4"
   },
   {
     "name": "ubuntu/zsh/public/antigravity",
-    "sha256": "9bf3ae9926ef4fd83d702d41aad6f0b31fb944f5468a1372eb7fd6e651fca46c"
+    "sha256": "d37c9c8d4b86e65b9482ebc03d129adf9805f2ef9e5622d2406f6321cd7e00e4"
   },
   {
     "name": "ubuntu/zsh/secret/codex",
-    "sha256": "55fc538b55f6fc1609deadb6c4984e66bf811615dd5cb175a243ce64c116df9d"
+    "sha256": "3024482381d000d40fce11b4eda358fac1c2503c44c107c3777dea65354820c2"
   },
   {
     "name": "ubuntu/zsh/secret/claude-code",
-    "sha256": "55fc538b55f6fc1609deadb6c4984e66bf811615dd5cb175a243ce64c116df9d"
+    "sha256": "3024482381d000d40fce11b4eda358fac1c2503c44c107c3777dea65354820c2"
   },
   {
     "name": "ubuntu/zsh/secret/opencode",
-    "sha256": "55fc538b55f6fc1609deadb6c4984e66bf811615dd5cb175a243ce64c116df9d"
+    "sha256": "3024482381d000d40fce11b4eda358fac1c2503c44c107c3777dea65354820c2"
   },
   {
     "name": "ubuntu/zsh/secret/pi",
-    "sha256": "55fc538b55f6fc1609deadb6c4984e66bf811615dd5cb175a243ce64c116df9d"
+    "sha256": "3024482381d000d40fce11b4eda358fac1c2503c44c107c3777dea65354820c2"
   },
   {
     "name": "ubuntu/zsh/secret/antigravity",
-    "sha256": "55fc538b55f6fc1609deadb6c4984e66bf811615dd5cb175a243ce64c116df9d"
+    "sha256": "3024482381d000d40fce11b4eda358fac1c2503c44c107c3777dea65354820c2"
   },
   {
     "name": "ubuntu/zsh/runtime/codex",
-    "sha256": "2d798513be474dd4281a94b4b16c0b90cd1ee6a725ef7311c219f8e6780d125f"
+    "sha256": "59996b0a405718194f8c79d024ec90ec53dbb426afaf1d80a601b3800b53edf5"
   },
   {
     "name": "ubuntu/zsh/runtime/claude-code",
-    "sha256": "2d798513be474dd4281a94b4b16c0b90cd1ee6a725ef7311c219f8e6780d125f"
+    "sha256": "59996b0a405718194f8c79d024ec90ec53dbb426afaf1d80a601b3800b53edf5"
   },
   {
     "name": "ubuntu/zsh/runtime/opencode",
-    "sha256": "2d798513be474dd4281a94b4b16c0b90cd1ee6a725ef7311c219f8e6780d125f"
+    "sha256": "59996b0a405718194f8c79d024ec90ec53dbb426afaf1d80a601b3800b53edf5"
   },
   {
     "name": "ubuntu/zsh/runtime/pi",
-    "sha256": "2d798513be474dd4281a94b4b16c0b90cd1ee6a725ef7311c219f8e6780d125f"
+    "sha256": "59996b0a405718194f8c79d024ec90ec53dbb426afaf1d80a601b3800b53edf5"
   },
   {
     "name": "ubuntu/zsh/runtime/antigravity",
-    "sha256": "2d798513be474dd4281a94b4b16c0b90cd1ee6a725ef7311c219f8e6780d125f"
+    "sha256": "59996b0a405718194f8c79d024ec90ec53dbb426afaf1d80a601b3800b53edf5"
   },
   {
     "name": "ubuntu/fish/none/codex",
-    "sha256": "b5134d5e0361c1e8db8477c17dfdea592e3b22372b8c0709f986cde1960fedd5"
+    "sha256": "341460a2e8a235edfcdaade6479287186755e64c066ef09ab5cfed465ad8819f"
   },
   {
     "name": "ubuntu/fish/none/claude-code",
-    "sha256": "b5134d5e0361c1e8db8477c17dfdea592e3b22372b8c0709f986cde1960fedd5"
+    "sha256": "341460a2e8a235edfcdaade6479287186755e64c066ef09ab5cfed465ad8819f"
   },
   {
     "name": "ubuntu/fish/none/opencode",
-    "sha256": "b5134d5e0361c1e8db8477c17dfdea592e3b22372b8c0709f986cde1960fedd5"
+    "sha256": "341460a2e8a235edfcdaade6479287186755e64c066ef09ab5cfed465ad8819f"
   },
   {
     "name": "ubuntu/fish/none/pi",
-    "sha256": "b5134d5e0361c1e8db8477c17dfdea592e3b22372b8c0709f986cde1960fedd5"
+    "sha256": "341460a2e8a235edfcdaade6479287186755e64c066ef09ab5cfed465ad8819f"
   },
   {
     "name": "ubuntu/fish/none/antigravity",
-    "sha256": "b5134d5e0361c1e8db8477c17dfdea592e3b22372b8c0709f986cde1960fedd5"
+    "sha256": "341460a2e8a235edfcdaade6479287186755e64c066ef09ab5cfed465ad8819f"
   },
   {
     "name": "ubuntu/fish/public/codex",
-    "sha256": "f913b283b6ceec228cf354b741c0fb36cb58a0e935564bdbc328c3e5eafa1f5e"
+    "sha256": "6593de60f06b6e669f0b9a689377d10d80fbf722229bb8e6c16f3c2ee9e4881e"
   },
   {
     "name": "ubuntu/fish/public/claude-code",
-    "sha256": "f913b283b6ceec228cf354b741c0fb36cb58a0e935564bdbc328c3e5eafa1f5e"
+    "sha256": "6593de60f06b6e669f0b9a689377d10d80fbf722229bb8e6c16f3c2ee9e4881e"
   },
   {
     "name": "ubuntu/fish/public/opencode",
-    "sha256": "f913b283b6ceec228cf354b741c0fb36cb58a0e935564bdbc328c3e5eafa1f5e"
+    "sha256": "6593de60f06b6e669f0b9a689377d10d80fbf722229bb8e6c16f3c2ee9e4881e"
   },
   {
     "name": "ubuntu/fish/public/pi",
-    "sha256": "f913b283b6ceec228cf354b741c0fb36cb58a0e935564bdbc328c3e5eafa1f5e"
+    "sha256": "6593de60f06b6e669f0b9a689377d10d80fbf722229bb8e6c16f3c2ee9e4881e"
   },
   {
     "name": "ubuntu/fish/public/antigravity",
-    "sha256": "f913b283b6ceec228cf354b741c0fb36cb58a0e935564bdbc328c3e5eafa1f5e"
+    "sha256": "6593de60f06b6e669f0b9a689377d10d80fbf722229bb8e6c16f3c2ee9e4881e"
   },
   {
     "name": "ubuntu/fish/secret/codex",
-    "sha256": "e2d3b5242f4234de8cf8109ba15e5225d2bf639b09ddf198b924793798a9b6d2"
+    "sha256": "6446278b27f960fc08a2a5aaf44c8680a121ecefc1d6861dbc3f8b0b3fa37a03"
   },
   {
     "name": "ubuntu/fish/secret/claude-code",
-    "sha256": "e2d3b5242f4234de8cf8109ba15e5225d2bf639b09ddf198b924793798a9b6d2"
+    "sha256": "6446278b27f960fc08a2a5aaf44c8680a121ecefc1d6861dbc3f8b0b3fa37a03"
   },
   {
     "name": "ubuntu/fish/secret/opencode",
-    "sha256": "e2d3b5242f4234de8cf8109ba15e5225d2bf639b09ddf198b924793798a9b6d2"
+    "sha256": "6446278b27f960fc08a2a5aaf44c8680a121ecefc1d6861dbc3f8b0b3fa37a03"
   },
   {
     "name": "ubuntu/fish/secret/pi",
-    "sha256": "e2d3b5242f4234de8cf8109ba15e5225d2bf639b09ddf198b924793798a9b6d2"
+    "sha256": "6446278b27f960fc08a2a5aaf44c8680a121ecefc1d6861dbc3f8b0b3fa37a03"
   },
   {
     "name": "ubuntu/fish/secret/antigravity",
-    "sha256": "e2d3b5242f4234de8cf8109ba15e5225d2bf639b09ddf198b924793798a9b6d2"
+    "sha256": "6446278b27f960fc08a2a5aaf44c8680a121ecefc1d6861dbc3f8b0b3fa37a03"
   },
   {
     "name": "ubuntu/fish/runtime/codex",
-    "sha256": "1fc446fa39763303f2263e1b3bb9b7d466e2420f2975fd9df7dd59336bc6ed64"
+    "sha256": "c08d3d7dae1db2261a5ff4257f3ae97b64c693042ecc68a9c1e48b41e52d5106"
   },
   {
     "name": "ubuntu/fish/runtime/claude-code",
-    "sha256": "1fc446fa39763303f2263e1b3bb9b7d466e2420f2975fd9df7dd59336bc6ed64"
+    "sha256": "c08d3d7dae1db2261a5ff4257f3ae97b64c693042ecc68a9c1e48b41e52d5106"
   },
   {
     "name": "ubuntu/fish/runtime/opencode",
-    "sha256": "1fc446fa39763303f2263e1b3bb9b7d466e2420f2975fd9df7dd59336bc6ed64"
+    "sha256": "c08d3d7dae1db2261a5ff4257f3ae97b64c693042ecc68a9c1e48b41e52d5106"
   },
   {
     "name": "ubuntu/fish/runtime/pi",
-    "sha256": "1fc446fa39763303f2263e1b3bb9b7d466e2420f2975fd9df7dd59336bc6ed64"
+    "sha256": "c08d3d7dae1db2261a5ff4257f3ae97b64c693042ecc68a9c1e48b41e52d5106"
   },
   {
     "name": "ubuntu/fish/runtime/antigravity",
-    "sha256": "1fc446fa39763303f2263e1b3bb9b7d466e2420f2975fd9df7dd59336bc6ed64"
+    "sha256": "c08d3d7dae1db2261a5ff4257f3ae97b64c693042ecc68a9c1e48b41e52d5106"
   },
   {
     "name": "nix/bash/none/codex",
-    "sha256": "8a7cab94f51e091603bf237883174ea09c4775981c9fe6910dd4a7348e861ead"
+    "sha256": "7f45a3d53f83ff24eab1045c8571b0b39068e952af41617036cc0cd2b8ccfd5c"
   },
   {
     "name": "nix/bash/none/claude-code",
-    "sha256": "8a7cab94f51e091603bf237883174ea09c4775981c9fe6910dd4a7348e861ead"
+    "sha256": "7f45a3d53f83ff24eab1045c8571b0b39068e952af41617036cc0cd2b8ccfd5c"
   },
   {
     "name": "nix/bash/none/opencode",
-    "sha256": "8a7cab94f51e091603bf237883174ea09c4775981c9fe6910dd4a7348e861ead"
+    "sha256": "7f45a3d53f83ff24eab1045c8571b0b39068e952af41617036cc0cd2b8ccfd5c"
   },
   {
     "name": "nix/bash/none/pi",
-    "sha256": "8a7cab94f51e091603bf237883174ea09c4775981c9fe6910dd4a7348e861ead"
+    "sha256": "7f45a3d53f83ff24eab1045c8571b0b39068e952af41617036cc0cd2b8ccfd5c"
   },
   {
     "name": "nix/bash/none/antigravity",
-    "sha256": "8a7cab94f51e091603bf237883174ea09c4775981c9fe6910dd4a7348e861ead"
+    "sha256": "7f45a3d53f83ff24eab1045c8571b0b39068e952af41617036cc0cd2b8ccfd5c"
   },
   {
     "name": "nix/bash/public/codex",
-    "sha256": "07d30d30c40d9b1f5394d075ff95a2f2abac2056c3a761ffd640e344eac4db6c"
+    "sha256": "b35452407cba0f637d49ed0e77b71c2561e18995cff3f84bd3233ee9de8dd2b6"
   },
   {
     "name": "nix/bash/public/claude-code",
-    "sha256": "07d30d30c40d9b1f5394d075ff95a2f2abac2056c3a761ffd640e344eac4db6c"
+    "sha256": "b35452407cba0f637d49ed0e77b71c2561e18995cff3f84bd3233ee9de8dd2b6"
   },
   {
     "name": "nix/bash/public/opencode",
-    "sha256": "07d30d30c40d9b1f5394d075ff95a2f2abac2056c3a761ffd640e344eac4db6c"
+    "sha256": "b35452407cba0f637d49ed0e77b71c2561e18995cff3f84bd3233ee9de8dd2b6"
   },
   {
     "name": "nix/bash/public/pi",
-    "sha256": "07d30d30c40d9b1f5394d075ff95a2f2abac2056c3a761ffd640e344eac4db6c"
+    "sha256": "b35452407cba0f637d49ed0e77b71c2561e18995cff3f84bd3233ee9de8dd2b6"
   },
   {
     "name": "nix/bash/public/antigravity",
-    "sha256": "07d30d30c40d9b1f5394d075ff95a2f2abac2056c3a761ffd640e344eac4db6c"
+    "sha256": "b35452407cba0f637d49ed0e77b71c2561e18995cff3f84bd3233ee9de8dd2b6"
   },
   {
     "name": "nix/bash/secret/codex",
-    "sha256": "997a9ae58cc874fe97c886221508c1c103492e8f4a1d01674f7dbdc515feca5c"
+    "sha256": "8d42306b46fbec73d2bc3777109c1700b06c2864d6add94adc72905bf62963cc"
   },
   {
     "name": "nix/bash/secret/claude-code",
-    "sha256": "997a9ae58cc874fe97c886221508c1c103492e8f4a1d01674f7dbdc515feca5c"
+    "sha256": "8d42306b46fbec73d2bc3777109c1700b06c2864d6add94adc72905bf62963cc"
   },
   {
     "name": "nix/bash/secret/opencode",
-    "sha256": "997a9ae58cc874fe97c886221508c1c103492e8f4a1d01674f7dbdc515feca5c"
+    "sha256": "8d42306b46fbec73d2bc3777109c1700b06c2864d6add94adc72905bf62963cc"
   },
   {
     "name": "nix/bash/secret/pi",
-    "sha256": "997a9ae58cc874fe97c886221508c1c103492e8f4a1d01674f7dbdc515feca5c"
+    "sha256": "8d42306b46fbec73d2bc3777109c1700b06c2864d6add94adc72905bf62963cc"
   },
   {
     "name": "nix/bash/secret/antigravity",
-    "sha256": "997a9ae58cc874fe97c886221508c1c103492e8f4a1d01674f7dbdc515feca5c"
+    "sha256": "8d42306b46fbec73d2bc3777109c1700b06c2864d6add94adc72905bf62963cc"
   },
   {
     "name": "nix/bash/runtime/codex",
-    "sha256": "00deee97c45addf2883a853767d79adad7a40699435c5887a2d41d0541afeac3"
+    "sha256": "75d75a2f9fa795fa90e0198b97e5e967287fc490b45be9cf353955965bd180e1"
   },
   {
     "name": "nix/bash/runtime/claude-code",
-    "sha256": "00deee97c45addf2883a853767d79adad7a40699435c5887a2d41d0541afeac3"
+    "sha256": "75d75a2f9fa795fa90e0198b97e5e967287fc490b45be9cf353955965bd180e1"
   },
   {
     "name": "nix/bash/runtime/opencode",
-    "sha256": "00deee97c45addf2883a853767d79adad7a40699435c5887a2d41d0541afeac3"
+    "sha256": "75d75a2f9fa795fa90e0198b97e5e967287fc490b45be9cf353955965bd180e1"
   },
   {
     "name": "nix/bash/runtime/pi",
-    "sha256": "00deee97c45addf2883a853767d79adad7a40699435c5887a2d41d0541afeac3"
+    "sha256": "75d75a2f9fa795fa90e0198b97e5e967287fc490b45be9cf353955965bd180e1"
   },
   {
     "name": "nix/bash/runtime/antigravity",
-    "sha256": "00deee97c45addf2883a853767d79adad7a40699435c5887a2d41d0541afeac3"
+    "sha256": "75d75a2f9fa795fa90e0198b97e5e967287fc490b45be9cf353955965bd180e1"
   },
   {
     "name": "nix/zsh/none/codex",
-    "sha256": "435815520a70220a2b210c10d753f2bc4b062bd4313ad4733daecb731aeba856"
+    "sha256": "12846c0e926e073ecb4991b0188459a5fb17e37523994e24e9ef6e114e5a1b6d"
   },
   {
     "name": "nix/zsh/none/claude-code",
-    "sha256": "435815520a70220a2b210c10d753f2bc4b062bd4313ad4733daecb731aeba856"
+    "sha256": "12846c0e926e073ecb4991b0188459a5fb17e37523994e24e9ef6e114e5a1b6d"
   },
   {
     "name": "nix/zsh/none/opencode",
-    "sha256": "435815520a70220a2b210c10d753f2bc4b062bd4313ad4733daecb731aeba856"
+    "sha256": "12846c0e926e073ecb4991b0188459a5fb17e37523994e24e9ef6e114e5a1b6d"
   },
   {
     "name": "nix/zsh/none/pi",
-    "sha256": "435815520a70220a2b210c10d753f2bc4b062bd4313ad4733daecb731aeba856"
+    "sha256": "12846c0e926e073ecb4991b0188459a5fb17e37523994e24e9ef6e114e5a1b6d"
   },
   {
     "name": "nix/zsh/none/antigravity",
-    "sha256": "435815520a70220a2b210c10d753f2bc4b062bd4313ad4733daecb731aeba856"
+    "sha256": "12846c0e926e073ecb4991b0188459a5fb17e37523994e24e9ef6e114e5a1b6d"
   },
   {
     "name": "nix/zsh/public/codex",
-    "sha256": "b780c0a7cfadb88b95762973e6cc6323d86a6cf170881c9678dea6a5a7f21535"
+    "sha256": "7c88aca254151fdabf9de24c519b2cce779ba747412a9df247b96c226bd36ebe"
   },
   {
     "name": "nix/zsh/public/claude-code",
-    "sha256": "b780c0a7cfadb88b95762973e6cc6323d86a6cf170881c9678dea6a5a7f21535"
+    "sha256": "7c88aca254151fdabf9de24c519b2cce779ba747412a9df247b96c226bd36ebe"
   },
   {
     "name": "nix/zsh/public/opencode",
-    "sha256": "b780c0a7cfadb88b95762973e6cc6323d86a6cf170881c9678dea6a5a7f21535"
+    "sha256": "7c88aca254151fdabf9de24c519b2cce779ba747412a9df247b96c226bd36ebe"
   },
   {
     "name": "nix/zsh/public/pi",
-    "sha256": "b780c0a7cfadb88b95762973e6cc6323d86a6cf170881c9678dea6a5a7f21535"
+    "sha256": "7c88aca254151fdabf9de24c519b2cce779ba747412a9df247b96c226bd36ebe"
   },
   {
     "name": "nix/zsh/public/antigravity",
-    "sha256": "b780c0a7cfadb88b95762973e6cc6323d86a6cf170881c9678dea6a5a7f21535"
+    "sha256": "7c88aca254151fdabf9de24c519b2cce779ba747412a9df247b96c226bd36ebe"
   },
   {
     "name": "nix/zsh/secret/codex",
-    "sha256": "ee99bb5991a14ccbf007929a721bd80ddfc61eeed173e2234e39469a55731af0"
+    "sha256": "28196cd5a539d247b1e678380c708d2ff07d4a72bc89c4d57ac03788d2f86750"
   },
   {
     "name": "nix/zsh/secret/claude-code",
-    "sha256": "ee99bb5991a14ccbf007929a721bd80ddfc61eeed173e2234e39469a55731af0"
+    "sha256": "28196cd5a539d247b1e678380c708d2ff07d4a72bc89c4d57ac03788d2f86750"
   },
   {
     "name": "nix/zsh/secret/opencode",
-    "sha256": "ee99bb5991a14ccbf007929a721bd80ddfc61eeed173e2234e39469a55731af0"
+    "sha256": "28196cd5a539d247b1e678380c708d2ff07d4a72bc89c4d57ac03788d2f86750"
   },
   {
     "name": "nix/zsh/secret/pi",
-    "sha256": "ee99bb5991a14ccbf007929a721bd80ddfc61eeed173e2234e39469a55731af0"
+    "sha256": "28196cd5a539d247b1e678380c708d2ff07d4a72bc89c4d57ac03788d2f86750"
   },
   {
     "name": "nix/zsh/secret/antigravity",
-    "sha256": "ee99bb5991a14ccbf007929a721bd80ddfc61eeed173e2234e39469a55731af0"
+    "sha256": "28196cd5a539d247b1e678380c708d2ff07d4a72bc89c4d57ac03788d2f86750"
   },
   {
     "name": "nix/zsh/runtime/codex",
-    "sha256": "6bd8ba85da7cbcaa629e903b411b9d8d05a3180f88b5ff5967b11e23588a90f2"
+    "sha256": "1aec5037959eea310b9b53b205a095369da879648ba71fa26c5c4e8e1c233ee6"
   },
   {
     "name": "nix/zsh/runtime/claude-code",
-    "sha256": "6bd8ba85da7cbcaa629e903b411b9d8d05a3180f88b5ff5967b11e23588a90f2"
+    "sha256": "1aec5037959eea310b9b53b205a095369da879648ba71fa26c5c4e8e1c233ee6"
   },
   {
     "name": "nix/zsh/runtime/opencode",
-    "sha256": "6bd8ba85da7cbcaa629e903b411b9d8d05a3180f88b5ff5967b11e23588a90f2"
+    "sha256": "1aec5037959eea310b9b53b205a095369da879648ba71fa26c5c4e8e1c233ee6"
   },
   {
     "name": "nix/zsh/runtime/pi",
-    "sha256": "6bd8ba85da7cbcaa629e903b411b9d8d05a3180f88b5ff5967b11e23588a90f2"
+    "sha256": "1aec5037959eea310b9b53b205a095369da879648ba71fa26c5c4e8e1c233ee6"
   },
   {
     "name": "nix/zsh/runtime/antigravity",
-    "sha256": "6bd8ba85da7cbcaa629e903b411b9d8d05a3180f88b5ff5967b11e23588a90f2"
+    "sha256": "1aec5037959eea310b9b53b205a095369da879648ba71fa26c5c4e8e1c233ee6"
   },
   {
     "name": "nix/fish/none/codex",
-    "sha256": "c2168beff259972956968f5f4c6f4042cbca5629b755d053affe26b50d247400"
+    "sha256": "0e3eb826c21a5b670c0453d0135088e796132df65dbbc5bb8a971cdd4258ea17"
   },
   {
     "name": "nix/fish/none/claude-code",
-    "sha256": "c2168beff259972956968f5f4c6f4042cbca5629b755d053affe26b50d247400"
+    "sha256": "0e3eb826c21a5b670c0453d0135088e796132df65dbbc5bb8a971cdd4258ea17"
   },
   {
     "name": "nix/fish/none/opencode",
-    "sha256": "c2168beff259972956968f5f4c6f4042cbca5629b755d053affe26b50d247400"
+    "sha256": "0e3eb826c21a5b670c0453d0135088e796132df65dbbc5bb8a971cdd4258ea17"
   },
   {
     "name": "nix/fish/none/pi",
-    "sha256": "c2168beff259972956968f5f4c6f4042cbca5629b755d053affe26b50d247400"
+    "sha256": "0e3eb826c21a5b670c0453d0135088e796132df65dbbc5bb8a971cdd4258ea17"
   },
   {
     "name": "nix/fish/none/antigravity",
-    "sha256": "c2168beff259972956968f5f4c6f4042cbca5629b755d053affe26b50d247400"
+    "sha256": "0e3eb826c21a5b670c0453d0135088e796132df65dbbc5bb8a971cdd4258ea17"
   },
   {
     "name": "nix/fish/public/codex",
-    "sha256": "00723d73e949fcd08adbfed5b4a2a1c57f8ad3622f4da647a2ba426ba0a59f91"
+    "sha256": "23cc6c0a5e1cbc5c488c59f59c63d62a73eb5a29b44f5393c4c5f43f044efec0"
   },
   {
     "name": "nix/fish/public/claude-code",
-    "sha256": "00723d73e949fcd08adbfed5b4a2a1c57f8ad3622f4da647a2ba426ba0a59f91"
+    "sha256": "23cc6c0a5e1cbc5c488c59f59c63d62a73eb5a29b44f5393c4c5f43f044efec0"
   },
   {
     "name": "nix/fish/public/opencode",
-    "sha256": "00723d73e949fcd08adbfed5b4a2a1c57f8ad3622f4da647a2ba426ba0a59f91"
+    "sha256": "23cc6c0a5e1cbc5c488c59f59c63d62a73eb5a29b44f5393c4c5f43f044efec0"
   },
   {
     "name": "nix/fish/public/pi",
-    "sha256": "00723d73e949fcd08adbfed5b4a2a1c57f8ad3622f4da647a2ba426ba0a59f91"
+    "sha256": "23cc6c0a5e1cbc5c488c59f59c63d62a73eb5a29b44f5393c4c5f43f044efec0"
   },
   {
     "name": "nix/fish/public/antigravity",
-    "sha256": "00723d73e949fcd08adbfed5b4a2a1c57f8ad3622f4da647a2ba426ba0a59f91"
+    "sha256": "23cc6c0a5e1cbc5c488c59f59c63d62a73eb5a29b44f5393c4c5f43f044efec0"
   },
   {
     "name": "nix/fish/secret/codex",
-    "sha256": "f765ad3959a48ab82d710fd8ec1393a4062e085501f6bab931f38b094c9599ef"
+    "sha256": "f79e8714f21506fc978ea04f3b885119af286d96d175af3b9e294fde4d52e31a"
   },
   {
     "name": "nix/fish/secret/claude-code",
-    "sha256": "f765ad3959a48ab82d710fd8ec1393a4062e085501f6bab931f38b094c9599ef"
+    "sha256": "f79e8714f21506fc978ea04f3b885119af286d96d175af3b9e294fde4d52e31a"
   },
   {
     "name": "nix/fish/secret/opencode",
-    "sha256": "f765ad3959a48ab82d710fd8ec1393a4062e085501f6bab931f38b094c9599ef"
+    "sha256": "f79e8714f21506fc978ea04f3b885119af286d96d175af3b9e294fde4d52e31a"
   },
   {
     "name": "nix/fish/secret/pi",
-    "sha256": "f765ad3959a48ab82d710fd8ec1393a4062e085501f6bab931f38b094c9599ef"
+    "sha256": "f79e8714f21506fc978ea04f3b885119af286d96d175af3b9e294fde4d52e31a"
   },
   {
     "name": "nix/fish/secret/antigravity",
-    "sha256": "f765ad3959a48ab82d710fd8ec1393a4062e085501f6bab931f38b094c9599ef"
+    "sha256": "f79e8714f21506fc978ea04f3b885119af286d96d175af3b9e294fde4d52e31a"
   },
   {
     "name": "nix/fish/runtime/codex",
-    "sha256": "13d08ac86a5ea6ad6c1139dbe13bf0865ce57e67fcf94ff9a523c5d06fdf0caa"
+    "sha256": "dbb041927d7f521d4dfd7f408867211ede6abf3b940b097e7b02ad76b66e54f5"
   },
   {
     "name": "nix/fish/runtime/claude-code",
-    "sha256": "13d08ac86a5ea6ad6c1139dbe13bf0865ce57e67fcf94ff9a523c5d06fdf0caa"
+    "sha256": "dbb041927d7f521d4dfd7f408867211ede6abf3b940b097e7b02ad76b66e54f5"
   },
   {
     "name": "nix/fish/runtime/opencode",
-    "sha256": "13d08ac86a5ea6ad6c1139dbe13bf0865ce57e67fcf94ff9a523c5d06fdf0caa"
+    "sha256": "dbb041927d7f521d4dfd7f408867211ede6abf3b940b097e7b02ad76b66e54f5"
   },
   {
     "name": "nix/fish/runtime/pi",
-    "sha256": "13d08ac86a5ea6ad6c1139dbe13bf0865ce57e67fcf94ff9a523c5d06fdf0caa"
+    "sha256": "dbb041927d7f521d4dfd7f408867211ede6abf3b940b097e7b02ad76b66e54f5"
   },
   {
     "name": "nix/fish/runtime/antigravity",
-    "sha256": "13d08ac86a5ea6ad6c1139dbe13bf0865ce57e67fcf94ff9a523c5d06fdf0caa"
+    "sha256": "dbb041927d7f521d4dfd7f408867211ede6abf3b940b097e7b02ad76b66e54f5"
   }
 ]

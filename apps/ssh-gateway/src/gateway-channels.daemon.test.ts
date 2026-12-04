@@ -2,11 +2,12 @@
  * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
  * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
  * ran, stderr reaches the client's stderr, a command asked for with a terminal gets one, a slow
- * reader gets all of a large forward or command output, and a control connection that failed or
- * dropped is opened again. Only the API is a stand-in, answering the routes the gateway calls; the gateway reaches
- * the daemon through a relay the tests can cut.
+ * reader gets all of a large forward or command output, a command that exits while its client is
+ * paused keeps its tail, and a control connection that failed or dropped is opened again. Only the
+ * API is a stand-in, answering the routes the gateway calls; the gateway reaches the daemon through
+ * a relay the tests can cut.
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
@@ -552,6 +553,132 @@ describe.skipIf(!hasSealantd || process.platform !== "linux")(
     }, 120_000);
   },
 );
+
+/**
+ * Writes the file `$SLNT_DIR/out` to stdout without blocking until stdout stops taking more for a
+ * second (the client, the gateway and sealantd's output window are all full, and the pipe holds
+ * what sealantd has no credit to read), records how much it wrote, writes `$SLNT_DIR/err` to stderr
+ * and exits 0: the command ends with its tail still in sealantd, as one does whose client pauses
+ * near the end.
+ */
+const STALLED_WRITER = `
+import os, sys, time
+folder = os.environ["SLNT_DIR"]
+data = open(folder + "/out", "rb").read()
+os.set_blocking(1, False)
+written, stalled = 0, None
+while written < len(data):
+    try:
+        written += os.write(1, data[written:written + 65536])
+        stalled = None
+    except BlockingIOError:
+        stalled = stalled or time.monotonic()
+        if time.monotonic() - stalled > 1:
+            break
+        time.sleep(0.01)
+open(folder + "/written", "w").write(str(written))
+os.set_blocking(1, True)
+sys.stderr.buffer.write(open(folder + "/err", "rb").read())
+sys.stderr.buffer.flush()
+`;
+/** More than the client, the gateway and sealantd's output window hold together. */
+const TAIL_STDOUT = 32 * 1024 * 1024;
+const TAIL_STDERR = 100 * 1024;
+/** What the client reads before it pauses. */
+const READ_BEFORE_PAUSE = 1024 * 1024;
+/** How long the client stays paused after the command exits: past sealantd's old 5 s drain. */
+const PAUSE_AFTER_EXIT_MS = 6_500;
+
+/** python3 as this process finds it: sealantd's PATH may not hold it. */
+const PYTHON =
+  spawnSync("sh", ["-c", "command -v python3"], { encoding: "utf8" }).stdout.trim() || "python3";
+
+describe.skipIf(!hasSealantd)("a command that exits while its client is paused", () => {
+  it("still sends all of stdout and stderr, and exits 0, once the client reads again", async () => {
+    const dir = mkdtempSync(`${tmpdir()}/gateway-exec-tail-`);
+    const out = randomBytes(TAIL_STDOUT);
+    const err = randomBytes(TAIL_STDERR);
+    writeFileSync(`${dir}/out`, out);
+    writeFileSync(`${dir}/err`, err);
+    writeFileSync(`${dir}/writer.py`, STALLED_WRITER);
+    const client = await connected();
+    try {
+      // `ssh host cmd` with no terminal.
+      const channel = await new Promise<ClientChannel>((resolve, reject) => {
+        client.exec(
+          'echo $$ > "$SLNT_DIR/pid"; exec "$SLNT_PYTHON" -I "$SLNT_DIR/writer.py"',
+          { env: { SLNT_DIR: dir, SLNT_PYTHON: PYTHON } },
+          (error, opened) => (error === undefined ? resolve(opened) : reject(error)),
+        );
+      });
+      const stdout: Buffer[] = [];
+      const stderr: Buffer[] = [];
+      let code: number | null = null;
+      let closed = false;
+      channel.on("exit", (exitCode: number | null) => (code = exitCode));
+      channel.once("close", () => (closed = true));
+      channel.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+      let read = 0;
+      // Until it has read 1 MiB, or the command ended without writing that much.
+      await new Promise<void>((resolve) => {
+        let paused = false;
+        channel.once("close", () => resolve());
+        channel.on("data", (chunk: Buffer) => {
+          stdout.push(chunk);
+          read += chunk.length;
+          if (paused || read < READ_BEFORE_PAUSE) return;
+          paused = true;
+          channel.pause();
+          channel.stderr.pause();
+          resolve();
+        });
+      });
+      const pidPath = `${dir}/pid`;
+      await until(
+        () => existsSync(pidPath) && readFileSync(pidPath, "utf8").endsWith("\n"),
+        "the command's pid",
+      );
+      const pid = Number(readFileSync(pidPath, "utf8").trim());
+
+      expect(await goneWithin(pid, 20_000)).toBe(true);
+      const written = Number(readFileSync(`${dir}/written`, "utf8"));
+      // What had reached the client when the command exited: what it read, and what its paused
+      // stream holds unread. The rest is still on the gateway or in sealantd.
+      const reachedAtExit = read + channel.readableLength;
+      await new Promise((resolve) => setTimeout(resolve, PAUSE_AFTER_EXIT_MS));
+
+      await new Promise<void>((resolve) => {
+        channel.once("close", () => resolve());
+        if (closed) resolve();
+        channel.stderr.resume();
+        channel.resume();
+      });
+      const receivedOut = Buffer.concat(stdout);
+      const receivedErr = Buffer.concat(stderr);
+
+      expect(written).toBeGreaterThan(3 * 1024 * 1024);
+      expect(reachedAtExit).toBeLessThan(written);
+      expect({
+        stdout: receivedOut.length,
+        stderr: receivedErr.length,
+        code,
+      }).toEqual({
+        stdout: written,
+        stderr: TAIL_STDERR,
+        code: 0,
+      });
+      expect(createHash("sha256").update(receivedOut).digest("hex")).toBe(
+        createHash("sha256").update(out.subarray(0, written)).digest("hex"),
+      );
+      expect(createHash("sha256").update(receivedErr).digest("hex")).toBe(
+        createHash("sha256").update(err).digest("hex"),
+      );
+    } finally {
+      client.end();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
 
 /**
  * 48 MiB of hex text: past the 32 MiB a terminal session's journal keeps, made of characters a
