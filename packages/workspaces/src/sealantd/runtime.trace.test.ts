@@ -1,0 +1,93 @@
+import { Duplex } from "node:stream";
+
+import { TracingOffLive } from "@sealant/observability";
+import {
+  create,
+  encodeFrame,
+  encodeServer,
+  HealthReportSchema,
+  ServerMessageSchema,
+} from "@sealant/runtime-protocol";
+import { Effect, Layer, Tracer } from "effect";
+import { describe, expect, it } from "vitest";
+
+import { SealantRuntime, SealantRuntimeLive, SealantTransport } from "./runtime.js";
+
+const TRACEPARENT = /00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]/;
+
+/** A daemon that keeps every frame the client sends and answers each with a health report. */
+const healthyDaemon = () => {
+  const sent: string[] = [];
+  let requests = 0;
+  const duplex = new Duplex({
+    read() {},
+    write(chunk: Buffer, _encoding, callback) {
+      callback();
+      sent.push(Buffer.from(chunk).toString("latin1"));
+      requests += 1;
+      const answer = create(ServerMessageSchema, {
+        message: {
+          case: "response",
+          value: {
+            requestId: `req_client_${requests}`,
+            outcome: {
+              outcome: {
+                case: "ok",
+                value: {
+                  result: { case: "health", value: create(HealthReportSchema, { ok: true }) },
+                },
+              },
+            },
+          },
+        },
+      });
+      this.push(encodeFrame(encodeServer(answer)));
+    },
+  });
+  return { duplex, sent };
+};
+
+/** A tracer whose spans leave the process (any tracer but Effect's in-memory native one). */
+const exportingTracer = Tracer.make({ span: (options) => Tracer.nativeTracer.span(options) });
+
+/** One `health` request made in a span, under `observability`; the frames the daemon was sent. */
+const healthRequest = async (observability: Layer.Layer<never>) => {
+  const daemon = healthyDaemon();
+  const traceId = await Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const runtime = yield* SealantRuntime;
+        const session = yield* runtime.connect({ kind: "unix-socket", socketPath: "/unused" });
+        yield* session.health;
+        const span = yield* Effect.currentParentSpan;
+        return span.traceId;
+      }).pipe(Effect.withSpan("sealant.test.request")),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          SealantRuntimeLive.pipe(
+            Layer.provide(
+              Layer.succeed(SealantTransport, { open: () => Effect.succeed(daemon.duplex) }),
+            ),
+          ),
+          observability,
+          Layer.succeed(Tracer.Tracer, exportingTracer),
+        ),
+      ),
+    ),
+  );
+  return { traceId, sent: daemon.sent.join("") };
+};
+
+describe("a request to sealantd", () => {
+  it("carries the calling fiber's trace context while telemetry is on", async () => {
+    const { traceId, sent } = await healthRequest(Layer.empty);
+    expect(sent).toMatch(TRACEPARENT);
+    expect(sent).toContain(traceId);
+  });
+
+  it("carries no trace context with telemetry off", async () => {
+    const { sent } = await healthRequest(TracingOffLive);
+    expect(sent).not.toMatch(TRACEPARENT);
+  });
+});

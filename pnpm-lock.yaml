@@ -587,6 +587,9 @@ importers:
       '@sealant/workspaces':
         specifier: workspace:*
         version: link:../../packages/workspaces
+      effect:
+        specifier: 'catalog:'
+        version: 4.0.5
       ssh2:
         specifier: ^1.17.0
         version: 1.17.0(patch_hash=82e934966a1b26e5ad94a5b6ba49499a8233453d54a1f8a213f0f671ad5ad373)
