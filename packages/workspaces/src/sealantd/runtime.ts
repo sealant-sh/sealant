@@ -802,7 +802,12 @@ const daemonRequest = <A>(
 ): Effect.Effect<A, SealantError> =>
   Effect.withSpan(
     Effect.tryPromise({
-      try: (signal) => send({ signal }),
+      // The trace is read here, on the calling fiber: a channel opener awaits before it sends,
+      // when the client's own hook would find no fiber.
+      try: (signal) => {
+        const trace = effectTraceContext();
+        return send(trace === undefined ? { signal } : { signal, trace });
+      },
       catch: (cause) => mapSealantError(connection, operation, cause),
     }),
     `sealant.daemon.${snakeCaseOperation(operation)}`,

@@ -26,7 +26,7 @@ import {
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
-import { SealantRuntime } from "../sealantd/runtime.js";
+import { SealantRuntime, TransportError } from "../sealantd/runtime.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger } from "./capture-drain.js";
@@ -80,6 +80,10 @@ interface Harness {
   readonly listStoppedWithRemains: ReturnType<typeof vi.fn>;
   readonly layer: Layer.Layer<WorkspaceRuntimeInstanceRepo | WorkspaceAttemptRepo | SealantRuntime>;
 }
+
+/** What dialling a daemon that is not there fails with. */
+const unreachableDaemon = (operation: "connect" | "openForward") =>
+  new TransportError({ operation, message: "no daemon answers in this test", cause: undefined });
 
 const makeHarness = (input: {
   readonly instances: readonly WorkspaceRuntimeInstance[];
@@ -154,10 +158,11 @@ const makeHarness = (input: {
     layer: Layer.mergeAll(
       Layer.succeed(WorkspaceRuntimeInstanceRepo, repo),
       Layer.succeed(WorkspaceAttemptRepo, attempts),
+      // No daemon answers: a dial fails as an unreachable one does.
       input.daemon ??
         Layer.succeed(SealantRuntime, {
-          connect: () => Effect.die("daemon must not be dialled"),
-          openForwardConnection: () => Effect.die("daemon must not be dialled"),
+          connect: () => Effect.fail(unreachableDaemon("connect")),
+          openForwardConnection: () => Effect.fail(unreachableDaemon("openForward")),
         }),
     ),
   };
