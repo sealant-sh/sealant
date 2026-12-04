@@ -314,9 +314,9 @@ const fence = (claim: NativeCatalogClaim) =>
 const make: Effect.Effect<NativePublicationRepo["Service"], never, SealantDB> = Effect.gen(
   function* () {
     const db = yield* SealantDB;
-    const boundary = <A>(
+    const boundary = <A, E>(
       operation: string,
-      action: Effect.Effect<A, unknown>,
+      action: Effect.Effect<A, E>,
     ): Effect.Effect<A, NativeCatalogStoreError> =>
       action.pipe(
         Effect.mapError((error) =>

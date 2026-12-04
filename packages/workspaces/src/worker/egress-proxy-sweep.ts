@@ -19,7 +19,7 @@
  */
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { LiveWorkspaceEgressProxy, WorkspaceEgressRepoService } from "@sealant/db";
-import { Effect, Result } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 import type { EgressProxyOrchestrator } from "../runtime/egress-proxy-orchestrator.js";
 import { storedProxyPolicyDocument } from "../runtime/egress-proxy-store.js";
@@ -37,15 +37,43 @@ export type EgressProxySweepOutcome =
   | "launching"
   | "failed";
 
-const failureText = (error: unknown): string =>
-  error instanceof Error ? error.message : String(error);
+/** A call to the proxy or to Docker about it failed; `cause` is what it threw. */
+export class EgressProxyCallError extends Schema.TaggedError<EgressProxyCallError>()(
+  "EgressProxyCallError",
+  {
+    /** The orchestrator call, e.g. `heartbeat`. */
+    call: Schema.String,
+    message: Schema.String,
+    cause: Schema.Defect(),
+  },
+) {}
+
+const proxyCall = <A>(
+  call: string,
+  run: () => Promise<A>,
+): Effect.Effect<A, EgressProxyCallError> =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) =>
+      new EgressProxyCallError({
+        call,
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      }),
+  });
+
+const failureText = (error: { readonly message: string }): string => error.message;
 
 /** The proxy holds a watermark past storage's: it refuses more than storage says, never less. */
 const isRollback = (error: unknown): boolean =>
-  error instanceof ProxyAdminRefusedError && error.code === "watermark_rollback";
+  error instanceof EgressProxyCallError &&
+  error.cause instanceof ProxyAdminRefusedError &&
+  error.cause.code === "watermark_rollback";
 /** The proxy started again on its own and holds no policy: push it, nothing to kill. */
 const isUninitialized = (error: unknown): boolean =>
-  error instanceof ProxyAdminRefusedError && error.code === "not_initialized";
+  error instanceof EgressProxyCallError &&
+  error.cause instanceof ProxyAdminRefusedError &&
+  error.cause.code === "not_initialized";
 
 /** One proxy's pass. Never throws: a failure is logged and counted, and the next tick retries. */
 export const sweepEgressProxy = (input: {
@@ -66,8 +94,10 @@ export const sweepEgressProxy = (input: {
   const push = Effect.gen(function* () {
     const measured = proxy.network;
     if (measured === null) return;
-    const networks = yield* Effect.tryPromise(() => proxies.prepareNetworks(workspaceContainer));
-    const host = yield* Effect.tryPromise(() =>
+    const networks = yield* proxyCall("prepareNetworks", () =>
+      proxies.prepareNetworks(workspaceContainer),
+    );
+    const host = yield* proxyCall("hostFacts", () =>
       proxies.hostFacts({
         networks,
         operatorAllowedPrivateCidrs: measured.operatorAllowedPrivateCidrs,
@@ -84,10 +114,9 @@ export const sweepEgressProxy = (input: {
       revocations: yield* repo.listRevocations(proxy.workspaceId),
     });
     if (document === undefined) return;
-    const applied = yield* Effect.tryPromise({
-      try: () => proxies.pushPolicy(workspaceContainer, document),
-      catch: (error) => error,
-    });
+    const applied = yield* proxyCall("pushPolicy", () =>
+      proxies.pushPolicy(workspaceContainer, document),
+    );
     yield* repo.confirmProxy({
       runId: proxy.runId,
       policyHash: applied.policyHash,
@@ -108,11 +137,15 @@ export const sweepEgressProxy = (input: {
       yield* Effect.logWarning(
         `Egress proxy ${proxy.proxyContainer} ${why}; it is killed and, while its workspace runs, started again with the stored policy.`,
       );
-      yield* Effect.tryPromise(() => proxies.kill(workspaceContainer));
-      const workspace = yield* Effect.tryPromise(() => proxies.containerState(workspaceContainer));
+      yield* proxyCall("kill", () => proxies.kill(workspaceContainer));
+      const workspace = yield* proxyCall("containerState", () =>
+        proxies.containerState(workspaceContainer),
+      );
       if (workspace?.running !== true) return "killed" as const;
-      const networks = yield* Effect.tryPromise(() => proxies.prepareNetworks(workspaceContainer));
-      yield* Effect.tryPromise(() => proxies.startProxy({ workspaceContainer, networks }));
+      const networks = yield* proxyCall("prepareNetworks", () =>
+        proxies.prepareNetworks(workspaceContainer),
+      );
+      yield* proxyCall("startProxy", () => proxies.startProxy({ workspaceContainer, networks }));
       yield* push;
       return "restarted" as const;
     });
@@ -132,10 +165,9 @@ export const sweepEgressProxy = (input: {
   return Effect.gen(function* () {
     // Its launch has not measured the host yet: the launch pushes its first policy itself.
     if (proxy.network === null) return "launching" as const;
-    const renewed = yield* Effect.tryPromise({
-      try: () => proxies.heartbeat(workspaceContainer, watermark),
-      catch: (error) => error,
-    }).pipe(Effect.result);
+    const renewed = yield* proxyCall("heartbeat", () =>
+      proxies.heartbeat(workspaceContainer, watermark),
+    ).pipe(Effect.result);
     if (Result.isSuccess(renewed)) {
       const behind =
         renewed.success.resyncRequired ||

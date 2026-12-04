@@ -97,9 +97,9 @@ const mapGitHubWebhookDeliveryRepoError = (
   });
 };
 
-const withGitHubWebhookDeliveryRepoError = <A>(
+const withGitHubWebhookDeliveryRepoError = <A, E>(
   operation: GitHubWebhookDeliveryRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, GitHubWebhookDeliveryRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => mapGitHubWebhookDeliveryRepoError(operation, cause)),

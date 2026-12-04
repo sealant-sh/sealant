@@ -196,6 +196,12 @@ export class WorkspaceAssemblyError extends Schema.TaggedError<WorkspaceAssembly
   { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
 ) {}
 
+/** The Docker daemon did not answer what it builds for (it may still be starting). */
+class DockerPlatformUnreadError extends Schema.TaggedError<DockerPlatformUnreadError>()(
+  "DockerPlatformUnreadError",
+  { cause: Schema.Defect() },
+) {}
+
 const assemblyStep = <A>(message: string, run: () => Promise<A>) =>
   Effect.tryPromise({
     try: run,
@@ -270,15 +276,16 @@ export class WorkspaceAssembly extends Context.Service<WorkspaceAssembly, Worksp
  */
 const dockerImagePlatform = Effect.tryPromise({
   try: () => dockerDaemonImagePlatform(runBuildkitCommand),
-  catch: (cause) => cause,
-}).pipe(
-  Effect.catch((cause) =>
+  catch: (cause) =>
     cause instanceof UnsupportedImagePlatformError
-      ? Effect.fail(new WorkspaceAssemblyError({ message: cause.message, cause }))
-      : Effect.logWarning(
-          "The Docker daemon did not name its architecture; workspace images are built for this machine's",
-          cause,
-        ).pipe(Effect.as(processImagePlatform())),
+      ? new WorkspaceAssemblyError({ message: cause.message, cause })
+      : new DockerPlatformUnreadError({ cause }),
+}).pipe(
+  Effect.catchTag("DockerPlatformUnreadError", ({ cause }) =>
+    Effect.logWarning(
+      "The Docker daemon did not name its architecture; workspace images are built for this machine's",
+      cause,
+    ).pipe(Effect.as(processImagePlatform())),
   ),
 );
 

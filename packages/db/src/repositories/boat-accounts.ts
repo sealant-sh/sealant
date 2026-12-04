@@ -510,7 +510,7 @@ const publicationName = sql<
 
 const make: Effect.Effect<BoatAccountRepoService, never, SealantDB> = Effect.gen(function* () {
   const db = yield* SealantDB;
-  const boundary = <A>(effect: Effect.Effect<A, unknown>): Failing<A> =>
+  const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
     effect.pipe(
       Effect.mapError((error) =>
         error instanceof BoatAccountStoreError ? error : new BoatAccountStoreError("unavailable"),

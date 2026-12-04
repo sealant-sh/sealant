@@ -55,6 +55,7 @@ import {
   type ProcessUserChannel,
   type ProcessUserCheck,
   type SealantSession,
+  TransportError,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result, Stream } from "effect";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
@@ -253,7 +254,9 @@ describe("a process as a Linux user", () => {
       check: (_target, user) => {
         checked.push(user);
         return answer === "fails"
-          ? Effect.fail(new Error("bridge closed"))
+          ? Effect.fail(
+              new TransportError({ operation: "exec", message: "bridge closed", cause: undefined }),
+            )
           : Effect.succeed(answer);
       },
     };

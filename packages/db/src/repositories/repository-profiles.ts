@@ -143,9 +143,9 @@ const mapRepositoryProfileRepoError = (
   });
 };
 
-const withRepositoryProfileRepoError = <A>(
+const withRepositoryProfileRepoError = <A, E>(
   operation: RepositoryProfileRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, RepositoryProfileRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapRepositoryProfileRepoError(operation, cause)));
 };

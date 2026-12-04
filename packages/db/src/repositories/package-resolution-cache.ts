@@ -70,9 +70,9 @@ const mapPackageResolutionCacheRepoError = (
   });
 };
 
-const withPackageResolutionCacheRepoError = <A>(
+const withPackageResolutionCacheRepoError = <A, E>(
   operation: PackageResolutionCacheRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, PackageResolutionCacheRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => mapPackageResolutionCacheRepoError(operation, cause)),

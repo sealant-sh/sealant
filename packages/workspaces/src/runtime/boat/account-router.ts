@@ -211,14 +211,14 @@ export const boatAccountCatalog = (input: {
  * account its run was created under, with that account's key, and refused for a run no account
  * of this install has.
  */
-export const boatAccountControl = (
+export const boatAccountControl = <E>(
   /**
    * The control of the account a run was created under, held for the call's scope: a map of
    * account controls keeps the one in use until the call has finished with it.
    */
   ofRun: (
     runId: string,
-  ) => Effect.Effect<BoatControlMaterial["Service"] | undefined, unknown, Scope.Scope>,
+  ) => Effect.Effect<BoatControlMaterial["Service"] | undefined, E, Scope.Scope>,
 ): BoatControlMaterial["Service"] => {
   const routed = <A>(
     runId: string,

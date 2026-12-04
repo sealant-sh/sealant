@@ -22,9 +22,12 @@ import {
   ControlPlaneEventBus,
   type ControlPlaneBusEvent,
   RunRepo,
+  type RunRepoError,
   TelemetryIngestLeases,
   WorkspaceRepo,
+  type WorkspaceRepoError,
   WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeInstanceRepoError,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { TelemetryIngester } from "@sealant/telemetry";
@@ -72,7 +75,12 @@ export class RunTargets extends Context.Service<
   RunTargets,
   {
     /** The run's workspace's ready runtime, or none when it has none this worker can reach. */
-    readonly resolve: (run: RecordedRun) => Effect.Effect<Option.Option<SealantTarget>, unknown>;
+    readonly resolve: (
+      run: RecordedRun,
+    ) => Effect.Effect<
+      Option.Option<SealantTarget>,
+      WorkspaceRepoError | WorkspaceRuntimeInstanceRepoError
+    >;
   }
 >()("@sealant/worker/workers/telemetry-ingest/RunTargets") {}
 
@@ -204,7 +212,7 @@ export const make: Effect.Effect<
     yield* Effect.forEach(running, start, { discard: true });
   });
 
-  const onEvent = (event: ControlPlaneBusEvent): Effect.Effect<void, unknown> => {
+  const onEvent = (event: ControlPlaneBusEvent): Effect.Effect<void, RunRepoError> => {
     if (event.type === "resync") return sweep;
     if (event.type !== "run.status") return Effect.void;
     if (event.status !== "running") return FiberMap.remove(ingests, event.runId);
@@ -223,8 +231,9 @@ export const make: Effect.Effect<
   const sweeps = Stream.tick(SWEEP_EVERY).pipe(
     Stream.map(() => Option.none<ControlPlaneBusEvent>()),
   );
-  const handle = (trigger: Option.Option<ControlPlaneBusEvent>): Effect.Effect<void, unknown> =>
-    Option.isNone(trigger) ? sweep : onEvent(trigger.value);
+  const handle = (
+    trigger: Option.Option<ControlPlaneBusEvent>,
+  ): Effect.Effect<void, RunRepoError> => (Option.isNone(trigger) ? sweep : onEvent(trigger.value));
   yield* Stream.merge(events.pipe(Stream.map(Option.some)), sweeps).pipe(
     Stream.runForEach((trigger) =>
       handle(trigger).pipe(

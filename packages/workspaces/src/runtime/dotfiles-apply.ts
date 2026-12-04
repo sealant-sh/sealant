@@ -34,6 +34,7 @@ import { Effect, Option, Stream } from "effect";
 import {
   SealantRuntime,
   SealantRuntimeControlLive,
+  type SealantError,
   type SealantSession,
   type SealantTarget,
 } from "../sealantd/runtime.js";
@@ -280,11 +281,11 @@ export interface DotfilesStageChannel {
     target: SealantTarget,
     script: string,
     stdin: string,
-  ) => Effect.Effect<DotfilesStageResult, unknown>;
+  ) => Effect.Effect<DotfilesStageResult, SealantError>;
   readonly run: (
     target: SealantTarget,
     script: string,
-  ) => Effect.Effect<number | undefined, unknown>;
+  ) => Effect.Effect<number | undefined, SealantError>;
 }
 
 /** stdin goes in pieces well under the control channel's 8 MiB frame. */

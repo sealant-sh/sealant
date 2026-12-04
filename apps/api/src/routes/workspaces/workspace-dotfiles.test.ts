@@ -35,6 +35,7 @@ import {
   DOTFILES_STAGE_EXIT,
   dotfilesStagePath,
   parseRunExecDispatchPayload,
+  TransportError,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result, Tracer } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
@@ -106,7 +107,14 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
   const channel: DotfilesStageChannel = {
     stage: (_target, script, stdin) =>
       Effect.suspend(() => {
-        if (stage === "throw") return Effect.fail(new Error("the daemon did not answer"));
+        if (stage === "throw")
+          return Effect.fail(
+            new TransportError({
+              operation: "exec",
+              message: "the daemon did not answer",
+              cause: undefined,
+            }),
+          );
         staged.push({ script, stdin });
         return Effect.succeed({ supported: true, exitCode: 0, ...stage });
       }),

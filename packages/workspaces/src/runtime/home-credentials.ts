@@ -729,7 +729,7 @@ export interface HomeCredentialChannel {
     target: SealantTarget,
     script: string,
     stdin: string,
-  ) => Effect.Effect<HomeScriptExit, unknown>;
+  ) => Effect.Effect<HomeScriptExit, SealantError>;
 }
 
 /** What running a home script needs of a control session. */

@@ -78,7 +78,7 @@ const orderedForReadySlotIndex = <Row extends { readonly state: string }>(
   ...rows.filter((row) => row.state === "ready"),
 ];
 const decodeLogin = Schema.decodeUnknownEffect(workspaceCredentialPlacementLoginSchema);
-const safe = <A>(effect: Effect.Effect<A, unknown>) =>
+const safe = <A, E>(effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.mapError(
       () =>

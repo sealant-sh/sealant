@@ -1,11 +1,16 @@
 import { captureProcessError, parentOf, withProcessObservers } from "@sealant/observability";
-import { Cause, Effect, Exit, type Tracer } from "effect";
+import { Cause, Effect, Exit, Schema, type Tracer } from "effect";
 import type { JobWithMetadata } from "pg-boss";
 
 import { toJobFailure } from "./failure.js";
 import { getJobQueueSingleton } from "./singleton.js";
 import type { JobQueueDefinition } from "./topology.js";
 import { takeJobTrace } from "./trace.js";
+
+/** A delivery's handler threw (or its message would not parse): `cause` is what it threw. */
+class JobHandlerError extends Schema.TaggedError<JobHandlerError>()("JobHandlerError", {
+  cause: Schema.Defect(),
+}) {}
 
 export interface JobQueueConsumerMessage<TMessage> {
   readonly message: TMessage;
@@ -140,11 +145,11 @@ const deliver = async <TMessage>(
           }
           await options.onMessage({ message, jobId: job.id, span });
         },
-        catch: (error) => error,
+        catch: (cause) => new JobHandlerError({ cause }),
       }).pipe(
         Effect.tapError((error) =>
           Effect.sync(() =>
-            captureProcessError(error, {
+            captureProcessError(error.cause, {
               span,
               tags: { "messaging.destination.name": queue, "sealant.job_id": job.id },
             }),
@@ -153,5 +158,9 @@ const deliver = async <TMessage>(
       ),
   );
   const exit = await Effect.runPromiseExit(withProcessObservers(handled));
-  if (Exit.isFailure(exit)) throw toJobFailure(Cause.squash(exit.cause));
+  if (Exit.isFailure(exit)) {
+    const failure = Cause.squash(exit.cause);
+    // pg-boss records what the handler threw, not the wrapper that carried it here.
+    throw toJobFailure(failure instanceof JobHandlerError ? failure.cause : failure);
+  }
 };

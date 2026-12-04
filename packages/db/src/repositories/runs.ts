@@ -180,9 +180,9 @@ const mapRunRepoError = (operation: RunRepoOperation, cause: unknown): RunRepoEr
   });
 };
 
-const withRunRepoError = <A>(
+const withRunRepoError = <A, E>(
   operation: RunRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, RunRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapRunRepoError(operation, cause)));
 };

@@ -282,9 +282,9 @@ export class ResourceDomainRepo extends Context.Service<
   ResourceDomainRepoService
 >()("@sealant/db/ResourceDomainRepo") {}
 
-const withError = <A>(
+const withError = <A, E>(
   operation: ResourceDomainRepoError["operation"],
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, ResourceDomainRepoError> =>
   effect.pipe(
     Effect.mapError(

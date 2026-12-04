@@ -575,7 +575,7 @@ const test = async (
       relay?: string,
     ) => Effect.Effect<BoatResources["Service"], CredentialCipherError>;
     /** What the host asked its (recording) carrier to keep open. */
-    carried: BoatTunnelCarrierInput[];
+    carried: BoatTunnelCarrierInput<unknown>[];
     /** The runs whose carrier the host asked its (recording) carrier to release, in order. */
     releasedCarriers: string[];
     tunnels: BoatTunnelRepo["Service"];
@@ -683,7 +683,7 @@ const test = async (
         };
         const gatewayHostId = randomUUID();
         // Every tunnel is carried: the carrier records what the host asked it to keep open.
-        const carried: BoatTunnelCarrierInput[] = [];
+        const carried: BoatTunnelCarrierInput<unknown>[] = [];
         const releasedCarriers: string[] = [];
         const recordingCarrier = Layer.succeed(
           BoatTunnelCarrier,

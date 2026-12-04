@@ -321,9 +321,9 @@ export const resourceInstanceSpecDigest = (
     .update(JSON.stringify(canonical(secretRevision == null ? spec : { spec, secretRevision })))
     .digest("hex")}`;
 
-const withError = <A>(
+const withError = <A, E>(
   operation: ResourceInstanceRepoError["operation"],
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, ResourceInstanceRepoError> =>
   effect.pipe(
     Effect.mapError(

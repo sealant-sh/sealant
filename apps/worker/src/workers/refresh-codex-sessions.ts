@@ -37,6 +37,7 @@ import {
 import { Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
+import { fromPromise } from "./sweep.js";
 
 /** How often the sweeper scans. A Codex access token lives about ten days. */
 export const CODEX_SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1_000;
@@ -234,7 +235,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         Effect.sync(() => provisionCodexHome({ authJson })),
         (provisioned) =>
           Effect.gen(function* () {
-            const result = yield* Effect.tryPromise(() =>
+            const result = yield* fromPromise("codex_refresh", () =>
               runCodexRefresh(provisioned.codexHome),
             ).pipe(
               Effect.catch((cause) =>

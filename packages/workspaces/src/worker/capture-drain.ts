@@ -2047,12 +2047,6 @@ const sampleCapture = (
               },
       ),
     ),
-    Effect.catchDefect((defect) =>
-      Effect.succeed<Sample>({
-        kind: "unreachable",
-        detail: defect instanceof Error ? defect.message : String(defect),
-      }),
-    ),
   );
 
 /**

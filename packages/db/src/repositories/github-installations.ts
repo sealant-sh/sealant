@@ -119,9 +119,9 @@ const mapGitHubInstallationRepoError = (
   });
 };
 
-const withGitHubInstallationRepoError = <A>(
+const withGitHubInstallationRepoError = <A, E>(
   operation: GitHubInstallationRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, GitHubInstallationRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapGitHubInstallationRepoError(operation, cause)));
 };

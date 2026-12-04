@@ -61,9 +61,9 @@ export class WorkspaceCaptureDrainRepoUnexpectedError extends Schema.TaggedError
 
 export type WorkspaceCaptureDrainRepoError = WorkspaceCaptureDrainRepoUnexpectedError;
 
-const withRepoError = <A>(
+const withRepoError = <A, E>(
   operation: WorkspaceCaptureDrainRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceCaptureDrainRepoError> =>
   effect.pipe(
     Effect.mapError((cause) =>

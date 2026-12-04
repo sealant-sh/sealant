@@ -201,3 +201,80 @@ describe("session.output() over SSE", () => {
     }
   });
 });
+
+const skipped = (from: number, to: number) =>
+  `event: skipped\ndata: ${JSON.stringify({ from: String(from), to: String(to) })}\n\n`;
+
+describe("session.output() when the control plane names a gap or ends the stream", () => {
+  it("marks the chunk after a skipped range, and a reconnect asks from after the gap", async () => {
+    const s = await serve([
+      { sse: output(1, "a") + skipped(2, 5) },
+      { sse: output(5, "f") + skipped(6, 8) + END },
+    ]);
+    try {
+      const chunks: Array<{ sequence: bigint; text: string; skippedFrom?: bigint }> = [];
+      for await (const chunk of s.session.output()) {
+        chunks.push({
+          sequence: chunk.sequence,
+          text: Buffer.from(chunk.data).toString(),
+          ...(chunk.skippedFrom === undefined ? {} : { skippedFrom: chunk.skippedFrom }),
+        });
+      }
+      expect(chunks).toEqual([
+        { sequence: 1n, text: "a" },
+        { sequence: 5n, text: "f", skippedFrom: 2n },
+        // Output skipped just before the end: a chunk of no bytes says so.
+        { sequence: 8n, text: "", skippedFrom: 6n },
+      ]);
+      expect(s.streams.map((stream) => stream.from)).toEqual(["0", "5"]);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it("throws the server's error frame at once, without reconnecting", async () => {
+    const s = await serve([
+      {
+        sse:
+          output(1, "a") +
+          `event: error\ndata: ${JSON.stringify({ message: "The access token was revoked." })}\n\n`,
+      },
+    ]);
+    try {
+      const seen: string[] = [];
+      const read = (async () => {
+        for await (const chunk of s.session.output()) seen.push(Buffer.from(chunk.data).toString());
+      })();
+      await expect(read).rejects.toMatchObject({
+        name: "SealantApiError",
+        code: "SealantStreamRefusedError",
+        reason: "revoked",
+        message: "The access token was revoked.",
+      });
+      expect(seen).toEqual(["a"]);
+      expect(s.streams).toHaveLength(1);
+    } finally {
+      await s.close();
+    }
+  });
+
+  it.each([401, 403, 404])(
+    "throws once a reconnect is refused with %i, instead of retrying",
+    async (status) => {
+      const s = await serve([{ sse: output(1, "a") }, { status }, { sse: output(2, "b") + END }]);
+      try {
+        const read = (async () => {
+          for await (const chunk of s.session.output()) void chunk;
+        })();
+        await expect(read).rejects.toMatchObject({
+          name: "SealantApiError",
+          code: "SealantStreamRefusedError",
+          status,
+        });
+        expect(s.streams.map((stream) => stream.from)).toEqual(["0", "2"]);
+      } finally {
+        await s.close();
+      }
+    },
+  );
+});

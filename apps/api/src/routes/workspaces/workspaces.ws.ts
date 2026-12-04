@@ -45,7 +45,7 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
-import { Cause, Effect, Fiber, Predicate } from "effect";
+import { Cause, Effect, Fiber, Predicate, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { WebSocketServer } from "ws";
@@ -97,6 +97,11 @@ const forwardFailure = (
  * fails here instead of escaping as a defect. While the connection's outbound buffer is full
  * this waits for it to drain, so the socket is read no faster than the workspace takes bytes.
  */
+/** Reading from or writing to the forward's channel failed: the connection was lost or closed. */
+class ForwardChannelError extends Schema.TaggedError<ForwardChannelError>()("ForwardChannelError", {
+  cause: Schema.Defect(),
+}) {}
+
 const toWorkspace = (
   channel: Pick<ForwardChannel, "isOutboundClosed" | "write" | "drained">,
   data: Uint8Array,
@@ -104,7 +109,12 @@ const toWorkspace = (
   if (channel.isOutboundClosed) return Effect.void;
   return Effect.try(() => channel.write(data)).pipe(
     Effect.flatMap((accepted) =>
-      accepted ? Effect.void : Effect.tryPromise(() => channel.drained()),
+      accepted
+        ? Effect.void
+        : Effect.tryPromise({
+            try: () => channel.drained(),
+            catch: (cause) => new ForwardChannelError({ cause }),
+          }),
     ),
     Effect.ignore,
   );
@@ -215,14 +225,17 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             const pumpOutput = Effect.gen(function* () {
               const failed = yield* Effect.gen(function* () {
                 for (;;) {
-                  const next = yield* Effect.tryPromise(() => iterator.next());
+                  const next = yield* Effect.tryPromise({
+                    try: () => iterator.next(),
+                    catch: (cause) => new ForwardChannelError({ cause }),
+                  });
                   if (next.done === true) break;
                   yield* write(next.value);
                 }
                 // The iterator ends on the remote's End and on a lost connection alike.
                 return forwardFailure(forward.channel.closeCause, { host, port });
               }).pipe(
-                Effect.catchTag("UnknownError", () =>
+                Effect.catchTag("ForwardChannelError", () =>
                   Effect.succeed(forwardFailure(forward.channel.closeCause, { host, port })),
                 ),
               );

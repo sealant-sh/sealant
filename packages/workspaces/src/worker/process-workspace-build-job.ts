@@ -85,6 +85,7 @@ import {
   type LaunchMaterialStager,
 } from "../runtime/launch-material.js";
 import type { RuntimeLaunch } from "../runtime/runtime-adapter.js";
+import { runtimeCall } from "../runtime/runtime-call.js";
 import { resolveCredentialInjections } from "./connected-account-resolver.js";
 import {
   egressProxyLaunch,
@@ -598,7 +599,7 @@ const attemptPlanHashReuse = (input: {
     };
     // A prior publish may carry a name from before names were held to the OCI grammar. That is
     // "no image to reuse", and the job rebuilds under a name the client accepts.
-    const registryDigest = yield* Effect.tryPromise(() =>
+    const registryDigest = yield* runtimeCall("reading the prior image's manifest", () =>
       input.registryClient.headManifest(prior.repository, prior.tag).catch((error: unknown) => {
         if (error instanceof RegistryNameError) return null;
         throw error;
@@ -1088,7 +1089,8 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     const found =
       planned === null || imageBuilder.findPublished === undefined
         ? null
-        : yield* Effect.tryPromise(
+        : yield* runtimeCall(
+            "looking for the plan's image in the store",
             () =>
               imageBuilder.findPublished?.({
                 planned,

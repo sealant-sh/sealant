@@ -165,9 +165,9 @@ const parseInstance = (row: WorkspaceRuntimeInstance) =>
     };
   });
 
-const withWorkspaceRuntimeInstanceRepoError = <A>(
+const withWorkspaceRuntimeInstanceRepoError = <A, E>(
   operation: WorkspaceRuntimeInstanceRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceRuntimeInstanceRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => mapWorkspaceRuntimeInstanceRepoError(operation, cause)),

@@ -36,7 +36,7 @@ export class InferenceUsageRepo extends Context.Service<
   InferenceUsageRepoService
 >()("@sealant/db/InferenceUsageRepo") {}
 
-const withRepoError = <A>(operation: string, effect: Effect.Effect<A, unknown>) =>
+const withRepoError = <A, E>(operation: string, effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.mapError(
       (cause) =>

@@ -34,7 +34,7 @@ const healthyDaemon = () => {
               outcome: {
                 case: "ok",
                 value: {
-                  result: { case: "health", value: create(HealthReportSchema, { ok: true }) },
+                  result: { case: "health", value: create(HealthReportSchema, {}) },
                 },
               },
             },

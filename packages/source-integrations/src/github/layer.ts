@@ -42,9 +42,9 @@ const mapGitHubSourceIntegrationError = (
   });
 };
 
-const withGitHubSourceIntegrationError = <A>(
+const withGitHubSourceIntegrationError = <A, E>(
   operation: GitHubSourceIntegrationOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, GitHubSourceIntegrationError> => {
   return effect.pipe(Effect.mapError((cause) => mapGitHubSourceIntegrationError(operation, cause)));
 };
@@ -128,7 +128,12 @@ const makeGitHubSourceIntegration = (
     return withGitHubSourceIntegrationError(
       input.operation,
       Effect.gen(function* () {
-        const response = yield* Effect.tryPromise(() => fetchImpl(input.url, input.init));
+        const failed = (cause: unknown) => mapGitHubSourceIntegrationError(input.operation, cause);
+        // The fiber's signal: an interrupted request (a timeout, a shutdown) is aborted.
+        const response = yield* Effect.tryPromise({
+          try: (signal) => fetchImpl(input.url, { ...input.init, signal }),
+          catch: failed,
+        });
 
         if (!response.ok) {
           return yield* new GitHubSourceIntegrationHttpError({
@@ -138,9 +143,12 @@ const makeGitHubSourceIntegration = (
           });
         }
 
-        const payload = yield* Effect.tryPromise(() => response.json());
+        const payload: unknown = yield* Effect.tryPromise({
+          try: () => response.json(),
+          catch: failed,
+        });
 
-        return yield* Effect.try(() => input.parse(payload));
+        return yield* Effect.try({ try: () => input.parse(payload), catch: failed });
       }),
     );
   };

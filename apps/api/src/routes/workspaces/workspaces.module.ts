@@ -167,7 +167,7 @@ import {
   withPinnedEgressPolicy,
   type WorkspaceSshGatewayConfig,
 } from "@sealant/workspaces";
-import { Cause, type Context, Duration, Effect, Option, Result } from "effect";
+import { Cause, type Context, Duration, Effect, Option, Result, Schema } from "effect";
 import { z } from "zod";
 
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
@@ -197,6 +197,18 @@ import {
   parseAllowedCaptureOrigins,
 } from "./credential-destinations.js";
 import { currentWorkspaceRuntime, currentWorkspaceRuntimes } from "./current-runtime.js";
+
+/** The build job could not be queued; `message` is the queue's own. */
+class BuildJobPublishError extends Schema.TaggedError<BuildJobPublishError>()(
+  "BuildJobPublishError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
+
+const buildJobPublishError = (cause: unknown): BuildJobPublishError =>
+  new BuildJobPublishError({
+    message: toErrorMessage(cause, "Failed to enqueue workspace build job."),
+    cause,
+  });
 
 interface WorkspaceEventDraft {
   readonly workspaceId: string;
@@ -2050,7 +2062,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
         jobId,
         trace: requestTrace,
       }),
-    catch: (error) => error,
+    catch: (cause) => buildJobPublishError(cause),
   }).pipe(
     Effect.catch((error) =>
       Effect.gen(function* () {
@@ -4128,7 +4140,7 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   const buildTrace = yield* currentTraceCarrier;
   yield* Effect.tryPromise({
     try: () => workspaceBuildJobPublisher.publishRequested({ jobId, trace: buildTrace }),
-    catch: (error) => error,
+    catch: (cause) => buildJobPublishError(cause),
   }).pipe(
     Effect.catch((error) =>
       Effect.gen(function* () {

@@ -95,9 +95,9 @@ export const workspaceSessionRepoErrorSchema = Schema.Union([
 
 export type WorkspaceSessionRepoError = typeof workspaceSessionRepoErrorSchema.Type;
 
-const withRepoError = <A>(
+const withRepoError = <A, E>(
   operation: WorkspaceSessionRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceSessionRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => {

@@ -36,6 +36,7 @@ import {
   type KeepFreshOutcome,
   type KeepFreshPush,
 } from "./keep-fresh.js";
+import { fromPromise } from "./sweep.js";
 
 /** How often the sweeper scans. Google access tokens live 60 minutes. */
 export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1_000;
@@ -185,7 +186,9 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         (provisioned) =>
           Effect.gen(function* () {
             const runRefresh = input.runRefresh ?? defaultRunAntigravityRefresh;
-            const result = yield* Effect.tryPromise(() => runRefresh(provisioned.home)).pipe(
+            const result = yield* fromPromise("antigravity_refresh", () =>
+              runRefresh(provisioned.home),
+            ).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
                   Effect.as(undefined),

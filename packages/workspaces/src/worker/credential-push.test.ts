@@ -22,6 +22,7 @@ import { TestClock } from "effect/testing";
 
 import { HOME_SCRIPT_EXIT, type HomeCredentialChannel } from "../runtime/home-credentials.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
+import { TransportError } from "../sealantd/runtime.js";
 import { instancesHoldingAccount, pushCredentialCopy } from "./credential-push.js";
 
 /** An account as `getById` answers it: none of these is the owner's default. */
@@ -530,7 +531,16 @@ describe("pushCredentialCopy into homes", () => {
         provider: "claude",
         copyJson: "{}",
         controlChannel: silentLaunchChannel,
-        homeChannel: { run: () => Effect.fail(new Error("the executor did not answer")) },
+        homeChannel: {
+          run: () =>
+            Effect.fail(
+              new TransportError({
+                operation: "exec",
+                message: "the executor did not answer",
+                cause: undefined,
+              }),
+            ),
+        },
       });
       expect(summary).toMatchObject({ written: 0, failed: 1 });
       expect([...homes.placementRows.values()].map((row) => row.state)).toEqual(["pending"]);

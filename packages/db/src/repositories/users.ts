@@ -34,9 +34,9 @@ export type UserRepoError = UserRepoUnexpectedError;
 
 type UserRepoOperation = typeof userRepoOperationSchema.Type;
 
-const withUserRepoError = <A>(
+const withUserRepoError = <A, E>(
   operation: UserRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, UserRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => {

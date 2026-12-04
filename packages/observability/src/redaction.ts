@@ -990,15 +990,32 @@ export const redactingReporter = (
 };
 
 /**
+ * An observed cause as the process's last word: each failure, now plain redacted data of no
+ * declared type, is carried as a defect. Nothing recovers from it: only the runtime reads it, to
+ * log it and exit 1, as it does for a failure.
+ */
+const asLastWord = (cause: Cause.Cause<unknown>): Cause.Cause<never> =>
+  Cause.fromReasons(
+    cause.reasons.map(
+      (reason): Cause.Reason<never> =>
+        Cause.isFailReason(reason)
+          ? Cause.makeDieReason(reason.error).annotate(Context.makeUnsafe(reason.annotations))
+          : Cause.isDieReason(reason)
+            ? reason
+            : Cause.makeInterruptReason(reason.fiberId).annotate(
+                Context.makeUnsafe(reason.annotations),
+              ),
+    ),
+  );
+
+/**
  * `effect` (the process's main effect) with its failure observed before it leaves: the runtime's
  * own failure logger (`NodeRuntime.runMain` logs a failed main effect outside every layer the
- * effect provides) then prints plain, redacted data. Interruption stays interruption, so a clean
- * shutdown is still quiet.
+ * effect provides) then prints plain, redacted data, and the process exits 1. Interruption stays
+ * interruption, so a clean shutdown is still quiet.
  */
-export const observedMain = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, unknown, R> =>
-  effect.pipe(Effect.catchCause((cause) => Effect.failCause(observedCause(cause))));
+export const observedMain = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, never, R> =>
+  effect.pipe(Effect.catchCause((cause) => Effect.failCause(asLastWord(observedCause(cause)))));
 
 /** Every observer in place, wrapped as the module comment says. */
 export const CredentialRedactionLive: Layer.Layer<never> = Layer.mergeAll(

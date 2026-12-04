@@ -103,8 +103,8 @@ export class BoatTunnelRepo extends Context.Service<BoatTunnelRepo, BoatTunnelRe
 
 const parse = <A>(run: () => A) =>
   Effect.try({ try: run, catch: () => new BoatTunnelStoreError("invalid-record") });
-const boundary = <A, R>(
-  effect: Effect.Effect<A, unknown, R>,
+const boundary = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, BoatTunnelStoreError, R> =>
   effect.pipe(
     Effect.mapError((error) =>

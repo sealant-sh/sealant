@@ -18,6 +18,7 @@ import {
   type LaunchMaterialStager,
 } from "../runtime/launch-material.js";
 import { isRemovalPending, type RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
+import { runtimeCall } from "../runtime/runtime-call.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -156,7 +157,9 @@ const runtimeState = (
   if (inspect === undefined) {
     return Effect.succeed("running");
   }
-  return Effect.tryPromise((signal) => inspect.call(adapter, { resourceId }, { signal })).pipe(
+  return runtimeCall("inspecting the runtime", (signal) =>
+    inspect.call(adapter, { resourceId }, { signal }),
+  ).pipe(
     Effect.map((result) => result.state),
     Effect.catchCause((cause) =>
       Effect.logWarning(
@@ -386,7 +389,7 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
   // (best-effort — a directory the container re-owned must not fail a stop that already
   // happened: that failure used to strand the row), settle the workspace row.
   const finishStop = Effect.gen(function* () {
-    yield* Effect.tryPromise(() =>
+    yield* runtimeCall("removing staged launch material", () =>
       (options.launchMaterialStager ?? hostDirectoryLaunchMaterialStager).removeAll(options.runId),
     ).pipe(swallowingFailure("launch-material removal"));
     yield* settleWorkspaceRow;

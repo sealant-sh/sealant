@@ -229,7 +229,7 @@ export const persistClaudeCredentialsIfNewer = Effect.fn(
   return outcome;
 });
 
-export interface SyncBackClaudeCredentialsInput<R = never> {
+export interface SyncBackClaudeCredentialsInput<R = never, E = never> {
   /** The launch blueprint (re-derived from the stored attempt snapshot; carries only refs). */
   readonly blueprint: NewWorkspace;
   /**
@@ -244,7 +244,7 @@ export interface SyncBackClaudeCredentialsInput<R = never> {
    * Reads the workspace's current `$HOME/.claude/.credentials.json` contents (e.g. an exec into
    * the container). May fail — the container can already be gone; that only warns.
    */
-  readonly readCredentialsJson: () => Effect.Effect<string, unknown, R>;
+  readonly readCredentialsJson: () => Effect.Effect<string, E, R>;
 }
 
 const warn = (message: string, cause?: unknown): Effect.Effect<void> =>
@@ -260,8 +260,8 @@ const warn = (message: string, cause?: unknown): Effect.Effect<void> =>
  * are touched (decided by decrypting the STORED payload, not the db `kind` column). Never fails:
  * every abnormal condition is reported as a log line so the surrounding job is unaffected.
  */
-export const syncBackClaudeCredentials = Effect.fnUntraced(function* <R = never>(
-  input: SyncBackClaudeCredentialsInput<R>,
+export const syncBackClaudeCredentials = Effect.fnUntraced(function* <R = never, E = never>(
+  input: SyncBackClaudeCredentialsInput<R, E>,
 ) {
   const claudeAccountIds: string[] = [];
 

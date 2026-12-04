@@ -2568,6 +2568,15 @@ export type SessionStatus = "starting" | "running" | "exited" | "failed";
 export interface SessionOutputChunk {
   readonly sequence: bigint;
   readonly data: Uint8Array;
+  /**
+   * Set when records before this one are gone: the records from `skippedFrom` up to before
+   * `sequence` could not be sent (the run's record lost them, or the run's output budget withheld
+   * their bytes), as the control plane said. Absent when it said none are.
+   *
+   * The session's last chunk has no bytes when output was skipped just before it ended: it says
+   * only that the records from `skippedFrom` up to before `sequence` are gone.
+   */
+  readonly skippedFrom?: bigint;
 }
 
 /** A point-in-time report of an interactive session's lifecycle. */
@@ -2606,6 +2615,11 @@ export interface InteractiveSession {
    * A stream connection that sends nothing (no output, no heartbeat) for `idleTimeoutMs` is taken
    * for dead, a half-open socket behind a proxy or a laptop that slept, and is reopened from the
    * next sequence. Default 45 s: three of the control plane's 15-second heartbeats.
+   *
+   * The stream throws a `SealantApiError` (code `SealantStreamRefusedError`) when the control plane
+   * ends it for good: the access token it was opened with was revoked or expired (`reason`
+   * `revoked`), or a reconnect is refused with a status asking again cannot change (401, 403,
+   * 404, …).
    */
   output(options?: {
     readonly from?: bigint;

@@ -77,6 +77,7 @@ import {
   type RuntimeAdapterLifecycle,
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
+import { runtimeCall } from "../runtime/runtime-call.js";
 import type { SealantRuntime } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
@@ -202,7 +203,7 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
         ledger: options.captureDrain?.ledger,
         runId: instance.runId,
         ticket: removal.ticket,
-        remove: Effect.tryPromise((signal) =>
+        remove: runtimeCall("the runtime's removal of the executor", (signal) =>
           adapter.stop(
             {
               resourceId,
@@ -255,9 +256,9 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
           }),
         );
       }
-      yield* Effect.tryPromise(() => stager.removeAll(instance.runId)).pipe(
-        swallowingFailure("removing staged launch material", instance.runId),
-      );
+      yield* runtimeCall("removing staged launch material", () =>
+        stager.removeAll(instance.runId),
+      ).pipe(swallowingFailure("removing staged launch material", instance.runId));
     });
 
   let recorded = 0;
@@ -277,7 +278,7 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
     const inspections = yield* Effect.forEach(
       owned,
       (instance) =>
-        Effect.tryPromise((signal) =>
+        runtimeCall("inspecting the runtime", (signal) =>
           inspect.call(adapter, { resourceId: instance.resourceId ?? "" }, { signal }),
         ).pipe(
           Effect.catchCause((cause) =>
@@ -495,7 +496,7 @@ const removeStoppedRemains = (
         continue;
       }
       const where = `run ${instance.runId} (${adapter.id} ${instance.reference ?? resourceId})`;
-      yield* Effect.tryPromise((signal) =>
+      yield* runtimeCall("the runtime's removal of the executor's remains", (signal) =>
         adapter.stop(
           {
             resourceId,
@@ -514,9 +515,9 @@ const removeStoppedRemains = (
           ),
         ),
         Effect.andThen(
-          Effect.tryPromise(() => stager.removeAll(instance.runId)).pipe(
-            swallowingFailure("removing staged launch material", instance.runId),
-          ),
+          runtimeCall("removing staged launch material", () =>
+            stager.removeAll(instance.runId),
+          ).pipe(swallowingFailure("removing staged launch material", instance.runId)),
         ),
         Effect.catchCause((cause) =>
           Effect.logWarning(
@@ -623,7 +624,7 @@ const settleUnsettledExecutors = (
         if (!captureSourced) {
           return;
         }
-        const inspection = yield* Effect.tryPromise((signal) =>
+        const inspection = yield* runtimeCall("inspecting the runtime", (signal) =>
           inspect.call(adapter, { resourceId }, { signal }),
         );
         // Only a drain lets a RUNNING executor go: the policy weighs recorded evidence only for
@@ -846,7 +847,9 @@ const runtimeReportsState = (
   if (inspect === undefined) {
     return Effect.succeed("running");
   }
-  return Effect.tryPromise((signal) => inspect.call(adapter, { resourceId }, { signal })).pipe(
+  return runtimeCall("inspecting the runtime", (signal) =>
+    inspect.call(adapter, { resourceId }, { signal }),
+  ).pipe(
     Effect.map((result) => result.state),
     fallingBackTo(
       `Runtime exit reconciler: inspecting ${adapter.id} runtime ${resourceId}`,

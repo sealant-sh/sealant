@@ -56,6 +56,7 @@ import { linkedToRequest, logFailure, requestOpened } from "@sealant/observabili
 import {
   DaemonSessionId,
   daemonSignalFromPosix,
+  type SealantError,
   SealantRuntime,
   type SealantSession,
 } from "@sealant/workspaces";
@@ -309,7 +310,7 @@ export const SessionAttachRoute = HttpRouter.add(
               call: (
                 daemon: SealantSession,
                 daemonSessionId: string,
-              ) => Effect.Effect<void, unknown>,
+              ) => Effect.Effect<void, SealantError>,
             ): Effect.Effect<void> => {
               if (!drives || Option.isNone(connected) || daemonSessionId === null) {
                 return refuseUndriven(operation);

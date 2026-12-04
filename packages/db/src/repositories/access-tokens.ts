@@ -58,9 +58,9 @@ export const accessTokenRepoErrorSchema = Schema.Union([
 
 export type AccessTokenRepoError = typeof accessTokenRepoErrorSchema.Type;
 
-const withRepoError = <A>(
+const withRepoError = <A, E>(
   operation: AccessTokenRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, AccessTokenRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => {

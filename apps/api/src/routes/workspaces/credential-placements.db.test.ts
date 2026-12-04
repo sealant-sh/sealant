@@ -35,6 +35,7 @@ import {
   pushCredentialCopy,
   sweepCredentialPlacements,
   type HomeCredentialChannel,
+  TransportError,
 } from "@sealant/workspaces";
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -83,7 +84,14 @@ const executor = () => {
   const channel: HomeCredentialChannel = {
     run: (_target, script, stdin) =>
       Effect.suspend(() => {
-        if (fail) return Effect.fail(new Error("fake executor unavailable"));
+        if (fail)
+          return Effect.fail(
+            new TransportError({
+              operation: "exec",
+              message: "fake executor unavailable",
+              cause: undefined,
+            }),
+          );
         const home = script.match(/home='([^']+)'/)?.[1] ?? "";
         const paths = [...script.matchAll(/f="\$home\/([^"\n]+)"/g)].map(
           (match) => `${home}/${match[1]}`,

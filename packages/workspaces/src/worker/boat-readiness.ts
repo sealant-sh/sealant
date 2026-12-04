@@ -148,7 +148,7 @@ const make: Effect.Effect<
     }).pipe(Effect.retry(LAUNCH_RETRIES));
     return yield* observe(target).pipe(Effect.retry(readinessRetries(deadline)));
   });
-  const boundary = <A>(effect: Effect.Effect<A, unknown>): Effect.Effect<A, BoatReadinessError> =>
+  const boundary = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, BoatReadinessError> =>
     effect.pipe(
       Effect.timeout(LAUNCH_BUDGET_MS),
       Effect.mapError((error) =>

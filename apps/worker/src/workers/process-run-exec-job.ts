@@ -11,6 +11,7 @@ import {
   ConnectedAccountRepo,
   type RunExecClaim,
   RunExecDispatchRepo,
+  type RunExecDispatchRepoError,
   RunRepo,
   WorkspaceAttemptRepo,
   WorkspaceRepo,
@@ -47,9 +48,14 @@ import {
   type SealantTargetDerivationOptions,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Cause, Clock, Duration, Effect, Result, type Tracer } from "effect";
+import { Cause, Clock, Duration, Effect, Result, Schema, type Tracer } from "effect";
 
 /** How long `dotfiles.apply` may take to answer: the clone and the apply, not the bootstrap. */
+/** A run-exec job could not start its run: the run, its workspace or its executor is missing. */
+export class RunExecJobError extends Schema.TaggedError<RunExecJobError>()("RunExecJobError", {
+  message: Schema.String,
+}) {}
+
 const DOTFILES_APPLY_TIMEOUT = Duration.minutes(10);
 /** How long a bootstrap (`./install.sh`) may run before it is stopped and its run fails. */
 const DOTFILES_BOOTSTRAP_TIMEOUT = Duration.minutes(30);
@@ -91,26 +97,30 @@ const resolveRuntimeTarget = (runId: string, targetOptions: SealantTargetDerivat
 
     const run = yield* runs.getRunById(runId);
     if (run === undefined) {
-      return yield* Effect.fail(new Error(`Run not found: ${runId}`));
+      return yield* Effect.fail(new RunExecJobError({ message: `Run not found: ${runId}` }));
     }
     const workspace = yield* workspaces.getWorkspaceById(run.workspaceId);
     if (workspace === undefined || workspace.latestRunId === null) {
       return yield* Effect.fail(
-        new Error(`Workspace ${run.workspaceId} has no active attempt for run ${runId}.`),
+        new RunExecJobError({
+          message: `Workspace ${run.workspaceId} has no active attempt for run ${runId}.`,
+        }),
       );
     }
     const instance = yield* runtimeInstances.getRuntimeInstanceByRunId(workspace.latestRunId);
     if (instance === undefined) {
       return yield* Effect.fail(
-        new Error(`Workspace ${run.workspaceId} has no runtime instance for run ${runId}.`),
+        new RunExecJobError({
+          message: `Workspace ${run.workspaceId} has no runtime instance for run ${runId}.`,
+        }),
       );
     }
     const target = sealantTargetForRuntimeInstance(instance, targetOptions);
     if (target === undefined) {
       return yield* Effect.fail(
-        new Error(
-          `Workspace ${run.workspaceId} is not reachable for run ${runId}: ${describeUnaddressableRuntimeInstance(instance, targetOptions)}.`,
-        ),
+        new RunExecJobError({
+          message: `Workspace ${run.workspaceId} is not reachable for run ${runId}: ${describeUnaddressableRuntimeInstance(instance, targetOptions)}.`,
+        }),
       );
     }
     // attemptId keys the stored attempt snapshot, from which the sync-back re-derives the launch
@@ -307,6 +317,12 @@ type ExecuteRunRequirements =
   | SealantRuntime
   | TelemetrySink;
 
+/** Every way executing a claimed run can fail. */
+export type ExecuteRunError = Effect.Error<ReturnType<typeof executeClaimedRun>>;
+
+/** The dispatch's own failures: claiming, renewing and deleting it, and reading its run. */
+type RunExecDispatchError = RunExecDispatchRepoError;
+
 /** Exactly one framing, and a user only on the exec framing: why a job is refused, or none. */
 const framingProblem = (options: ProcessRunExecJobOptions): string | undefined => {
   const { command, commands, dotfiles, user } = options;
@@ -323,9 +339,7 @@ const framingProblem = (options: ProcessRunExecJobOptions): string | undefined =
  * A run already moved to `running` for this worker: resolve its executor, exec and capture, read
  * its changes, mark it terminal. Every exit path moves the run off `running`.
  */
-const executeClaimedRun = (
-  options: ProcessRunExecJobOptions,
-): Effect.Effect<void, unknown, ExecuteRunRequirements> =>
+const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const { command, commands, dotfiles, user } = options;
@@ -397,11 +411,11 @@ const executeClaimedRun = (
  */
 export const processRunExecJobEffect = (
   options: ProcessRunExecJobOptions,
-): Effect.Effect<void, unknown, ExecuteRunRequirements> =>
+): Effect.Effect<void, ExecuteRunError, ExecuteRunRequirements> =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const problem = framingProblem(options);
-    if (problem !== undefined) return yield* Effect.fail(new Error(problem));
+    if (problem !== undefined) return yield* Effect.fail(new RunExecJobError({ message: problem }));
     const claim = yield* runs.claimRunForExec({ id: options.runId });
     const action = runExecClaimAction(claim);
     if (action === "skip-terminal") {
@@ -413,7 +427,9 @@ export const processRunExecJobEffect = (
       return;
     }
     if (action === "fail-missing") {
-      return yield* Effect.fail(new Error(`Run-exec job for unknown run ${options.runId}.`));
+      return yield* Effect.fail(
+        new RunExecJobError({ message: `Run-exec job for unknown run ${options.runId}.` }),
+      );
     }
     if (action === "fail-already-running") {
       yield* runs
@@ -494,17 +510,20 @@ export interface ProcessRunExecDispatchOptions extends Pick<
  */
 export const processRunExecDispatchEffect = (
   options: ProcessRunExecDispatchOptions,
-): Effect.Effect<void, unknown, ExecuteRunRequirements | RunExecDispatchRepo> =>
-  runDispatchedRun(options, executeClaimedRun);
+): Effect.Effect<
+  void,
+  ExecuteRunError | RunExecDispatchError,
+  ExecuteRunRequirements | RunExecDispatchRepo
+> => runDispatchedRun(options, executeClaimedRun);
 
 /**
  * {@link processRunExecDispatchEffect} with the claimed run's execution given: the framings above
  * in production, a stand-in in tests.
  */
-export const runDispatchedRun = <R>(
+export const runDispatchedRun = <E, R>(
   options: ProcessRunExecDispatchOptions,
-  execute: (options: ProcessRunExecJobOptions) => Effect.Effect<void, unknown, R>,
-): Effect.Effect<void, unknown, R | RunRepo | RunExecDispatchRepo> =>
+  execute: (options: ProcessRunExecJobOptions) => Effect.Effect<void, E, R>,
+): Effect.Effect<void, E | RunExecDispatchError, R | RunRepo | RunExecDispatchRepo> =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const dispatches = yield* RunExecDispatchRepo;

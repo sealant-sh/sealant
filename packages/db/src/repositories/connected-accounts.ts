@@ -112,9 +112,9 @@ const API_KEY_KIND = "api-key";
 const revisionAfterStoring = (payloadSha256: string) =>
   sql`case when ${connectedAccounts.payloadSha256} = ${payloadSha256} then ${connectedAccounts.credentialRevision} else ${connectedAccounts.credentialRevision} + 1 end`;
 
-const withConnectedAccountRepoError = <A>(
+const withConnectedAccountRepoError = <A, E>(
   operation: ConnectedAccountRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, ConnectedAccountRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapConnectedAccountRepoError(operation, cause)));
 };

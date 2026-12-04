@@ -88,9 +88,9 @@ export const mapTelemetrySinkError = (
   });
 };
 
-export const withTelemetrySinkError = <A, R>(
+export const withTelemetrySinkError = <A, E, R>(
   operation: TelemetrySinkOperation,
-  effect: Effect.Effect<A, unknown, R>,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, TelemetrySinkError, R> =>
   effect.pipe(Effect.mapError((cause) => mapTelemetrySinkError(operation, cause)));
 
@@ -134,9 +134,9 @@ export const mapArtifactStoreError = (
   });
 };
 
-export const withArtifactStoreError = <A, R>(
+export const withArtifactStoreError = <A, E, R>(
   operation: ArtifactStoreOperation,
-  effect: Effect.Effect<A, unknown, R>,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, ArtifactStoreError, R> =>
   effect.pipe(Effect.mapError((cause) => mapArtifactStoreError(operation, cause)));
 
@@ -154,9 +154,9 @@ export class TelemetryProjectorUnexpectedError extends Schema.TaggedError<Teleme
 export const telemetryProjectorErrorSchema = Schema.Union([TelemetryProjectorUnexpectedError]);
 export type TelemetryProjectorError = typeof telemetryProjectorErrorSchema.Type;
 
-export const withTelemetryProjectorError = <A, R>(
+export const withTelemetryProjectorError = <A, E, R>(
   operation: TelemetryProjectorOperation,
-  effect: Effect.Effect<A, unknown, R>,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, TelemetryProjectorError, R> =>
   effect.pipe(
     Effect.mapError((cause) => {
@@ -234,9 +234,9 @@ export const mapTelemetryQueryError = (
   });
 };
 
-export const withTelemetryQueryError = <A, R>(
+export const withTelemetryQueryError = <A, E, R>(
   operation: TelemetryQueryOperation,
-  effect: Effect.Effect<A, unknown, R>,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, TelemetryQueryError, R> =>
   effect.pipe(Effect.mapError((cause) => mapTelemetryQueryError(operation, cause)));
 
@@ -254,9 +254,9 @@ export class TelemetryIngesterUnexpectedError extends Schema.TaggedError<Telemet
 export const telemetryIngesterErrorSchema = Schema.Union([TelemetryIngesterUnexpectedError]);
 export type TelemetryIngesterError = typeof telemetryIngesterErrorSchema.Type;
 
-export const withTelemetryIngesterError = <A, R>(
+export const withTelemetryIngesterError = <A, E, R>(
   operation: TelemetryIngesterOperation,
-  effect: Effect.Effect<A, unknown, R>,
+  effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, TelemetryIngesterError, R> =>
   effect.pipe(
     Effect.mapError((cause) => {
