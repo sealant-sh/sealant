@@ -314,14 +314,22 @@ export const bridgeChannel = (
     const cause = channel.closeCause;
     if (relayExit && cause?.kind === "remote") {
       const { exitCode, signal } = cause.end;
+      // sealantd ended the stream with a reason, such as an attachment that fell behind the
+      // session's journal: output may be missing, so it must not read as a clean exit.
+      const failure =
+        cause.end.error === undefined || cause.end.error === "" ? undefined : cause.end.error;
       if (typeof signal === "number" && SIGNAL_NAMES[signal] !== undefined) {
         // Process died from a signal: relay a proper SSH `exit-signal`.
-        sshChannel.exit(SIGNAL_NAMES[signal], false, cause.end.error ?? "");
-      } else if (typeof exitCode === "number") {
-        sshChannel.exit(exitCode);
-      } else if (typeof signal === "number") {
-        // Unknown signal number: fall back to a non-zero exit-status so the client sees failure.
-        sshChannel.exit(1);
+        sshChannel.exit(SIGNAL_NAMES[signal], false, failure ?? "");
+      } else {
+        if (failure !== undefined) tellClient(sshChannel, `\nsealant: ${failure}\n`);
+        if (typeof exitCode === "number" && (exitCode !== 0 || failure === undefined)) {
+          sshChannel.exit(exitCode);
+        } else if (failure !== undefined || typeof signal === "number") {
+          // A cut-off stream, or an unknown signal number: a non-zero exit-status, so the client
+          // sees failure.
+          sshChannel.exit(1);
+        }
       }
     }
     sshChannel.end();
@@ -360,5 +368,10 @@ export const bridgeForward = (
     closeQuietly(() => channel.destroy());
     return;
   }
-  bridgeChannel({ sshChannel, channel, clientData: "channel", relayExit: false });
+  bridgeChannel({
+    sshChannel,
+    channel,
+    clientData: "channel",
+    relayExit: false,
+  });
 };

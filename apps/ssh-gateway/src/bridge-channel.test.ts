@@ -401,6 +401,40 @@ describe("workspace output relayed to a client that falls behind", () => {
   });
 });
 
+describe("the exit a client sees when the workspace ends the stream", () => {
+  const ended = async (end: { exitCode?: number; error?: string }) => {
+    const client = sshClient();
+    const channel = new Channel("ch_out", connection().transport);
+    bridgeChannel({
+      sshChannel: client.ssh,
+      channel,
+      clientData: "channel",
+      relayExit: true,
+    });
+    channel.pushData(bytes("output\n"));
+    channel.pushEnd(create(StreamEndSchema, end));
+    await settle();
+    return client.seen;
+  };
+
+  it("tells the client why sealantd cut the stream off, and exits 1 rather than 0", async () => {
+    const seen = await ended({
+      exitCode: 0,
+      error: "output attachment fell behind the retained journal; attach again",
+    });
+
+    expect(seen).toEqual([
+      "out:output\n",
+      "err:\nsealant: output attachment fell behind the retained journal; attach again\n",
+      "exit:1",
+    ]);
+  });
+
+  it("relays a clean exit as 0 and writes nothing to stderr", async () => {
+    expect(await ended({ exitCode: 0 })).toEqual(["out:output\n", "exit:0"]);
+  });
+});
+
 describe("a forward whose SSH channel cannot be accepted", () => {
   it("is closed on the workspace at once, not half-closed", () => {
     const link = connection();
