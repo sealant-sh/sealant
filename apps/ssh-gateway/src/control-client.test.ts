@@ -321,23 +321,23 @@ describe("ControlClient channel->command mapping", () => {
   });
 });
 
-describe("ControlClient terminals and the session's pacing", () => {
-  // A sealantd from 0.21.0-next.235 to .237 windows channels but cannot pace a session: a
-  // windowed attach there falls off the session's journal once the client is a few MB behind.
-  const olderDaemon = () => {
-    const daemon = new FakeDaemon();
-    daemon.supports = [CHANNEL_OUTPUT_WINDOW_CAPABILITY];
-    return daemon;
-  };
-  const openedSession = (daemon: FakeDaemon) => {
-    const command = daemon.commands.find((c) => c.case === "openSession");
-    return command?.case === "openSession" ? command.value : undefined;
-  };
-  const attached = (daemon: FakeDaemon) => {
-    const command = daemon.commands.find((c) => c.case === "attachSession");
-    return command?.case === "attachSession" ? command.value : undefined;
-  };
+// A sealantd from 0.21.0-next.235 to .237 windows channels but cannot pace a session: a
+// windowed attach there falls off the session's journal once the client is a few MB behind.
+const olderDaemon = () => {
+  const daemon = new FakeDaemon();
+  daemon.supports = [CHANNEL_OUTPUT_WINDOW_CAPABILITY];
+  return daemon;
+};
+const openedSession = (daemon: FakeDaemon) => {
+  const command = daemon.commands.find((c) => c.case === "openSession");
+  return command?.case === "openSession" ? command.value : undefined;
+};
+const attached = (daemon: FakeDaemon) => {
+  const command = daemon.commands.find((c) => c.case === "attachSession");
+  return command?.case === "attachSession" ? command.value : undefined;
+};
 
+describe("ControlClient terminals and the session's pacing", () => {
   it("opens the session unpaced and attaches without a window unless asked to pace", async () => {
     const daemon = olderDaemon();
     const client = ControlClient.fromStream(daemon);
