@@ -38,11 +38,13 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
     ) =>
       db.transaction(() =>
         Effect.gen(function* () {
-          const consumer = yield* Effect.try({
-            try: () => Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
-            catch: () =>
-              new NativeCatalogStoreError({ operation: "consumer", code: "invalid-input" }),
-          });
+          const consumer = yield* Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)(
+            consumerInput,
+          ).pipe(
+            Effect.mapError(
+              () => new NativeCatalogStoreError({ operation: "consumer", code: "invalid-input" }),
+            ),
+          );
           const [owner] = yield* lock(publicationId);
           if (owner === undefined)
             return yield* Effect.fail(

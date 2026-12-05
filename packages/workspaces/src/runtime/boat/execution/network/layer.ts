@@ -21,6 +21,7 @@ import { BoatGuestAccess } from "../access/service.js";
 import {
   BoatExecutionError,
   attempt,
+  decode,
   bindingOf,
   withoutResources,
   type BoatGuestNetworkInput,
@@ -45,9 +46,7 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
         withoutResources(run)
       )
         return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
-      const network = yield* attempt("invalid-input", () =>
-        Schema.decodeUnknownSync(boatNetworkIntentSchema)(input.network),
-      );
+      const network = yield* decode("invalid-input", boatNetworkIntentSchema)(input.network);
       if (network.epoch !== run.admissionEpoch || network.operationId !== run.admissionOperationId)
         return yield* Effect.fail(new BoatExecutionError({ code: "target-mismatch" }));
       const binding = bindingOf(run, target);

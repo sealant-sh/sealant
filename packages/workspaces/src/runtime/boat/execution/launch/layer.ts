@@ -21,6 +21,7 @@ import { BoatGuestAccess } from "../access/service.js";
 import {
   BoatExecutionError,
   attempt,
+  decode,
   boatLaunchRequest,
   bound,
   canonical,
@@ -133,9 +134,7 @@ export const make: Effect.Effect<
       if (Result.isSuccess(Schema.decodeUnknownResult(boatAgentRefusalSchema)(reply.body)))
         return yield* Effect.fail(new BoatExecutionError({ code: "invalid-reply" }));
     } else {
-      yield* attempt("invalid-reply", () =>
-        Schema.decodeUnknownSync(agentLaunchResponseSchema)(reply.body),
-      );
+      yield* decode("invalid-reply", agentLaunchResponseSchema)(reply.body);
     }
     yield* launches.acceptLaunch(id);
     return "running" as const;
@@ -216,9 +215,7 @@ export const make: Effect.Effect<
       };
     // 2. The tunnel: the gateway shook hands and its resolver answers over UDP and TCP.
     const network = yield* guest.call(connection, "network-status");
-    const tunnel = yield* attempt("invalid-reply", () =>
-      Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(network.body),
-    );
+    const tunnel = yield* decode("invalid-reply", boatAgentNetworkStatusSchema)(network.body);
     if (!tunnel.configured)
       return yield* Effect.fail(notReady(BOAT_AGENT_NETWORK_ROUTE, "network"));
     if (tunnel.handshake !== "verified")

@@ -33,6 +33,7 @@ import {
   CREATING,
   CurrentPrepareTrace,
   attempt,
+  decode,
   hash,
   ownedBy,
   provider,
@@ -134,7 +135,7 @@ export const make: Effect.Effect<
     let run = yield* creating.resolve(input.consumer.runId, input);
     if (run.sandboxId === null)
       return yield* Effect.fail(new BoatAllocationError({ code: "allocation-pending" }));
-    const sandboxId = Schema.decodeUnknownSync(boatSandboxIdSchema)(run.sandboxId);
+    const sandboxId = yield* decode(boatSandboxIdSchema)(run.sandboxId);
     // Read through `observe`: it records what Boat said, the one source of presence.
     const presence = yield* presences
       .observe(run)
@@ -242,6 +243,7 @@ export const make: Effect.Effect<
           reply.stderr !== ""
         )
           throw new Error();
+        // A pure read of one line inside this `try`: its refusal shares the command's diagnostic.
         return Schema.decodeUnknownSync(Uuid)(reply.stdout.trim());
       },
       catch: (error) =>
@@ -263,7 +265,7 @@ export const make: Effect.Effect<
     if (run.target === null)
       run = yield* launches.bind(
         run.runId,
-        Schema.decodeUnknownSync(boatExecutionTargetSchema)({
+        yield* decode(boatExecutionTargetSchema)({
           deploymentId,
           workspaceId: run.workspaceId,
           runId: run.runId,
@@ -422,7 +424,7 @@ export const make: Effect.Effect<
       );
     });
   const prepare = Effect.fn("sealant.boat.prepare_vm")(function* (raw: BoatRunInput) {
-    const input = yield* attempt(() => Schema.decodeUnknownSync(boatRunInputSchema)(raw));
+    const input = yield* decode(boatRunInputSchema)(raw);
     if (!ours({ deploymentId: input.deploymentId, accountId: input.accountId ?? null }))
       return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     const manifestDigest = yield* attempt(() => manifestOf(input));

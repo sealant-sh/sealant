@@ -21,21 +21,20 @@ export const make: Effect.Effect<WorkspaceRuntimeInstanceRepo["Service"], never,
         withWorkspaceRuntimeInstanceRepoError(
           "upsertRuntimeInstance",
           Effect.gen(function* () {
+            const publication =
+              input.publication === undefined
+                ? undefined
+                : yield* Schema.decodeUnknownEffect(workspacePublicationSchema)(input.publication);
+            const imageScope =
+              input.imageScope === undefined
+                ? undefined
+                : yield* Schema.decodeUnknownEffect(nativeImageScopeSchema)(input.imageScope);
             const mutableColumns = {
               status: input.status,
-              ...(input.publication === undefined
+              ...(publication === undefined
                 ? {}
-                : {
-                    publication: Schema.decodeUnknownSync(workspacePublicationSchema)(
-                      input.publication,
-                    ),
-                    publicationId: input.publication.publicationId,
-                  }),
-              ...(input.imageScope === undefined
-                ? {}
-                : {
-                    imageScope: Schema.decodeUnknownSync(nativeImageScopeSchema)(input.imageScope),
-                  }),
+                : { publication, publicationId: publication.publicationId }),
+              ...(imageScope === undefined ? {} : { imageScope }),
               ...(input.adapter === undefined ? {} : { adapter: input.adapter }),
               ...(input.resourceId === undefined ? {} : { resourceId: input.resourceId }),
               ...(input.reference === undefined ? {} : { reference: input.reference }),

@@ -181,6 +181,13 @@ export const absence = (run: BoatRun) =>
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const attempt = <A>(run: () => A) =>
   Effect.try({ try: run, catch: () => new BoatAllocationError({ code: "invalid-input" }) });
+/** `input` decoded with `schema`; a value it refuses is invalid input. */
+export const decode =
+  <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
+  (input: unknown): Effect.Effect<S["Type"], BoatAllocationError> =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(
+      Effect.mapError(() => new BoatAllocationError({ code: "invalid-input" })),
+    );
 /** A call to Boat whose answer, `ok` or Boat's own error, the caller reads itself. */
 export const providerReply = <A>(
   step: BoatLaunchDiagnostic["step"],

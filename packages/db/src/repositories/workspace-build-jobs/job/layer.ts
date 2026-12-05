@@ -25,6 +25,10 @@ export const make: Effect.Effect<WorkspaceBuildJobRepo["Service"], never, Sealan
         withWorkspaceBuildJobRepoError(
           "insertQueuedJob",
           Effect.gen(function* () {
+            const imageScope =
+              input.imageScope === undefined
+                ? undefined
+                : yield* Schema.decodeUnknownEffect(nativeImageScopeSchema)(input.imageScope);
             const [job] = yield* db
               .insert(workspaceBuildJobs)
               .values({
@@ -35,13 +39,7 @@ export const make: Effect.Effect<WorkspaceBuildJobRepo["Service"], never, Sealan
                 repository: input.repository,
                 tag: input.tag,
                 requestPayload: input.requestPayload,
-                ...(input.imageScope === undefined
-                  ? {}
-                  : {
-                      imageScope: Schema.decodeUnknownSync(nativeImageScopeSchema)(
-                        input.imageScope,
-                      ),
-                    }),
+                ...(imageScope === undefined ? {} : { imageScope }),
                 ...(input.secretEnvSealed === undefined
                   ? {}
                   : { secretEnvSealed: input.secretEnvSealed }),

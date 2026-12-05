@@ -15,6 +15,7 @@ import {
   BOAT_CREATE_REPLAY_WINDOW_MS,
   BoatAllocationError,
   attempt,
+  decode,
   firstCreateRejected,
   loadRun,
   ownedBy,
@@ -69,9 +70,7 @@ export const make: Effect.Effect<
       return parsed.value;
     });
     // The same request every time: the key, the labels and the snapshot frozen on the row.
-    const from = yield* attempt(() =>
-      Schema.decodeUnknownSync(boatSnapshotNameSchema)(run.snapshotName),
-    );
+    const from = yield* decode(boatSnapshotNameSchema)(run.snapshotName);
     const create = () =>
       api.create({
         idempotencyKey: run.idempotencyKey,

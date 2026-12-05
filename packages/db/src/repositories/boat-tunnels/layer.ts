@@ -32,8 +32,13 @@ const withoutWallet = <
   ...row
 }: R) => row;
 
-const parse = <A>(run: () => A) =>
-  Effect.try({ try: run, catch: () => new BoatTunnelStoreError({ code: "invalid-record" }) });
+/** `input` decoded with `schema`; a value it refuses is an invalid record. */
+const decode =
+  <S extends Schema.Top & { readonly DecodingServices: never }>(schema: S) =>
+  (input: unknown): Effect.Effect<S["Type"], BoatTunnelStoreError> =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(
+      Effect.mapError(() => new BoatTunnelStoreError({ code: "invalid-record" })),
+    );
 
 const boundary = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
@@ -62,7 +67,7 @@ const update = (
     )
     .returning();
 
-const uuid = (value: string) => parse(() => Schema.decodeUnknownSync(Uuid)(value));
+const uuid = (value: string) => decode(Uuid)(value);
 
 type Dependencies = SealantDB | Scope.Scope;
 
@@ -76,9 +81,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
         .from(boatTunnels)
         .where(eq(boatTunnels.runtimeInstanceId, id));
       if (row === undefined) return undefined;
-      const record = yield* parse(() =>
-        Schema.decodeUnknownSync(boatTunnelReservationSchema)(row.record),
-      );
+      const record = yield* decode(boatTunnelReservationSchema)(row.record);
       if (
         record.binding.target.runtimeInstanceId !== row.runtimeInstanceId ||
         record.binding.gatewayHostId !== row.gatewayHostId ||
@@ -92,20 +95,16 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
     const reserve = Effect.fnUntraced(function* (input: BoatTunnelBinding, reservationId: string) {
       return yield* db.transaction(() =>
         Effect.gen(function* () {
-          const binding = yield* parse(() =>
-            Schema.decodeUnknownSync(boatTunnelBindingSchema)(input),
-          );
+          const binding = yield* decode(boatTunnelBindingSchema)(input);
           const id = binding.target.runtimeInstanceId;
           const [row] = yield* db
             .select()
             .from(boatRuns)
             .where(eq(boatRuns.runId, id))
             .for("update");
-          const run = yield* parse(() =>
-            row === undefined
-              ? undefined
-              : Schema.decodeUnknownSync(boatRunSchema)(withoutWallet(row)),
-          );
+          const run = yield* row === undefined
+            ? Effect.succeed(undefined)
+            : decode(boatRunSchema)(withoutWallet(row));
           // A tunnel is reserved only for a run whose bearer is sealed and that is not fenced.
           if (
             run === undefined ||
@@ -143,14 +142,12 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
             listenPort++
           ) {
             if (taken.has(listenPort)) continue;
-            const record = yield* parse(() =>
-              Schema.decodeUnknownSync(boatTunnelReservationSchema)({
-                binding,
-                reservationId,
-                listenPort,
-                material: null,
-              }),
-            );
+            const record = yield* decode(boatTunnelReservationSchema)({
+              binding,
+              reservationId,
+              listenPort,
+              material: null,
+            });
             yield* db
               .insert(boatTunnels)
               .values({
@@ -189,9 +186,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
       const operation = Effect.uninterruptible(
         Effect.scoped(
           Effect.gen(function* () {
-            const parsed = yield* parse(() =>
-              Schema.decodeUnknownSync(boatTunnelBindingSchema)(binding),
-            );
+            const parsed = yield* decode(boatTunnelBindingSchema)(binding);
             const lockKey = `boat-tunnel:${parsed.target.deploymentId}:${parsed.target.runtimeInstanceId}`;
             const connection = yield* boundary(db.$client.reserve);
             const rows = yield* boundary(
@@ -216,12 +211,8 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
       input: BoatTunnelReservation,
       value: BoatTunnelMaterial,
     ) {
-      const previous = yield* parse(() =>
-        Schema.decodeUnknownSync(boatTunnelReservationSchema)(input),
-      );
-      const material = yield* parse(() =>
-        Schema.decodeUnknownSync(boatTunnelMaterialSchema)(value),
-      );
+      const previous = yield* decode(boatTunnelReservationSchema)(input);
+      const material = yield* decode(boatTunnelMaterialSchema)(value);
       if (previous.closeId !== undefined)
         return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
       if (previous.material !== null)
@@ -256,9 +247,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
         boundary(
           db.transaction((tx) =>
             Effect.gen(function* () {
-              const before = yield* parse(() =>
-                Schema.decodeUnknownSync(boatTunnelReservationSchema)(previous),
-              );
+              const before = yield* decode(boatTunnelReservationSchema)(previous);
               const target = before.binding.target;
               const [row] = yield* tx
                 .select()
@@ -273,13 +262,11 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
                 (before.updates?.length ?? 0) !== 0
               )
                 return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
-              const next = yield* parse(() =>
-                Schema.decodeUnknownSync(boatTunnelReservationSchema)({
-                  ...before,
-                  absent: true,
-                  released: true,
-                }),
-              );
+              const next = yield* decode(boatTunnelReservationSchema)({
+                ...before,
+                absent: true,
+                released: true,
+              });
               const saved = yield* get(target.runtimeInstanceId, tx);
               if (isDeepStrictEqual(saved, next)) return;
               if (!isDeepStrictEqual(saved, before))
@@ -305,9 +292,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
       beginUpdate: (previous, operationId) =>
         boundary(
           Effect.gen(function* () {
-            const before = yield* parse(() =>
-              Schema.decodeUnknownSync(boatTunnelReservationSchema)(previous),
-            );
+            const before = yield* decode(boatTunnelReservationSchema)(previous);
             const id = yield* uuid(operationId);
             if (before.closeId !== undefined || (before.updates?.length ?? 0) >= 16)
               return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
@@ -354,9 +339,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
           previous.binding,
           boundary(
             Effect.gen(function* () {
-              const before = yield* parse(() =>
-                Schema.decodeUnknownSync(boatTunnelReservationSchema)(previous),
-              );
+              const before = yield* decode(boatTunnelReservationSchema)(previous);
               const id = yield* uuid(closeId);
               if (before.closeId !== undefined && before.closeId !== id)
                 return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
@@ -380,12 +363,8 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
       configure: (previous, input) =>
         boundary(
           Effect.gen(function* () {
-            const before = yield* parse(() =>
-              Schema.decodeUnknownSync(boatTunnelReservationSchema)(previous),
-            );
-            const network = yield* parse(() =>
-              Schema.decodeUnknownSync(boatNetworkIntentSchema)(input),
-            );
+            const before = yield* decode(boatTunnelReservationSchema)(previous);
+            const network = yield* decode(boatNetworkIntentSchema)(input);
             if (before.closeId !== undefined)
               return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
             if (before.material === null)
@@ -394,11 +373,9 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               .select()
               .from(boatRuns)
               .where(eq(boatRuns.runId, before.binding.target.runtimeInstanceId));
-            const run = yield* parse(() =>
-              row === undefined
-                ? undefined
-                : Schema.decodeUnknownSync(boatRunSchema)(withoutWallet(row)),
-            );
+            const run = yield* row === undefined
+              ? Effect.succeed(undefined)
+              : decode(boatRunSchema)(withoutWallet(row));
             if (
               run === undefined ||
               !["installed", "issued", "running"].includes(boatRunLaunchPhase(run)) ||

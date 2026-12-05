@@ -30,10 +30,9 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
     const { get, required, runtimeOf } = makeQueries(db);
 
     const reserve = Effect.fnUntraced(function* (raw: BoatRunInput, manifestDigest: string) {
-      const input = yield* Effect.try({
-        try: () => Schema.decodeUnknownSync(boatRunInputSchema)(raw),
-        catch: () => new BoatRunStoreError({ code: "invalid-record" }),
-      });
+      const input = yield* Schema.decodeUnknownEffect(boatRunInputSchema)(raw).pipe(
+        Effect.mapError(() => new BoatRunStoreError({ code: "invalid-record" })),
+      );
       const { consumer, publication, scope } = input;
       return yield* db.transaction(() =>
         Effect.gen(function* () {

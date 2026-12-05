@@ -4058,13 +4058,14 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
     egress.getPolicy(workspace.id),
     "Failed to load the workspace's network policy.",
   );
-  const launchedSpec = yield* Effect.try({
-    try: () => withPinnedEgressPolicy(recordedSpec, pinnedPolicy),
-    catch: (error) =>
-      new WorkspaceInternalServerError({
-        message: toErrorMessage(error, "The workspace's stored network policy does not parse."),
-      }),
-  });
+  const launchedSpec = yield* withPinnedEgressPolicy(recordedSpec, pinnedPolicy).pipe(
+    Effect.mapError(
+      (error) =>
+        new WorkspaceInternalServerError({
+          message: toErrorMessage(error, "The workspace's stored network policy does not parse."),
+        }),
+    ),
+  );
   yield* refuseUnsupportedRuntimeRequest(runtimeFamily, launchedSpec);
   const tombstones = yield* withInternalError(
     egress.tombstones(workspace.id),

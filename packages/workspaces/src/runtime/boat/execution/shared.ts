@@ -228,6 +228,16 @@ export type BoatExecutionErrorCode =
 export type Failure = BoatExecutionError | BoatRunStoreError | CredentialCipherError;
 export const attempt = <A>(code: BoatExecutionError["code"], run: () => A) =>
   Effect.try({ try: run, catch: () => new BoatExecutionError({ code }) });
+/** `input` decoded with `schema`; a value it refuses fails with `code`. */
+export const decode =
+  <S extends Schema.Top & { readonly DecodingServices: never }>(
+    code: BoatExecutionError["code"],
+    schema: S,
+  ) =>
+  (input: unknown): Effect.Effect<S["Type"], BoatExecutionError> =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(
+      Effect.mapError(() => new BoatExecutionError({ code })),
+    );
 export const io = <A>(
   run: (signal: AbortSignal) => Promise<A>,
   step: BoatLaunchDiagnostic["step"] = "agent-request",

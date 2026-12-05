@@ -21,10 +21,9 @@ export const make: Effect.Effect<BoatRunLaunchRepo["Service"], never, SealantDB>
     const { runtimeOf, required, get } = makeQueries(db);
 
     const bind = Effect.fnUntraced(function* (runId: string, raw: BoatExecutionTarget) {
-      const target = yield* Effect.try({
-        try: () => Schema.decodeUnknownSync(boatExecutionTargetSchema)(raw),
-        catch: () => new BoatRunStoreError({ code: "invalid-record" }),
-      });
+      const target = yield* Schema.decodeUnknownEffect(boatExecutionTargetSchema)(raw).pipe(
+        Effect.mapError(() => new BoatRunStoreError({ code: "invalid-record" })),
+      );
       const bound = yield* one(
         yield* db
           .update(boatRuns)
@@ -130,10 +129,9 @@ export const make: Effect.Effect<BoatRunLaunchRepo["Service"], never, SealantDB>
     });
 
     const isolate = Effect.fnUntraced(function* (runId: string, raw: BoatRunIsolation) {
-      const isolation = yield* Effect.try({
-        try: () => Schema.decodeUnknownSync(boatRunIsolationSchema)(raw),
-        catch: () => new BoatRunStoreError({ code: "invalid-record" }),
-      });
+      const isolation = yield* Schema.decodeUnknownEffect(boatRunIsolationSchema)(raw).pipe(
+        Effect.mapError(() => new BoatRunStoreError({ code: "invalid-record" })),
+      );
       const isolated = yield* one(
         yield* db
           .update(boatRuns)

@@ -162,7 +162,10 @@ export const proveBoatKey = (options: BoatKeyProofOptions) =>
     const repo = options.proofs;
     const id = randomUUID();
     const createKey = randomUUID();
-    const snapshot = Schema.decodeUnknownSync(boatSnapshotNameSchema)(`sealant-key-proof-${id}`);
+    // A UUID always makes a valid snapshot name: one that does not is a bug, not a failure.
+    const snapshot = yield* Schema.decodeUnknownEffect(boatSnapshotNameSchema)(
+      `sealant-key-proof-${id}`,
+    ).pipe(Effect.orDie);
     const startedAt = now();
     const started = yield* repo.start({
       id,

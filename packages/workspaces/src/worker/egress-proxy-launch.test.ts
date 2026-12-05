@@ -237,9 +237,9 @@ describe("what a proxy-backed workspace boots with", () => {
       harness: { id: "opencode" },
       networkPolicy: { mode: "standard", policyHash: "sha256:created" },
     });
-    const pinned = withPinnedEgressPolicy(created, storedPolicy());
+    const pinned = Effect.runSync(withPinnedEgressPolicy(created, storedPolicy()));
     expect(pinned.networkPolicy?.policyHash).toBe("sha256:pinned");
     expect(pinned.brokeredSecrets).toEqual([BROKERED]);
-    expect(withPinnedEgressPolicy(created, undefined)).toBe(created);
+    expect(Effect.runSync(withPinnedEgressPolicy(created, undefined))).toBe(created);
   });
 });

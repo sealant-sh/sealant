@@ -24,6 +24,7 @@ import {
   BIND_PROOF_RETRIES,
   BoatExecutionError,
   attempt,
+  decode,
   bindingReceiptOf,
   bound,
   exchangeSchema,
@@ -47,9 +48,7 @@ export const make: Effect.Effect<
   const exchange = Effect.fn("sealant.boat.exchange_binding")(function* (
     input: BoatExecutionTarget,
   ) {
-    const target = yield* attempt("invalid-input", () =>
-      Schema.decodeUnknownSync(boatExecutionTargetSchema)(input),
-    );
+    const target = yield* decode("invalid-input", boatExecutionTargetSchema)(input);
     let stored = yield* runs.get(target.runId);
     if (stored === undefined)
       return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));

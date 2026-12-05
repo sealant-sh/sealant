@@ -152,15 +152,11 @@ export const make: Effect.Effect<
           );
   const acquire = Effect.fn("sealant.native_image.acquire")(function* (input: NativeAcquireInput) {
     const plan = yield* mechanism(() => builder.plan(input.spec));
-    const key = yield* Effect.try({
-      try: () =>
-        Schema.decodeUnknownSync(nativePublicationKeySchema)({
-          ...plan,
-          deploymentId: options.deploymentId,
-          scope: input.scope,
-        }),
-      catch: () => new NativeCatalogError({ code: "invalid-input" }),
-    });
+    const key = yield* Schema.decodeUnknownEffect(nativePublicationKeySchema)({
+      ...plan,
+      deploymentId: options.deploymentId,
+      scope: input.scope,
+    }).pipe(Effect.mapError(() => new NativeCatalogError({ code: "invalid-input" })));
     const legacy = yield* repo.getActive(key);
     if (
       legacy?.state === "quarantined" &&

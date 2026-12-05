@@ -16,7 +16,7 @@ import { boatControlConnection } from "../../connection.js";
 import { boatGuestOutput } from "../../launch-diagnostics.js";
 import * as BoatGuestAccessLayer from "../access/layer.js";
 import { BoatGuestAccess } from "../access/service.js";
-import { BoatExecutionError, attempt, bound, healthReply, refusal } from "../shared.js";
+import { BoatExecutionError, attempt, bound, decode, healthReply, refusal } from "../shared.js";
 import type { BoatGuestTransportService } from "../transport.js";
 import { BoatGuestControl } from "./service.js";
 
@@ -68,9 +68,7 @@ export const make: Effect.Effect<
     );
     if (reply.status === 409)
       return yield* Effect.fail(refusal("recover", reply, BOAT_AGENT_RECOVER_REFUSALS));
-    const outcome = yield* attempt("invalid-reply", () =>
-      Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(reply.body),
-    );
+    const outcome = yield* decode("invalid-reply", boatAgentRecoverResponseSchema)(reply.body);
     yield* guest.unchanged(run);
     if (outcome.outcome === "running") return "running" as const;
     if (outcome.outcome === "restarted") return "restarted" as const;

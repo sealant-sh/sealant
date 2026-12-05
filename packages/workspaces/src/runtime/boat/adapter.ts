@@ -255,7 +255,9 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     return Effect.gen(function* () {
       // The launching fiber is current here (`withLaunchTelemetry`).
       const input = withLaunchTelemetry(
-        yield* adapterSync(() => Schema.decodeUnknownSync(boatLaunchInputSchema)(raw)),
+        yield* Schema.decodeUnknownEffect(boatLaunchInputSchema)(raw).pipe(
+          Effect.mapError(runtimeAdapterError),
+        ),
         daemonTelemetry,
       );
       const { runId, workspaceId, principalId } = input;
@@ -288,9 +290,9 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           : yield* adapterTry(async () =>
               JSON.parse(await readFile(join(secretEnvDir, "env.json"), "utf8")),
             ));
-      const secretEnv = yield* adapterSync(() =>
-        Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(stagedSecretEnv),
-      );
+      const secretEnv = yield* Schema.decodeUnknownEffect(
+        Schema.Record(Schema.String, Schema.String),
+      )(stagedSecretEnv).pipe(Effect.mapError(runtimeAdapterError));
       const binds = bindsEnv(input.binds);
       const bootEnv = {
         // The image's own `PATH` on Nix: sealantd and every session it starts find the profile.

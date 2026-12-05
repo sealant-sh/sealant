@@ -83,20 +83,22 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
     });
 
     const retire = Effect.fnUntraced(function* (id: string, policy?: NativeRetentionPolicy) {
-      const parsed = yield* Effect.try({
-        try: () =>
-          policy === undefined
-            ? undefined
-            : {
-                wanted: new Set(
-                  policy.wanted.map((key) =>
-                    digest(Schema.decodeUnknownSync(nativePublicationKeySchema)(key)),
-                  ),
-                ),
-                unusedSince: instant(policy.unusedSince),
-              },
-        catch: () => new NativeCatalogStoreError({ operation: "retire", code: "invalid-input" }),
-      });
+      const invalid = () =>
+        new NativeCatalogStoreError({ operation: "retire", code: "invalid-input" });
+      const parsed =
+        policy === undefined
+          ? undefined
+          : {
+              wanted: new Set(
+                (yield* Effect.forEach(policy.wanted, (key) =>
+                  Schema.decodeUnknownEffect(nativePublicationKeySchema)(key),
+                ).pipe(Effect.mapError(invalid))).map(digest),
+              ),
+              unusedSince: yield* Effect.try({
+                try: () => instant(policy.unusedSince),
+                catch: invalid,
+              }),
+            };
       return yield* db.transaction(() =>
         Effect.gen(function* () {
           if (parsed !== undefined) {

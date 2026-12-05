@@ -56,10 +56,9 @@ export const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
 
 // The wallet a run was made in is the account's to read (`boat-wallets.ts`), not the run's.
 export const parsed = ({ boatWallet: _wallet, boatWalletState: _state, ...row }: BoatRunRow) =>
-  Effect.try({
-    try: () => Schema.decodeUnknownSync(boatRunSchema)(row),
-    catch: () => new BoatRunStoreError({ code: "invalid-record" }),
-  });
+  Schema.decodeUnknownEffect(boatRunSchema)(row).pipe(
+    Effect.mapError(() => new BoatRunStoreError({ code: "invalid-record" })),
+  );
 
 export const one = (rows: readonly BoatRunRow[]) =>
   rows[0] === undefined ? Effect.succeed(undefined) : parsed(rows[0]);

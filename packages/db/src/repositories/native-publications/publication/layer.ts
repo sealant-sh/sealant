@@ -46,10 +46,11 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
     });
 
     const getActive = Effect.fnUntraced(function* (input: NativePublicationKey) {
-      const key = yield* Effect.try({
-        try: () => Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
-        catch: () => new NativeCatalogStoreError({ operation: "getActive", code: "invalid-input" }),
-      });
+      const key = yield* Schema.decodeUnknownEffect(nativePublicationKeySchema)(input).pipe(
+        Effect.mapError(
+          () => new NativeCatalogStoreError({ operation: "getActive", code: "invalid-input" }),
+        ),
+      );
       // Only an image in the wallet the account creates in now: one elsewhere is not its to use.
       const current = (yield* deploymentCreateWallet(db, key.deploymentId)).wallet;
       if (current.kind === "unresolved") return undefined;
@@ -79,14 +80,14 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
       input: NativePublicationKey,
       consumerInput: NativeArtifactConsumer,
     ) {
-      const parsed = yield* Effect.try({
-        try: () => ({
-          key: Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
-          consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
-        }),
-        catch: () => new NativeCatalogStoreError({ operation: "reserve", code: "invalid-input" }),
-      });
-      const { key, consumer } = parsed;
+      const { key, consumer } = yield* Effect.all({
+        key: Schema.decodeUnknownEffect(nativePublicationKeySchema)(input),
+        consumer: Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)(consumerInput),
+      }).pipe(
+        Effect.mapError(
+          () => new NativeCatalogStoreError({ operation: "reserve", code: "invalid-input" }),
+        ),
+      );
       return yield* db.transaction(() =>
         Effect.gen(function* () {
           // A stored Boat account's images are reserved under its row, the row its removal and its
@@ -290,11 +291,7 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
             return yield* Effect.fail(
               new NativeCatalogStoreError({ operation: "publish", code: "stale-claim" }),
             );
-          yield* Effect.try({
-            try: () => checkPublication(record.ownership, publication),
-            catch: () =>
-              new NativeCatalogStoreError({ operation: "publish", code: "malformed-state" }),
-          });
+          yield* checkPublication(record.ownership, publication, "publish");
           const allowed =
             claim.purpose === "reconcile"
               ? sql`${publications.state} in ('reserved','building','quarantined')`
