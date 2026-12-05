@@ -10,10 +10,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { describe, expect, it } from "@effect/vitest";
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { observedMain } from "@sealant/observability";
 import { ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
-import { afterAll } from "vitest";
 
 import { SshGatewayConfigError, SshGatewayLayer } from "./gateway-layer.js";
 
