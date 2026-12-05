@@ -115,7 +115,13 @@ and Boat call in its order. The full check's cleanup runs after its body however
 (`onExit`), interruption included; an interruption stops the body only where a failed or unanswered
 step already could, so the cleanup and the sweep see nothing new. The API's route runs the check on
 a detached fiber it joins, so a dropped request still lets the check finish, as the Promise did. No
-statement, call, guard or order changed; no model change. `sync` moves to `1840c7ed`.
+statement, call, guard or order changed; no model change. `sync` moves to `1840c7ed`. Read again for
+SLNT-1547 (2026-12-05): the covered hunks rename service ids, log a forked fiber's failure, take the
+account directory's and key checks' services without the capturing fiber's scope
+(`captureServices`), read a removal's wallets eight at a time instead of all at once, and let a
+defect past the typed fallback of the launch ownership renewal; the build job's lease now stops a
+build once its last renewal may have lapsed, an image build's claim no model step reads. No
+statement, call, guard or order changed; no model change. `sync` moves to `14b5a946`.
 
 ## The two promises
 

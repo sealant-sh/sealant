@@ -71,7 +71,11 @@ sweep run `stop`, `inspect`, `parkRetained` and `recover` as effects (`adapterCa
 call is interrupted at its bound instead of handed an aborted signal. Every adapter's call does
 nothing until it runs, so a removal still reaches the runtime only once the ledger authorized it. No
 ledger transaction, runtime call, guard or order changed; no model change. `sync` moves to
-`1840c7ed`.
+`1840c7ed`. Read again for SLNT-1547 (2026-12-05): the covered hunks log the failure of the drain
+claim's and the removal hold's renewal fibers, take the ledger's repositories without the capturing
+fiber's scope (`captureServices`), and let a defect in the exit reconciler's inspection fail its
+sweep instead of leaving that instance alone; a typed failure still leaves it alone. No ledger
+transaction, runtime call, guard or order changed; no model change. `sync` moves to `14b5a946`.
 
 ## The promise
 
