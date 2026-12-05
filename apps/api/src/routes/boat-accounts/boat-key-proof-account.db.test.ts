@@ -132,6 +132,8 @@ describe.skipIf(DATABASE_URL === undefined)(
               Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
             ),
           ),
+          // The API holds the credential key, so it can take part in Boat.
+          Effect.provideService(availability.BoatConfigured, true),
           Effect.provideService(availability.BoatKeyClients, (credential, options) =>
             HttpBoatApi.create({
               credential,
