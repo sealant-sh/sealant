@@ -5,6 +5,7 @@
  */
 import { spawn } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,7 +18,7 @@ import { ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
 import { SshGatewayConfigError, SshGatewayLayer } from "./gateway-layer.js";
 
 const appRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
-const tsx = join(appRoot, "../../node_modules/.bin/tsx");
+const tsxLoader = createRequire(import.meta.url).resolve("tsx");
 
 const directory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-entry-"));
 afterAll(() => rmSync(directory, { force: true, recursive: true }));
@@ -73,7 +74,9 @@ const waitFor = async (check: () => Promise<boolean>, timeoutMs: number) => {
 const startGateway = (name: string, port: number) => {
   const keys = join(directory, name);
   const output: Array<string> = [];
-  const child = spawn(tsx, ["src/index.ts"], {
+  // Spawn node directly with the tsx loader (not the tsx CLI wrapper) so signals reach
+  // NodeRuntime.runMain in this exact process rather than being intercepted by a parent wrapper.
+  const child = spawn(process.execPath, ["--import", tsxLoader, "src/index.ts"], {
     cwd: appRoot,
     env: {
       PATH: process.env["PATH"] ?? "",
@@ -93,7 +96,7 @@ const startGateway = (name: string, port: number) => {
   const exited = new Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
-  }>((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
+  }>((resolve) => child.once("close", (code, signal) => resolve({ code, signal })));
   return { child, exited, output };
 };
 
