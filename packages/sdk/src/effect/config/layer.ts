@@ -19,13 +19,13 @@ const resolve = (options: SealantConfigOptions): SealantConfigShape => ({
 });
 
 /** The config from values the caller already has. */
-export const layer = (options: SealantConfigOptions): Layer.Layer<SealantConfig> =>
+export const layer: (options: SealantConfigOptions) => Layer.Layer<SealantConfig> = (options) =>
   Layer.succeed(SealantConfig, resolve(options));
 
 /** The config read through a `Config` recipe for each option. */
-export const layerConfig = (
+export const layerConfig: (
   config: Config.Wrap<SealantConfigOptions>,
-): Layer.Layer<SealantConfig, Config.ConfigError> =>
+) => Layer.Layer<SealantConfig, Config.ConfigError> = (config) =>
   Layer.effect(SealantConfig, Effect.map(Config.unwrap(config), resolve));
 
 /**

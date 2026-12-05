@@ -2,23 +2,46 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { type CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
-import { ControlPlaneDataAccessLayer, ControlPlaneEventBusLayer, WorkspaceEgressRepoLayer, SealantDBLayer } from "@sealant/db";
+import { type CredentialCipher, type CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  type ControlPlaneDataAccess,
+  ControlPlaneDataAccessLayer,
+  type ControlPlaneEventBus,
+  ControlPlaneEventBusLayer,
+  SealantDBLayer,
+  type WorkspaceEgressRepo,
+  WorkspaceEgressRepoLayer,
+} from "@sealant/db";
 import {
   bundledRelease,
   describeSetting,
   observabilitySettingConfig,
-  processObservedLive,
-  UntracedProbesLive,
+  ProcessObservedLayer,
+  UntracedProbesLayer,
   withSentryTraceFallback,
 } from "@sealant/observability";
 import {
   GitHubSourceIntegrationConfig,
   GitHubSourceIntegrationLayer,
+  type GitHubSourceIntegrationService,
 } from "@sealant/source-integrations";
-import { ArtifactStoreLayer, TelemetrySinkLayer, TelemetryQueryLayer } from "@sealant/telemetry";
+import {
+  ArtifactStoreLayer,
+  type TelemetryQuery,
+  TelemetryQueryLayer,
+  type TelemetrySink,
+  TelemetrySinkLayer,
+} from "@sealant/telemetry";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
-import { DaemonConnections, DaemonConnectionsLayer, BoatRunControlLayer, BoatRunControlSettings, boatProviderFromEnv, SealantRuntimeLayer } from "@sealant/workspaces";
+import {
+  BoatRunControlLayer,
+  BoatRunControlSettings,
+  boatProviderFromEnv,
+  type DaemonConnections,
+  DaemonConnectionsLayer,
+  type SealantRuntime,
+  SealantRuntimeLayer,
+} from "@sealant/workspaces";
 import {
   Config,
   Effect,
@@ -46,7 +69,9 @@ import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import * as InferenceEngineLayer from "./routes/inference/claude-engine/layer.js";
+import type { InferenceEngine } from "./routes/inference/claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./routes/inference/codex-engine/layer.js";
+import type { CodexInferenceEngine } from "./routes/inference/codex-engine/service.js";
 import { ResourceInstanceBackupRoute } from "./routes/resource-domains/resource-instances.backup.js";
 import { ResourceInstanceExecRoute } from "./routes/resource-domains/resource-instances.exec.js";
 import { SessionOutputStreamRoute } from "./routes/sessions/sessions.sse.js";
@@ -59,9 +84,18 @@ import { BoatSettingsLayer } from "./services/boat-availability.js";
 import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
 import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
-import { ConnectedAccountDefaultsBackfillLive } from "./services/connected-account-defaults-backfill.js";
+import { ConnectedAccountDefaultsBackfillLayer } from "./services/connected-account-defaults-backfill.js";
 import * as ControlPlaneCapabilitiesLayer from "./services/control-plane-capabilities/layer.js";
+import type {
+  BoatResourceLinkPublisherService,
+  PackageStandardizerService,
+  RegistryClientService,
+  RunExecPublisherService,
+  WorkspaceBuildJobPublisherService,
+  WorkspaceLifecyclePublisherService,
+} from "./services/control-plane-capabilities/service.js";
 import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
+import type { ResourceRuntimeHost } from "./services/resource-runtime/service.js";
 import * as ServiceAuthLayer from "./services/service-auth/layer.js";
 import { ServiceAuth } from "./services/service-auth/service.js";
 import { servicePrincipalMiddleware } from "./services/service-principals.js";
@@ -240,11 +274,41 @@ const DaemonPoolLayer: Layer.Layer<DaemonConnections> = DaemonConnectionsLayer.l
 /** The startup line the request services log when built; the root's build test counts it. */
 export const REQUEST_SERVICES_READY = "[api] request services ready";
 
+/** Every service the handlers and raw routes yield per request. */
+export type RequestServices =
+  | ApiEnv
+  | ControlPlaneDataAccess
+  | WorkspaceEgressRepo
+  | ControlPlaneEventBus
+  | GitHubSourceIntegrationService
+  | PackageStandardizerService
+  | RegistryClientService
+  | WorkspaceBuildJobPublisherService
+  | RunExecPublisherService
+  | WorkspaceLifecyclePublisherService
+  | BoatResourceLinkPublisherService
+  | TelemetryQuery
+  | TelemetrySink
+  | CredentialCipher
+  | SealantRuntime
+  | DaemonConnections
+  | InferenceEngine
+  | CodexInferenceEngine
+  | ResourceRuntimeHost
+  | ServiceAuth;
+
+/** What building the request services can fail with: a setting refused, or the database. */
+export type RequestServicesError =
+  | Config.ConfigError
+  | SqlError
+  | CredentialCipherError
+  | ApiConfigError;
+
 /**
  * Every service the handlers and raw routes yield per request, built once per process. It needs
  * nothing from outside: its services, its infrastructure and its configuration are all here.
  */
-export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
+export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesError> =
   Layer.mergeAll(
     sourceIntegrationLayer,
     ControlPlaneCapabilitiesLayer.layer,
@@ -271,8 +335,7 @@ export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
     // Merged, not only provided: the handlers yield the repositories (see above) and the settings.
-  ).pipe(Layer.provideMerge(databaseLayer), Layer.provideMerge(ApiEnvLayer.layer)),
-);
+  ).pipe(Layer.provideMerge(databaseLayer), Layer.provideMerge(ApiEnvLayer.layer));
 
 /**
  * sealant API layer:
@@ -555,15 +618,15 @@ const HttpServerLayer = Layer.unwrap(
 
 export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLayer.pipe(
   Layer.provide(HttpServerLayer),
-  Layer.provide(ConnectedAccountDefaultsBackfillLive.pipe(Layer.provide(databaseLayer))),
+  Layer.provide(ConnectedAccountDefaultsBackfillLayer.pipe(Layer.provide(databaseLayer))),
   Layer.provide(
     CodexApiKeyConversionLayer.pipe(
       Layer.provide(Layer.mergeAll(databaseLayer, credentialCipher, ApiEnvLayer.layer)),
     ),
   ),
   // Health and readiness polls start no trace of their own (one would land in Sentry per poll).
-  Layer.provide(UntracedProbesLive),
+  Layer.provide(UntracedProbesLayer),
   Layer.provide(StartupLogLayer),
   Layer.provide(StartupChecksLayer),
-  Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, processObservedLive))),
+  Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, ProcessObservedLayer))),
 );

@@ -22,10 +22,10 @@ import { afterAll, describe, expect, it } from "vitest";
 import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
-import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
+import { ResourceDomainsHandlers } from "./resource-domains.http-api.js";
 import { ResourceInstanceBackupRoute } from "./resource-instances.backup.js";
 import { ResourceInstanceExecRoute } from "./resource-instances.exec.js";
-import { ResourceInstancesHandlersLive } from "./resource-instances.http-api.js";
+import { ResourceInstancesHandlers } from "./resource-instances.http-api.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -125,7 +125,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
       api = await gateControlPlane(
         Layer.mergeAll(
           controlPlaneRoutes<(typeof groups)[number], Layer.Success<typeof provides>>({
-            handlers: Layer.mergeAll(ResourceDomainsHandlersLive, ResourceInstancesHandlersLive),
+            handlers: Layer.mergeAll(ResourceDomainsHandlers, ResourceInstancesHandlers),
             provides,
             groups,
           }),

@@ -24,7 +24,7 @@ const ownerField = (value: unknown): string | undefined => {
 };
 
 /** Runs before decoding and handlers; JSON is cached by the real HTTP request implementation. */
-export const RequestBudgetLive: Layer.Layer<RequestBudget> = Layer.succeed(
+export const RequestBudgetLayer: Layer.Layer<RequestBudget> = Layer.succeed(
   RequestBudget,
   (httpEffect, { endpoint }) => {
     const source = endpointOwnerSource(endpoint);

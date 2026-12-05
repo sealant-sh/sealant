@@ -13,7 +13,7 @@ import {
   makeServicePrincipals,
   servicePrincipalMiddleware,
 } from "../services/service-principals.js";
-import { endpointOwnerSource, RequestBudgetLive } from "./request-budget.js";
+import { endpointOwnerSource, RequestBudgetLayer } from "./request-budget.js";
 
 const hasOwner = (ast: SchemaAST.AST) =>
   SchemaAST.isObjects(ast) && ast.propertySignatures.some((p) => p.name === "ownerUserId");
@@ -72,7 +72,7 @@ const serve = async (
   let server: Server | undefined;
   const routes = Layer.mergeAll(
     raw,
-    HttpApiBuilder.layer(api).pipe(Layer.provide(handlers), Layer.provide(RequestBudgetLive)),
+    HttpApiBuilder.layer(api).pipe(Layer.provide(handlers), Layer.provide(RequestBudgetLayer)),
   );
   const layer = HttpRouter.serve(routes, {
     middleware: servicePrincipalMiddleware(makeServicePrincipals("key,other-key"), undefined, {
@@ -267,7 +267,7 @@ describe("an owner admission no authentication gate installed", () => {
     const { handler, dispose } = HttpRouter.toWebHandler(
       HttpApiBuilder.layer(api).pipe(
         Layer.provide(handlers),
-        Layer.provide(RequestBudgetLive),
+        Layer.provide(RequestBudgetLayer),
         Layer.provide(HttpServer.layerServices),
       ),
     );

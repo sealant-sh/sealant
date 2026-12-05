@@ -54,9 +54,9 @@ export interface SdkRuntime {
 }
 
 /** The SDK's layer over the facade's resolved config, with its config in the context too. */
-export const sdkLayer = (
+export const sdkLayer: (
   config: SealantInternalConfig,
-): Layer.Layer<SealantServices | SdkServices> =>
+) => Layer.Layer<SealantServices | SdkServices> = (config) =>
   SealantLayerNoInfra.pipe(
     Layer.provide([
       SealantApiClientLayer.fetchHttpClientFrom(config),

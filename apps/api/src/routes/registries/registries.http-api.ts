@@ -9,7 +9,7 @@ import {
   pingRegistry,
 } from "./registries.module.js";
 
-export const RegistriesHandlersLive = HttpApiBuilder.group(
+export const RegistriesHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "registries",
   (handlers) => {

@@ -3,7 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { resolvePackage } from "./packages.module.js";
 
-export const PackagesHandlersLive = HttpApiBuilder.group(
+export const PackagesHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "packages",
   (handlers) => {

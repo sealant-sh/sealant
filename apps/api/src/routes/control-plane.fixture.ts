@@ -16,8 +16,8 @@ import {
   servicePrincipalMiddleware,
   type RequestPrincipal,
 } from "../services/service-principals.js";
-import { RequestBudgetLive } from "./request-budget.js";
-import { RequestRefusalLive } from "./request-refusal.js";
+import { RequestBudgetLayer } from "./request-budget.js";
+import { RequestRefusalLayer } from "./request-refusal.js";
 
 type ControlPlaneGroups =
   typeof ControlPlaneAPI extends HttpApi.HttpApi<string, infer G> ? G : never;
@@ -71,8 +71,8 @@ const controlPlane = <Tested extends ControlPlaneGroupName, Provided>(
   > = Layer.mergeAll(Layer.empty, ...spies, options.handlers ?? Layer.empty);
   return HttpApiBuilder.layer(ControlPlaneAPI).pipe(
     Layer.provide(handlers),
-    Layer.provide(RequestRefusalLive),
-    Layer.provide(RequestBudgetLive),
+    Layer.provide(RequestRefusalLayer),
+    Layer.provide(RequestBudgetLayer),
     HttpRouter.provideRequest(Layer.merge(options.provides, testApiEnv(options.env))),
   );
 };

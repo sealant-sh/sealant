@@ -4,11 +4,11 @@ import { Effect, Layer, Tracer } from "effect";
 import { FetchHttpClient, HttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { observedLive } from "./layer.js";
+import { ObservedLayer } from "./observed.js";
 import {
   callingFiberTraceCarrier,
   currentTraceCarrier,
-  UntracedProbesLive,
+  UntracedProbesLayer,
 } from "./trace-context.js";
 
 const TRACEPARENT = "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01";
@@ -39,11 +39,11 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
 });
 
-/** The routes as a web handler under {@link UntracedProbesLive} and a recording tracer. */
+/** The routes as a web handler under {@link UntracedProbesLayer} and a recording tracer. */
 const serve = () => {
   const { started, tracer } = recordingTracer();
   const { handler, dispose } = HttpRouter.toWebHandler(
-    Layer.mergeAll(routes, UntracedProbesLive, Layer.succeed(Tracer.Tracer, tracer)),
+    Layer.mergeAll(routes, UntracedProbesLayer, Layer.succeed(Tracer.Tracer, tracer)),
     { disableLogger: true },
   );
   disposers.push(dispose);
@@ -54,7 +54,7 @@ const serve = () => {
   return { started, get };
 };
 
-describe("UntracedProbesLive", () => {
+describe("UntracedProbesLayer", () => {
   it("starts no trace for a health or readiness poll that continues none", async () => {
     const { started, get } = serve();
     await get("/healthz");
@@ -120,7 +120,7 @@ describe("telemetry off", () => {
   };
 
   it("makes no span and sends no trace context, even when a caller's trace arrives", async () => {
-    const { started, carriers, sent } = await handle(observedLive({ kind: "off" }));
+    const { started, carriers, sent } = await handle(ObservedLayer({ kind: "off" }));
     expect(started).toEqual([]);
     expect(carriers).toEqual([undefined, undefined]);
     expect(sent.map((headers) => [headers.traceparent, headers.b3])).toEqual([

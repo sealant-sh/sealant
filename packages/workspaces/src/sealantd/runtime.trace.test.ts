@@ -1,6 +1,6 @@
 import { Duplex } from "node:stream";
 
-import { TracingOffLive } from "@sealant/observability";
+import { TracingOffLayer } from "@sealant/observability";
 import {
   create,
   encodeFrame,
@@ -88,7 +88,7 @@ describe("a request to sealantd", () => {
   });
 
   it("carries no trace context with telemetry off", async () => {
-    const { sent } = await healthRequest(TracingOffLive);
+    const { sent } = await healthRequest(TracingOffLayer);
     expect(sent).not.toMatch(TRACEPARENT);
   });
 });

@@ -13,7 +13,7 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import type { RequestPrincipal } from "../../services/service-principals.js";
 import { serveControlPlane } from "../control-plane.fixture.js";
-import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
+import { ResourceDomainsHandlers } from "./resource-domains.http-api.js";
 
 const KEY = "mend:install-1:project:prj_1";
 
@@ -84,7 +84,7 @@ const repo = Layer.succeed(ResourceDomainRepo, {
 
 const serve = (principal: RequestPrincipal) =>
   serveControlPlane({
-    handlers: ResourceDomainsHandlersLive,
+    handlers: ResourceDomainsHandlers,
     provides: repo,
     groups: ["resourceDomains"],
     principal,
@@ -93,7 +93,7 @@ const serve = (principal: RequestPrincipal) =>
 const servedWithoutRepository = () =>
   serveControlPlane({
     // @ts-expect-error ResourceDomainRepo is never provided.
-    handlers: ResourceDomainsHandlersLive,
+    handlers: ResourceDomainsHandlers,
     provides: Layer.empty,
     groups: ["resourceDomains"],
   });

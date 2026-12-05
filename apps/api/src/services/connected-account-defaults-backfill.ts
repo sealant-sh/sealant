@@ -1,7 +1,7 @@
 import { ConnectedAccountRepo } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
-export const ConnectedAccountDefaultsBackfillLive: Layer.Layer<never, never, ConnectedAccountRepo> =
+export const ConnectedAccountDefaultsBackfillLayer: Layer.Layer<never, never, ConnectedAccountRepo> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const accounts = yield* ConnectedAccountRepo;

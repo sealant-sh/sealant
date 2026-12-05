@@ -12,7 +12,7 @@ import {
   signalSession,
 } from "./sessions.module.js";
 
-export const SessionsHandlersLive = HttpApiBuilder.group(
+export const SessionsHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "sessions",
   (handlers) => {

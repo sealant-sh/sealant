@@ -18,8 +18,8 @@ import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/h
 import { afterEach, describe, expect, it } from "vitest";
 
 import { admitEveryOwner, RequestOwnerAdmission } from "../services/service-principals.js";
-import { RequestBudgetLive } from "./request-budget.js";
-import { RequestRefusalLive } from "./request-refusal.js";
+import { RequestBudgetLayer } from "./request-budget.js";
+import { RequestRefusalLayer } from "./request-refusal.js";
 
 const MARKER = "review347-secret-marker";
 
@@ -144,7 +144,7 @@ const serve = (refusal: Layer.Layer<RequestRefusal>) =>
     HttpApiBuilder.layer(ControlPlaneAPI).pipe(
       Layer.provide(stubs),
       Layer.provide(refusal),
-      Layer.provide(RequestBudgetLive),
+      Layer.provide(RequestBudgetLayer),
       // Served without the authentication gate, so nothing installs an owner admission: admit all.
       Layer.provide(Layer.succeed(RequestOwnerAdmission, admitEveryOwner)),
     ),
@@ -313,7 +313,7 @@ const cases: ReadonlyArray<readonly [string, string, string, string | undefined,
 describe("a request a control plane route cannot decode", () => {
   for (const [route, method, path, body, reason] of cases) {
     it(`${route}: answers 400 "${reason}", and no observer sees the input`, async () => {
-      const server = serve(RequestRefusalLive);
+      const server = serve(RequestRefusalLayer);
       disposers.push(server.dispose);
       const response = await server.send(method, path, body);
       expect(response.status).toBe(400);
@@ -328,7 +328,7 @@ describe("a request a control plane route cannot decode", () => {
   }
 
   it("takes a valid session with a whitespace-led, multi-line and empty argument", async () => {
-    const server = serve(RequestRefusalLive);
+    const server = serve(RequestRefusalLayer);
     disposers.push(server.dispose);
     const argv = ["bash", "-lc", `\n echo ${MARKER}\n`, ""];
     const response = await server.send("POST", "/v1/sessions", JSON.stringify({ ...ids, argv }));
@@ -356,7 +356,7 @@ describe("a request a control plane route cannot decode", () => {
 
 describe("a valid request whose handler fails", () => {
   it("stays the server's failure (500, reported), even when the failure is a SyntaxError", async () => {
-    const server = serve(RequestRefusalLive);
+    const server = serve(RequestRefusalLayer);
     disposers.push(server.dispose);
     const response = await server.send(
       "POST",
@@ -370,7 +370,7 @@ describe("a valid request whose handler fails", () => {
   });
 
   it("stays the server's failure on a text payload whose body is not JSON (GitHub's webhook)", async () => {
-    const server = serve(RequestRefusalLive);
+    const server = serve(RequestRefusalLayer);
     disposers.push(server.dispose);
     // The webhook takes its body as text (its module verifies the signature, then parses it), so
     // a body that is not JSON decodes, and a SyntaxError after it is the handler's.
@@ -429,7 +429,7 @@ const serveProbe = () =>
           handlers.handle("probe", () => Effect.succeed({ ok: true })),
         ),
       ),
-      Layer.provide(RequestRefusalLive),
+      Layer.provide(RequestRefusalLayer),
     ),
   );
 

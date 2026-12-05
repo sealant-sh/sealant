@@ -3,7 +3,7 @@
  * log lines, a Sentry client for its errors, and the credential redaction over all three, so every
  * exporter receives only redacted data.
  *
- * An Effect-launched process (the API, the worker) provides {@link processObservedLive}: its
+ * An Effect-launched process (the API, the worker) provides {@link ProcessObservedLayer}: its
  * observers for every fiber of its graph. Promise code inside such a process runs its effects
  * through a runner its owner captured from that graph, never as a root of its own. A process that
  * is not launched as Effect (the SSH gateway) makes its {@link ProcessErrors} once at startup and
@@ -14,7 +14,7 @@ import { FetchHttpClient } from "effect/http";
 import { OtlpLogger, OtlpSerialization, OtlpTracer } from "effect/observability";
 
 import type { ObservabilityConfig, ObservabilitySetting } from "./config.js";
-import { CredentialRedactionLive } from "./redaction.js";
+import { CredentialRedactionLayer } from "./redaction.js";
 import { sentryShapedTracer } from "./sentry-span.js";
 import { type CaptureContext, makeSentryErrors, type SentryErrors } from "./sentry.js";
 
@@ -123,7 +123,7 @@ const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Laye
  * Telemetry off: no span is made (Effect's tracer hands out placeholders) and no trace context
  * leaves the process, neither on an HTTP request nor in a carrier (`currentTraceCarrier`).
  */
-export const TracingOffLive: Layer.Layer<never> = Layer.mergeAll(
+export const TracingOffLayer: Layer.Layer<never> = Layer.mergeAll(
   Layer.succeed(References.TracerEnabled, false),
   Layer.succeed(Tracer.DisablePropagation, true),
 );
@@ -131,17 +131,18 @@ export const TracingOffLive: Layer.Layer<never> = Layer.mergeAll(
 /**
  * The redaction over whatever exporters `setting` turns on: provide it to the program, above every
  * other layer whose observations should be exported. With telemetry off it is the redaction with
- * tracing off ({@link TracingOffLive}).
+ * tracing off ({@link TracingOffLayer}).
  */
-export const observedLive = (
+export const ObservedLayer: (
   setting: ObservabilitySetting,
-  sentry: SentryErrors | undefined = setting.kind === "on"
-    ? makeSentryErrors(setting.config)
-    : undefined,
-): Layer.Layer<never> =>
+  sentry?: SentryErrors | undefined,
+) => Layer.Layer<never> = (
+  setting,
+  sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined,
+) =>
   setting.kind === "on" && sentry !== undefined
-    ? CredentialRedactionLive.pipe(Layer.provide(exportersLayer(setting.config, sentry)))
-    : Layer.mergeAll(CredentialRedactionLive, TracingOffLive);
+    ? CredentialRedactionLayer.pipe(Layer.provide(exportersLayer(setting.config, sentry)))
+    : Layer.mergeAll(CredentialRedactionLayer, TracingOffLayer);
 
 /** One sentence for the process's startup log saying where its telemetry goes. */
 export const describeSetting = (setting: ObservabilitySetting): string => {
@@ -161,12 +162,14 @@ export const describeSetting = (setting: ObservabilitySetting): string => {
  * stops every exporter. A build that fails leaves telemetry off, and says so: a process whose
  * telemetry is off should not look healthy.
  */
-export const processObservedLive = (setting: ObservabilitySetting): Layer.Layer<never> =>
-  Layer.unwrap(Effect.sync(() => observedLive(setting))).pipe(
+export const ProcessObservedLayer: (setting: ObservabilitySetting) => Layer.Layer<never> = (
+  setting,
+) =>
+  Layer.unwrap(Effect.sync(() => ObservedLayer(setting))).pipe(
     Layer.catchCause((cause) =>
       Layer.unwrap(
         Effect.logWarning("Telemetry could not start; this process runs with it off.", cause).pipe(
-          Effect.as(TracingOffLive),
+          Effect.as(TracingOffLayer),
         ),
       ),
     ),

@@ -22,7 +22,7 @@ export const carrierOf = (span: Tracer.AnySpan): TraceCarrier => ({
 /**
  * Whether `fiber`'s spans leave this process: tracing is on, propagation is allowed, and its tracer
  * is not Effect's native one (which keeps spans in memory only). A process with telemetry off
- * answers `false` everywhere ({@link observedLive} turns tracing off), so it sends no trace context.
+ * answers `false` everywhere ({@link ObservedLayer} turns tracing off), so it sends no trace context.
  */
 export const fiberExportsSpans = (fiber: Fiber.Fiber<unknown, unknown>): boolean =>
   fiber.getRef(References.TracerEnabled) &&
@@ -120,6 +120,6 @@ export const isUntracedProbe = (request: HttpServerRequest.HttpServerRequest): b
  * Turns the request tracer off for {@link isUntracedProbe} requests. A probe's failures are still
  * reported as errors; only its span is never made.
  */
-export const UntracedProbesLive: Layer.Layer<never> = Layer.succeed(
+export const UntracedProbesLayer: Layer.Layer<never> = Layer.succeed(
   HttpMiddleware.TracerDisabledWhen,
 )(isUntracedProbe);

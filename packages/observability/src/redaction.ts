@@ -10,7 +10,7 @@
  * (`reason.request`), whose URL and headers carry the credential. The SSH gateway's
  * `x-sealant-gateway-token` header is outside Effect's default redacted names.
  *
- * Deny by default. `CredentialRedactionLive` wraps each observer the process installs (the tracer,
+ * Deny by default. `CredentialRedactionLayer` wraps each observer the process installs (the tracer,
  * the loggers, the error reporters) so that what an observer receives is only plain data, built
  * fresh at the moment of observation, never a live reference:
  *
@@ -1018,7 +1018,7 @@ export const observedMain = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Ef
   effect.pipe(Effect.catchCause((cause) => Effect.failCause(asLastWord(observedCause(cause)))));
 
 /** Every observer in place, wrapped as the module comment says. */
-export const CredentialRedactionLive: Layer.Layer<never> = Layer.mergeAll(
+export const CredentialRedactionLayer: Layer.Layer<never> = Layer.mergeAll(
   Layer.effect(Tracer.Tracer, Effect.map(Effect.tracer, redactingTracer)),
   Layer.effect(
     Logger.CurrentLoggers,

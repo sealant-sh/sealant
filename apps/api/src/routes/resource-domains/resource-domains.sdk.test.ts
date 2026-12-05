@@ -12,7 +12,7 @@ import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
-import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
+import { ResourceDomainsHandlers } from "./resource-domains.http-api.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -30,7 +30,7 @@ describe.skipIf(DATABASE_URL === undefined)("sealant.scopes against the API", ()
     db = await databases.open(DATABASE_URL ?? "");
     api = await gateControlPlane(
       controlPlaneRoutes({
-        handlers: ResourceDomainsHandlersLive,
+        handlers: ResourceDomainsHandlers,
         provides: ResourceDomainRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         groups: ["resourceDomains"],
       }),

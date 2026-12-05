@@ -96,9 +96,9 @@ export const fetchHttpClientFrom = (
  * optional bearer token: the Promise facade's form. An Effect app provides `layer` its own
  * `SealantConfig` and `HttpClient` instead.
  */
-export const layerFromInternalConfig = (
+export const layerFromInternalConfig: (
   config: SealantInternalConfig,
-): Layer.Layer<SealantApiClient> =>
+) => Layer.Layer<SealantApiClient> = (config) =>
   layer.pipe(
     Layer.provide([
       sealantConfigFrom(config),

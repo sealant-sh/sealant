@@ -190,10 +190,10 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
       provider: "claude" as const,
       connectedAccountId: work.connectedAccountId,
     };
-    expect(await run(accounts.setConnectedAccountDefault(chosen))).toMatchObject({
+    expect(await run(accounts.setDefaultConnectedAccount(chosen))).toMatchObject({
       isDefault: true,
     });
-    await run(accounts.setConnectedAccountDefault(chosen));
+    await run(accounts.setDefaultConnectedAccount(chosen));
     expect((await run(resolveDefault(owner))).id).toBe(work.connectedAccountId);
     expect(await defaults(owner)).toEqual([work.connectedAccountId]);
   });
@@ -239,7 +239,7 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
 
     expect(
       await refusal(
-        accounts.setConnectedAccountDefault({
+        accounts.setDefaultConnectedAccount({
           ownerUserId: owner,
           provider: "claude",
           connectedAccountId: theirs.connectedAccountId,
@@ -255,7 +255,7 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
     );
     expect(
       await refusal(
-        accounts.setConnectedAccountDefault({
+        accounts.setDefaultConnectedAccount({
           ownerUserId: owner,
           provider: "claude",
           connectedAccountId: first.connectedAccountId,

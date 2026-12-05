@@ -184,7 +184,7 @@ export const layerUnconfigured: Layer.Layer<CredentialCipher> = Layer.succeed(
 );
 
 /** `layer` over options the caller already holds, instead of a `CredentialCipherConfig` service. */
-export const layerFromOptions = (
+export const layerFromOptions: (
   options: CredentialCipherOptions,
-): Layer.Layer<CredentialCipher, CredentialCipherError> =>
+) => Layer.Layer<CredentialCipher, CredentialCipherError> = (options) =>
   layer.pipe(Layer.provide(Layer.succeed(CredentialCipherConfig, options)));

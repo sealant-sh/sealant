@@ -7,7 +7,7 @@ import {
   setProfileCredentialBinding,
 } from "./profiles.module.js";
 
-export const ProfilesHandlersLive = HttpApiBuilder.group(
+export const ProfilesHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "profiles",
   (handlers) => {

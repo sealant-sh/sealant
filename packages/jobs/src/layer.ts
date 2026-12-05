@@ -29,9 +29,9 @@ const STOP_BOUND = "40 seconds";
 //
 // The release gives back this scope's own lease on the handle it was given, never whatever handle
 // the process holds by then: a second owner of the same database keeps its queue running.
-const make = (
+const make: (
   options: JobQueueOptions,
-): Effect.Effect<JobQueueSingleton, JobQueueStartError, Scope.Scope> =>
+) => Effect.Effect<JobQueueSingleton, JobQueueStartError, Scope.Scope> = (options) =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: () => leaseJobQueue(Redacted.value(options.databaseUrl)),
@@ -47,12 +47,14 @@ const make = (
     Effect.retry(startRetry),
   );
 
-export const layer = (options: JobQueueOptions): Layer.Layer<JobQueue, JobQueueStartError> =>
+export const layer: (options: JobQueueOptions) => Layer.Layer<JobQueue, JobQueueStartError> = (
+  options,
+) =>
   Layer.effect(JobQueue, make(options));
 
-export const layerConfig = (
+export const layerConfig: (
   config: Config.Wrap<JobQueueOptions>,
-): Layer.Layer<JobQueue, Config.ConfigError | JobQueueStartError> =>
+) => Layer.Layer<JobQueue, Config.ConfigError | JobQueueStartError> = (config) =>
   Layer.effect(JobQueue, Effect.flatMap(Config.unwrap(config), make));
 
 /**

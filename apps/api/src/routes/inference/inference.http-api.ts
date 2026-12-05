@@ -3,7 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { respond } from "./inference.module.js";
 
-export const InferenceHandlersLive = HttpApiBuilder.group(
+export const InferenceHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "inference",
   (handlers) => {

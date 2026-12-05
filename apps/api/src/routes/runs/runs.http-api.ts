@@ -13,7 +13,7 @@ import {
   updateRun,
 } from "./runs.module.js";
 
-export const RunsHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "runs", (handlers) => {
+export const RunsHandlers = HttpApiBuilder.group(ControlPlaneAPI, "runs", (handlers) => {
   return handlers
     .handle("createRun", ({ payload, headers }) => createRun(payload, headers["idempotency-key"]))
     .handle("listRuns", ({ query }) => listRuns(query))

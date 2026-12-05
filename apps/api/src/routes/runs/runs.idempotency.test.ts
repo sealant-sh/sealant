@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { serveControlPlane } from "../control-plane.fixture.js";
-import { RunsHandlersLive } from "./runs.http-api.js";
+import { RunsHandlers } from "./runs.http-api.js";
 
 const now = new Date("2026-11-29T00:00:00.000Z");
 const earlierRun = runRow({
@@ -75,7 +75,7 @@ const world = (options: { readonly stored?: Run; readonly racedBy?: Run } = {}) 
   });
   const { handler, dispose } = serveControlPlane({
     groups: ["runs"],
-    handlers: RunsHandlersLive,
+    handlers: RunsHandlers,
     provides: Layer.mergeAll(
       Layer.succeed(RunRepo, runs),
       Layer.succeed(WorkspaceRepo, workspaces),

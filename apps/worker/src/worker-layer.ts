@@ -24,7 +24,7 @@ import {
 import {
   bundledRelease,
   describeSetting,
-  processObservedLive,
+  ProcessObservedLayer,
   observabilitySettingConfig,
 } from "@sealant/observability";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
@@ -69,7 +69,7 @@ const ObservabilityLayer: Layer.Layer<never, Config.ConfigError> = Layer.unwrap(
       buildRelease: bundledRelease(),
     });
     return Layer.merge(
-      processObservedLive(setting),
+      ProcessObservedLayer(setting),
       Layer.effectDiscard(Effect.logInfo(`Sealant worker ${describeSetting(setting)}`)),
     );
   }),

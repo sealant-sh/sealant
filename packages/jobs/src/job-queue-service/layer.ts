@@ -25,7 +25,9 @@ export const layer: Layer.Layer<JobQueueServiceTag, never, JobQueueConnectionCon
 );
 
 /** `layer` over one database URL the caller already holds. */
-export const layerFromUrl = (databaseUrl: string): Layer.Layer<JobQueueServiceTag> =>
+export const layerFromUrl: (databaseUrl: string) => Layer.Layer<JobQueueServiceTag> = (
+  databaseUrl,
+) =>
   layer.pipe(Layer.provide(Layer.succeed(JobQueueConnectionConfig, { databaseUrl })));
 
 /**

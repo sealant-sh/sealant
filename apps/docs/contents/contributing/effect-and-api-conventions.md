@@ -121,7 +121,7 @@ export const listInstallations = (query: GitHubInstallationsQuery) => {
 Thin handler binding (`apps/api/src/routes/github/github.http-api.ts`):
 
 ```ts
-const GitHubHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
+const GitHubHandlers = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
   return handlers
     .handle("listInstallations", ({ query }) => listInstallations(query))
     .handle("importInstallation", ({ payload }) => importInstallation(payload));

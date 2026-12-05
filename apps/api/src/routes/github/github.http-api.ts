@@ -9,7 +9,7 @@ import {
   syncInstallation,
 } from "./github.module.js";
 
-export const GitHubHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
+export const GitHubHandlers = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
   return handlers
     .handle("listInstallations", ({ query }) => listInstallations(query))
     .handle("listInstallationRepositories", ({ params, query }) =>

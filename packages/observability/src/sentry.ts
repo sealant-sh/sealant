@@ -4,7 +4,7 @@
  * Each event carries the trace and span it happened in, so Sentry links it to its trace.
  *
  * What reaches the client has already passed the credential redaction: the Effect reporter is
- * installed beneath `CredentialRedactionLive`, and `captureError` observes its error itself. The
+ * installed beneath `CredentialRedactionLayer`, and `captureError` observes its error itself. The
  * client's `beforeSend` then keeps only an allowlist of event fields.
  */
 import {

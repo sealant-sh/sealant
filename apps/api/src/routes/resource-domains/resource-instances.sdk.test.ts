@@ -31,9 +31,9 @@ import {
   type ResourceRuntimeHostShape,
 } from "../../services/resource-runtime/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
-import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
+import { ResourceDomainsHandlers } from "./resource-domains.http-api.js";
 import { ResourceInstanceExecRoute } from "./resource-instances.exec.js";
-import { ResourceInstancesHandlersLive } from "./resource-instances.http-api.js";
+import { ResourceInstancesHandlers } from "./resource-instances.http-api.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -172,7 +172,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
     const api = await gateControlPlane(
       Layer.mergeAll(
         controlPlaneRoutes<(typeof TESTED_GROUPS)[number], Layer.Success<typeof provides>>({
-          handlers: Layer.mergeAll(ResourceDomainsHandlersLive, ResourceInstancesHandlersLive),
+          handlers: Layer.mergeAll(ResourceDomainsHandlers, ResourceInstancesHandlers),
           provides,
           groups: TESTED_GROUPS,
         }),

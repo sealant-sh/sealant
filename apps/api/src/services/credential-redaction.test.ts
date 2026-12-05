@@ -6,7 +6,7 @@ import { NodeHttpServer } from "@effect/platform-node";
  * No credential the API receives or sends reaches a span, a log line or an error report. Each case
  * is served as the API serves it (the router with its request tracer and request logger), with a
  * tracer recording every span attribute, event and ending failure, a logger recording every line
- * and cause, and an error reporter recording every cause, all beneath `CredentialRedactionLive`.
+ * and cause, and an error reporter recording every cause, all beneath `CredentialRedactionLayer`.
  * Each has a control without the redaction, showing the credential does reach them there. The
  * credentials are configured as a service key and as the SSH gateway's token, so every request
  * authenticates; they are the API's settings, given through a test `ConfigProvider`.
@@ -57,7 +57,7 @@ import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { testApiEnv, testApiServices } from "../config/api-env.fixture.js";
-import { RequestRefusalLive } from "../routes/request-refusal.js";
+import { RequestRefusalLayer } from "../routes/request-refusal.js";
 
 const MARKER = "slt_review347-query-credential-marker";
 const GATEWAY_MARKER = "review347-gateway-credential-marker";
@@ -176,7 +176,7 @@ beforeAll(async () => {
     );
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the stub groups are built untyped (above); this names them as every group the API requires.
   sshKeysHandlers = Layer.mergeAll(
-    sshKeys.SshKeysHandlersLive.pipe(
+    sshKeys.SshKeysHandlers.pipe(
       Layer.provide(
         Layer.succeed(
           SshKeyRepo,
@@ -253,7 +253,7 @@ const observers = (redacted: boolean) => {
     ErrorReporter.layer([reporter]),
   );
   const layer = redacted
-    ? redaction.CredentialRedactionLive.pipe(Layer.provideMerge(recording))
+    ? redaction.CredentialRedactionLayer.pipe(Layer.provideMerge(recording))
     : recording;
   return { layer, lines };
 };
@@ -302,8 +302,8 @@ const sshApi = () =>
         HttpApiGroup.ToService<"sealantControlPlaneApi", ControlPlaneGroups>
       >,
     ),
-    Layer.provide(RequestRefusalLive),
-    Layer.provide(requestBudget.RequestBudgetLive),
+    Layer.provide(RequestRefusalLayer),
+    Layer.provide(requestBudget.RequestBudgetLayer),
     HttpRouter.provideRequest(testApiEnv(SETTINGS)),
     Layer.provide(HttpServer.layerServices),
   );
@@ -363,7 +363,7 @@ describe("a credential in a request's URL", () => {
 /**
  * The API as its process serves it: a TCP server, the router with its request logger and the
  * service-key gate, the process's own loggers (and every built-in format beside them) printing to
- * the console, all beneath `CredentialRedactionLive`. What the console receives is the process log.
+ * the console, all beneath `CredentialRedactionLayer`. What the console receives is the process log.
  */
 const serveOverTcp = async (
   app: Layer.Layer<never, never, HttpRouter.HttpRouter>,
@@ -387,7 +387,7 @@ const serveOverTcp = async (
     middleware: servicePrincipalMiddleware(makeServicePrincipals(MARKER), GATEWAY_MARKER),
   }).pipe(
     Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })),
-    Layer.provide(redacted ? redaction.CredentialRedactionLive : Layer.empty),
+    Layer.provide(redacted ? redaction.CredentialRedactionLayer : Layer.empty),
     Layer.provide(loggers),
   );
   const scope = Effect.runSync(Scope.make());

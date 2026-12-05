@@ -45,7 +45,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
-import { RunsHandlersLive } from "../runs/runs.http-api.js";
+import { RunsHandlers } from "../runs/runs.http-api.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -291,7 +291,7 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
     >;
     const api = await gateControlPlane(
       controlPlaneRoutes({
-        handlers: Layer.mergeAll(handlers, RunsHandlersLive),
+        handlers: Layer.mergeAll(handlers, RunsHandlers),
         env: { SEALANT_SERVICE_KEYS: SERVICE_KEY },
         provides: Layer.mergeAll(
           dbLayer,

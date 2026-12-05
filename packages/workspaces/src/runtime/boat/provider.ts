@@ -3,6 +3,12 @@ import { Context } from "effect";
 
 import type { BoatApi, BoatSandbox } from "./api.js";
 
+/** The calls of Boat's API that allocating a run makes. */
+export type BoatAllocationApi = Pick<
+  BoatApi,
+  "create" | "discover" | "get" | "getSnapshot" | "execute" | "hostControl"
+>;
+
 /** The composition root chooses provider access and deployment, never an ambient credential. */
 export class BoatAllocationProvider extends Context.Service<
   BoatAllocationProvider,
@@ -10,10 +16,7 @@ export class BoatAllocationProvider extends Context.Service<
     readonly deploymentId: string;
     /** The stored Boat account this provider is for; absent: the install's default account. */
     readonly accountId?: string | undefined;
-    readonly api: Pick<
-      BoatApi,
-      "create" | "discover" | "get" | "getSnapshot" | "execute" | "hostControl"
-    >;
+    readonly api: BoatAllocationApi;
   }
 >()("@sealant/workspaces/boat/BoatAllocationProvider") {}
 

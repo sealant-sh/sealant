@@ -229,7 +229,7 @@ const ENTRY_POINTS: readonly EntryPoint[] = [
     field: "ownerUserId",
   },
   {
-    endpoint: "setConnectedAccountDefault",
+    endpoint: "setDefaultConnectedAccount",
     method: "PUT",
     path: at("/v1/connected-accounts/defaults/claude"),
     body: owner({ connectedAccountId: "cacc_1" }),

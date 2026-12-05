@@ -6,7 +6,7 @@
 import { Effect, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { samplingTracer } from "./layer.js";
+import { samplingTracer } from "./observed.js";
 
 /** The spans `effect` makes through the sampling tracer, with their sampling decisions. */
 const sampledSpans = async <A, E>(effect: Effect.Effect<A, E>) => {
