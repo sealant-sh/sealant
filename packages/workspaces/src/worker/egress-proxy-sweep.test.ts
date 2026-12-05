@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { afterEach, beforeEach, describe, expect, it } from "@effect/vitest";
 import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
 import type {
   WorkspaceEgressPolicy,
@@ -11,7 +12,6 @@ import type {
 } from "@sealant/db";
 import { tombstonesOf } from "@sealant/db";
 import { Effect, Redacted } from "effect";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { DockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
 import { EgressProxyOrchestrator } from "../runtime/egress-proxy-orchestrator.js";
@@ -185,7 +185,7 @@ describe("the egress proxy sweep", () => {
     await rm(controlDir, { recursive: true, force: true });
   });
 
-  const sweep = async (input: {
+  const sweep = (input: {
     readonly docker: ReturnType<typeof dockerWithProxy>;
     readonly client: ProxyAdminClient;
     readonly proxy?: WorkspaceEgressProxy;
@@ -193,20 +193,20 @@ describe("the egress proxy sweep", () => {
     readonly policyRevision?: number;
     /** No stored policy row at all (a standard host-vm run). */
     readonly unstored?: boolean;
-  }) => {
-    const { repo, confirmed, networks } = repoRecording();
-    const pool = { allocate: async () => "10.233.0.0/28", release: async () => undefined };
-    const proxies = new EgressProxyOrchestrator({
-      run: input.docker.run,
-      subnets: pool,
-      controlDir,
-      controlMountArgs: () => [],
-      adminClient: () => input.client,
-      healthTimeoutMs: 500,
-      ownControlDirectory: async () => undefined,
-    });
-    const outcome = await Effect.runPromise(
-      sweepEgressProxy({
+  }) =>
+    Effect.gen(function* () {
+      const { repo, confirmed, networks } = repoRecording();
+      const pool = { allocate: async () => "10.233.0.0/28", release: async () => undefined };
+      const proxies = new EgressProxyOrchestrator({
+        run: input.docker.run,
+        subnets: pool,
+        controlDir,
+        controlMountArgs: () => [],
+        adminClient: () => input.client,
+        healthTimeoutMs: 500,
+        ownControlDirectory: async () => undefined,
+      });
+      const outcome = yield* sweepEgressProxy({
         live: {
           proxy: input.proxy ?? proxyRow(),
           policy:
@@ -217,161 +217,188 @@ describe("the egress proxy sweep", () => {
         repo,
         cipher,
         proxies,
+      });
+      return { outcome, confirmed, networks };
+    });
+
+  it.effect("only renews the lease of a proxy that is current", () =>
+    Effect.gen(function* () {
+      const { client, pushed } = clientWith({});
+      const { outcome } = yield* sweep({ docker: dockerWithProxy(true), client });
+      expect(outcome).toBe("renewed");
+      expect(pushed).toHaveLength(0);
+    }),
+  );
+
+  it.effect("pushes the stored policy, tombstones included, when the proxy asks for a resync", () =>
+    Effect.gen(function* () {
+      const { client, pushed } = clientWith({
+        heartbeat: async (watermark) => ({
+          resyncRequired: true,
+          leaseRemainingMs: 120_000,
+          revocationWatermark: watermark,
+        }),
+      });
+      const { outcome, confirmed } = yield* sweep({ docker: dockerWithProxy(true), client });
+      expect(outcome).toBe("pushed");
+      expect(pushed[0]).toMatchObject({
+        revocationWatermark: 2,
+        revokedSecretIds: ["psec_old"],
+        executorCaCertPem: ca.certPem,
+      });
+      expect(confirmed).toEqual([
+        { policyHash: pushed[0]?.policyHash, revocationWatermark: 2, policyRevision: 1 },
+      ]);
+    }),
+  );
+
+  it.effect("pushes a revocation the proxy never confirmed (the API could not reach it)", () =>
+    Effect.gen(function* () {
+      const { client, pushed } = clientWith({});
+      const { outcome } = yield* sweep({ docker: dockerWithProxy(true), client, watermark: 3 });
+      expect(outcome).toBe("pushed");
+      expect(pushed[0]?.revocationWatermark).toBe(3);
+    }),
+  );
+
+  it.effect(
+    "kills a proxy that stops answering, then starts it again with the same CA and the full policy",
+    () =>
+      Effect.gen(function* () {
+        const docker = dockerWithProxy(true);
+        const { client, pushed } = clientWith({
+          heartbeat: async () => {
+            throw new ProxyAdminUnreachableError("connect ECONNREFUSED");
+          },
+        });
+        const { outcome } = yield* sweep({ docker, client, watermark: 3 });
+        expect(outcome).toBe("restarted");
+        const verbs = docker.calls.map((call) => call[0]);
+        expect(verbs.indexOf("kill")).toBeGreaterThanOrEqual(0);
+        expect(verbs.indexOf("start")).toBeGreaterThan(verbs.indexOf("kill"));
+        expect(pushed[0]).toMatchObject({ revocationWatermark: 3, executorCaCertPem: ca.certPem });
+        expect(docker.state.running).toBe(true);
       }),
-    );
-    return { outcome, confirmed, networks };
-  };
+  );
 
-  it("only renews the lease of a proxy that is current", async () => {
-    const { client, pushed } = clientWith({});
-    const { outcome } = await sweep({ docker: dockerWithProxy(true), client });
-    expect(outcome).toBe("renewed");
-    expect(pushed).toHaveLength(0);
-  });
+  it.effect("leaves a proxy whose launch has not measured the host to its launch", () =>
+    Effect.gen(function* () {
+      const { client } = clientWith({});
+      const { outcome } = yield* sweep({
+        docker: dockerWithProxy(true),
+        client,
+        proxy: proxyRow({ network: null }),
+      });
+      expect(outcome).toBe("launching");
+    }),
+  );
 
-  it("pushes the stored policy, tombstones included, when the proxy asks for a resync", async () => {
-    const { client, pushed } = clientWith({
-      heartbeat: async (watermark) => ({
-        resyncRequired: true,
-        leaseRemainingMs: 120_000,
-        revocationWatermark: watermark,
+  it.effect(
+    "pushes again after a rotation of only a secret's value, whose policy hash did not move",
+    () =>
+      Effect.gen(function* () {
+        const { client, pushed } = clientWith({});
+        const { outcome, confirmed } = yield* sweep({
+          docker: dockerWithProxy(true),
+          client,
+          policyRevision: 2,
+        });
+        expect(outcome).toBe("pushed");
+        expect(pushed).toHaveLength(1);
+        expect(confirmed[0]?.policyRevision).toBe(2);
       }),
-    });
-    const { outcome, confirmed } = await sweep({ docker: dockerWithProxy(true), client });
-    expect(outcome).toBe("pushed");
-    expect(pushed[0]).toMatchObject({
-      revocationWatermark: 2,
-      revokedSecretIds: ["psec_old"],
-      executorCaCertPem: ca.certPem,
-    });
-    expect(confirmed).toEqual([
-      { policyHash: pushed[0]?.policyHash, revocationWatermark: 2, policyRevision: 1 },
-    ]);
-  });
+  );
 
-  it("pushes a revocation the proxy never confirmed (the API could not reach it)", async () => {
-    const { client, pushed } = clientWith({});
-    const { outcome } = await sweep({ docker: dockerWithProxy(true), client, watermark: 3 });
-    expect(outcome).toBe("pushed");
-    expect(pushed[0]?.revocationWatermark).toBe(3);
-  });
+  it.effect(
+    "measures the host's bridges again before a push, so the proxy refuses one made since",
+    () =>
+      Effect.gen(function* () {
+        const { client, pushed } = clientWith({});
+        const { networks } = yield* sweep({ docker: dockerWithProxy(true), client, watermark: 3 });
+        expect(pushed[0]?.blockedCidrs).toEqual(
+          expect.arrayContaining(["192.0.10.0/24", "192.0.10.1/32"]),
+        );
+        expect(networks).toHaveLength(1);
+      }),
+  );
 
-  it("kills a proxy that stops answering, then starts it again with the same CA and the full policy", async () => {
-    const docker = dockerWithProxy(true);
-    const { client, pushed } = clientWith({
-      heartbeat: async () => {
-        throw new ProxyAdminUnreachableError("connect ECONNREFUSED");
-      },
-    });
-    const { outcome } = await sweep({ docker, client, watermark: 3 });
-    expect(outcome).toBe("restarted");
-    const verbs = docker.calls.map((call) => call[0]);
-    expect(verbs.indexOf("kill")).toBeGreaterThanOrEqual(0);
-    expect(verbs.indexOf("start")).toBeGreaterThan(verbs.indexOf("kill"));
-    expect(pushed[0]).toMatchObject({ revocationWatermark: 3, executorCaCertPem: ca.certPem });
-    expect(docker.state.running).toBe(true);
-  });
+  it.effect("kills an unreachable proxy and leaves it down when its workspace is stopping", () =>
+    Effect.gen(function* () {
+      const docker = dockerWithProxy(true, { workspaceRunning: false });
+      const { client, pushed } = clientWith({
+        heartbeat: async () => {
+          throw new ProxyAdminUnreachableError("connect ECONNREFUSED");
+        },
+      });
+      const { outcome } = yield* sweep({ docker, client });
+      expect(outcome).toBe("killed");
+      expect(docker.state.running).toBe(false);
+      expect(docker.calls.some((call) => call[0] === "start")).toBe(false);
+      expect(pushed).toHaveLength(0);
+    }),
+  );
 
-  it("leaves a proxy whose launch has not measured the host to its launch", async () => {
-    const { client } = clientWith({});
-    const { outcome } = await sweep({
-      docker: dockerWithProxy(true),
-      client,
-      proxy: proxyRow({ network: null }),
-    });
-    expect(outcome).toBe("launching");
-  });
+  it.effect("resyncs a proxy that answers watermark_rollback rather than kill it", () =>
+    Effect.gen(function* () {
+      const docker = dockerWithProxy(true);
+      const { client, pushed } = clientWith({
+        heartbeat: async () => {
+          throw new ProxyAdminRefusedError(409, "watermark_rollback", "behind");
+        },
+      });
+      const { outcome } = yield* sweep({ docker, client });
+      expect(outcome).toBe("pushed");
+      expect(pushed).toHaveLength(1);
+      expect(docker.calls.some((call) => call[0] === "kill")).toBe(false);
+    }),
+  );
 
-  it("pushes again after a rotation of only a secret's value, whose policy hash did not move", async () => {
-    const { client, pushed } = clientWith({});
-    const { outcome, confirmed } = await sweep({
-      docker: dockerWithProxy(true),
-      client,
-      policyRevision: 2,
-    });
-    expect(outcome).toBe("pushed");
-    expect(pushed).toHaveLength(1);
-    expect(confirmed[0]?.policyRevision).toBe(2);
-  });
+  it.effect("restarts a proxy that does not confirm closing what the policy revokes", () =>
+    Effect.gen(function* () {
+      const docker = dockerWithProxy(true);
+      let refused = false;
+      const { client } = clientWith({
+        putPolicy: async (document) => {
+          if (!refused) {
+            refused = true;
+            throw new ProxyAdminRefusedError(
+              500,
+              "close_unconfirmed",
+              "1 connection did not confirm closing",
+            );
+          }
+          return {
+            policyHash: document.policyHash,
+            revocationWatermark: document.revocationWatermark,
+            closed: 1,
+          };
+        },
+      });
+      const { outcome } = yield* sweep({ docker, client, watermark: 3 });
+      expect(outcome).toBe("restarted");
+      expect(docker.calls.map((call) => call[0])).toContain("kill");
+    }),
+  );
 
-  it("measures the host's bridges again before a push, so the proxy refuses one made since", async () => {
-    const { client, pushed } = clientWith({});
-    const { networks } = await sweep({ docker: dockerWithProxy(true), client, watermark: 3 });
-    expect(pushed[0]?.blockedCidrs).toEqual(
-      expect.arrayContaining(["192.0.10.0/24", "192.0.10.1/32"]),
-    );
-    expect(networks).toHaveLength(1);
-  });
-
-  it("kills an unreachable proxy and leaves it down when its workspace is stopping", async () => {
-    const docker = dockerWithProxy(true, { workspaceRunning: false });
-    const { client, pushed } = clientWith({
-      heartbeat: async () => {
-        throw new ProxyAdminUnreachableError("connect ECONNREFUSED");
-      },
-    });
-    const { outcome } = await sweep({ docker, client });
-    expect(outcome).toBe("killed");
-    expect(docker.state.running).toBe(false);
-    expect(docker.calls.some((call) => call[0] === "start")).toBe(false);
-    expect(pushed).toHaveLength(0);
-  });
-
-  it("resyncs a proxy that answers watermark_rollback rather than kill it", async () => {
-    const docker = dockerWithProxy(true);
-    const { client, pushed } = clientWith({
-      heartbeat: async () => {
-        throw new ProxyAdminRefusedError(409, "watermark_rollback", "behind");
-      },
-    });
-    const { outcome } = await sweep({ docker, client });
-    expect(outcome).toBe("pushed");
-    expect(pushed).toHaveLength(1);
-    expect(docker.calls.some((call) => call[0] === "kill")).toBe(false);
-  });
-
-  it("restarts a proxy that does not confirm closing what the policy revokes", async () => {
-    const docker = dockerWithProxy(true);
-    let refused = false;
-    const { client } = clientWith({
-      putPolicy: async (document) => {
-        if (!refused) {
-          refused = true;
-          throw new ProxyAdminRefusedError(
-            500,
-            "close_unconfirmed",
-            "1 connection did not confirm closing",
-          );
-        }
-        return {
-          policyHash: document.policyHash,
-          revocationWatermark: document.revocationWatermark,
-          closed: 1,
-        };
-      },
-    });
-    const { outcome } = await sweep({ docker, client, watermark: 3 });
-    expect(outcome).toBe("restarted");
-    expect(docker.calls.map((call) => call[0])).toContain("kill");
-  });
-
-  it("pushes a run with no stored policy once, then only renews it", async () => {
-    const { client, pushed } = clientWith({});
-    const first = await sweep({
-      docker: dockerWithProxy(true),
-      client,
-      unstored: true,
-      proxy: proxyRow({ confirmedPolicyRevision: null, confirmedRevocationWatermark: 0 }),
-    });
-    expect(first.outcome).toBe("pushed");
-    expect(first.confirmed[0]?.policyRevision).toBe(0);
-    const next = await sweep({
-      docker: dockerWithProxy(true),
-      client,
-      unstored: true,
-      proxy: proxyRow({ confirmedPolicyRevision: 0, confirmedRevocationWatermark: 0 }),
-    });
-    expect(next.outcome).toBe("renewed");
-    expect(pushed).toHaveLength(1);
-  });
+  it.effect("pushes a run with no stored policy once, then only renews it", () =>
+    Effect.gen(function* () {
+      const { client, pushed } = clientWith({});
+      const first = yield* sweep({
+        docker: dockerWithProxy(true),
+        client,
+        unstored: true,
+        proxy: proxyRow({ confirmedPolicyRevision: null, confirmedRevocationWatermark: 0 }),
+      });
+      expect(first.outcome).toBe("pushed");
+      expect(first.confirmed[0]?.policyRevision).toBe(0);
+      const next = yield* sweep({
+        docker: dockerWithProxy(true),
+        client,
+        unstored: true,
+        proxy: proxyRow({ confirmedPolicyRevision: 0, confirmedRevocationWatermark: 0 }),
+      });
+      expect(next.outcome).toBe("renewed");
+      expect(pushed).toHaveLength(1);
+    }),
+  );
 });

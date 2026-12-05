@@ -2,6 +2,7 @@
  * Image retention for Lambda MicroVM images: the same keep rules as every other image, deleted with
  * `DeleteMicrovmImage` instead of through a registry, plus the builder's images no build job names.
  */
+import { describe, expect, it } from "@effect/vitest";
 import {
   type DB,
   type PublishedWorkspaceImage,
@@ -13,7 +14,8 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
-import { describe, expect, it, vi } from "vitest";
+// vi.mock is hoisted only when vi comes from vitest itself.
+import { vi } from "vitest";
 
 import type { MicrovmImageDescription } from "../images/microvm/image-api.js";
 import { microvmImageName } from "../images/microvm/recipe.js";
@@ -166,17 +168,15 @@ const registry = () => {
 
 /** One pass over the repositories `vi.mock` above stands in for, as the worker's graph provides them. */
 const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
-  Effect.runPromise(
-    reapWorkspaceImagesEffect(options).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          WorkspaceRepoLayer.layer,
-          WorkspaceRuntimeInstanceRepoLayer.layer,
-          WorkspaceBuildJobRepoLayer.layer,
-        ).pipe(
-          // The mocked repositories read nothing of it.
-          Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
-        ),
+  reapWorkspaceImagesEffect(options).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        WorkspaceRepoLayer.layer,
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceBuildJobRepoLayer.layer,
+      ).pipe(
+        // The mocked repositories read nothing of it.
+        Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
       ),
     ),
   );
@@ -184,116 +184,134 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
 describe("reapWorkspaceImages, MicroVM images", () => {
   const now = hoursAgo(0).getTime();
 
-  it("deletes an unused MicroVM image with DeleteMicrovmImage, never through the registry", async () => {
-    const aws = account([]);
-    const { deleteImage, registryClient } = registry();
+  it.effect(
+    "deletes an unused MicroVM image with DeleteMicrovmImage, never through the registry",
+    () =>
+      Effect.gen(function* () {
+        const aws = account([]);
+        const { deleteImage, registryClient } = registry();
 
-    const summary = await reapWorkspaceImages({
-      registryClient,
-      microvmImages: aws.microvmImages,
-      retainedPlans: 2,
-      now,
-      minAgeMs: 0,
-    });
+        const summary = yield* reapWorkspaceImages({
+          registryClient,
+          microvmImages: aws.microvmImages,
+          retainedPlans: 2,
+          now,
+          minAgeMs: 0,
+        });
 
-    expect(aws.deleted).toEqual([nameOf("c")]);
-    expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
-      { repository: "sealant-workspace-arch", digest: `sha256:${plan("d")}` },
-    ]);
-    expect(summary).toMatchObject({ kept: 2, deleted: 2 });
-  });
+        expect(aws.deleted).toEqual([nameOf("c")]);
+        expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
+          { repository: "sealant-workspace-arch", digest: `sha256:${plan("d")}` },
+        ]);
+        expect(summary).toMatchObject({ kept: 2, deleted: 2 });
+      }),
+  );
 
-  it("keeps every version of an image when one version is retained", async () => {
-    const existing = microvm("a");
-    if (existing.publication.kind !== "microvm") throw new Error("MicroVM fixture required.");
-    published.push({
-      ...existing,
-      jobId: "job-a-old-version",
-      runId: null,
-      publishedAt: hoursAgo(100),
-      publication: {
-        ...existing.publication,
-        publicationId: "job-a-old-version",
-        image: { ...existing.publication.image, imageVersion: "0.9" },
-      },
-    });
-    const aws = account([]);
-    try {
-      await reapWorkspaceImages({
-        registryClient: registry().registryClient,
-        microvmImages: aws.microvmImages,
-        retainedPlans: 0,
-        minAgeMs: 0,
-        now,
+  it.effect("keeps every version of an image when one version is retained", () =>
+    Effect.gen(function* () {
+      const existing = microvm("a");
+      if (existing.publication.kind !== "microvm") throw new Error("MicroVM fixture required.");
+      published.push({
+        ...existing,
+        jobId: "job-a-old-version",
+        runId: null,
+        publishedAt: hoursAgo(100),
+        publication: {
+          ...existing.publication,
+          publicationId: "job-a-old-version",
+          image: { ...existing.publication.image, imageVersion: "0.9" },
+        },
       });
-      expect(aws.deleted).toEqual([nameOf("b"), nameOf("c")]);
-    } finally {
-      published.pop();
-    }
-  });
+      const aws = account([]);
+      yield* Effect.gen(function* () {
+        yield* reapWorkspaceImages({
+          registryClient: registry().registryClient,
+          microvmImages: aws.microvmImages,
+          retainedPlans: 0,
+          minAgeMs: 0,
+          now,
+        });
+        expect(aws.deleted).toEqual([nameOf("b"), nameOf("c")]);
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            published.pop();
+          }),
+        ),
+      );
+    }),
+  );
 
-  it("leaves MicroVM images alone on a worker that does not build them", async () => {
-    const { deleteImage, registryClient } = registry();
+  it.effect("leaves MicroVM images alone on a worker that does not build them", () =>
+    Effect.gen(function* () {
+      const { deleteImage, registryClient } = registry();
 
-    await reapWorkspaceImages({
-      registryClient,
-      retainedPlans: 2,
-      now,
-      minAgeMs: 0,
-    });
+      yield* reapWorkspaceImages({
+        registryClient,
+        retainedPlans: 2,
+        now,
+        minAgeMs: 0,
+      });
 
-    expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
-      { repository: "sealant-workspace-arch", digest: `sha256:${plan("d")}` },
-    ]);
-  });
+      expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
+        { repository: "sealant-workspace-arch", digest: `sha256:${plan("d")}` },
+      ]);
+    }),
+  );
 
-  it("sweeps its own images that no build job names, told by name, and nothing else in the account", async () => {
-    const aws = account([
-      listed(nameOf("8")),
-      listed(nameOf("9")),
-      // A workspace is on this plan, and the job history names it.
-      listed(nameOf("a")),
-      // Not old enough to be sure nothing is about to use it.
-      listed(nameOf("7"), { createdAt: hoursAgo(1) }),
-      // A build in flight.
-      listed(nameOf("6"), { state: "CREATING" }),
-      // Another control plane's, under its own prefix, and an image somebody made by hand.
-      listed(microvmImageName(plan("8"), "staging-ws")),
-      listed("sealant-ws-by-hand"),
-      listed("someone-elses"),
-    ]);
+  it.effect(
+    "sweeps its own images that no build job names, told by name, and nothing else in the account",
+    () =>
+      Effect.gen(function* () {
+        const aws = account([
+          listed(nameOf("8")),
+          listed(nameOf("9")),
+          // A workspace is on this plan, and the job history names it.
+          listed(nameOf("a")),
+          // Not old enough to be sure nothing is about to use it.
+          listed(nameOf("7"), { createdAt: hoursAgo(1) }),
+          // A build in flight.
+          listed(nameOf("6"), { state: "CREATING" }),
+          // Another control plane's, under its own prefix, and an image somebody made by hand.
+          listed(microvmImageName(plan("8"), "staging-ws")),
+          listed("sealant-ws-by-hand"),
+          listed("someone-elses"),
+        ]);
 
-    const summary = await reapWorkspaceImages({
-      registryClient: registry().registryClient,
-      microvmImages: aws.microvmImages,
-      retainedPlans: 10,
-      now,
-      minAgeMs: 24 * 60 * 60 * 1000,
-    });
+        const summary = yield* reapWorkspaceImages({
+          registryClient: registry().registryClient,
+          microvmImages: aws.microvmImages,
+          retainedPlans: 10,
+          now,
+          minAgeMs: 24 * 60 * 60 * 1000,
+        });
 
-    expect(aws.deleted).toEqual([nameOf("8"), nameOf("9")]);
-    expect(summary).toMatchObject({ deleted: 1, missing: 1, failed: 0 });
-  });
+        expect(aws.deleted).toEqual([nameOf("8"), nameOf("9")]);
+        expect(summary).toMatchObject({ deleted: 1, missing: 1, failed: 0 });
+      }),
+  );
 
-  it("survives an account that cannot be listed or an image that cannot be deleted", async () => {
-    const summary = await reapWorkspaceImages({
-      registryClient: registry().registryClient,
-      microvmImages: {
-        namePrefix: "sealant-ws",
-        api: {
-          listImages: async () => {
-            throw new Error("AccessDenied");
-          },
-          deleteImage: async () => {
-            throw new Error("ResourceConflict");
+  it.effect("survives an account that cannot be listed or an image that cannot be deleted", () =>
+    Effect.gen(function* () {
+      const summary = yield* reapWorkspaceImages({
+        registryClient: registry().registryClient,
+        microvmImages: {
+          namePrefix: "sealant-ws",
+          api: {
+            listImages: async () => {
+              throw new Error("AccessDenied");
+            },
+            deleteImage: async () => {
+              throw new Error("ResourceConflict");
+            },
           },
         },
-      },
-      retainedPlans: 2,
-      now,
-      minAgeMs: 0,
-    });
+        retainedPlans: 2,
+        now,
+        minAgeMs: 0,
+      });
 
-    expect(summary).toMatchObject({ deleted: 1, failed: 1 });
-  });
+      expect(summary).toMatchObject({ deleted: 1, failed: 1 });
+    }),
+  );
 });

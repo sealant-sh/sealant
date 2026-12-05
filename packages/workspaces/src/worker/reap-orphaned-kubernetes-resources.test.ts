@@ -1,3 +1,4 @@
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   LAUNCH_RETAINED_ERROR_CODE,
   WorkspaceAttemptRepo,
@@ -14,7 +15,6 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, sourceSpec } from "@sealant/db/testing/rows";
 import { Effect, Layer } from "effect";
-import { describe, expect, it, vi } from "vitest";
 
 import type { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { inMemoryCaptureDrainLedger, type CaptureDrainLedger } from "./capture-drain.js";
@@ -90,24 +90,22 @@ const harness = (input: {
     },
   });
   const run = () =>
-    Effect.runPromise(
-      reapOrphanedKubernetesResourcesEffect({
-        adapter,
-        ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
-      }).pipe(
-        Effect.provide(
+    reapOrphanedKubernetesResourcesEffect({
+      adapter,
+      ...(input.ledger === undefined ? {} : { ledger: input.ledger }),
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
           Layer.mergeAll(
             Layer.mergeAll(
-              Layer.mergeAll(
-                Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
-                Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
-                Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
-              ),
+              Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
               Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
               Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
             ),
-            Layer.succeed(WorkspaceAttemptRepo, attempts),
+            Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+            Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
           ),
+          Layer.succeed(WorkspaceAttemptRepo, attempts),
         ),
       ),
     );
@@ -116,105 +114,128 @@ const harness = (input: {
 };
 
 describe("reapOrphanedKubernetesResources", () => {
-  it("stops pods whose row is stopped or failed, and leaves live and retained runs alone", async () => {
-    const h = harness({
-      rows: new Map([
-        ["live", row("live", { status: "ready" })],
-        ["stopped", row("stopped", { status: "stopped", sourceKind: "git" })],
-        [
-          "exited",
-          row("exited", { status: "failed", errorCode: "runtime-exited", sourceKind: "git" }),
-        ],
-        ["retained", row("retained", { status: "failed", errorCode: LAUNCH_RETAINED_ERROR_CODE })],
-      ]),
-      pods: ["live", "stopped", "exited", "retained"],
-    });
+  it.effect(
+    "stops pods whose row is stopped or failed, and leaves live and retained runs alone",
+    () =>
+      Effect.gen(function* () {
+        const h = harness({
+          rows: new Map([
+            ["live", row("live", { status: "ready" })],
+            ["stopped", row("stopped", { status: "stopped", sourceKind: "git" })],
+            [
+              "exited",
+              row("exited", { status: "failed", errorCode: "runtime-exited", sourceKind: "git" }),
+            ],
+            [
+              "retained",
+              row("retained", { status: "failed", errorCode: LAUNCH_RETAINED_ERROR_CODE }),
+            ],
+          ]),
+          pods: ["live", "stopped", "exited", "retained"],
+        });
 
-    expect(await h.run()).toBe(2);
-    expect(h.stopped()).toEqual(["ws-exited", "ws-stopped"]);
-  });
-
-  it("stops a pod with no row when its attempt snapshot names a source that is not a capture", async () => {
-    const h = harness({ rows: new Map(), pods: ["git"], snapshots: new Map([["git", "git"]]) });
-    expect(await h.run()).toBe(1);
-    expect(h.stopped()).toEqual(["ws-git"]);
-  });
-
-  it("records a pod with no row and no readable source as a retained launch instead of deleting it", async () => {
-    // The launch's runtime-row write failed after the Pod came up: nothing says whether it holds
-    // captures. It is recorded (so the retained-launch sweep drains it), never deleted here.
-    const h = harness({ rows: new Map(), pods: ["unrecorded"] });
-
-    expect(await h.run()).toBe(0);
-    expect(h.stopped()).toEqual([]);
-    expect(h.upserts).toEqual([
-      expect.objectContaining({
-        runId: "unrecorded",
-        status: "failed",
-        errorCode: LAUNCH_RETAINED_ERROR_CODE,
-        adapter: "k8s",
-        resourceId: "ws-unrecorded",
-        endpoint: "wss://ws-unrecorded.sealant.svc:7443",
+        expect(yield* h.run()).toBe(2);
+        expect(h.stopped()).toEqual(["ws-exited", "ws-stopped"]);
       }),
-    ]);
-  });
+  );
 
-  it("keeps a failed capture Pod the exit reconciler retained (no completion evidence)", async () => {
-    // Review 2 #3: the exit reconciler records the exit (`failed`, `runtime-exited`) and keeps
-    // the Pod, whose emptyDir holds the staged captures; the orphan sweep must not delete it.
-    const h = harness({
-      rows: new Map([
-        [
-          "kept",
-          row("kept", { status: "failed", errorCode: "runtime-exited", sourceKind: "capture" }),
-        ],
-      ]),
-      pods: ["kept"],
-      snapshots: new Map([["kept", "capture"]]),
-    });
-    expect(await h.run()).toBe(0);
-    expect(h.stopped()).toEqual([]);
-  });
+  it.effect(
+    "stops a pod with no row when its attempt snapshot names a source that is not a capture",
+    () =>
+      Effect.gen(function* () {
+        const h = harness({ rows: new Map(), pods: ["git"], snapshots: new Map([["git", "git"]]) });
+        expect(yield* h.run()).toBe(1);
+        expect(h.stopped()).toEqual(["ws-git"]);
+      }),
+  );
 
-  it("keeps a capture-sourced pod with no row when even recording it fails", async () => {
-    const h = harness({
-      rows: new Map(),
-      pods: ["capture"],
-      snapshots: new Map([["capture", "capture"]]),
-      upsertFails: true,
-    });
-    expect(await h.run()).toBe(0);
-    expect(h.stopped()).toEqual([]);
-  });
+  it.effect(
+    "records a pod with no row and no readable source as a retained launch instead of deleting it",
+    () =>
+      Effect.gen(function* () {
+        // The launch's runtime-row write failed after the Pod came up: nothing says whether it holds
+        // captures. It is recorded (so the retained-launch sweep drains it), never deleted here.
+        const h = harness({ rows: new Map(), pods: ["unrecorded"] });
 
-  it("ends the drain record of a capture Pod it removes with evidence (review 3 #23)", async () => {
-    // The retention and the sealed recovery token end with the executor, whichever path removed it.
-    const ledger = inMemoryCaptureDrainLedger();
-    Effect.runSync(ledger.markRetained("discarded", "executor exited"));
-    const current = ledger.store.rows.get("discarded");
-    if (current === undefined) throw new Error("no ledger row");
-    // The owner discarded its unsaved captures (audited): the policy lets the Pod go.
-    current.entry = { ...current.entry, discardRequested: { by: "user_owner", atMs: 1 } };
-    const h = harness({
-      rows: new Map([
-        [
-          "discarded",
-          row("discarded", {
+        expect(yield* h.run()).toBe(0);
+        expect(h.stopped()).toEqual([]);
+        expect(h.upserts).toEqual([
+          expect.objectContaining({
+            runId: "unrecorded",
             status: "failed",
-            errorCode: "runtime-exited",
-            sourceKind: "capture",
+            errorCode: LAUNCH_RETAINED_ERROR_CODE,
+            adapter: "k8s",
+            resourceId: "ws-unrecorded",
+            endpoint: "wss://ws-unrecorded.sealant.svc:7443",
           }),
-        ],
-      ]),
-      pods: ["discarded"],
-      ledger,
-    });
-    expect(await h.run()).toBe(1);
-    expect(h.stopped()).toEqual(["ws-discarded"]);
-    // Removed on the owner's discard: that is how its drain record reads, not a normal stop.
-    expect(ledger.store.rows.get("discarded")).toMatchObject({
-      observation: { state: "discarded" },
-      entry: expect.not.objectContaining({ retained: expect.anything() }),
-    });
-  });
+        ]);
+      }),
+  );
+
+  it.effect(
+    "keeps a failed capture Pod the exit reconciler retained (no completion evidence)",
+    () =>
+      Effect.gen(function* () {
+        // Review 2 #3: the exit reconciler records the exit (`failed`, `runtime-exited`) and keeps
+        // the Pod, whose emptyDir holds the staged captures; the orphan sweep must not delete it.
+        const h = harness({
+          rows: new Map([
+            [
+              "kept",
+              row("kept", { status: "failed", errorCode: "runtime-exited", sourceKind: "capture" }),
+            ],
+          ]),
+          pods: ["kept"],
+          snapshots: new Map([["kept", "capture"]]),
+        });
+        expect(yield* h.run()).toBe(0);
+        expect(h.stopped()).toEqual([]);
+      }),
+  );
+
+  it.effect("keeps a capture-sourced pod with no row when even recording it fails", () =>
+    Effect.gen(function* () {
+      const h = harness({
+        rows: new Map(),
+        pods: ["capture"],
+        snapshots: new Map([["capture", "capture"]]),
+        upsertFails: true,
+      });
+      expect(yield* h.run()).toBe(0);
+      expect(h.stopped()).toEqual([]);
+    }),
+  );
+
+  it.effect("ends the drain record of a capture Pod it removes with evidence (review 3 #23)", () =>
+    Effect.gen(function* () {
+      // The retention and the sealed recovery token end with the executor, whichever path removed it.
+      const ledger = inMemoryCaptureDrainLedger();
+      Effect.runSync(ledger.markRetained("discarded", "executor exited"));
+      const current = ledger.store.rows.get("discarded");
+      if (current === undefined) throw new Error("no ledger row");
+      // The owner discarded its unsaved captures (audited): the policy lets the Pod go.
+      current.entry = { ...current.entry, discardRequested: { by: "user_owner", atMs: 1 } };
+      const h = harness({
+        rows: new Map([
+          [
+            "discarded",
+            row("discarded", {
+              status: "failed",
+              errorCode: "runtime-exited",
+              sourceKind: "capture",
+            }),
+          ],
+        ]),
+        pods: ["discarded"],
+        ledger,
+      });
+      expect(yield* h.run()).toBe(1);
+      expect(h.stopped()).toEqual(["ws-discarded"]);
+      // Removed on the owner's discard: that is how its drain record reads, not a normal stop.
+      expect(ledger.store.rows.get("discarded")).toMatchObject({
+        observation: { state: "discarded" },
+        entry: expect.not.objectContaining({ retained: expect.anything() }),
+      });
+    }),
+  );
 });

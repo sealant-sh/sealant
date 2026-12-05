@@ -16,6 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
+import { afterEach, describe, expect, it, vi } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
@@ -31,8 +32,7 @@ import {
   type BoatExecutionTarget,
   type BoatRun,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect, Layer, Redacted, Schedule } from "effect";
 import { z } from "zod";
 
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
@@ -253,6 +253,12 @@ const waitFor = async (predicate: () => Promise<boolean>, timeoutMs = 5_000): Pr
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
 };
+/** Asks again every 20 ms until `check` holds, failing after `timeoutMs`. */
+const eventually = <E, R>(check: Effect.Effect<boolean, E, R>, timeoutMs = 5_000) =>
+  check.pipe(
+    Effect.repeat({ schedule: Schedule.spaced("20 millis"), until: (holds) => holds }),
+    Effect.timeout(timeoutMs),
+  );
 const exists = (file: string) =>
   stat(file).then(
     () => true,
@@ -565,33 +571,31 @@ interface Core {
   readonly probe: { healthy: boolean };
 }
 const realFetch = globalThis.fetch;
-const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core> => {
-  vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) =>
-    realFetch(
-      (input instanceof Request ? input.url : input.toString()).replace(
-        HOSTED_ORIGIN,
-        `http://127.0.0.1:${String(agent.port)}`,
+const core = (vm: Vm, t: BoatExecutionTarget, agent: Agent): Effect.Effect<Core, unknown> =>
+  Effect.gen(function* () {
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) =>
+      realFetch(
+        (input instanceof Request ? input.url : input.toString()).replace(
+          HOSTED_ORIGIN,
+          `http://127.0.0.1:${String(agent.port)}`,
+        ),
+        init,
       ),
-      init,
-    ),
-  );
-  const probe = { healthy: true };
-  const runtime = await Effect.runPromise(
-    SealantRuntime.pipe(Effect.provide(SealantRuntimeLayer.layer)),
-  );
-  const real = createBoatGuestTransport(providerApi(vm, t), runtime, Effect.runPromise);
-  // The daemon probe crosses the agent's WebSocket relay into sealantd's own protocol, which the
-  // fake daemon does not speak; its refusal path is checked for real below, its answer is stubbed.
-  const transport: BoatGuestTransport = {
-    ...real,
-    probe: async () => ({
-      runtimeId: "rt_fixture",
-      healthy: probe.healthy,
-    }),
-  };
-  const repo = memoryRepo(t);
-  const context = await Effect.runPromise(
-    Layer.build(
+    );
+    const probe = { healthy: true };
+    const runtime = yield* SealantRuntime.pipe(Effect.provide(SealantRuntimeLayer.layer));
+    const real = createBoatGuestTransport(providerApi(vm, t), runtime, Effect.runPromise);
+    // The daemon probe crosses the agent's WebSocket relay into sealantd's own protocol, which the
+    // fake daemon does not speak; its refusal path is checked for real below, its answer is stubbed.
+    const transport: BoatGuestTransport = {
+      ...real,
+      probe: async () => ({
+        runtimeId: "rt_fixture",
+        healthy: probe.healthy,
+      }),
+    };
+    const repo = memoryRepo(t);
+    const context = yield* Layer.build(
       boatGuestLayerNoDeps.pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -604,18 +608,17 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
           ),
         ),
       ),
-    ).pipe(Effect.scoped),
-  );
-  return { executor: boatGuestPiecesOf(context), repo, transport: real, probe };
-};
-const execute = Effect.runPromise;
-const refusalReason = async (effect: Effect.Effect<unknown, unknown>) => {
-  const failure = await execute(Effect.flip(effect));
-  expect(failure).toBeInstanceOf(BoatExecutionError);
-  const diagnostic = boatLaunchDiagnostic(failure, "readiness");
-  expect(diagnostic.code).toBe("agent-refused");
-  return diagnostic.agent?.reason;
-};
+    ).pipe(Effect.scoped);
+    return { executor: boatGuestPiecesOf(context), repo, transport: real, probe };
+  });
+const refusalReason = (effect: Effect.Effect<unknown, unknown>) =>
+  Effect.gen(function* () {
+    const failure = yield* Effect.flip(effect);
+    expect(failure).toBeInstanceOf(BoatExecutionError);
+    const diagnostic = boatLaunchDiagnostic(failure, "readiness");
+    expect(diagnostic.code).toBe("agent-refused");
+    return diagnostic.agent?.reason;
+  });
 const netLines = async (vm: Vm) =>
   (await readFile(vm.netLog, "utf8").catch(() => "")).split("\n").filter((line) => line !== "");
 const daemonRecord = async (vm: Vm) =>
@@ -637,20 +640,21 @@ afterEach(async () => {
 });
 
 /** Bind, seal, isolate and launch through sealant's owner against the real agent. */
-const launched = async (extraEnv: Record<string, string> = {}) => {
-  dns = await startFakeDns();
-  const vm = await createVm(dns.port);
-  const agent = await startAgent(vm, extraEnv);
-  const t = target(await vm.bootId());
-  const c = await core(vm, t, agent);
-  await execute(c.executor.binding.exchange(t));
-  await execute(c.executor.launch.stage(t.runtimeInstanceId, material()));
-  const record = await execute(c.repo.get(t.runtimeInstanceId));
-  if (record?.admissionOperationId == null || record.admissionEpoch === null)
-    throw new Error("no admission");
-  const gatewayKey = wireguardKey();
-  const network = await execute(
-    c.executor.network.isolate(t, {
+const launched = (extraEnv: Record<string, string> = {}) =>
+  Effect.gen(function* () {
+    const resolver = yield* Effect.promise(() => startFakeDns());
+    dns = resolver;
+    const vm = yield* Effect.promise(() => createVm(resolver.port));
+    const agent = yield* Effect.promise(() => startAgent(vm, extraEnv));
+    const t = target(yield* Effect.promise(() => vm.bootId()));
+    const c = yield* core(vm, t, agent);
+    yield* c.executor.binding.exchange(t);
+    yield* c.executor.launch.stage(t.runtimeInstanceId, material());
+    const record = yield* c.repo.get(t.runtimeInstanceId);
+    if (record?.admissionOperationId == null || record.admissionEpoch === null)
+      throw new Error("no admission");
+    const gatewayKey = wireguardKey();
+    const network = yield* c.executor.network.isolate(t, {
       network: {
         epoch: record.admissionEpoch,
         operationId: record.admissionOperationId,
@@ -659,229 +663,299 @@ const launched = async (extraEnv: Record<string, string> = {}) => {
       privateKey: Redacted.make(wireguardKey()),
       publicKey: wireguardKey(),
       gatewayKey,
-    }),
-  );
-  await execute(
-    c.executor.launch.recordIsolation(t, { ...receipts, resourceReceipt: network.receipt }),
-  );
-  await vm.setHandshake(`${gatewayKey}\t1760000000`);
-  return { vm, agent, t, c, gatewayKey };
-};
+    });
+    yield* c.executor.launch.recordIsolation(t, { ...receipts, resourceReceipt: network.receipt });
+    yield* Effect.promise(() => vm.setHandshake(`${gatewayKey}\t1760000000`));
+    return { vm, agent, t, c, gatewayKey };
+  });
 
 describe("sealant's Boat execution owner against the real guest agent", () => {
-  it("binds through the bind CLI, proves the bearer on health, configures the tunnel, launches and reads readiness", async () => {
-    const { vm, t, c } = await launched();
-    // The bind left its public record and nothing else on the disk.
-    const bind = boatAgentBindRecordSchema.parse(
-      JSON.parse(await readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
-    );
-    expect(bind).toMatchObject({
-      boot_id: t.bootId,
-      identity: { deployment_id: "dep-1", instance_id: t.sandboxId, disk_lineage: DISK_LINEAGE },
-    });
-    const control = await execute(c.repo.get(t.runtimeInstanceId));
-    if (control === undefined) throw new Error("no run");
-    expect(boatRunLaunchPhase(control)).toBe("installed");
-    expect(JSON.stringify(control)).not.toContain(bind.bearer_sha256);
-    // The network intent reached wg with the key in the agent's tmpfs key file, never in argv,
-    // and with the carrier's relay on loopback as its peer: the VM dials nothing of the gateway's.
-    expect(await netLines(vm)).toContainEqual(
-      expect.stringMatching(
-        /^wg set sealant-wg listen-port 51820 private-key \/[^ ]+\/agent\/sealant-wg\.key peer \S+ endpoint 127\.0\.0\.1:\d+ allowed-ips /,
-      ),
-    );
-    // Nothing is launched before sealant pushes it: readiness says so.
-    await expect(execute(c.executor.launch.readiness(t))).rejects.toThrow("invocation-held");
-    expect(await execute(c.executor.launch.launch(t.runtimeInstanceId))).toBe("running");
-    const launch = boatAgentLaunchRecordSchema.parse(
-      JSON.parse(await readFile(path.join(vm.dataDir, "launch.json"), "utf8")),
-    );
-    expect(launch).toMatchObject({ boot_id: t.bootId, run_id: t.runId });
-    await waitFor(() => exists(vm.socketPath));
-    const daemon = await daemonRecord(vm);
-    expect(daemon.argv).toEqual(["boot"]);
-    expect(daemon.env).toMatchObject({
-      SEALANT_WORKSPACE_SOURCE: "capture",
-      MEND_SESSION_ID: "1",
-      SEALANT_CONTROL_SOCKET: vm.socketPath,
-    });
-    expect(daemon.env["SEALANT_SECRET_ENV_FILE"]).toBeDefined();
-    expect(JSON.parse(await readFile(daemon.env["SEALANT_SECRET_ENV_FILE"] ?? "", "utf8"))).toEqual(
-      { SEALANT_CAPTURE_TOKEN: "mst_secret" },
-    );
-    expect(await execute(c.executor.launch.readiness(t))).toEqual({
-      runtimeId: "rt_fixture",
-      bootId: t.bootId,
-      isolationReceipt: expect.stringMatching(/^[a-f0-9]{64}$/),
-      handshake: "verified",
-      dns: "udp-and-tcp",
-      admission: "held",
-    });
-    // Running: the launch is the agent's durable record; nothing is pushed or started again.
-    expect(await execute(c.executor.launch.launch(t.runtimeInstanceId))).toBe("running");
-    const pids = (await readFile(`${vm.recordFile}.pids`, "utf8")).trim().split("\n");
-    expect(pids).toHaveLength(1);
-  }, 30_000);
+  it.live(
+    "binds through the bind CLI, proves the bearer on health, configures the tunnel, launches and reads readiness",
+    () =>
+      Effect.gen(function* () {
+        const { vm, t, c } = yield* launched();
+        // The bind left its public record and nothing else on the disk.
+        const bind = boatAgentBindRecordSchema.parse(
+          JSON.parse(
+            yield* Effect.promise(() => readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
+          ),
+        );
+        expect(bind).toMatchObject({
+          boot_id: t.bootId,
+          identity: {
+            deployment_id: "dep-1",
+            instance_id: t.sandboxId,
+            disk_lineage: DISK_LINEAGE,
+          },
+        });
+        const control = yield* c.repo.get(t.runtimeInstanceId);
+        if (control === undefined) throw new Error("no run");
+        expect(boatRunLaunchPhase(control)).toBe("installed");
+        expect(JSON.stringify(control)).not.toContain(bind.bearer_sha256);
+        // The network intent reached wg with the key in the agent's tmpfs key file, never in argv,
+        // and with the carrier's relay on loopback as its peer: the VM dials nothing of the gateway's.
+        expect(yield* Effect.promise(() => netLines(vm))).toContainEqual(
+          expect.stringMatching(
+            /^wg set sealant-wg listen-port 51820 private-key \/[^ ]+\/agent\/sealant-wg\.key peer \S+ endpoint 127\.0\.0\.1:\d+ allowed-ips /,
+          ),
+        );
+        // Nothing is launched before sealant pushes it: readiness says so.
+        expect(yield* Effect.flip(c.executor.launch.readiness(t))).toMatchObject({
+          message: expect.stringContaining("invocation-held"),
+        });
+        expect(yield* c.executor.launch.launch(t.runtimeInstanceId)).toBe("running");
+        const launch = boatAgentLaunchRecordSchema.parse(
+          JSON.parse(
+            yield* Effect.promise(() => readFile(path.join(vm.dataDir, "launch.json"), "utf8")),
+          ),
+        );
+        expect(launch).toMatchObject({ boot_id: t.bootId, run_id: t.runId });
+        yield* Effect.promise(() => waitFor(() => exists(vm.socketPath)));
+        const daemon = yield* Effect.promise(() => daemonRecord(vm));
+        expect(daemon.argv).toEqual(["boot"]);
+        expect(daemon.env).toMatchObject({
+          SEALANT_WORKSPACE_SOURCE: "capture",
+          MEND_SESSION_ID: "1",
+          SEALANT_CONTROL_SOCKET: vm.socketPath,
+        });
+        expect(daemon.env["SEALANT_SECRET_ENV_FILE"]).toBeDefined();
+        expect(
+          JSON.parse(
+            yield* Effect.promise(() =>
+              readFile(daemon.env["SEALANT_SECRET_ENV_FILE"] ?? "", "utf8"),
+            ),
+          ),
+        ).toEqual({ SEALANT_CAPTURE_TOKEN: "mst_secret" });
+        expect(yield* c.executor.launch.readiness(t)).toEqual({
+          runtimeId: "rt_fixture",
+          bootId: t.bootId,
+          isolationReceipt: expect.stringMatching(/^[a-f0-9]{64}$/),
+          handshake: "verified",
+          dns: "udp-and-tcp",
+          admission: "held",
+        });
+        // Running: the launch is the agent's durable record; nothing is pushed or started again.
+        expect(yield* c.executor.launch.launch(t.runtimeInstanceId)).toBe("running");
+        const pids = (yield* Effect.promise(() => readFile(`${vm.recordFile}.pids`, "utf8")))
+          .trim()
+          .split("\n");
+        expect(pids).toHaveLength(1);
+      }),
+    30_000,
+  );
 
-  it("adopts a launch whose reply was lost, and refuses a bearer the agent does not hold", async () => {
-    const { vm, t, c } = await launched();
-    const original = c.transport.request;
-    let lost = true;
-    const lossy: BoatGuestTransport = {
-      ...c.transport,
-      request: async (...args) => {
-        const reply = await original(...args);
-        if (args[2] === "launch" && lost) {
-          lost = false;
-          throw new Error("lost hosted launch reply");
-        }
-        return reply;
-      },
-    };
-    const context = await Effect.runPromise(
-      Layer.build(
-        boatGuestLayerNoDeps.pipe(
-          Layer.provide(
-            Layer.mergeAll(
-              Layer.succeed(BoatRunRepo, c.repo),
-              Layer.succeed(BoatRunLaunchRepo, c.repo),
-              Layer.succeed(BoatGuestTransportService, {
-                ...lossy,
-                probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),
-              }),
-              CredentialCipherLayer.layerFromOptions({
-                key: Buffer.alloc(32, 7).toString("base64"),
+  it.live(
+    "adopts a launch whose reply was lost, and refuses a bearer the agent does not hold",
+    () =>
+      Effect.gen(function* () {
+        const { vm, t, c } = yield* launched();
+        const original = c.transport.request;
+        let lost = true;
+        const lossy: BoatGuestTransport = {
+          ...c.transport,
+          request: async (...args) => {
+            const reply = await original(...args);
+            if (args[2] === "launch" && lost) {
+              lost = false;
+              throw new Error("lost hosted launch reply");
+            }
+            return reply;
+          },
+        };
+        const context = yield* Layer.build(
+          boatGuestLayerNoDeps.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                Layer.succeed(BoatRunRepo, c.repo),
+                Layer.succeed(BoatRunLaunchRepo, c.repo),
+                Layer.succeed(BoatGuestTransportService, {
+                  ...lossy,
+                  probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),
+                }),
+                CredentialCipherLayer.layerFromOptions({
+                  key: Buffer.alloc(32, 7).toString("base64"),
+                }),
+              ),
+            ),
+          ),
+        ).pipe(Effect.scoped);
+        const executor = boatGuestPiecesOf(context);
+        expect(yield* Effect.flip(executor.launch.launch(t.runtimeInstanceId))).toMatchObject({
+          message: expect.stringContaining("transport-unavailable"),
+        });
+        const issued = yield* c.repo.get(t.runtimeInstanceId);
+        if (issued === undefined) throw new Error("no run");
+        expect(boatRunLaunchPhase(issued)).toBe("issued");
+        // The agent answers 409 "already booted": the same launch, adopted.
+        expect(yield* executor.launch.launch(t.runtimeInstanceId)).toBe("running");
+        yield* Effect.promise(() => waitFor(() => exists(vm.socketPath)));
+        expect(
+          (yield* Effect.promise(() => readFile(`${vm.recordFile}.pids`, "utf8")))
+            .trim()
+            .split("\n"),
+        ).toHaveLength(1);
+        // A wrong bearer is refused by the agent as such, before anything else.
+        const hosted = { origin: HOSTED_ORIGIN, cookie: secret("local-cookie-only") };
+        const unauthorized = yield* Effect.promise(() =>
+          c.transport.request(hosted, secret("b".repeat(64)), "health").then(
+            () => undefined,
+            (error: unknown) => error,
+          ),
+        );
+        expect(unauthorized).toBeInstanceOf(BoatExecutionError);
+        if (unauthorized instanceof BoatExecutionError)
+          expect(unauthorized.code).toBe("agent-unauthorized");
+      }),
+    30_000,
+  );
+
+  it.live(
+    "maps the agent's recovery answers: restarted, nothing-to-save, and the typed refusal of another boot",
+    () =>
+      Effect.gen(function* () {
+        const { vm, agent, t, c } = yield* launched({
+          FAKE_SEALANTD_EXIT75: "1",
+          FAKE_SEALANTD_RECOVERY_EXIT76: "1",
+        });
+        yield* c.executor.launch.launch(t.runtimeInstanceId);
+        // The daemon exited 75: the agent's health says so, and readiness names the guest failure.
+        yield* eventually(
+          Effect.flip(c.executor.launch.readiness(t)).pipe(
+            Effect.map(
+              (failure) => failure instanceof BoatExecutionError && failure.code === "guest-failed",
+            ),
+          ),
+        );
+        const failure = yield* Effect.flip(c.executor.launch.readiness(t));
+        // What the daemon printed last comes with it, so a failed boot says why without the VM.
+        expect(boatLaunchDiagnostic(failure, "readiness")).toMatchObject({
+          code: "guest-failed",
+          guest: {
+            service: "sealantd",
+            exitCode: 75,
+            outputTail: "Error: final capture incomplete; exiting with EX_TEMPFAIL",
+          },
+        });
+        yield* c.executor.launch.hold(t);
+        // The recovery boot found nothing to save (exit 76): a distinct outcome, never `held`.
+        expect(yield* c.executor.control.recover(t, recoveryEnv)).toEqual({
+          outcome: "nothing-to-save",
+          basis: "daemon",
+          detail: "sealantd boot: nothing to save: never materialized (/workspace/repo)",
+        });
+        const recovery = yield* Effect.promise(() => daemonRecord(vm));
+        expect(recovery.argv).toEqual(["boot", "--recovery"]);
+        expect(
+          JSON.parse(
+            yield* Effect.promise(() =>
+              readFile(recovery.env["SEALANT_SECRET_ENV_FILE"] ?? "", "utf8"),
+            ),
+          ),
+        ).toEqual({
+          SEALANT_CAPTURE_TOKEN: "mst_secret",
+        });
+        // Rebooted: the earlier boot's bearer is answered with a typed refusal, from this agent and
+        // from a fresh one, never read as nothing to save.
+        yield* Effect.promise(() => vm.reboot());
+        expect(yield* refusalReason(c.executor.control.recover(t, recoveryEnv))).toBe(
+          "recover-new-boot",
+        );
+        yield* Effect.promise(() => stopAgent(agent));
+        const fresh = yield* Effect.promise(() => startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" }));
+        const again = yield* core(vm, t, fresh);
+        const hosted = { origin: HOSTED_ORIGIN, cookie: secret("local-cookie-only") };
+        const bearer = JSON.parse(
+          yield* Effect.promise(() =>
+            readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8"),
+          ),
+        );
+        const refused = yield* Effect.promise(() =>
+          again.transport.request(
+            hosted,
+            secret(z.object({ bearer: z.string() }).parse(bearer).bearer),
+            "recover",
+            Redacted.make(
+              JSON.stringify({
+                version: 1,
+                runId: t.runId,
+                secretEnvJson: JSON.stringify({ SEALANT_CAPTURE_TOKEN: "mst_secret" }),
               }),
             ),
           ),
-        ),
-      ).pipe(Effect.scoped),
-    );
-    const executor = boatGuestPiecesOf(context);
-    await expect(execute(executor.launch.launch(t.runtimeInstanceId))).rejects.toThrow(
-      "transport-unavailable",
-    );
-    const issued = await execute(c.repo.get(t.runtimeInstanceId));
-    if (issued === undefined) throw new Error("no run");
-    expect(boatRunLaunchPhase(issued)).toBe("issued");
-    // The agent answers 409 "already booted": the same launch, adopted.
-    expect(await execute(executor.launch.launch(t.runtimeInstanceId))).toBe("running");
-    await waitFor(() => exists(vm.socketPath));
-    expect((await readFile(`${vm.recordFile}.pids`, "utf8")).trim().split("\n")).toHaveLength(1);
-    // A wrong bearer is refused by the agent as such, before anything else.
-    const hosted = { origin: HOSTED_ORIGIN, cookie: secret("local-cookie-only") };
-    const unauthorized = await c.transport.request(hosted, secret("b".repeat(64)), "health").then(
-      () => undefined,
-      (error: unknown) => error,
-    );
-    expect(unauthorized).toBeInstanceOf(BoatExecutionError);
-    if (unauthorized instanceof BoatExecutionError)
-      expect(unauthorized.code).toBe("agent-unauthorized");
-  }, 30_000);
+        );
+        expect(refused).toEqual({ status: 409, body: { reason: "recover-new-boot" } });
+      }),
+    30_000,
+  );
 
-  it("maps the agent's recovery answers: restarted, nothing-to-save, and the typed refusal of another boot", async () => {
-    const { vm, agent, t, c } = await launched({
-      FAKE_SEALANTD_EXIT75: "1",
-      FAKE_SEALANTD_RECOVERY_EXIT76: "1",
-    });
-    await execute(c.executor.launch.launch(t.runtimeInstanceId));
-    // The daemon exited 75: the agent's health says so, and readiness names the guest failure.
-    await waitFor(async () => {
-      const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
-      return failure instanceof BoatExecutionError && failure.code === "guest-failed";
-    });
-    const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
-    // What the daemon printed last comes with it, so a failed boot says why without the VM.
-    expect(boatLaunchDiagnostic(failure, "readiness")).toMatchObject({
-      code: "guest-failed",
-      guest: {
-        service: "sealantd",
-        exitCode: 75,
-        outputTail: "Error: final capture incomplete; exiting with EX_TEMPFAIL",
-      },
-    });
-    await execute(c.executor.launch.hold(t));
-    // The recovery boot found nothing to save (exit 76): a distinct outcome, never `held`.
-    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toEqual({
-      outcome: "nothing-to-save",
-      basis: "daemon",
-      detail: "sealantd boot: nothing to save: never materialized (/workspace/repo)",
-    });
-    const recovery = await daemonRecord(vm);
-    expect(recovery.argv).toEqual(["boot", "--recovery"]);
-    expect(
-      JSON.parse(await readFile(recovery.env["SEALANT_SECRET_ENV_FILE"] ?? "", "utf8")),
-    ).toEqual({
-      SEALANT_CAPTURE_TOKEN: "mst_secret",
-    });
-    // Rebooted: the earlier boot's bearer is answered with a typed refusal, from this agent and
-    // from a fresh one, never read as nothing to save.
-    await vm.reboot();
-    expect(await refusalReason(c.executor.control.recover(t, recoveryEnv))).toBe(
-      "recover-new-boot",
-    );
-    await stopAgent(agent);
-    const fresh = await startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" });
-    const again = await core(vm, t, fresh);
-    const hosted = { origin: HOSTED_ORIGIN, cookie: secret("local-cookie-only") };
-    const bearer = JSON.parse(
-      await readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8"),
-    );
-    const refused = await again.transport.request(
-      hosted,
-      secret(z.object({ bearer: z.string() }).parse(bearer).bearer),
-      "recover",
-      Redacted.make(
-        JSON.stringify({
-          version: 1,
-          runId: t.runId,
-          secretEnvJson: JSON.stringify({ SEALANT_CAPTURE_TOKEN: "mst_secret" }),
-        }),
-      ),
-    );
-    expect(refused).toEqual({ status: 409, body: { reason: "recover-new-boot" } });
-  }, 30_000);
+  it.live(
+    "says restarted for a daemon the agent started again in recovery mode",
+    () =>
+      Effect.gen(function* () {
+        const { vm, t, c } = yield* launched({ FAKE_SEALANTD_EXIT75: "1" });
+        yield* c.executor.launch.launch(t.runtimeInstanceId);
+        yield* eventually(
+          Effect.flip(c.executor.launch.readiness(t)).pipe(
+            Effect.map(
+              (failure) => failure instanceof BoatExecutionError && failure.code === "guest-failed",
+            ),
+          ),
+        );
+        yield* c.executor.launch.hold(t);
+        expect(yield* c.executor.control.recover(t, recoveryEnv)).toBe("restarted");
+        yield* Effect.promise(async () =>
+          waitFor(async () => (await daemonRecord(vm)).argv.includes("--recovery")),
+        );
+        yield* Effect.promise(() => waitFor(() => exists(vm.socketPath)));
+        // Running again: a second recovery is an observation.
+        expect(yield* c.executor.control.recover(t, recoveryEnv)).toBe("running");
+      }),
+    30_000,
+  );
 
-  it("says restarted for a daemon the agent started again in recovery mode", async () => {
-    const { vm, t, c } = await launched({ FAKE_SEALANTD_EXIT75: "1" });
-    await execute(c.executor.launch.launch(t.runtimeInstanceId));
-    await waitFor(async () => {
-      const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
-      return failure instanceof BoatExecutionError && failure.code === "guest-failed";
-    });
-    await execute(c.executor.launch.hold(t));
-    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toBe("restarted");
-    await waitFor(async () => (await daemonRecord(vm)).argv.includes("--recovery"));
-    await waitFor(() => exists(vm.socketPath));
-    // Running again: a second recovery is an observation.
-    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toBe("running");
-  }, 30_000);
-
-  it("keeps the control relay's refusal typed until the daemon answers on its socket", async () => {
-    dns = await startFakeDns();
-    const vm = await createVm(dns.port);
-    const agent = await startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" });
-    const t = target(await vm.bootId());
-    const c = await core(vm, t, agent);
-    await execute(c.executor.binding.exchange(t));
-    const arm = z
-      .object({ bearer: z.string() })
-      .parse(JSON.parse(await readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8")));
-    const failure = await c.transport
-      .probe(
-        { origin: `http://127.0.0.1:${String(agent.port)}`, cookie: secret("local-cookie-only") },
-        secret(arm.bearer),
-      )
-      .then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-    expect(failure).toBeInstanceOf(BoatExecutionError);
-    expect(boatLaunchDiagnostic(failure, "readiness")).toEqual({
-      step: "readiness",
-      errorClass: "TransportError",
-      code: "transport-unavailable",
-      control: { operation: "open", status: 503, reason: "control-unavailable" },
-    });
-  }, 30_000);
+  it.live(
+    "keeps the control relay's refusal typed until the daemon answers on its socket",
+    () =>
+      Effect.gen(function* () {
+        const resolver = yield* Effect.promise(() => startFakeDns());
+        dns = resolver;
+        const vm = yield* Effect.promise(() => createVm(resolver.port));
+        const agent = yield* Effect.promise(() => startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" }));
+        const t = target(yield* Effect.promise(() => vm.bootId()));
+        const c = yield* core(vm, t, agent);
+        yield* c.executor.binding.exchange(t);
+        const arm = z
+          .object({ bearer: z.string() })
+          .parse(
+            JSON.parse(
+              yield* Effect.promise(() =>
+                readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8"),
+              ),
+            ),
+          );
+        const failure = yield* Effect.promise(() =>
+          c.transport
+            .probe(
+              {
+                origin: `http://127.0.0.1:${String(agent.port)}`,
+                cookie: secret("local-cookie-only"),
+              },
+              secret(arm.bearer),
+            )
+            .then(
+              () => undefined,
+              (error: unknown) => error,
+            ),
+        );
+        expect(failure).toBeInstanceOf(BoatExecutionError);
+        expect(boatLaunchDiagnostic(failure, "readiness")).toEqual({
+          step: "readiness",
+          errorClass: "TransportError",
+          code: "transport-unavailable",
+          control: { operation: "open", status: 503, reason: "control-unavailable" },
+        });
+      }),
+    30_000,
+  );
 });

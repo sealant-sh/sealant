@@ -4,8 +4,8 @@
  * that settles when one arrives. `readThrough` must not answer before every event received ahead
  * of it has been yielded: the ingester acknowledges spooled events on that answer.
  */
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { countedEvents } from "./counted-events.js";
 
@@ -34,41 +34,45 @@ const fakeClient = () => {
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("countedEvents", () => {
-  it("answers only once the events received before it are yielded, with how many", async () => {
-    const client = fakeClient();
-    const { events, readThrough } = countedEvents(client);
-    client.receive("a");
-    client.receive("b");
-    client.receive("c");
-    const answer = Effect.runFork(readThrough);
-    const iterator = events[Symbol.asyncIterator]();
+  it.effect("answers only once the events received before it are yielded, with how many", () =>
+    Effect.gen(function* () {
+      const client = fakeClient();
+      const { events, readThrough } = countedEvents(client);
+      client.receive("a");
+      client.receive("b");
+      client.receive("c");
+      const answer = Effect.runFork(readThrough);
+      const iterator = events[Symbol.asyncIterator]();
 
-    expect((await iterator.next()).value).toBe("a");
-    expect((await iterator.next()).value).toBe("b");
-    await settle();
-    // "c" is still waiting to be read: answering now would count it as handled.
-    expect(answer.pollUnsafe()).toBeUndefined();
+      expect((yield* Effect.promise(() => iterator.next())).value).toBe("a");
+      expect((yield* Effect.promise(() => iterator.next())).value).toBe("b");
+      yield* Effect.promise(() => settle());
+      // "c" is still waiting to be read: answering now would count it as handled.
+      expect(answer.pollUnsafe()).toBeUndefined();
 
-    expect((await iterator.next()).value).toBe("c");
-    const pending = iterator.next();
-    await settle();
-    expect(await Effect.runPromise(Fiber.join(answer))).toBe(3n);
+      expect((yield* Effect.promise(() => iterator.next())).value).toBe("c");
+      const pending = iterator.next();
+      yield* Effect.promise(() => settle());
+      expect(yield* Fiber.join(answer)).toBe(3n);
 
-    client.receive("d");
-    expect((await pending).value).toBe("d");
-  });
+      client.receive("d");
+      expect((yield* Effect.promise(() => pending)).value).toBe("d");
+    }),
+  );
 
-  it("answers at once while the reader is waiting for an event", async () => {
-    const client = fakeClient();
-    const { events, readThrough } = countedEvents(client);
-    const iterator = events[Symbol.asyncIterator]();
-    client.receive("a");
-    expect((await iterator.next()).value).toBe("a");
-    void iterator.next();
-    await settle();
+  it.effect("answers at once while the reader is waiting for an event", () =>
+    Effect.gen(function* () {
+      const client = fakeClient();
+      const { events, readThrough } = countedEvents(client);
+      const iterator = events[Symbol.asyncIterator]();
+      client.receive("a");
+      expect((yield* Effect.promise(() => iterator.next())).value).toBe("a");
+      void iterator.next();
+      yield* Effect.promise(() => settle());
 
-    const answer = Effect.runFork(readThrough);
-    await settle();
-    expect(answer.pollUnsafe()).toEqual(Exit.succeed(1n));
-  });
+      const answer = Effect.runFork(readThrough);
+      yield* Effect.promise(() => settle());
+      expect(answer.pollUnsafe()).toEqual(Exit.succeed(1n));
+    }),
+  );
 });

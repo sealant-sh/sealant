@@ -1,5 +1,6 @@
 import { Duplex } from "node:stream";
 
+import { describe, expect, it } from "@effect/vitest";
 import { TracingOffLayer } from "@sealant/observability";
 import {
   create,
@@ -9,7 +10,6 @@ import {
   ServerMessageSchema,
 } from "@sealant/runtime-protocol";
 import { Effect, Layer, Tracer } from "effect";
-import { describe, expect, it } from "vitest";
 
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import { SealantRuntime, SealantTransport } from "./runtime/service.js";
@@ -52,10 +52,10 @@ const healthyDaemon = () => {
 const exportingTracer = Tracer.make({ span: (options) => Tracer.nativeTracer.span(options) });
 
 /** One `health` request made in a span, under `observability`; the frames the daemon was sent. */
-const healthRequest = async (observability: Layer.Layer<never>) => {
-  const daemon = healthyDaemon();
-  const traceId = await Effect.runPromise(
-    Effect.scoped(
+const healthRequest = (observability: Layer.Layer<never>) =>
+  Effect.gen(function* () {
+    const daemon = healthyDaemon();
+    const traceId = yield* Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
         const session = yield* runtime.connect({ kind: "unix-socket", socketPath: "/unused" });
@@ -75,20 +75,23 @@ const healthRequest = async (observability: Layer.Layer<never>) => {
           Layer.succeed(Tracer.Tracer, exportingTracer),
         ),
       ),
-    ),
-  );
-  return { traceId, sent: daemon.sent.join("") };
-};
+    );
+    return { traceId, sent: daemon.sent.join("") };
+  });
 
 describe("a request to sealantd", () => {
-  it("carries the calling fiber's trace context while telemetry is on", async () => {
-    const { traceId, sent } = await healthRequest(Layer.empty);
-    expect(sent).toMatch(TRACEPARENT);
-    expect(sent).toContain(traceId);
-  });
+  it.effect("carries the calling fiber's trace context while telemetry is on", () =>
+    Effect.gen(function* () {
+      const { traceId, sent } = yield* healthRequest(Layer.empty);
+      expect(sent).toMatch(TRACEPARENT);
+      expect(sent).toContain(traceId);
+    }),
+  );
 
-  it("carries no trace context with telemetry off", async () => {
-    const { sent } = await healthRequest(TracingOffLayer);
-    expect(sent).not.toMatch(TRACEPARENT);
-  });
+  it.effect("carries no trace context with telemetry off", () =>
+    Effect.gen(function* () {
+      const { sent } = yield* healthRequest(TracingOffLayer);
+      expect(sent).not.toMatch(TRACEPARENT);
+    }),
+  );
 });

@@ -4,6 +4,7 @@
  * them itself, so the builds running at once stay the consumers' prefetch. A queued job is the
  * reaper's only once its own delivery is overdue.
  */
+import { describe, expect, it } from "@effect/vitest";
 import {
   ConnectedAccountRepo,
   GitHubInstallationRepo,
@@ -29,7 +30,6 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import { Effect, Layer } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it } from "vitest";
 
 import type { RegistryClient } from "../registry/client.js";
 import {
@@ -41,109 +41,114 @@ import {
 const NOW = Date.parse("2026-12-01T00:00:00.000Z");
 
 describe("the build job reaper", () => {
-  it("fails exhausted jobs with their runs and hands the rest to the queue, building none", async () => {
-    const listed: Array<{ readonly queuedBefore?: Date }> = [];
-    const failedRuns: string[] = [];
-    const failures: string[] = [];
-    const redriven: string[] = [];
-    const layer = Layer.mergeAll(
-      Layer.mergeAll(
-        Layer.succeed(
-          WorkspaceBuildJobRepo,
-          fakeService<WorkspaceBuildJobRepoService>({
-            listRecoverableJobs: (input) =>
-              Effect.sync(() => {
-                listed.push(input);
-                return [
-                  buildJobRow({ id: "job_lapsed", status: "running" }),
-                  buildJobRow({ id: "job_overdue", status: "queued" }),
-                ];
-              }),
-          }),
-        ),
-        Layer.succeed(
-          WorkspaceBuildJobStateRepo,
-          fakeService<WorkspaceBuildJobStateRepoService>({
-            failExhaustedJobs: (input) =>
-              Effect.sync(() => {
-                failures.push(input.errorCode);
-                return [
-                  buildJobRow({
-                    id: "job_crashing",
-                    runId: "run_crashing",
-                    attemptCount: 3,
+  it.effect(
+    "fails exhausted jobs with their runs and hands the rest to the queue, building none",
+    () =>
+      Effect.gen(function* () {
+        const listed: Array<{ readonly queuedBefore?: Date }> = [];
+        const failedRuns: string[] = [];
+        const failures: string[] = [];
+        const redriven: string[] = [];
+        const serviceLayer = Layer.mergeAll(
+          Layer.mergeAll(
+            Layer.succeed(
+              WorkspaceBuildJobRepo,
+              fakeService<WorkspaceBuildJobRepoService>({
+                listRecoverableJobs: (input) =>
+                  Effect.sync(() => {
+                    listed.push(input);
+                    return [
+                      buildJobRow({ id: "job_lapsed", status: "running" }),
+                      buildJobRow({ id: "job_overdue", status: "queued" }),
+                    ];
                   }),
-                ];
               }),
-          }),
-        ),
-      ),
-      Layer.succeed(
-        WorkspaceAttemptRepo,
-        fakeService<WorkspaceAttemptRepo["Service"]>({
-          markAttemptFailed: (input) =>
-            Effect.sync(() => {
-              failedRuns.push(input.id);
-              return null;
-            }),
-        }),
-      ),
-      // The build path's repositories, which a pass that only hands jobs on never reaches.
-      Layer.mergeAll(
-        Layer.succeed(
-          WorkspaceRuntimeInstanceRepo,
-          fakeService<
-            WorkspaceRuntimeInstanceRepoService &
-              WorkspaceRuntimeLaunchRepoService &
-              WorkspaceRuntimeRemainsRepoService
-          >({}),
-        ),
-        Layer.succeed(
-          WorkspaceRuntimeLaunchRepo,
-          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
-        ),
-        Layer.succeed(
-          WorkspaceRuntimeRemainsRepo,
-          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
-        ),
-      ),
-      Layer.mergeAll(
-        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
-        Layer.succeed(
-          ConnectedAccountBindingRepo,
-          fakeService<ConnectedAccountBindingRepoService>({}),
-        ),
-      ),
-      Layer.succeed(GitHubInstallationRepo, fakeService({})),
-      Layer.succeed(GitHubInstallationRepositoryCacheRepo, fakeService({})),
-    );
-
-    const sent = await Effect.runPromise(
-      TestClock.setTime(NOW)
-        .pipe(
-          Effect.andThen(
-            reapStaleWorkspaceBuildJobsEffect({
-              workerId: "worker-test",
-              leaseDurationMs: 60_000,
-              runtimes: [],
-              defaultRuntimeAdapterId: "docker",
-              registryClient: fakeService<RegistryClient>({}),
-              redrive: (jobId) =>
+            ),
+            Layer.succeed(
+              WorkspaceBuildJobStateRepo,
+              fakeService<WorkspaceBuildJobStateRepoService>({
+                failExhaustedJobs: (input) =>
+                  Effect.sync(() => {
+                    failures.push(input.errorCode);
+                    return [
+                      buildJobRow({
+                        id: "job_crashing",
+                        runId: "run_crashing",
+                        attemptCount: 3,
+                      }),
+                    ];
+                  }),
+              }),
+            ),
+          ),
+          Layer.succeed(
+            WorkspaceAttemptRepo,
+            fakeService<WorkspaceAttemptRepo["Service"]>({
+              markAttemptFailed: (input) =>
                 Effect.sync(() => {
-                  redriven.push(jobId);
+                  failedRuns.push(input.id);
+                  return null;
                 }),
             }),
           ),
-        )
-        .pipe(Effect.provide(Layer.merge(layer, TestClock.layer()))),
-    );
+          // The build path's repositories, which a pass that only hands jobs on never reaches.
+          Layer.mergeAll(
+            Layer.succeed(
+              WorkspaceRuntimeInstanceRepo,
+              fakeService<
+                WorkspaceRuntimeInstanceRepoService &
+                  WorkspaceRuntimeLaunchRepoService &
+                  WorkspaceRuntimeRemainsRepoService
+              >({}),
+            ),
+            Layer.succeed(
+              WorkspaceRuntimeLaunchRepo,
+              fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+            ),
+            Layer.succeed(
+              WorkspaceRuntimeRemainsRepo,
+              fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+            ),
+          ),
+          Layer.mergeAll(
+            Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+            Layer.succeed(
+              ConnectedAccountSyncRepo,
+              fakeService<ConnectedAccountSyncRepoService>({}),
+            ),
+            Layer.succeed(
+              ConnectedAccountBindingRepo,
+              fakeService<ConnectedAccountBindingRepoService>({}),
+            ),
+          ),
+          Layer.succeed(GitHubInstallationRepo, fakeService({})),
+          Layer.succeed(GitHubInstallationRepositoryCacheRepo, fakeService({})),
+        );
 
-    expect(failures).toEqual([EXHAUSTED_BUILD_JOB_ERROR_CODE]);
-    expect(failedRuns).toEqual(["run_crashing"]);
-    expect(redriven).toEqual(["job_lapsed", "job_overdue"]);
-    expect(sent).toBe(2);
-    // A queued job is listed only once its own delivery is overdue.
-    expect(listed[0]?.queuedBefore).toEqual(new Date(NOW - QUEUED_REDRIVE_AFTER_MS));
-  });
+        const sent = yield* TestClock.setTime(NOW)
+          .pipe(
+            Effect.andThen(
+              reapStaleWorkspaceBuildJobsEffect({
+                workerId: "worker-test",
+                leaseDurationMs: 60_000,
+                runtimes: [],
+                defaultRuntimeAdapterId: "docker",
+                registryClient: fakeService<RegistryClient>({}),
+                redrive: (jobId) =>
+                  Effect.sync(() => {
+                    redriven.push(jobId);
+                  }),
+              }),
+            ),
+          )
+          .pipe(Effect.provide(Layer.merge(serviceLayer, TestClock.layer())));
+
+        expect(failures).toEqual([EXHAUSTED_BUILD_JOB_ERROR_CODE]);
+        expect(failedRuns).toEqual(["run_crashing"]);
+        expect(redriven).toEqual(["job_lapsed", "job_overdue"]);
+        expect(sent).toBe(2);
+        // A queued job is listed only once its own delivery is overdue.
+        expect(listed[0]?.queuedBefore).toEqual(new Date(NOW - QUEUED_REDRIVE_AFTER_MS));
+      }),
+  );
 });

@@ -1,5 +1,5 @@
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Tracer } from "effect";
-import { describe, expect, it } from "vitest";
 
 import {
   daemonSentryConfigFromEnv,
@@ -84,10 +84,10 @@ describe("nativeBootEnv", () => {
 });
 
 describe("withLaunchTelemetry", () => {
-  it("hands the daemon the span the launch was called in, when that span is exported", async () => {
-    const exporting = Effect.map(Effect.tracer, (tracer) => Tracer.make({ ...tracer }));
-    const { launch, span } = await Effect.runPromise(
-      Effect.flatMap(exporting, (tracer) =>
+  it.effect("hands the daemon the span the launch was called in, when that span is exported", () =>
+    Effect.gen(function* () {
+      const exporting = Effect.map(Effect.tracer, (tracer) => Tracer.make({ ...tracer }));
+      const { launch, span } = yield* Effect.flatMap(exporting, (tracer) =>
         Effect.gen(function* () {
           const current = yield* Effect.currentSpan;
           return {
@@ -98,19 +98,19 @@ describe("withLaunchTelemetry", () => {
             span: current,
           };
         }).pipe(Effect.withSpan("sealant.workspace.launch"), Effect.withTracer(tracer)),
-      ),
-    );
-    expect(launch.telemetry?.traceparent).toBe(`00-${span.traceId}-${span.spanId}-01`);
-  });
+      );
+      expect(launch.telemetry?.traceparent).toBe(`00-${span.traceId}-${span.spanId}-01`);
+    }),
+  );
 
-  it("hands over no span that no exporter records", async () => {
-    const launch = await Effect.runPromise(
-      Effect.sync(() =>
+  it.effect("hands over no span that no exporter records", () =>
+    Effect.gen(function* () {
+      const launch = yield* Effect.sync(() =>
         withLaunchTelemetry<{ readonly telemetry?: DaemonTelemetry }>({}, undefined),
-      ).pipe(Effect.withSpan("sealant.workspace.launch")),
-    );
-    expect(launch.telemetry).toBe(undefined);
-  });
+      ).pipe(Effect.withSpan("sealant.workspace.launch"));
+      expect(launch.telemetry).toBe(undefined);
+    }),
+  );
 
   it("keeps the telemetry a launch names itself", () => {
     const named = { telemetry: { traceparent: TRACEPARENT } };

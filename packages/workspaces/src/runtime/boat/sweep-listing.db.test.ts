@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { describe, expect, it } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
@@ -25,10 +26,9 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
-import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
+import { workspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer, Logger } from "effect";
 import * as TestClock from "effect/testing/TestClock";
-import { describe, expect, it } from "vitest";
 
 import { BoatResourcesHost } from "../../worker/boat-resources/service.js";
 import { HttpBoatApi } from "./api.js";
@@ -48,7 +48,6 @@ import { BoatVmReconciler } from "./vm/reconciler/service.js";
 import { boatAllocationObligations } from "./vm/shared.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
-const execute = Effect.runPromise;
 const DEPLOYMENT = "test";
 const GATEWAY_HOST = randomUUID();
 /** The worker's page: twenty runs a tick. */
@@ -219,7 +218,7 @@ const warnings = () => {
  * Both sweeps over an owned database, with the real run store. Boat is never asked anything (its
  * API points at a closed port), and the removal only records which runs it was handed.
  */
-const test = async (
+const test = <E>(
   run: (context: {
     readonly db: DB;
     readonly repo: BoatRunRepo["Service"];
@@ -227,10 +226,11 @@ const test = async (
     readonly convergence: BoatConvergence["Service"];
     /** The runs the convergence sweep handed to the cleanup after absence. */
     readonly cleaned: string[];
-  }) => Promise<void>,
-) => {
-  if (databaseUrl === undefined) throw new Error("SEALANT_TEST_DATABASE_URL required");
-  await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
+  }) => Effect.Effect<void, E>,
+) =>
+  Effect.gen(function* () {
+    if (databaseUrl === undefined) return yield* Effect.die("SEALANT_TEST_DATABASE_URL required");
+    const url = yield* workspaceJobTestDatabase(databaseUrl);
     const credential = BoatSecret.parse("test-provider-key-local-only");
     if (!credential.ok) throw credential.error;
     const api = HttpBoatApi.create({
@@ -277,17 +277,14 @@ const test = async (
       BoatVmReconcilerLayer.layerNoDeps.pipe(Layer.provide(BoatVmCreateLayer.layerNoDeps)),
       BoatConvergenceLayer.layerNoDeps,
     ).pipe(Layer.provideMerge(Stores), Layer.provideMerge(Infra));
-    await execute(
-      Effect.gen(function* () {
-        const db = yield* SealantDB;
-        const repo = yield* BoatRunRepo;
-        const vm = yield* BoatVmReconciler;
-        const convergence = yield* BoatConvergence;
-        yield* Effect.promise(() => run({ db, repo, vm, convergence, cleaned }));
-      }).pipe(Effect.provide(Test)),
-    );
+    yield* Effect.gen(function* () {
+      const db = yield* SealantDB;
+      const repo = yield* BoatRunRepo;
+      const vm = yield* BoatVmReconciler;
+      const convergence = yield* BoatConvergence;
+      yield* run({ db, repo, vm, convergence, cleaned });
+    }).pipe(Effect.provide(Test));
   });
-};
 /** The shared stop is never reached by these rows: none is stopping with a VM. */
 const stop = async () => "stopped" as const;
 
@@ -550,234 +547,253 @@ const KINDS: readonly (Kind & {
 ];
 
 describe.runIf(databaseUrl !== undefined)("Boat sweep listings", () => {
-  it("return a run exactly while something of it is left to do, for every kind of run", () =>
-    test(async ({ db, repo }) => {
-      const ids = await execute(seed(db, KINDS));
-      const named = new Map(ids.map((id, index) => [id, KINDS[index]?.name]));
-      const names = (listed: readonly string[]) => listed.map((id) => named.get(id));
-      const page = { deploymentId: DEPLOYMENT, limit: 100 };
-      expect(names(await execute(repo.listUnsettled(page)))).toEqual(
-        KINDS.filter((kind) => kind.unsettled).map((kind) => kind.name),
-      );
-      expect(names(await execute(repo.listUnresolved(page)))).toEqual(
-        KINDS.filter((kind) => kind.unresolved).map((kind) => kind.name),
-      );
-      // Every run is still in the plain listing: only the sweeps' pages are narrowed.
-      expect(await execute(repo.list(page))).toEqual(
-        ids.filter((_, index) => KINDS[index]?.deploymentId === undefined),
-      );
-    }));
+  it.live("return a run exactly while something of it is left to do, for every kind of run", () =>
+    test(({ db, repo }) =>
+      Effect.gen(function* () {
+        const ids = yield* seed(db, KINDS);
+        const named = new Map(ids.map((id, index) => [id, KINDS[index]?.name]));
+        const names = (listed: readonly string[]) => listed.map((id) => named.get(id));
+        const page = { deploymentId: DEPLOYMENT, limit: 100 };
+        expect(names(yield* repo.listUnsettled(page))).toEqual(
+          KINDS.filter((kind) => kind.unsettled).map((kind) => kind.name),
+        );
+        expect(names(yield* repo.listUnresolved(page))).toEqual(
+          KINDS.filter((kind) => kind.unresolved).map((kind) => kind.name),
+        );
+        // Every run is still in the plain listing: only the sweeps' pages are narrowed.
+        expect(yield* repo.list(page)).toEqual(
+          ids.filter((_, index) => KINDS[index]?.deploymentId === undefined),
+        );
+      }),
+    ),
+  );
 
-  it("page in run order with the cursor, each run once, whatever the page size", () =>
-    test(async ({ db, repo }) => {
-      await execute(seed(db, KINDS));
-      for (const list of [repo.listUnsettled, repo.listUnresolved]) {
-        const whole = await execute(list({ deploymentId: DEPLOYMENT, limit: 100 }));
-        expect(whole).toEqual(whole.toSorted());
-        for (const limit of [1, 3, 7]) {
-          const paged: string[] = [];
-          for (;;) {
-            const after = paged.at(-1);
-            const next = await execute(
-              list({ deploymentId: DEPLOYMENT, limit, ...(after === undefined ? {} : { after }) }),
-            );
-            paged.push(...next);
-            if (next.length < limit) break;
+  it.live("page in run order with the cursor, each run once, whatever the page size", () =>
+    test(({ db, repo }) =>
+      Effect.gen(function* () {
+        yield* seed(db, KINDS);
+        for (const list of [repo.listUnsettled, repo.listUnresolved]) {
+          const whole = yield* list({ deploymentId: DEPLOYMENT, limit: 100 });
+          expect(whole).toEqual(whole.toSorted());
+          for (const limit of [1, 3, 7]) {
+            const paged: string[] = [];
+            for (;;) {
+              const after = paged.at(-1);
+              const next = yield* list({
+                deploymentId: DEPLOYMENT,
+                limit,
+                ...(after === undefined ? {} : { after }),
+              });
+              paged.push(...next);
+              if (next.length < limit) break;
+            }
+            expect(paged, `limit ${String(limit)}`).toEqual(whole);
           }
-          expect(paged, `limit ${String(limit)}`).toEqual(whole);
+          for (const limit of [0, 101, 1.5])
+            expect(yield* Effect.flip(list({ deploymentId: DEPLOYMENT, limit }))).toMatchObject({
+              message: expect.stringContaining("invalid-record"),
+            });
         }
-        for (const limit of [0, 101, 1.5])
-          await expect(execute(list({ deploymentId: DEPLOYMENT, limit }))).rejects.toThrow(
-            "invalid-record",
-          );
-      }
-    }));
+      }),
+    ),
+  );
 });
 
 describe.runIf(databaseUrl !== undefined)("Boat sweeps over a deployment's history", () => {
-  it("reach a run with something left to do in one tick, behind several pages of ended runs", () =>
-    test(async ({ db, vm, convergence, cleaned }) => {
-      // Five pages of ended runs, then one whose pin is still held and one stopped before create.
-      const ended = await execute(seed(db, Array.from({ length: 5 * PAGE }, settled)));
-      const [pinned, stopped] = await execute(
-        seed(
-          db,
-          [
-            { ...SETTLED, run: deleted(), pin: "held" },
-            { run: RESERVED, pin: "held", runtime: { status: "stopped", stop: "user" } },
-          ],
-          ended.length,
-        ),
-      );
-      if (pinned === undefined || stopped === undefined) throw new Error("missing runs");
-      expect(ended.every((id) => id < pinned && id < stopped)).toBe(true);
+  it.live(
+    "reach a run with something left to do in one tick, behind several pages of ended runs",
+    () =>
+      test(({ db, vm, convergence, cleaned }) =>
+        Effect.gen(function* () {
+          // Five pages of ended runs, then one whose pin is still held and one stopped before create.
+          const ended = yield* seed(db, Array.from({ length: 5 * PAGE }, settled));
+          const [pinned, stopped] = yield* seed(
+            db,
+            [
+              { ...SETTLED, run: deleted(), pin: "held" },
+              { run: RESERVED, pin: "held", runtime: { status: "stopped", stop: "user" } },
+            ],
+            ended.length,
+          );
+          if (pinned === undefined || stopped === undefined) throw new Error("missing runs");
+          expect(ended.every((id) => id < pinned && id < stopped)).toBe(true);
 
-      // The worker's first tick: no cursor, twenty runs.
-      expect(await execute(vm.reconcile({ limit: PAGE }))).toEqual({
-        entries: [{ runId: stopped, outcome: "held", held: "run-stopped" }],
-      });
-      expect(await execute(convergence.reconcile({ limit: PAGE, stop }))).toEqual({
-        entries: [
-          { runId: pinned, outcome: "cleaned" },
-          // Held by the VM sweep just above: recorded never created, and cleaned up.
-          { runId: stopped, outcome: "cleaned" },
-        ],
-      });
-      expect(cleaned.toSorted()).toEqual([pinned, stopped]);
-    }));
+          // The worker's first tick: no cursor, twenty runs.
+          expect(yield* vm.reconcile({ limit: PAGE })).toEqual({
+            entries: [{ runId: stopped, outcome: "held", held: "run-stopped" }],
+          });
+          expect(yield* convergence.reconcile({ limit: PAGE, stop })).toEqual({
+            entries: [
+              { runId: pinned, outcome: "cleaned" },
+              // Held by the VM sweep just above: recorded never created, and cleaned up.
+              { runId: stopped, outcome: "cleaned" },
+            ],
+          });
+          expect(cleaned.toSorted()).toEqual([pinned, stopped]);
+        }),
+      ),
+  );
 
-  it("visit every run with something left to do within ceil(count / page) ticks", () =>
-    test(async ({ db, vm, convergence }) => {
-      // Forty-five live sessions and forty-five conflicts, which stay as they are, among nine
-      // hundred ended runs: one in ten runs of each sweep's order is its own.
-      const total = 990;
-      const kinds = Array.from({ length: total }, (_, index): Kind => {
-        if (index % 22 === 5) return { ...LIVE, run: launched() };
-        if (index % 22 === 16)
-          return {
-            run: {
-              ...NO_VM,
-              heldReason: "allocation-conflict",
-              conflictingSandboxes: ["bx_23456789", "bx_6789abcd"],
-            },
-            pin: "held",
-            runtime: { status: "failed" },
-          };
-        return settled();
-      });
-      const ids = await execute(seed(db, kinds));
-      const live = ids.filter((_, index) => index % 22 === 5);
-      const conflicts = ids.filter((_, index) => index % 22 === 16);
-      expect(live).toHaveLength(45);
-      expect(conflicts).toHaveLength(45);
+  it.live("visit every run with something left to do within ceil(count / page) ticks", () =>
+    test(({ db, vm, convergence }) =>
+      Effect.gen(function* () {
+        // Forty-five live sessions and forty-five conflicts, which stay as they are, among nine
+        // hundred ended runs: one in ten runs of each sweep's order is its own.
+        const total = 990;
+        const kinds = Array.from({ length: total }, (_, index): Kind => {
+          if (index % 22 === 5) return { ...LIVE, run: launched() };
+          if (index % 22 === 16)
+            return {
+              run: {
+                ...NO_VM,
+                heldReason: "allocation-conflict",
+                conflictingSandboxes: ["bx_23456789", "bx_6789abcd"],
+              },
+              pin: "held",
+              runtime: { status: "failed" },
+            };
+          return settled();
+        });
+        const ids = yield* seed(db, kinds);
+        const live = ids.filter((_, index) => index % 22 === 5);
+        const conflicts = ids.filter((_, index) => index % 22 === 16);
+        expect(live).toHaveLength(45);
+        expect(conflicts).toHaveLength(45);
 
-      // The worker's loop: each sweep keeps its own cursor and wraps when a page is short.
-      const ticks = Math.ceil(45 / PAGE);
-      const resolved: string[] = [];
-      const converged: string[] = [];
-      let vmCursor: string | undefined;
-      let convergenceCursor: string | undefined;
-      for (let tick = 0; tick < ticks; tick += 1) {
-        const swept = await execute(
-          vm.reconcile({ limit: PAGE, ...(vmCursor === undefined ? {} : { after: vmCursor }) }),
-        );
-        vmCursor = swept.next;
-        resolved.push(...swept.entries.map((entry) => entry.runId));
-        const settling = await execute(
-          convergence.reconcile({
+        // The worker's loop: each sweep keeps its own cursor and wraps when a page is short.
+        const ticks = Math.ceil(45 / PAGE);
+        const resolved: string[] = [];
+        const converged: string[] = [];
+        let vmCursor: string | undefined;
+        let convergenceCursor: string | undefined;
+        for (let tick = 0; tick < ticks; tick += 1) {
+          const swept = yield* vm.reconcile({
+            limit: PAGE,
+            ...(vmCursor === undefined ? {} : { after: vmCursor }),
+          });
+          vmCursor = swept.next;
+          resolved.push(...swept.entries.map((entry) => entry.runId));
+          const settling = yield* convergence.reconcile({
             limit: PAGE,
             ...(convergenceCursor === undefined ? {} : { after: convergenceCursor }),
             stop,
-          }),
+          });
+          convergenceCursor = settling.next;
+          converged.push(...settling.entries.map((entry) => entry.runId));
+        }
+        // The VM sweep's own are the conflicts; the convergence sweep's are both, in run order.
+        expect(resolved).toEqual(conflicts);
+        expect(converged.slice(0, 2 * PAGE + 5)).toEqual(
+          [...live, ...conflicts].toSorted().slice(0, 2 * PAGE + 5),
         );
-        convergenceCursor = settling.next;
-        converged.push(...settling.entries.map((entry) => entry.runId));
-      }
-      // The VM sweep's own are the conflicts; the convergence sweep's are both, in run order.
-      expect(resolved).toEqual(conflicts);
-      expect(converged.slice(0, 2 * PAGE + 5)).toEqual(
-        [...live, ...conflicts].toSorted().slice(0, 2 * PAGE + 5),
-      );
-      // Ninety unsettled runs: every one within ceil(90 / 20) ticks, and nothing else in a page.
-      const all = new Set(converged);
-      for (let tick = ticks; tick < Math.ceil(90 / PAGE); tick += 1) {
-        const settling = await execute(
-          convergence.reconcile({
+        // Ninety unsettled runs: every one within ceil(90 / 20) ticks, and nothing else in a page.
+        const all = new Set(converged);
+        for (let tick = ticks; tick < Math.ceil(90 / PAGE); tick += 1) {
+          const settling = yield* convergence.reconcile({
             limit: PAGE,
             ...(convergenceCursor === undefined ? {} : { after: convergenceCursor }),
             stop,
-          }),
-        );
-        convergenceCursor = settling.next;
-        for (const entry of settling.entries) all.add(entry.runId);
-      }
-      expect([...all].toSorted()).toEqual([...live, ...conflicts].toSorted());
-      // The page after the last one is short, so the cursor wraps to the first run again.
-      expect(convergenceCursor).toBeUndefined();
-    }));
+          });
+          convergenceCursor = settling.next;
+          for (const entry of settling.entries) all.add(entry.runId);
+        }
+        expect([...all].toSorted()).toEqual([...live, ...conflicts].toSorted());
+        // The page after the last one is short, so the cursor wraps to the first run again.
+        expect(convergenceCursor).toBeUndefined();
+      }),
+    ),
+  );
 });
 
 describe.runIf(databaseUrl !== undefined)("Boat sweep reports", () => {
-  it("say a conflict on every tick, a run held as it is once an hour, and never a launch in progress", () =>
-    test(async ({ db, vm }) => {
-      const [launching, conflict, stopped] = await execute(
-        seed(db, [
-          // Reserved and active: its launch has not issued create yet.
-          { run: RESERVED, pin: "held", runtime: { status: "pending" } },
-          {
-            run: {
-              ...NO_VM,
-              heldReason: "allocation-conflict",
-              conflictingSandboxes: ["bx_23456789", "bx_6789abcd"],
+  it.live(
+    "say a conflict on every tick, a run held as it is once an hour, and never a launch in progress",
+    () =>
+      test(({ db, vm }) =>
+        Effect.gen(function* () {
+          const [launching, conflict, stopped] = yield* seed(db, [
+            // Reserved and active: its launch has not issued create yet.
+            { run: RESERVED, pin: "held", runtime: { status: "pending" } },
+            {
+              run: {
+                ...NO_VM,
+                heldReason: "allocation-conflict",
+                conflictingSandboxes: ["bx_23456789", "bx_6789abcd"],
+              },
+              pin: "held",
+              runtime: { status: "failed" },
             },
-            pin: "held",
-            runtime: { status: "failed" },
-          },
-          { run: RESERVED, pin: "held", runtime: { status: "stopped", stop: "user" } },
-        ]),
-      );
-      if (launching === undefined || conflict === undefined || stopped === undefined)
-        throw new Error("missing runs");
-      const due = boatKeptReports();
-      /** What the worker would warn of at this tick. */
-      const reported = async (at: number) => {
-        const swept = await execute(vm.reconcile({ limit: PAGE }));
-        expect(swept.entries).toEqual([
-          { runId: launching, outcome: "pending" },
-          { runId: conflict, outcome: "held", held: "allocation-conflict" },
-          { runId: stopped, outcome: "held", held: "run-stopped" },
-        ]);
-        return boatAllocationObligations(swept.entries, (runId) => due(runId, at)).map(
-          (entry) => entry.runId,
-        );
-      };
-      const start = Date.now();
-      // First met: both held runs are said. The launch in progress never is.
-      expect(await reported(start)).toEqual([conflict, stopped]);
-      // Every tick after it for an hour: only the conflict, which an operator has to look at.
-      for (let tick = 1; tick <= 3; tick += 1)
-        expect(await reported(start + tick * 30_000)).toEqual([conflict]);
-      expect(await reported(start + BOAT_KEPT_REPORT_MS - 1)).toEqual([conflict]);
-      expect(await reported(start + BOAT_KEPT_REPORT_MS)).toEqual([conflict, stopped]);
-      expect(await reported(start + BOAT_KEPT_REPORT_MS + 30_000)).toEqual([conflict]);
-    }));
+            { run: RESERVED, pin: "held", runtime: { status: "stopped", stop: "user" } },
+          ]);
+          if (launching === undefined || conflict === undefined || stopped === undefined)
+            throw new Error("missing runs");
+          const due = boatKeptReports();
+          /** What the worker would warn of at this tick. */
+          const reported = (at: number) =>
+            Effect.gen(function* () {
+              const swept = yield* vm.reconcile({ limit: PAGE });
+              expect(swept.entries).toEqual([
+                { runId: launching, outcome: "pending" },
+                { runId: conflict, outcome: "held", held: "allocation-conflict" },
+                { runId: stopped, outcome: "held", held: "run-stopped" },
+              ]);
+              return boatAllocationObligations(swept.entries, (runId) => due(runId, at)).map(
+                (entry) => entry.runId,
+              );
+            });
+          const start = Date.now();
+          // First met: both held runs are said. The launch in progress never is.
+          expect(yield* reported(start)).toEqual([conflict, stopped]);
+          // Every tick after it for an hour: only the conflict, which an operator has to look at.
+          for (let tick = 1; tick <= 3; tick += 1)
+            expect(yield* reported(start + tick * 30_000)).toEqual([conflict]);
+          expect(yield* reported(start + BOAT_KEPT_REPORT_MS - 1)).toEqual([conflict]);
+          expect(yield* reported(start + BOAT_KEPT_REPORT_MS)).toEqual([conflict, stopped]);
+          expect(yield* reported(start + BOAT_KEPT_REPORT_MS + 30_000)).toEqual([conflict]);
+        }),
+      ),
+  );
 
-  it("say a create nobody can resolve once an hour, though the sweep visits it on every tick", () =>
-    test(async ({ db, convergence }) => {
-      const [unresolved] = await execute(
-        seed(db, [
-          {
-            run: { ...NO_VM, heldReason: "create-unresolved" },
-            pin: "held",
-            runtime: { status: "failed" },
-          },
-        ]),
-      );
-      if (unresolved === undefined) throw new Error("missing run");
-      const { logged, recorder } = warnings();
-      const due = boatKeptReports();
-      const said = () => logged.filter((line) => line.includes("held for an operator")).length;
-      const pass = async (at: number) => {
-        const swept = await execute(
-          Effect.gen(function* () {
-            yield* TestClock.setTime(at);
-            return yield* convergence.reconcile({ limit: PAGE, stop });
-          }).pipe(Effect.provide(recorder), Effect.provide(TestClock.layer())),
-        );
-        expect(swept.entries).toEqual([{ runId: unresolved, outcome: "held" }]);
-        return boatConvergenceObligations(swept.entries, (runId) => due(runId, at));
-      };
-      const start = Date.now();
-      // Twenty ticks over ten minutes: visited on each, said once, listed once.
-      expect(await pass(start)).toEqual([{ runId: unresolved, outcome: "held" }]);
-      for (let tick = 1; tick < 20; tick += 1)
-        expect(await pass(start + tick * 30_000)).toEqual([]);
-      expect(said()).toBe(1);
-      expect(logged.find((line) => line.includes("held for an operator"))).toContain(unresolved);
-      // An hour on: said and listed again.
-      expect(await pass(start + BOAT_KEPT_REPORT_MS)).toEqual([
-        { runId: unresolved, outcome: "held" },
-      ]);
-      expect(said()).toBe(2);
-    }));
+  it.live(
+    "say a create nobody can resolve once an hour, though the sweep visits it on every tick",
+    () =>
+      test(({ db, convergence }) =>
+        Effect.gen(function* () {
+          const [unresolved] = yield* seed(db, [
+            {
+              run: { ...NO_VM, heldReason: "create-unresolved" },
+              pin: "held",
+              runtime: { status: "failed" },
+            },
+          ]);
+          if (unresolved === undefined) throw new Error("missing run");
+          const { logged, recorder } = warnings();
+          const due = boatKeptReports();
+          const said = () => logged.filter((line) => line.includes("held for an operator")).length;
+          const pass = (at: number) =>
+            Effect.gen(function* () {
+              const swept = yield* Effect.gen(function* () {
+                yield* TestClock.setTime(at);
+                return yield* convergence.reconcile({ limit: PAGE, stop });
+              }).pipe(Effect.provide(recorder), Effect.provide(TestClock.layer()));
+              expect(swept.entries).toEqual([{ runId: unresolved, outcome: "held" }]);
+              return boatConvergenceObligations(swept.entries, (runId) => due(runId, at));
+            });
+          const start = Date.now();
+          // Twenty ticks over ten minutes: visited on each, said once, listed once.
+          expect(yield* pass(start)).toEqual([{ runId: unresolved, outcome: "held" }]);
+          for (let tick = 1; tick < 20; tick += 1)
+            expect(yield* pass(start + tick * 30_000)).toEqual([]);
+          expect(said()).toBe(1);
+          expect(logged.find((line) => line.includes("held for an operator"))).toContain(
+            unresolved,
+          );
+          // An hour on: said and listed again.
+          expect(yield* pass(start + BOAT_KEPT_REPORT_MS)).toEqual([
+            { runId: unresolved, outcome: "held" },
+          ]);
+          expect(said()).toBe(2);
+        }),
+      ),
+  );
 });

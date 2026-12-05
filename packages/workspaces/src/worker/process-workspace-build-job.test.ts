@@ -3,7 +3,7 @@ import { readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import {
   claudeSetupTokenCredentials,
   claudeCredentialsCopy,
@@ -77,7 +77,6 @@ import {
   Result,
   Tracer,
 } from "effect";
-import { vi } from "vitest";
 
 import { planWorkspaceImageBuild } from "../buildkit/index.js";
 import {
@@ -3450,76 +3449,78 @@ describe("processWorkspaceBuildJobEffect", () => {
 });
 
 describe("a worker lost after its capture executor started (review 3 #6)", () => {
-  it("keeps the started executor as a retained launch when the worker is interrupted", async () => {
-    // Review 3 #6: the worker was interrupted after `onStarted` recorded the executor; the row
-    // stayed `pending` after the job succeeded, outside every preservation sweep.
-    const jobs = workspaceBuildJobRepoStub({
-      claimJobById: () =>
-        buildJobRow({
-          id: "job_interrupted",
-          runId: "run_interrupted",
-          repository: "sealant/workspaces/demo",
-          tag: "capture",
-          requestPayload: {
-            ...createWorkspaceBuildSpec({ osFamily: "nix" }),
-            sources: {
-              workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
-              inputs: [],
-              mounts: [],
+  it.effect("keeps the started executor as a retained launch when the worker is interrupted", () =>
+    Effect.gen(function* () {
+      // Review 3 #6: the worker was interrupted after `onStarted` recorded the executor; the row
+      // stayed `pending` after the job succeeded, outside every preservation sweep.
+      const jobs = workspaceBuildJobRepoStub({
+        claimJobById: () =>
+          buildJobRow({
+            id: "job_interrupted",
+            runId: "run_interrupted",
+            repository: "sealant/workspaces/demo",
+            tag: "capture",
+            requestPayload: {
+              ...createWorkspaceBuildSpec({ osFamily: "nix" }),
+              sources: {
+                workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
+                inputs: [],
+                mounts: [],
+              },
             },
-          },
-          secretEnvSealed: SEALED_CAPTURE_TOKEN,
-        }),
-    });
-    const attempts = workspaceAttemptRepoStub();
-    const runtimeInstances = workspaceRuntimeInstanceRepoStub();
-    let signalStarted: (() => void) | undefined;
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve;
-    });
-    const deadline = new Date(Date.now() + 5_000).toISOString();
-    const runtimeAdapter = createRuntimeAdapterStub("docker", {
-      launch: async (_input, hooks) => {
-        await hooks?.onStarted?.({
+            secretEnvSealed: SEALED_CAPTURE_TOKEN,
+          }),
+      });
+      const attempts = workspaceAttemptRepoStub();
+      const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+      let signalStarted: (() => void) | undefined;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const deadline = new Date(Date.now() + 5_000).toISOString();
+      const runtimeAdapter = createRuntimeAdapterStub("docker", {
+        launch: async (_input, hooks) => {
+          await hooks?.onStarted?.({
+            adapter: "docker",
+            resourceId: "container-live",
+            reference: "sealant-live",
+            deadline,
+          });
+          signalStarted?.();
+          return new Promise(() => undefined);
+        },
+      });
+      const fiber = Effect.runFork(
+        processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_interrupted",
+            credentialCipher: fakeCredentialCipher,
+            runtimeAdapters: [runtimeAdapter],
+            compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+          }),
+        ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts }))),
+      );
+      yield* Effect.promise(() => started);
+      yield* Fiber.interrupt(fiber);
+
+      expect(jobs.markJobSucceeded).toHaveBeenCalledTimes(1);
+      expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          runId: "run_interrupted",
+          status: "failed",
+          errorCode: LAUNCH_RETAINED_ERROR_CODE,
           adapter: "docker",
           resourceId: "container-live",
-          reference: "sealant-live",
-          deadline,
-        });
-        signalStarted?.();
-        return new Promise(() => undefined);
-      },
-    });
-    const fiber = Effect.runFork(
-      processWorkspaceBuildJobEffect(
-        baseOptions({
-          jobId: "job_interrupted",
-          credentialCipher: fakeCredentialCipher,
-          runtimeAdapters: [runtimeAdapter],
-          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+          runtimeDeadlineAt: new Date(deadline),
+          releaseLaunch: true,
         }),
-      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts }))),
-    );
-    await started;
-    await Effect.runPromise(Fiber.interrupt(fiber));
-
-    expect(jobs.markJobSucceeded).toHaveBeenCalledTimes(1);
-    expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        runId: "run_interrupted",
-        status: "failed",
-        errorCode: LAUNCH_RETAINED_ERROR_CODE,
-        adapter: "docker",
-        resourceId: "container-live",
-        runtimeDeadlineAt: new Date(deadline),
-        releaseLaunch: true,
-      }),
-    );
-    const last = runtimeInstances.upsertRuntimeInstance.mock.calls.at(-1)?.[0];
-    // Still running: a retained launch has no finish instant.
-    expect(last).not.toHaveProperty("finishedAt");
-    expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_interrupted" });
-  });
+      );
+      const last = runtimeInstances.upsertRuntimeInstance.mock.calls.at(-1)?.[0];
+      // Still running: a retained launch has no finish instant.
+      expect(last).not.toHaveProperty("finishedAt");
+      expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_interrupted" });
+    }),
+  );
 });
 
 describe("a launch never waits past its runtime's preservation start (review 4 #6)", () => {
@@ -3556,170 +3557,180 @@ describe("a launch never waits past its runtime's preservation start (review 4 #
       },
     });
 
-  it("stops waiting for readiness at the preservation start and keeps the executor as a retained launch", async () => {
-    // A 120 s MicroVM lifetime with a 300 s readiness timeout: the launch used to wait past its
-    // own cap, the row `pending` and outside every drain.
-    const jobs = captureJob("job_slow", "run_slow");
-    const attempts = workspaceAttemptRepoStub();
-    const runtimeInstances = workspaceRuntimeInstanceRepoStub();
-    const leadMs = 60_000;
-    const deadline = new Date(Date.now() + leadMs + 300).toISOString();
-    const startedAt = Date.now();
-    const exit = await Effect.runPromise(
-      processWorkspaceBuildJobEffect(
-        baseOptions({
-          jobId: "job_slow",
-          credentialCipher: fakeCredentialCipher,
-          runtimeAdapters: [neverReady(deadline)],
-          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
-          preservationLeadMs: leadMs,
-        }),
-      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(Date.now() - startedAt).toBeLessThan(10_000);
-    expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        runId: "run_slow",
-        status: "failed",
-        errorCode: LAUNCH_RETAINED_ERROR_CODE,
-        resourceId: "container-slow",
-        runtimeDeadlineAt: new Date(deadline),
-        errorMessage: expect.stringContaining("preservation starts"),
+  // Live: readiness and the launch lease are waited out on the real clock.
+  it.live(
+    "stops waiting for readiness at the preservation start and keeps the executor as a retained launch",
+    () =>
+      Effect.gen(function* () {
+        // A 120 s MicroVM lifetime with a 300 s readiness timeout: the launch used to wait past its
+        // own cap, the row `pending` and outside every drain.
+        const jobs = captureJob("job_slow", "run_slow");
+        const attempts = workspaceAttemptRepoStub();
+        const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+        const leadMs = 60_000;
+        const deadline = new Date(Date.now() + leadMs + 300).toISOString();
+        const startedAt = Date.now();
+        const exit = yield* processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_slow",
+            credentialCipher: fakeCredentialCipher,
+            runtimeAdapters: [neverReady(deadline)],
+            compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+            preservationLeadMs: leadMs,
+          }),
+        ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit);
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(Date.now() - startedAt).toBeLessThan(10_000);
+        expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            runId: "run_slow",
+            status: "failed",
+            errorCode: LAUNCH_RETAINED_ERROR_CODE,
+            resourceId: "container-slow",
+            runtimeDeadlineAt: new Date(deadline),
+            errorMessage: expect.stringContaining("preservation starts"),
+          }),
+        );
+        expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_slow" });
       }),
-    );
-    expect(attempts.markAttemptFailed).toHaveBeenCalledWith({ id: "run_slow" });
-  });
+  );
 
-  it("hands the adapter the launch the create named, for the executor's boot env", async () => {
-    const jobs = captureJob("job_named", "run_named");
-    const attempts = {
-      ...workspaceAttemptRepoStub(),
-      getAttemptById: vi.fn((id: string) =>
-        Effect.succeed(attemptRow({ id, ownerUserId: "user_1", launchId: "launch-named" })),
-      ),
-    };
-    const runtimeInstances = workspaceRuntimeInstanceRepoStub();
-    const launched: Array<{ launchId?: string | undefined }> = [];
-    const runtimeAdapter = createRuntimeAdapterStub("docker", {
-      launch: async (input) => {
-        launched.push(input);
-        return {
-          adapter: "docker",
-          resourceId: "container-named",
-          reference: "sealant-named",
-          status: "ready",
-        };
-      },
-    });
-    await Effect.runPromise(
-      processWorkspaceBuildJobEffect(
+  it.effect("hands the adapter the launch the create named, for the executor's boot env", () =>
+    Effect.gen(function* () {
+      const jobs = captureJob("job_named", "run_named");
+      const attempts = {
+        ...workspaceAttemptRepoStub(),
+        getAttemptById: vi.fn((id: string) =>
+          Effect.succeed(attemptRow({ id, ownerUserId: "user_1", launchId: "launch-named" })),
+        ),
+      };
+      const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+      const launched: Array<{ launchId?: string | undefined }> = [];
+      const runtimeAdapter = createRuntimeAdapterStub("docker", {
+        launch: async (input) => {
+          launched.push(input);
+          return {
+            adapter: "docker",
+            resourceId: "container-named",
+            reference: "sealant-named",
+            status: "ready",
+          };
+        },
+      });
+      yield* processWorkspaceBuildJobEffect(
         baseOptions({
           jobId: "job_named",
           credentialCipher: fakeCredentialCipher,
           runtimeAdapters: [runtimeAdapter],
           compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
         }),
-      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit),
-    );
-    expect(launched.map((input) => input.launchId)).toEqual(["launch-named"]);
-  });
+      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit);
+      expect(launched.map((input) => input.launchId)).toEqual(["launch-named"]);
+    }),
+  );
 
-  it("stops waiting once its launch ownership was taken over (preempted by the deadline sweep)", async () => {
-    const jobs = captureJob("job_preempted", "run_preempted");
-    const attempts = workspaceAttemptRepoStub();
-    let started = false;
-    const waiting = neverReady(new Date(Date.now() + 3_600_000).toISOString());
-    const adapter: RuntimeAdapter = {
-      ...waiting,
-      launch: (input, hooks) => {
-        started = true;
-        return waiting.launch(input, hooks);
-      },
-    };
-    const runtimeInstances = {
-      ...workspaceRuntimeInstanceRepoStub(),
-      renewLaunchLease: vi.fn(() => Effect.sync(() => !started)),
-    };
-    const exit = await Effect.runPromise(
-      processWorkspaceBuildJobEffect(
-        baseOptions({
-          jobId: "job_preempted",
-          credentialCipher: fakeCredentialCipher,
-          runtimeAdapters: [adapter],
-          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
-          launchLeaseMs: 1_000,
-        }),
-      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(runtimeInstances.renewLaunchLease).toHaveBeenCalled();
-    expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        status: "failed",
-        errorCode: LAUNCH_RETAINED_ERROR_CODE,
-        resourceId: "container-slow",
-        errorMessage: expect.stringContaining("ownership was taken over"),
+  // Live: readiness and the launch lease are waited out on the real clock.
+  it.live(
+    "stops waiting once its launch ownership was taken over (preempted by the deadline sweep)",
+    () =>
+      Effect.gen(function* () {
+        const jobs = captureJob("job_preempted", "run_preempted");
+        const attempts = workspaceAttemptRepoStub();
+        let started = false;
+        const waiting = neverReady(new Date(Date.now() + 3_600_000).toISOString());
+        const adapter: RuntimeAdapter = {
+          ...waiting,
+          launch: (input, hooks) => {
+            started = true;
+            return waiting.launch(input, hooks);
+          },
+        };
+        const runtimeInstances = {
+          ...workspaceRuntimeInstanceRepoStub(),
+          renewLaunchLease: vi.fn(() => Effect.sync(() => !started)),
+        };
+        const exit = yield* processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_preempted",
+            credentialCipher: fakeCredentialCipher,
+            runtimeAdapters: [adapter],
+            compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+            launchLeaseMs: 1_000,
+          }),
+        ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit);
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(runtimeInstances.renewLaunchLease).toHaveBeenCalled();
+        expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            status: "failed",
+            errorCode: LAUNCH_RETAINED_ERROR_CODE,
+            resourceId: "container-slow",
+            errorMessage: expect.stringContaining("ownership was taken over"),
+          }),
+        );
       }),
-    );
-  }, 15_000);
+    15_000,
+  );
 
   // Review 6 #8: once the launch was taken over, it is its adopter's. The failure that follows
   // writes nothing over the adopted row (fenced on this worker's launch ownership), does not
   // mark the attempt failed over it, and leaves the launch material to whoever stops it.
-  it("writes nothing over a launch its adopter took over, and keeps its launch material", async () => {
-    const jobs = captureJob("job_adopted", "run_adopted");
-    const attempts = workspaceAttemptRepoStub();
-    const upserts: UpsertWorkspaceRuntimeInstanceInput[] = [];
-    const runtimeInstances = {
-      ...workspaceRuntimeInstanceRepoStub(),
-      upsertRuntimeInstance: vi.fn((input: UpsertWorkspaceRuntimeInstanceInput) => {
-        upserts.push(input);
-        // Every write fenced on the launch ownership finds it taken (the row was adopted).
-        return input.fenceLaunchOwner !== undefined && input.status === "failed"
-          ? Effect.fail(
-              new WorkspaceRuntimeInstanceRepoInvariantError({
-                operation: "upsertRuntimeInstance",
-                message: LAUNCH_OWNERSHIP_LOST_MESSAGE,
-              }),
-            )
-          : Effect.succeed(runtimeInstanceRow({ runId: input.runId }));
+  it.effect(
+    "writes nothing over a launch its adopter took over, and keeps its launch material",
+    () =>
+      Effect.gen(function* () {
+        const jobs = captureJob("job_adopted", "run_adopted");
+        const attempts = workspaceAttemptRepoStub();
+        const upserts: UpsertWorkspaceRuntimeInstanceInput[] = [];
+        const runtimeInstances = {
+          ...workspaceRuntimeInstanceRepoStub(),
+          upsertRuntimeInstance: vi.fn((input: UpsertWorkspaceRuntimeInstanceInput) => {
+            upserts.push(input);
+            // Every write fenced on the launch ownership finds it taken (the row was adopted).
+            return input.fenceLaunchOwner !== undefined && input.status === "failed"
+              ? Effect.fail(
+                  new WorkspaceRuntimeInstanceRepoInvariantError({
+                    operation: "upsertRuntimeInstance",
+                    message: LAUNCH_OWNERSHIP_LOST_MESSAGE,
+                  }),
+                )
+              : Effect.succeed(runtimeInstanceRow({ runId: input.runId }));
+          }),
+          renewLaunchLease: vi.fn(() => Effect.succeed(false)),
+        };
+        const removed: string[] = [];
+        const onLaunchRetained = vi.fn();
+        const exit = yield* processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_adopted",
+            credentialCipher: fakeCredentialCipher,
+            runtimeAdapters: [neverReady(new Date(Date.now() + 3_600_000).toISOString())],
+            compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
+            launchLeaseMs: 1_000,
+            onLaunchRetained,
+            launchMaterialStager: {
+              stage: async () => ({}),
+              removeSecretEnv: async () => {
+                removed.push("secret-env");
+              },
+              removeAll: async () => {
+                removed.push("all");
+              },
+            },
+          }),
+        ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit);
+        expect(Exit.isFailure(exit)).toBe(true);
+        const failed = upserts.filter((input) => input.status === "failed");
+        expect(failed.length).toBeGreaterThan(0);
+        // Only fenced: never an unconditional failed write over the adopter's row.
+        expect(failed.every((input) => typeof input.fenceLaunchOwner === "string")).toBe(true);
+        expect(attempts.markAttemptFailed).not.toHaveBeenCalled();
+        expect(removed).toEqual([]);
+        // The launch is its adopter's: nobody is told to stop it from here.
+        expect(onLaunchRetained).not.toHaveBeenCalled();
       }),
-      renewLaunchLease: vi.fn(() => Effect.succeed(false)),
-    };
-    const removed: string[] = [];
-    const onLaunchRetained = vi.fn();
-    const exit = await Effect.runPromise(
-      processWorkspaceBuildJobEffect(
-        baseOptions({
-          jobId: "job_adopted",
-          credentialCipher: fakeCredentialCipher,
-          runtimeAdapters: [neverReady(new Date(Date.now() + 3_600_000).toISOString())],
-          compileWorkspaceSpec: vi.fn(async () => createCompileResult({ id: "nix" })),
-          launchLeaseMs: 1_000,
-          onLaunchRetained,
-          launchMaterialStager: {
-            stage: async () => ({}),
-            removeSecretEnv: async () => {
-              removed.push("secret-env");
-            },
-            removeAll: async () => {
-              removed.push("all");
-            },
-          },
-        }),
-      ).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })), Effect.exit),
-    );
-    expect(Exit.isFailure(exit)).toBe(true);
-    const failed = upserts.filter((input) => input.status === "failed");
-    expect(failed.length).toBeGreaterThan(0);
-    // Only fenced: never an unconditional failed write over the adopter's row.
-    expect(failed.every((input) => typeof input.fenceLaunchOwner === "string")).toBe(true);
-    expect(attempts.markAttemptFailed).not.toHaveBeenCalled();
-    expect(removed).toEqual([]);
-    // The launch is its adopter's: nobody is told to stop it from here.
-    expect(onLaunchRetained).not.toHaveBeenCalled();
-  }, 15_000);
+    15_000,
+  );
 });
 
 describe("a stop requested while the launch had recorded no executor", () => {

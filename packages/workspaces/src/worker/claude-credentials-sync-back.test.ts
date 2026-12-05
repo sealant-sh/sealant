@@ -1,4 +1,4 @@
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import type { CredentialCipherService } from "@sealant/credentials";
 import { sha256Hex } from "@sealant/credentials";
 import {
@@ -17,7 +17,6 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
 import { Effect, Layer } from "effect";
-import { vi } from "vitest";
 
 import {
   persistClaudeCredentialsIfNewer,
@@ -114,132 +113,160 @@ describe("persistClaudeCredentialsIfNewer", () => {
     >;
     readonly observed: string;
   }) =>
-    Effect.runPromise(
-      persistClaudeCredentialsIfNewer({
-        connectedAccountId: "cacc_claude",
-        observedCredentialsJson: input.observed,
-        credentialCipher: fakeCipher,
-        source: "test",
-        sourceRevision: "unknown",
-      }).pipe(Effect.provide(provideAccounts(input.accounts))),
-    );
+    persistClaudeCredentialsIfNewer({
+      connectedAccountId: "cacc_claude",
+      observedCredentialsJson: input.observed,
+      credentialCipher: fakeCipher,
+      source: "test",
+      sourceRevision: "unknown",
+    }).pipe(Effect.provide(provideAccounts(input.accounts)));
 
-  it("returns synced and writes when the observed file is strictly newer", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    const outcome = await persist({
-      accounts,
-      observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000),
-    });
-    expect(outcome).toBe("synced");
-    expect(accounts.replacePayload).toHaveBeenCalledOnce();
-    expect(accounts.updateSyncState).toHaveBeenCalledOnce();
-  });
+  it.effect("returns synced and writes when the observed file is strictly newer", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      const outcome = yield* persist({
+        accounts,
+        observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000),
+      });
+      expect(outcome).toBe("synced");
+      expect(accounts.replacePayload).toHaveBeenCalledOnce();
+      expect(accounts.updateSyncState).toHaveBeenCalledOnce();
+    }),
+  );
 
   /**
    * A workspace's Claude Code writes the whole document it knows how to write, so a rotation can
    * hand back an `mcpOAuth` section that was never stored. It must not be persisted: those refresh
    * tokens belong to the machine that authorized those MCP servers (Mend's ADR 0005).
    */
-  it("drops an mcpOAuth section the rotated file brought back", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    const rotated = JSON.stringify({
-      claudeAiOauth: {
-        accessToken: "sk-ant-oat01-rotated-wxyz",
-        refreshToken: "sk-ant-ort01-rotated",
-        expiresAt: STORED_EXPIRES_AT + 1_000,
-        subscriptionType: "max",
-      },
-      mcpOAuth: { "figma:https://figma.com": { refreshToken: "figma-refresh" } },
-    });
-    expect(await persist({ accounts, observed: rotated })).toBe("synced");
-    const written = accounts.replacePayload.mock.calls[0]?.[0];
-    expect(written?.encryptedPayload).not.toContain("figma-refresh");
-    expect(written?.encryptedPayload).toContain("sk-ant-ort01-rotated");
-  });
+  it.effect("drops an mcpOAuth section the rotated file brought back", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      const rotated = JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "sk-ant-oat01-rotated-wxyz",
+          refreshToken: "sk-ant-ort01-rotated",
+          expiresAt: STORED_EXPIRES_AT + 1_000,
+          subscriptionType: "max",
+        },
+        mcpOAuth: { "figma:https://figma.com": { refreshToken: "figma-refresh" } },
+      });
+      expect(yield* persist({ accounts, observed: rotated })).toBe("synced");
+      const written = accounts.replacePayload.mock.calls[0]?.[0];
+      expect(written?.encryptedPayload).not.toContain("figma-refresh");
+      expect(written?.encryptedPayload).toContain("sk-ant-ort01-rotated");
+    }),
+  );
 
-  it("returns skipped-not-newer for equal or older files, without writing", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT) }),
-    ).toBe("skipped-not-newer");
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT - 1_000) }),
-    ).toBe("skipped-not-newer");
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-not-newer for equal or older files, without writing", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      expect(
+        yield* persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT) }),
+      ).toBe("skipped-not-newer");
+      expect(
+        yield* persist({
+          accounts,
+          observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT - 1_000),
+        }),
+      ).toBe("skipped-not-newer");
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns skipped-copy for a file with no refresh token, even when it is newer", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    const copy = JSON.stringify({
-      claudeAiOauth: {
-        accessToken: "sk-ant-oat01-copy",
-        expiresAt: STORED_EXPIRES_AT + 60_000,
-        subscriptionType: "max",
-      },
-    });
-    expect(await persist({ accounts, observed: copy })).toBe("skipped-copy");
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-copy for a file with no refresh token, even when it is newer", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      const copy = JSON.stringify({
+        claudeAiOauth: {
+          accessToken: "sk-ant-oat01-copy",
+          expiresAt: STORED_EXPIRES_AT + 60_000,
+          subscriptionType: "max",
+        },
+      });
+      expect(yield* persist({ accounts, observed: copy })).toBe("skipped-copy");
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns skipped-invalid-file for unparseable content", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    expect(await persist({ accounts, observed: "{ this is not json" })).toBe(
-      "skipped-invalid-file",
-    );
-    expect(accounts.getById).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-invalid-file for unparseable content", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      expect(yield* persist({ accounts, observed: "{ this is not json" })).toBe(
+        "skipped-invalid-file",
+      );
+      expect(accounts.getById).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns skipped-implausible-expiry for sentinel expiries (30-day belt)", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount());
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(9_999_999_999_999) }),
-    ).toBe("skipped-implausible-expiry");
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-implausible-expiry for sentinel expiries (30-day belt)", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount());
+      expect(
+        yield* persist({ accounts, observed: credentialsJsonWithExpiry(9_999_999_999_999) }),
+      ).toBe("skipped-implausible-expiry");
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns skipped-not-session-file for setup-token accounts (never converted)", async () => {
-    const accounts = connectedAccountRepoStub(
-      createClaudeAccount({
-        kind: "oauth-token",
-        encryptedPayload: `sealed:${JSON.stringify({ token: "sk-ant-oat01-test" })}`,
-        metadata: { tokenSuffix: "test" },
-      }),
-    );
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000) }),
-    ).toBe("skipped-not-session-file");
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-not-session-file for setup-token accounts (never converted)", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(
+        createClaudeAccount({
+          kind: "oauth-token",
+          encryptedPayload: `sealed:${JSON.stringify({ token: "sk-ant-oat01-test" })}`,
+          metadata: { tokenSuffix: "test" },
+        }),
+      );
+      expect(
+        yield* persist({
+          accounts,
+          observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000),
+        }),
+      ).toBe("skipped-not-session-file");
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns skipped-account-unavailable for archived accounts", async () => {
-    const accounts = connectedAccountRepoStub(createClaudeAccount({ archivedAt: new Date() }));
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000) }),
-    ).toBe("skipped-account-unavailable");
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-  });
+  it.effect("returns skipped-account-unavailable for archived accounts", () =>
+    Effect.gen(function* () {
+      const accounts = connectedAccountRepoStub(createClaudeAccount({ archivedAt: new Date() }));
+      expect(
+        yield* persist({
+          accounts,
+          observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000),
+        }),
+      ).toBe("skipped-account-unavailable");
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("returns failed (never throws) when the repo write fails", async () => {
-    const accounts = {
-      getById: vi.fn((_id: string) =>
-        Effect.succeed({ ...createClaudeAccount(), isDefault: false }),
-      ),
-      replacePayload: vi.fn((_input: unknown) =>
-        Effect.fail(
-          new ConnectedAccountRepoUnexpectedError({
-            operation: "replacePayload",
-            message: "db down",
-            cause: new Error("db down"),
-          }),
+  it.effect("returns failed (never throws) when the repo write fails", () =>
+    Effect.gen(function* () {
+      const accounts = {
+        getById: vi.fn((_id: string) =>
+          Effect.succeed({ ...createClaudeAccount(), isDefault: false }),
         ),
-      ),
-      updateSyncState: vi.fn((_input: unknown) => Effect.succeed(undefined)),
-    };
-    expect(
-      await persist({ accounts, observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000) }),
-    ).toBe("failed");
-    expect(accounts.updateSyncState).not.toHaveBeenCalled();
-  });
+        replacePayload: vi.fn((_input: unknown) =>
+          Effect.fail(
+            new ConnectedAccountRepoUnexpectedError({
+              operation: "replacePayload",
+              message: "db down",
+              cause: new Error("db down"),
+            }),
+          ),
+        ),
+        updateSyncState: vi.fn((_input: unknown) => Effect.succeed(undefined)),
+      };
+      expect(
+        yield* persist({
+          accounts,
+          observed: credentialsJsonWithExpiry(STORED_EXPIRES_AT + 1_000),
+        }),
+      ).toBe("failed");
+      expect(accounts.updateSyncState).not.toHaveBeenCalled();
+    }),
+  );
 });
 
 describe("syncBackClaudeCredentials", () => {

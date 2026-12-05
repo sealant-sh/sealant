@@ -11,8 +11,8 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { describe, expect, vi, layer } from "@effect/vitest";
 import {
-  type DB,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -32,10 +32,9 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
   WorkspaceAttemptRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
-import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
@@ -43,10 +42,6 @@ import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import { notifyingRetention } from "./capture-drain.js";
 import { reconcileRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
 import { recoverRetainedExecutorsEffect } from "./recover-retained-executors.js";
-
-/** Every database handle this file opens, closed once its tests are done. */
-const databases = makeSealantDBs();
-afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -56,149 +51,156 @@ const SETTINGS = {
   unreachableWindowMs: 60_000,
   requestTimeoutMs: 1_000,
 };
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    | WorkspaceRuntimeInstanceRepo
+    | WorkspaceRuntimeLaunchRepo
+    | WorkspaceRuntimeRemainsRepo
+    | WorkspaceCaptureDrainRepo
+    | WorkspaceCaptureObservationRepo
+    | WorkspaceCaptureDeletionRepo
+    | WorkspaceCaptureRecoveryRepo
+    | WorkspaceAttemptRepo
+  >,
+) =>
+  effect.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceRuntimeLaunchRepoLayer.layer,
+        WorkspaceRuntimeRemainsRepoLayer.layer,
+        WorkspaceCaptureDrainRepoLayer.layer,
+        WorkspaceCaptureObservationRepoLayer.layer,
+        WorkspaceCaptureDeletionRepoLayer.layer,
+        WorkspaceCaptureRecoveryRepoLayer.layer,
+        WorkspaceAttemptRepoLayer.layer,
+      ),
+    ),
+  );
 
 describe.skipIf(DATABASE_URL === undefined)(
   "prompt recovery of a retained executor (Postgres)",
   () => {
-    let db: DB;
     const userId = `user_prompt_recovery_${randomUUID()}`;
+    const Fixture = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const db = yield* SealantDB;
+        yield* db
+          .insert(user)
+          .values({ id: userId, name: "recovery", email: `${userId}@example.test` });
+      }),
+    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
 
-    const run = <A, E>(
-      effect: Effect.Effect<
-        A,
-        E,
-        | WorkspaceRuntimeInstanceRepo
-        | WorkspaceRuntimeLaunchRepo
-        | WorkspaceRuntimeRemainsRepo
-        | WorkspaceCaptureDrainRepo
-        | WorkspaceCaptureObservationRepo
-        | WorkspaceCaptureDeletionRepo
-        | WorkspaceCaptureRecoveryRepo
-        | WorkspaceAttemptRepo
-      >,
-    ) =>
-      Effect.runPromise(
-        effect.pipe(
-          Effect.provide(
-            Layer.mergeAll(
-              WorkspaceRuntimeInstanceRepoLayer.layer,
-              WorkspaceRuntimeLaunchRepoLayer.layer,
-              WorkspaceRuntimeRemainsRepoLayer.layer,
-              WorkspaceCaptureDrainRepoLayer.layer,
-              WorkspaceCaptureObservationRepoLayer.layer,
-              WorkspaceCaptureDeletionRepoLayer.layer,
-              WorkspaceCaptureRecoveryRepoLayer.layer,
-              WorkspaceAttemptRepoLayer.layer,
-            ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
-          ),
-        ),
-      );
+    layer(Fixture, { excludeTestServices: true })((it) => {
+      it.effect(
+        "starts recovering an executor the moment it is retained, and retries a failed boot within 10 s",
+        () =>
+          Effect.gen(function* () {
+            const db = yield* SealantDB;
+            const runId = `run_prompt_recovery_${randomUUID()}`;
+            const resourceId = `container-${runId}`;
+            yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
+            yield* run(
+              Effect.gen(function* () {
+                const instances = yield* WorkspaceRuntimeInstanceRepo;
+                yield* instances.upsertRuntimeInstance({
+                  runId,
+                  status: "ready",
+                  adapter: "docker",
+                  resourceId,
+                  reference: resourceId,
+                  sourceKind: "capture",
+                  daemonRecoveryBoot: true,
+                });
+                yield* (yield* WorkspaceCaptureDrainRepo).storeCaptureToken({
+                  runId,
+                  sealed: "sealed:token",
+                });
+              }),
+            );
 
-    beforeAll(async () => {
-      db = await databases.open(DATABASE_URL ?? "");
-      await Effect.runPromise(
-        db.insert(user).values({ id: userId, name: "recovery", email: `${userId}@example.test` }),
-      );
-    });
+            // Killed (137) with a shipment in flight; the recovery boot then exits 75 on a refused plan.
+            let state: RuntimeAdapterInspectResult = { state: "exited", exitCode: 137 };
+            const recover = vi.fn(async () => {
+              state = { state: "exited", exitCode: 75 };
+              throw new Error(
+                "Workspace container exited during boot before its control socket was ready (status: exited, exitCode: 75)",
+              );
+            });
+            const adapter: RuntimeAdapter = {
+              id: "docker",
+              supports: () => ({ supported: true }),
+              launch: async () => {
+                throw new Error("unused");
+              },
+              stop: async () => {
+                throw new Error("a retained executor is never removed without evidence");
+              },
+              inspect: async () => state,
+              recover,
+            };
+            const stager = {
+              stage: () => Promise.reject(new Error("unused")),
+              removeSecretEnv: async () => undefined,
+              removeAll: async () => undefined,
+              restageSecretEnv: async () => undefined,
+            };
+            const credentialCipher = {
+              encrypt: () => Effect.die("unused"),
+              decrypt: () =>
+                Effect.succeed(JSON.stringify({ SEALANT_CAPTURE_TOKEN: "capture-token" })),
+            };
 
-    it("starts recovering an executor the moment it is retained, and retries a failed boot within 10 s", async () => {
-      const runId = `run_prompt_recovery_${randomUUID()}`;
-      const resourceId = `container-${runId}`;
-      await Effect.runPromise(
-        db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId }),
-      );
-      await run(
-        Effect.gen(function* () {
-          const instances = yield* WorkspaceRuntimeInstanceRepo;
-          yield* instances.upsertRuntimeInstance({
-            runId,
-            status: "ready",
-            adapter: "docker",
-            resourceId,
-            reference: resourceId,
-            sourceKind: "capture",
-            daemonRecoveryBoot: true,
-          });
-          yield* (yield* WorkspaceCaptureDrainRepo).storeCaptureToken({
-            runId,
-            sealed: "sealed:token",
-          });
-        }),
-      );
+            // The worker's wiring: recording a retention starts a sweep at once. The callback is
+            // synchronous, so each sweep starts as a Promise on this test's services.
+            const runSweep = Effect.runPromiseWith(yield* Effect.context<SealantDB>());
+            const sweeps: Array<Promise<unknown>> = [];
+            const ledger = notifyingRetention(
+              captureDrainLedgerOn(db, { owner: "db-test", leaseMs: 60_000 }),
+              (retainedRunId) => {
+                sweeps.push(
+                  runSweep(
+                    run(
+                      recoverRetainedExecutorsEffect({
+                        // Exactly the executor just retained (other tests share this database).
+                        runIds: [retainedRunId],
+                        runtimeAdapters: [adapter],
+                        captureDrain: { ledger, settings: SETTINGS },
+                        credentialCipher,
+                        launchMaterialStager: stager,
+                      }).pipe(Effect.provide(fakeCaptureDaemon(["unreachable"]).layer)),
+                    ),
+                  ),
+                );
+              },
+            );
 
-      // Killed (137) with a shipment in flight; the recovery boot then exits 75 on a refused plan.
-      let state: RuntimeAdapterInspectResult = { state: "exited", exitCode: 137 };
-      const recover = vi.fn(async () => {
-        state = { state: "exited", exitCode: 75 };
-        throw new Error(
-          "Workspace container exited during boot before its control socket was ready (status: exited, exitCode: 75)",
-        );
-      });
-      const adapter: RuntimeAdapter = {
-        id: "docker",
-        supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        stop: async () => {
-          throw new Error("a retained executor is never removed without evidence");
-        },
-        inspect: async () => state,
-        recover,
-      };
-      const stager = {
-        stage: () => Promise.reject(new Error("unused")),
-        removeSecretEnv: async () => undefined,
-        removeAll: async () => undefined,
-        restageSecretEnv: async () => undefined,
-      };
-      const credentialCipher = {
-        encrypt: () => Effect.die("unused"),
-        decrypt: () => Effect.succeed(JSON.stringify({ SEALANT_CAPTURE_TOKEN: "capture-token" })),
-      };
-
-      // The worker's wiring: recording a retention starts a sweep at once.
-      const sweeps: Array<Promise<unknown>> = [];
-      const ledger = notifyingRetention(
-        captureDrainLedgerOn(db, { owner: "db-test", leaseMs: 60_000 }),
-        (retainedRunId) => {
-          sweeps.push(
-            run(
-              recoverRetainedExecutorsEffect({
-                // Exactly the executor just retained (other tests share this database).
-                runIds: [retainedRunId],
+            const before = Date.now();
+            yield* run(
+              reconcileRuntimeExitsEffect({
                 runtimeAdapters: [adapter],
+                resourceIds: [resourceId],
                 captureDrain: { ledger, settings: SETTINGS },
-                credentialCipher,
-                launchMaterialStager: stager,
               }).pipe(Effect.provide(fakeCaptureDaemon(["unreachable"]).layer)),
-            ),
-          );
-        },
-      );
+            );
+            // The exit was recorded retained, and that alone started the first recovery attempt.
+            expect(sweeps).toHaveLength(1);
+            yield* Effect.promise(() => Promise.all(sweeps));
+            expect(recover).toHaveBeenCalledTimes(1);
 
-      const before = Date.now();
-      await run(
-        reconcileRuntimeExitsEffect({
-          runtimeAdapters: [adapter],
-          resourceIds: [resourceId],
-          captureDrain: { ledger, settings: SETTINGS },
-        }).pipe(Effect.provide(fakeCaptureDaemon(["unreachable"]).layer)),
+            const row = yield* run(
+              Effect.gen(function* () {
+                return yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);
+              }),
+            );
+            expect(row?.retainedAt).not.toBeNull();
+            expect(row?.recoveryAttempts).toBe(1);
+            const nextInMs = (row?.nextRecoveryAt?.getTime() ?? Number.POSITIVE_INFINITY) - before;
+            expect(nextInMs).toBeLessThanOrEqual(11_000);
+          }),
       );
-      // The exit was recorded retained, and that alone started the first recovery attempt.
-      expect(sweeps).toHaveLength(1);
-      await Promise.all(sweeps);
-      expect(recover).toHaveBeenCalledTimes(1);
-
-      const row = await run(
-        Effect.gen(function* () {
-          return yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);
-        }),
-      );
-      expect(row?.retainedAt).not.toBeNull();
-      expect(row?.recoveryAttempts).toBe(1);
-      const nextInMs = (row?.nextRecoveryAt?.getTime() ?? Number.POSITIVE_INFINITY) - before;
-      expect(nextInMs).toBeLessThanOrEqual(11_000);
     });
   },
 );
