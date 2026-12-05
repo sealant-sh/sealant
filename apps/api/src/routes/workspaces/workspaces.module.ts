@@ -3301,6 +3301,7 @@ const API_CAPTURE_ROUND_TRIP_MS = 55 * 60_000;
  * request is sent, so until its answer is durably recorded nothing sealant holds of the executor
  * counts as current. A fence that cannot be opened: nothing is asked (the route fails). An answer
  * that cannot be recorded is still returned — the caller received it — and its fence stays open.
+ * Each fallback is for a failed database write; a defect is not one, and fails the route.
  */
 const apiObservationRecorder = (runId: string) =>
   Effect.gen(function* () {
@@ -3323,7 +3324,7 @@ const apiObservationRecorder = (runId: string) =>
         }
         return { token };
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((cause) =>
           Effect.logError(
             `Capture observation of run ${runId} could not be marked in flight; nothing is asked of its daemon.`,
             cause,
@@ -3340,7 +3341,7 @@ const apiObservationRecorder = (runId: string) =>
           })
           .pipe(
             Effect.as(true),
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logError(
                 `Capture observation of run ${runId} could not be recorded; the answer is returned, and its observation stays unresolved: nothing sealant holds of this executor counts as current until a later one is recorded.`,
                 cause,
@@ -3351,7 +3352,7 @@ const apiObservationRecorder = (runId: string) =>
         drains
           .closeObservation({ runId, token: fence.token })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logWarning(
                 `Capture observation of run ${runId} received nothing and could not be resolved; it stays in flight until a later observation resolves it.`,
                 cause,
@@ -3362,7 +3363,7 @@ const apiObservationRecorder = (runId: string) =>
         drains
           .endObservation({ runId, token: fence.token })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logWarning(
                 `Capture observation of run ${runId} could not be recorded, and ending it failed too; it stays in flight until it lapses and a later observation resolves it.`,
                 cause,

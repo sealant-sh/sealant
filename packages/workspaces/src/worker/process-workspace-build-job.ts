@@ -1388,14 +1388,16 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                   );
                 }),
           ),
-          Effect.catchCause((cause) =>
+          // A failed renewal is tried again at the next beat; a defect ends the renewal, said.
+          Effect.catch((error) =>
             Effect.logWarning(
               `Launch of run ${runId}: renewing its launch ownership failed.`,
-              cause,
+              error,
             ),
           ),
           Effect.repeat(Schedule.spaced(Math.max(250, Math.floor(launchLeaseMs / 3)))),
           Effect.delay(Math.max(250, Math.floor(launchLeaseMs / 3))),
+          logFailure(`Launch of run ${runId}: its launch ownership renewal stopped.`),
         ),
       );
     }

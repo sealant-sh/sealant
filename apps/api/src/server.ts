@@ -103,13 +103,13 @@ import type {
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
 } from "./services/control-plane-capabilities/service.js";
+import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
+import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
 import type { ResourceRuntimeHost } from "./services/resource-runtime/service.js";
 import * as ServiceAuthLayer from "./services/service-auth/layer.js";
 import { ServiceAuth } from "./services/service-auth/service.js";
 import { servicePrincipalMiddleware } from "./services/service-principals.js";
-import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
-import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 
 /**
  * Parse `CORS_ALLOWED_ORIGINS` into a normalized set.
