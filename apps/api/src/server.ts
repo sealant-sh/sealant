@@ -245,30 +245,36 @@ const DaemonConnectionsLayer: Layer.Layer<DaemonConnections> = DaemonConnections
 /** The startup line the request services log when built; the root's build test counts it. */
 export const REQUEST_SERVICES_READY = "[api] request services ready";
 
-export const RequestServicesLayer = Layer.mergeAll(
-  sourceIntegrationLayer,
-  ControlPlaneCapabilitiesLive,
-  telemetryQueryLayer,
-  telemetrySinkLayer,
-  credentialCipher,
-  boatControlLayer,
-  // Daemon control-channel access. The short calls borrow from `DaemonConnectionsLayer`; what
-  // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
-  SealantRuntimeControlLive,
-  DaemonConnectionsLayer,
-  // Built once per process with these services: its open exchanges and idle sweeper live in
-  // this layer's scope and end when it closes.
-  InferenceEngineLive,
-  // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
-  CodexInferenceEngineLive,
-  // Resource instances run on this process's Docker host (or refuse by the runtime's name).
-  ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
-  // Session creation waits on the recorder's `run.recording` event.
-  controlPlaneEventBusLayer,
-  // Said once per build of these services: once per process.
-  Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
-  // Merged, not only provided: the handlers yield the repositories (see above).
-).pipe(Layer.provideMerge(databaseLayer));
+/**
+ * Every service the handlers and raw routes yield per request, built once per process. It needs
+ * nothing from outside: its services, its infrastructure and its configuration are all here.
+ */
+export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
+  Layer.mergeAll(
+    sourceIntegrationLayer,
+    ControlPlaneCapabilitiesLive,
+    telemetryQueryLayer,
+    telemetrySinkLayer,
+    credentialCipher,
+    boatControlLayer,
+    // Daemon control-channel access. The short calls borrow from `DaemonConnectionsLayer`; what
+    // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
+    SealantRuntimeControlLive,
+    DaemonConnectionsLayer,
+    // Built once per process with these services: its open exchanges and idle sweeper live in
+    // this layer's scope and end when it closes.
+    InferenceEngineLive,
+    // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
+    CodexInferenceEngineLive,
+    // Resource instances run on this process's Docker host (or refuse by the runtime's name).
+    ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
+    // Session creation waits on the recorder's `run.recording` event.
+    controlPlaneEventBusLayer,
+    // Said once per build of these services: once per process.
+    Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
+    // Merged, not only provided: the handlers yield the repositories (see above).
+  ).pipe(Layer.provideMerge(databaseLayer)),
+);
 
 /**
  * sealant API layer:
