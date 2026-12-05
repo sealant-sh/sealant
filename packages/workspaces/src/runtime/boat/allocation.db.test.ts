@@ -104,7 +104,6 @@ import {
   Fiber,
   Layer,
   Logger,
-  ManagedRuntime,
   Redacted,
   References,
   Result,
@@ -408,11 +407,31 @@ const logRecorder = () => {
   return { logged, recorder };
 };
 
+/**
+ * Services built into a scope of their own, for the adapter's provider to run in: `context` is what
+ * they provide, `dispose` releases them (closing an already closed scope does nothing).
+ */
+interface BuiltServices<R> {
+  readonly context: () => Promise<Context.Context<R>>;
+  readonly dispose: () => Promise<void>;
+}
+
+/** `layer` built into a new scope, released by the result's `dispose`. */
+const buildServices = <R, E>(layer: Layer.Layer<R, E>) =>
+  Effect.gen(function* () {
+    const scope = yield* Scope.make();
+    const context = yield* Layer.buildWithScope(layer, scope);
+    return {
+      context: () => Promise.resolve(context),
+      dispose: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+    } satisfies BuiltServices<R>;
+  });
+
 const sharedPaths = (input: {
   readonly log: ReturnType<typeof logRecorder>;
   readonly db: DB;
   readonly adapter: BoatRuntimeAdapter;
-  readonly runtime: ManagedRuntime.ManagedRuntime<BoatAdapterServices, never>;
+  readonly runtime: BuiltServices<BoatAdapterServices>;
   readonly clock: { now: number };
   readonly daemon: ReturnType<typeof fakeCaptureDaemon>;
   readonly removal: BoatRemoval["Service"];
@@ -999,7 +1018,7 @@ const test = async (
                 const vmPresence = Context.get(built, BoatVmPresence);
                 const clock = { now: Date.now() };
                 const log = logRecorder();
-                const runtime = ManagedRuntime.make(
+                const runtime = yield* buildServices(
                   Layer.mergeAll(
                     log.recorder,
                     Layer.succeed(BoatVmLaunch, vmLaunch),
@@ -2178,20 +2197,22 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
 const CONTROL_SECRETS = ["a".repeat(64), "test-cookie-local-only", "test-provider-key-local-only"];
 /** The API's and the worker's assembly over the real Boat client, against the provider fixture. */
 const controlMaterial = async (s: AllocationFixture, deploymentId: string) => {
-  const runtime = ManagedRuntime.make(
-    BoatControlMaterialLayer.layer.pipe(
-      Layer.provide(
-        Layer.mergeAll(
-          Layer.succeed(SealantDB, s.db),
-          CredentialCipherLayer.layerFromOptions({
-            key: Buffer.alloc(32, 7).toString("base64"),
-          }).pipe(Layer.orDie),
-          Layer.succeed(BoatAllocationProvider, { deploymentId, api: s.api }),
+  const runtime = await Effect.runPromise(
+    buildServices(
+      BoatControlMaterialLayer.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(SealantDB, s.db),
+            CredentialCipherLayer.layerFromOptions({
+              key: Buffer.alloc(32, 7).toString("base64"),
+            }).pipe(Layer.orDie),
+            Layer.succeed(BoatAllocationProvider, { deploymentId, api: s.api }),
+          ),
         ),
       ),
     ),
   );
-  const control = await runtime.runPromise(BoatControlMaterial);
+  const control = Context.get(await runtime.context(), BoatControlMaterial);
   /** The typed failure, or `undefined` when connect material came back. */
   const failure = (runId: string, sandboxId: string) =>
     execute(

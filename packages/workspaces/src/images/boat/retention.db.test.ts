@@ -36,7 +36,7 @@ import {
   type NativePublicationKey,
   type NewWorkspace,
 } from "@sealant/validators";
-import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect";
+import { Context, Effect, Exit, Layer, Result, Schema, Scope } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
@@ -182,7 +182,10 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
     await boat.start();
     const db = await databases.open(url);
     const journals: string[] = [];
-    const runtimes: { dispose: () => Promise<void> }[] = [];
+    // Every layer a case builds lives in this one scope, closed when the case is done.
+    const scope = Effect.runSync(Scope.make());
+    const build = <R, E>(layer: Layer.Layer<R, E>) =>
+      Effect.runPromise(Layer.buildWithScope(layer, scope));
     try {
       const credential = BoatSecret.parse(KEY);
       if (!credential.ok) throw credential.error;
@@ -224,16 +227,15 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         deleteSnapshot: client.deleteSnapshot.bind(client),
       };
       const Db = Layer.succeed(SealantDB, db);
-      const repos = ManagedRuntime.make(
+      const repos = await build(
         Layer.mergeAll(
           NativePublicationRepoLayer.layer,
           NativePublicationConsumerRepoLayer.layer,
           NativePublicationRetentionRepoLayer.layer,
         ).pipe(Layer.provide(Db)),
       );
-      runtimes.push(repos);
-      const repo = await repos.runPromise(NativePublicationRepo);
-      const retention = await repos.runPromise(NativePublicationRetentionRepo);
+      const repo = Context.get(repos, NativePublicationRepo);
+      const retention = Context.get(repos, NativePublicationRetentionRepo);
       const failPlans = { value: false };
       const makeCatalog = async (deploymentId: string, plans = false): Promise<Catalog> => {
         const directory = await mkdtemp(join(tmpdir(), "core4-retention-journals-"));
@@ -262,7 +264,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
           journals: (input) => builder.journals(input),
           reconcileBuild: (ownership, expected) => builder.reconcileBuild(ownership, expected),
         };
-        const runtime = ManagedRuntime.make(
+        const services = await build(
           BoatNativeCatalogLayer.layer.pipe(
             Layer.provide([
               Db,
@@ -270,8 +272,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
             ]),
           ),
         );
-        runtimes.push(runtime);
-        return { deploymentId, owner, service: await runtime.runPromise(BoatNativeCatalog) };
+        return { deploymentId, owner, service: Context.get(services, BoatNativeCatalog) };
       };
       const catalog = await makeCatalog(`sealant-install-${randomUUID()}`, true);
       const planner = new BoatSnapshotBuilder({
@@ -392,7 +393,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         },
       });
     } finally {
-      for (const runtime of runtimes.toReversed()) await runtime.dispose();
+      await Effect.runPromise(Scope.close(scope, Exit.void));
       await boat.stop();
       for (const directory of journals) {
         await readdir(directory);

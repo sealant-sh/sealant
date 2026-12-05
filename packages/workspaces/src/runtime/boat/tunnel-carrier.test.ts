@@ -1,7 +1,8 @@
 import dgram from "node:dgram";
 
-import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "@effect/vitest";
+import { ConfigProvider, Duration, Effect, Exit, Layer, Redacted, Schedule, Scope } from "effect";
+import { afterEach } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import * as BoatTunnelCarrierLayer from "./tunnel-carrier/layer.js";
@@ -66,24 +67,20 @@ const startGateway = async () => {
   return { socket, port: socket.address().port, received };
 };
 
-const carrierRuntime = (goneAttempts = 3, replacedHoldOffMs = 400) => {
-  const runtime = ManagedRuntime.make(
-    BoatTunnelCarrierLayer.layer.pipe(
-      Layer.provide(
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({
-            SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
-            SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
-            SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: goneAttempts,
-            SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: replacedHoldOffMs,
-          }),
-        ),
+/** The carrier over its tuning, as a test gives it: reconnects fast, gives up after `goneAttempts`. */
+const carrierLayer = (goneAttempts = 3, replacedHoldOffMs = 400) =>
+  BoatTunnelCarrierLayer.layer.pipe(
+    Layer.provide(
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown({
+          SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
+          SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
+          SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: goneAttempts,
+          SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: replacedHoldOffMs,
+        }),
       ),
     ),
   );
-  cleanups.push(() => runtime.dispose());
-  return runtime;
-};
 const connection = (url: string) =>
   Effect.succeed(
     Redacted.make({
@@ -92,183 +89,160 @@ const connection = (url: string) =>
     }),
   );
 
+/** Waits, on the real clock, until `predicate` holds. */
+const until = (predicate: () => boolean) => Effect.promise(() => waitFor(predicate));
+/** Waits, on the real clock, until `check` answers true. */
+const untilEffect = <R>(check: Effect.Effect<boolean, never, R>) =>
+  check.pipe(
+    Effect.repeat({ until: (done) => done, schedule: Schedule.spaced("10 millis") }),
+    Effect.timeout("5 seconds"),
+    Effect.orDie,
+  );
+const pause = (ms: number) => Effect.sleep(Duration.millis(ms));
+
+const ensure = (runId: string, url: string, port: number) =>
+  Effect.flatMap(BoatTunnelCarrier, (carrier) =>
+    carrier.ensure({
+      runId,
+      connection: connection(url),
+      gateway: { host: "127.0.0.1", port },
+    }),
+  );
+const attached = (runId: string) => Effect.flatMap(BoatTunnelCarrier, (c) => c.attached(runId));
+
 describe("Boat tunnel carrier", () => {
-  it("relays each WireGuard datagram between the agent's WebSocket and the gateway's port", async () => {
-    const agent = await startAgent();
-    const gateway = await startGateway();
-    const runtime = carrierRuntime();
-    await runtime.runPromise(
-      Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-        carrier.ensure({
-          runId: "run-1",
-          connection: connection(agent.url),
-          gateway: { host: "127.0.0.1", port: gateway.port },
-        }),
-      ),
-    );
-    await waitFor(() => agent.sockets.length === 1);
-    expect(agent.headers[0]?.cookie).toBe("_port_auth=c");
-    // The agent accepts the connection before the carrier's own `open` has run: attached is
-    // waited for, not read straight after the accept.
-    await waitFor(() =>
-      runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.attached("run-1"))),
-    );
-    // The VM's handshake initiation, as the agent frames it: one datagram at the gateway.
-    agent.sockets[0]?.send(Buffer.from("initiation"), { binary: true });
-    await waitFor(() => gateway.received.length === 1);
-    expect(gateway.received[0]?.data.toString()).toBe("initiation");
-    // The gateway's response goes back to the carrier's own UDP port, and on to the agent.
-    const carrierPort = gateway.received[0]?.port ?? 0;
-    gateway.socket.send(Buffer.from("response"), carrierPort, "127.0.0.1");
-    await waitFor(() => agent.received.length === 1);
-    expect(agent.received[0]?.toString()).toBe("response");
-    // Text frames are not datagrams.
-    agent.sockets[0]?.send("not-a-datagram");
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(gateway.received).toHaveLength(1);
-    // A second ensure for a carried run is a no-op: one connection per run.
-    await runtime.runPromise(
-      Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-        carrier.ensure({
-          runId: "run-1",
-          connection: connection(agent.url),
-          gateway: { host: "127.0.0.1", port: gateway.port },
-        }),
-      ),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    expect(agent.sockets).toHaveLength(1);
-    // Only the run's own gateway: a datagram from any other port is not the gateway, and is dropped.
-    const other = dgram.createSocket("udp4");
-    await new Promise<void>((resolve) => other.bind(0, "127.0.0.1", resolve));
-    other.send(Buffer.from("not-the-gateway"), carrierPort, "127.0.0.1");
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    other.close();
-    expect(agent.received.map(String)).toEqual(["response"]);
-    // The run's gateway moved: the carrier is replaced, and relays to the new port only.
-    const moved = await startGateway();
-    await runtime.runPromise(
-      Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-        carrier.ensure({
-          runId: "run-1",
-          connection: connection(agent.url),
-          gateway: { host: "127.0.0.1", port: moved.port },
-        }),
-      ),
-    );
-    await waitFor(() => agent.sockets.length === 2);
-    await waitFor(() => agent.sockets[1]?.readyState === 1);
-    agent.sockets[1]?.send(Buffer.from("after-move"), { binary: true });
-    await waitFor(() => moved.received.length === 1);
-    expect(gateway.received).toHaveLength(1);
-  });
+  it.live(
+    "relays each WireGuard datagram between the agent's WebSocket and the gateway's port",
+    () =>
+      Effect.gen(function* () {
+        const agent = yield* Effect.promise(() => startAgent());
+        const gateway = yield* Effect.promise(() => startGateway());
+        yield* ensure("run-1", agent.url, gateway.port);
+        yield* until(() => agent.sockets.length === 1);
+        expect(agent.headers[0]?.cookie).toBe("_port_auth=c");
+        // The agent accepts the connection before the carrier's own `open` has run: attached is
+        // waited for, not read straight after the accept.
+        yield* untilEffect(attached("run-1"));
+        // The VM's handshake initiation, as the agent frames it: one datagram at the gateway.
+        agent.sockets[0]?.send(Buffer.from("initiation"), { binary: true });
+        yield* until(() => gateway.received.length === 1);
+        expect(gateway.received[0]?.data.toString()).toBe("initiation");
+        // The gateway's response goes back to the carrier's own UDP port, and on to the agent.
+        const carrierPort = gateway.received[0]?.port ?? 0;
+        gateway.socket.send(Buffer.from("response"), carrierPort, "127.0.0.1");
+        yield* until(() => agent.received.length === 1);
+        expect(agent.received[0]?.toString()).toBe("response");
+        // Text frames are not datagrams.
+        agent.sockets[0]?.send("not-a-datagram");
+        yield* pause(100);
+        expect(gateway.received).toHaveLength(1);
+        // A second ensure for a carried run is a no-op: one connection per run.
+        yield* ensure("run-1", agent.url, gateway.port);
+        yield* pause(100);
+        expect(agent.sockets).toHaveLength(1);
+        // Only the run's own gateway: a datagram from any other port is not the gateway, and is
+        // dropped.
+        const other = dgram.createSocket("udp4");
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => other.bind(0, "127.0.0.1", resolve)),
+        );
+        other.send(Buffer.from("not-the-gateway"), carrierPort, "127.0.0.1");
+        yield* pause(150);
+        other.close();
+        expect(agent.received.map(String)).toEqual(["response"]);
+        // The run's gateway moved: the carrier is replaced, and relays to the new port only.
+        const moved = yield* Effect.promise(() => startGateway());
+        yield* ensure("run-1", agent.url, moved.port);
+        yield* until(() => agent.sockets.length === 2);
+        yield* until(() => agent.sockets[1]?.readyState === 1);
+        agent.sockets[1]?.send(Buffer.from("after-move"), { binary: true });
+        yield* until(() => moved.received.length === 1);
+        expect(gateway.received).toHaveLength(1);
+      }).pipe(Effect.provide(carrierLayer())),
+  );
 
-  it("reopens a dropped carrier, holds off when another replaced it, and stops when the agent no longer offers it", async () => {
-    const agent = await startAgent();
-    const gateway = await startGateway();
-    const runtime = carrierRuntime(3);
-    const ensure = (runId: string, url = agent.url) =>
-      runtime.runPromise(
-        Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-          carrier.ensure({
-            runId,
-            connection: connection(url),
-            gateway: { host: "127.0.0.1", port: gateway.port },
-          }),
-        ),
-      );
-    const attached = (runId: string) =>
-      runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.attached(runId)));
-    await ensure("run-1");
-    await waitFor(() => agent.sockets.length === 1);
-    // A dropped connection (the hosted proxy, a restart of the agent): reopened.
-    agent.sockets[0]?.terminate();
-    await waitFor(() => agent.sockets.length === 2);
-    // Replaced by a newer carrier (1012): it does not reconnect at once, and an `ensure` meanwhile
-    // (the next reconcile pass) does not restart it either. After its hold-off it tries again.
-    agent.sockets[1]?.close(1012);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    await ensure("run-1");
-    expect(agent.sockets).toHaveLength(2);
-    expect(await attached("run-1")).toBe(false);
-    await waitFor(() => agent.sockets.length === 3);
-    // The run's agent refuses it as gone (404, 409): after the configured attempts, it stops.
-    agent.refuseWith(409);
-    agent.sockets[2]?.terminate();
-    await waitFor(() => agent.headers.length === 3 + 3);
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    expect(agent.headers).toHaveLength(6);
-    // Released: closed on demand.
-    agent.refuseWith(undefined);
-    await ensure("run-2");
-    await waitFor(() => agent.sockets.length === 4);
-    await runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.release("run-2")));
-    await waitFor(() => agent.sockets[3]?.readyState === 3);
-    expect(await attached("run-2")).toBe(false);
-  });
+  it.live(
+    "reopens a dropped carrier, holds off when another replaced it, and stops when the agent no longer offers it",
+    () =>
+      Effect.gen(function* () {
+        const agent = yield* Effect.promise(() => startAgent());
+        const gateway = yield* Effect.promise(() => startGateway());
+        yield* ensure("run-1", agent.url, gateway.port);
+        yield* until(() => agent.sockets.length === 1);
+        // A dropped connection (the hosted proxy, a restart of the agent): reopened.
+        agent.sockets[0]?.terminate();
+        yield* until(() => agent.sockets.length === 2);
+        // Replaced by a newer carrier (1012): it does not reconnect at once, and an `ensure`
+        // meanwhile (the next reconcile pass) does not restart it either. After its hold-off it
+        // tries again.
+        agent.sockets[1]?.close(1012);
+        yield* pause(200);
+        yield* ensure("run-1", agent.url, gateway.port);
+        expect(agent.sockets).toHaveLength(2);
+        expect(yield* attached("run-1")).toBe(false);
+        yield* until(() => agent.sockets.length === 3);
+        // The run's agent refuses it as gone (404, 409): after the configured attempts, it stops.
+        agent.refuseWith(409);
+        agent.sockets[2]?.terminate();
+        yield* until(() => agent.headers.length === 3 + 3);
+        yield* pause(200);
+        expect(agent.headers).toHaveLength(6);
+        // Released: closed on demand.
+        agent.refuseWith(undefined);
+        yield* ensure("run-2", agent.url, gateway.port);
+        yield* until(() => agent.sockets.length === 4);
+        yield* Effect.flatMap(BoatTunnelCarrier, (c) => c.release("run-2"));
+        yield* until(() => agent.sockets[3]?.readyState === 3);
+        expect(yield* attached("run-2")).toBe(false);
+      }).pipe(Effect.provide(carrierLayer(3))),
+  );
 
-  it("settles on its first attempt, and neither restarts nor waits on a carrier holding off after a 1012", async () => {
-    const agent = await startAgent();
-    const gateway = await startGateway();
-    const runtime = carrierRuntime(3, 1_000);
-    const ensure = (runId: string) =>
-      runtime.runPromise(
-        Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-          carrier.ensure({
-            runId,
-            connection: connection(agent.url),
-            gateway: { host: "127.0.0.1", port: gateway.port },
-          }),
-        ),
-      );
-    const settled = (runId: string) =>
-      runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.settled(runId)));
-    // No carrier: nothing to wait for.
-    await settled("run-0");
-    // Attached: settled once the upgrade is answered.
-    await ensure("run-1");
-    await settled("run-1");
-    expect(
-      await runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.attached("run-1"))),
-    ).toBe(true);
-    // Replaced by another worker's carrier: it holds off. A worker start's pass (ensure, then
-    // settled) neither opens another upgrade nor waits out the hold-off.
-    await waitFor(() => agent.sockets.length === 1);
-    agent.sockets[0]?.close(1012);
-    await waitFor(() => agent.sockets[0]?.readyState === 3);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    const started = Date.now();
-    await ensure("run-1");
-    await settled("run-1");
-    expect(Date.now() - started).toBeLessThan(200);
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    expect(agent.headers).toHaveLength(1);
-    // After its hold-off it tries again, on its own.
-    await waitFor(() => agent.headers.length === 2);
-    // Refused: settled too, whatever the answer.
-    agent.refuseWith(409);
-    await ensure("run-2");
-    await settled("run-2");
-    expect(
-      await runtime.runPromise(Effect.flatMap(BoatTunnelCarrier, (c) => c.attached("run-2"))),
-    ).toBe(false);
-  });
+  it.live(
+    "settles on its first attempt, and neither restarts nor waits on a carrier holding off after a 1012",
+    () =>
+      Effect.gen(function* () {
+        const agent = yield* Effect.promise(() => startAgent());
+        const gateway = yield* Effect.promise(() => startGateway());
+        const settled = (runId: string) =>
+          Effect.flatMap(BoatTunnelCarrier, (c) => c.settled(runId));
+        // No carrier: nothing to wait for.
+        yield* settled("run-0");
+        // Attached: settled once the upgrade is answered.
+        yield* ensure("run-1", agent.url, gateway.port);
+        yield* settled("run-1");
+        expect(yield* attached("run-1")).toBe(true);
+        // Replaced by another worker's carrier: it holds off. A worker start's pass (ensure, then
+        // settled) neither opens another upgrade nor waits out the hold-off.
+        yield* until(() => agent.sockets.length === 1);
+        agent.sockets[0]?.close(1012);
+        yield* until(() => agent.sockets[0]?.readyState === 3);
+        yield* pause(50);
+        const started = Date.now();
+        yield* ensure("run-1", agent.url, gateway.port);
+        yield* settled("run-1");
+        expect(Date.now() - started).toBeLessThan(200);
+        yield* pause(300);
+        expect(agent.headers).toHaveLength(1);
+        // After its hold-off it tries again, on its own.
+        yield* until(() => agent.headers.length === 2);
+        // Refused: settled too, whatever the answer.
+        agent.refuseWith(409);
+        yield* ensure("run-2", agent.url, gateway.port);
+        yield* settled("run-2");
+        expect(yield* attached("run-2")).toBe(false);
+      }).pipe(Effect.provide(carrierLayer(3, 1_000))),
+  );
 
-  it("closes every carrier with its layer", async () => {
-    const agent = await startAgent();
-    const gateway = await startGateway();
-    const runtime = ManagedRuntime.make(BoatTunnelCarrierLayer.layer);
-    await runtime.runPromise(
-      Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-        carrier.ensure({
-          runId: "run-1",
-          connection: connection(agent.url),
-          gateway: { host: "127.0.0.1", port: gateway.port },
-        }),
-      ),
-    );
-    await waitFor(() => agent.sockets.length === 1);
-    await runtime.dispose();
-    await waitFor(() => agent.sockets[0]?.readyState === 3);
-  });
+  it.live("closes every carrier with its layer", () =>
+    Effect.gen(function* () {
+      const agent = yield* Effect.promise(() => startAgent());
+      const gateway = yield* Effect.promise(() => startGateway());
+      const scope = yield* Scope.make();
+      const carrier = yield* Layer.buildWithScope(BoatTunnelCarrierLayer.layer, scope);
+      yield* ensure("run-1", agent.url, gateway.port).pipe(Effect.provideContext(carrier));
+      yield* until(() => agent.sockets.length === 1);
+      yield* Scope.close(scope, Exit.void);
+      yield* until(() => agent.sockets[0]?.readyState === 3);
+    }),
+  );
 });

@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
+import { ConfigProvider, Effect, Layer, Redacted, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 
@@ -1719,22 +1719,22 @@ describe("boat agent · network", () => {
     await new Promise<void>((resolve) => wireguard.bind(wireguardPort, "127.0.0.1", resolve));
     const atWireguard: Buffer[] = [];
     wireguard.on("message", (data) => atWireguard.push(data));
-    const runtime = ManagedRuntime.make(
-      BoatTunnelCarrierLayer.layer.pipe(
-        Layer.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({
-              SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
-              SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
-            }),
-          ),
+    const carrierLayer = BoatTunnelCarrierLayer.layer.pipe(
+      Layer.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
+            SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
+          }),
         ),
       ),
     );
     try {
-      await runtime.runPromise(
-        Effect.flatMap(BoatTunnelCarrier, (carrier) =>
-          carrier.ensure({
+      // The carrier lives for this block: its layer is released, closing it, when the block ends.
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const carrier = yield* BoatTunnelCarrier;
+          yield* carrier.ensure({
             runId: "run-e2e",
             connection: Effect.succeed(
               Redacted.make({
@@ -1743,25 +1743,26 @@ describe("boat agent · network", () => {
               }),
             ),
             gateway: { host: "127.0.0.1", port: gateway.address().port },
-          }),
-        ),
+          });
+          yield* Effect.promise(() =>
+            waitFor(async () =>
+              Boolean(
+                Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
+                  (await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer })).body,
+                ).carrier_attached,
+              ),
+            ),
+          );
+          // The VM's initiation reaches the gateway; the gateway's response reaches the VM.
+          wireguard.send(Buffer.from("initiation"), relayPort, "127.0.0.1");
+          yield* Effect.promise(() => waitFor(async () => atGateway.length === 1));
+          expect(atGateway[0]?.data.toString()).toBe("initiation");
+          gateway.send(Buffer.from("response"), atGateway[0]?.port ?? 0, "127.0.0.1");
+          yield* Effect.promise(() => waitFor(async () => atWireguard.length === 1));
+          expect(atWireguard[0]?.toString()).toBe("response");
+        }).pipe(Effect.provide(carrierLayer)),
       );
-      await waitFor(async () =>
-        Boolean(
-          Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
-            (await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer })).body,
-          ).carrier_attached,
-        ),
-      );
-      // The VM's initiation reaches the gateway; the gateway's response reaches the VM.
-      wireguard.send(Buffer.from("initiation"), relayPort, "127.0.0.1");
-      await waitFor(async () => atGateway.length === 1);
-      expect(atGateway[0]?.data.toString()).toBe("initiation");
-      gateway.send(Buffer.from("response"), atGateway[0]?.port ?? 0, "127.0.0.1");
-      await waitFor(async () => atWireguard.length === 1);
-      expect(atWireguard[0]?.toString()).toBe("response");
     } finally {
-      await runtime.dispose();
       wireguard.close();
       gateway.close();
     }
