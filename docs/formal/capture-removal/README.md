@@ -75,7 +75,11 @@ ledger transaction, runtime call, guard or order changed; no model change. `sync
 claim's and the removal hold's renewal fibers, take the ledger's repositories without the capturing
 fiber's scope (`captureServices`), and let a defect in the exit reconciler's inspection fail its
 sweep instead of leaving that instance alone; a typed failure still leaves it alone. No ledger
-transaction, runtime call, guard or order changed; no model change. `sync` moves to `14b5a946`.
+transaction, runtime call, guard or order changed; no model change. `sync` moves to `14b5a946`. Read
+again at `3ec0ce3d` (SLNT-1549, 2026-12-05): `capture-drain.ts` and `process-workspace-stop.ts` only
+had their errors (`CaptureObservationUnrecordedError`, `WorkspaceStopProcessingError`) made
+`Schema.TaggedError`s with the same messages. No ledger transaction, runtime call, guard or order
+changed; no model change.
 
 ## The promise
 

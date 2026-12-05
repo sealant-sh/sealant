@@ -121,7 +121,15 @@ account directory's and key checks' services without the capturing fiber's scope
 (`captureServices`), read a removal's wallets eight at a time instead of all at once, and let a
 defect past the typed fallback of the launch ownership renewal; the build job's lease now stops a
 build once its last renewal may have lapsed, an image build's claim no model step reads. No
-statement, call, guard or order changed; no model change. `sync` moves to `14b5a946`.
+statement, call, guard or order changed; no model change. `sync` moves to `14b5a946`. Read again at
+`3ec0ce3d` (SLNT-1549, 2026-12-05): the covered errors (`BoatRunStoreError`,
+`BoatAccountStoreError`, `BoatKeyProofStoreError`, `BoatAllocationError`, `BoatAdapterError`,
+`BoatRemovalError`, `BoatConvergenceError`, `BoatApiError`) became `Schema.TaggedError`s built from
+their fields, with the same codes and messages; the run, runtime-instance and build-job repositories
+and `vm/` decode their rows and inputs with `Schema.decodeUnknownEffect` onto the same errors (a
+value that does not decode now fails typed where two of them died, and writes nothing either way);
+`key-proof.ts` decodes its snapshot name in its effect. No statement, call, guard, order or covered
+column changed; no model change.
 
 ## The two promises
 
