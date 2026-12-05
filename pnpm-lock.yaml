@@ -570,11 +570,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/observability
       '@sealant/runtime-client':
-        specifier: npm:@sealant/runtime-client-next@0.21.0-next.240
-        version: '@sealant/runtime-client-next@0.21.0-next.240(effect@4.0.5)'
+        specifier: npm:@sealant/runtime-client-next@0.21.0-next.241
+        version: '@sealant/runtime-client-next@0.21.0-next.241(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.240
-        version: '@sealant/runtime-protocol-next@0.21.0-next.240'
+        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.241
+        version: '@sealant/runtime-protocol-next@0.21.0-next.241'
       '@sealant/validators':
         specifier: workspace:*
         version: link:../../packages/validators
@@ -976,11 +976,11 @@ importers:
         specifier: workspace:*
         version: link:../db
       '@sealant/runtime-client':
-        specifier: npm:@sealant/runtime-client-next@0.21.0-next.240
-        version: '@sealant/runtime-client-next@0.21.0-next.240(effect@4.0.5)'
+        specifier: npm:@sealant/runtime-client-next@0.21.0-next.241
+        version: '@sealant/runtime-client-next@0.21.0-next.241(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.240
-        version: '@sealant/runtime-protocol-next@0.21.0-next.240'
+        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.241
+        version: '@sealant/runtime-protocol-next@0.21.0-next.241'
       '@sealant/workspaces':
         specifier: workspace:*
         version: link:../workspaces
@@ -1129,11 +1129,11 @@ importers:
         specifier: workspace:*
         version: link:../observability
       '@sealant/runtime-client':
-        specifier: npm:@sealant/runtime-client-next@0.21.0-next.240
-        version: '@sealant/runtime-client-next@0.21.0-next.240(effect@4.0.5)'
+        specifier: npm:@sealant/runtime-client-next@0.21.0-next.241
+        version: '@sealant/runtime-client-next@0.21.0-next.241(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.240
-        version: '@sealant/runtime-protocol-next@0.21.0-next.240'
+        specifier: npm:@sealant/runtime-protocol-next@0.21.0-next.241
+        version: '@sealant/runtime-protocol-next@0.21.0-next.241'
       '@sealant/source-integrations':
         specifier: workspace:*
         version: link:../source-integrations
@@ -3728,8 +3728,8 @@ packages:
     resolution: {integrity: sha512-fZkelRwcEeAhsn4c0wjYXWrzSzLaEyfxTn/eazXJ4XfCIsgJTQyK0FD8mnOBZJ2vEIbtT2E1mBKnCbDxrJIlxA==}
     engines: {node: '>=20'}
 
-  '@sealant/runtime-client-next@0.21.0-next.240':
-    resolution: {integrity: sha512-nPEGgji6R8UtinYla3r0g9NoW+swSvHmYGFYX9ZFm3rUgr2oyOaQoT+T1IRwnlyiJCZZUD7HSEDhk0sFGDfTTA==}
+  '@sealant/runtime-client-next@0.21.0-next.241':
+    resolution: {integrity: sha512-dsnohYvxpKVa9azTfxHXZwxsgqnkl2c8PlUOuLTBq79j5LEyXOr48+dJqT9hcUMu5SOy79u+2JpwgVwRXcCNCA==}
     engines: {node: '>=20'}
     peerDependencies:
       effect: ^4.0.5
@@ -3737,8 +3737,8 @@ packages:
       effect:
         optional: true
 
-  '@sealant/runtime-protocol-next@0.21.0-next.240':
-    resolution: {integrity: sha512-yOb7cOpKh2z+iPoqNPDlCLPldjGjHaMNHR6rqhx1J771zhCOennzq/Ej9KramCwQX6gdUKChf4C7kktRf30voQ==}
+  '@sealant/runtime-protocol-next@0.21.0-next.241':
+    resolution: {integrity: sha512-g5C5mghpG1JdKRidC7FZoih6MVeQ3Zaf3+504Pb+P7HgBlkB82U5uqQhWU16hTnm7t+3tVGY34OJ/RMKNiuyzw==}
     engines: {node: '>=20'}
 
   '@sec-ant/readable-stream@0.4.1':
@@ -10756,14 +10756,14 @@ snapshots:
       type-fest: 5.7.0
       zod: 4.6.7
 
-  '@sealant/runtime-client-next@0.21.0-next.240(effect@4.0.5)':
+  '@sealant/runtime-client-next@0.21.0-next.241(effect@4.0.5)':
     dependencies:
       '@bufbuild/protobuf': 2.12.0
-      '@sealant/runtime-protocol': '@sealant/runtime-protocol-next@0.21.0-next.240'
+      '@sealant/runtime-protocol': '@sealant/runtime-protocol-next@0.21.0-next.241'
     optionalDependencies:
       effect: 4.0.5
 
-  '@sealant/runtime-protocol-next@0.21.0-next.240':
+  '@sealant/runtime-protocol-next@0.21.0-next.241':
     dependencies:
       '@bufbuild/protobuf': 2.12.0
 
