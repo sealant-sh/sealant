@@ -68,7 +68,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
     const context = await Effect.runPromise(Effect.scoped(Layer.build(assembly)));
     const repo = Context.get(context, ResourceInstanceRepo);
     const links = Context.get(context, ResourceLinkRepo);
-    const network = Context.get(context, ResourceNetworkRepo);
+    const networkRepo = Context.get(context, ResourceNetworkRepo);
     const budgets = Context.get(context, ResourceDomainRepo);
     const cipher = Context.get(context, CredentialCipher);
     const token = randomUUID().slice(0, 8);
@@ -110,7 +110,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
       );
       const runtime = new DockerResourceRuntime({
         subnets: repositorySubnets(
-          network,
+          networkRepo,
           resourceSubnetPools({ reach: "10.229.0.0/16", egress: "10.230.0.0/16" }),
         ),
         callers: parseResourceCallers(
@@ -314,7 +314,13 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         (await services.exec("executor", { argv: ["sh", "-c", 'test -n "$ORG_SECRET"'] })).exitCode,
       ).toBe(0);
       await docker("kill", workload);
-      const reconciler = makeResourceReconciler({ repo, links, network, budgets, runtime });
+      const reconciler = makeResourceReconciler({
+        repo,
+        links,
+        network: networkRepo,
+        budgets,
+        runtime,
+      });
       const tick = await reconciler.tick(new Date("2126-01-01"));
       expect(tick.problems).toEqual([]);
       expect(tick.idleStopped).toEqual([]);

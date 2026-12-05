@@ -85,7 +85,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
   let db: DB;
   let repo: ResourceInstanceRepoService;
   let links: ResourceLinkRepoService;
-  let network: ResourceNetworkRepoService;
+  let networkRepo: ResourceNetworkRepoService;
   let reconciler: ResourceReconciler;
   let domainId: string;
   let instance: ResourceInstanceRecord;
@@ -169,16 +169,16 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     db = await databases.open(fresh.toString());
     repo = await run(ResourceInstanceRepo);
     links = await run(ResourceLinkRepo);
-    network = await run(ResourceNetworkRepo);
+    networkRepo = await run(ResourceNetworkRepo);
     const third = 16 * Math.floor(Math.random() * 15);
     const runtime = new DockerResourceRuntime({
-      subnets: repositorySubnets(network, {
+      subnets: repositorySubnets(networkRepo, {
         reach: parseSubnetPool(`10.246.${String(third)}.0/20`, 27),
         egress: parseSubnetPool(`10.245.${String(third)}.0/20`, 28),
       }),
       readyTimeoutMs: 90_000,
     });
-    reconciler = makeResourceReconciler({ repo, links, network, runtime });
+    reconciler = makeResourceReconciler({ repo, links, network: networkRepo, runtime });
     await Effect.runPromise(
       db.insert(user).values({ id: person, name: "tick", email: `${person}@example.test` }),
     );
@@ -253,7 +253,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     );
     expect(await succeeds("network", "inspect", reachNetworkName(executors.first))).toBe(false);
     expect(
-      (await Effect.runPromise(network.networks("reach"))).map((network) => network.owner),
+      (await Effect.runPromise(networkRepo.networks("reach"))).map((network) => network.owner),
     ).not.toContain(executors.first);
     const report = await reconciler.tick();
     expect(report.problems).toEqual([]);
