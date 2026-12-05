@@ -4,7 +4,11 @@ import { BoatApiError, BoatSecret, type BoatResult } from "./config.js";
 
 const refused = (): BoatResult<BoatSecret> => ({
   ok: false,
-  error: new BoatApiError("credential", null, "credential_file_refused"),
+  error: new BoatApiError({
+    operation: "credential",
+    status: null,
+    code: "credential_file_refused",
+  }),
 });
 
 /** Read once into a redacted credential. File bytes never enter process.env or failure diagnostics. */

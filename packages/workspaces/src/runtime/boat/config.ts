@@ -89,30 +89,41 @@ export type BoatProviderFailure = typeof boatProviderFailureSchema.Type;
 /** Codes for a call Boat did not answer, or answered with a reply sealant cannot read. */
 const NO_ANSWER_CODES = new Set(["transport_error", "invalid_response"]);
 
-export class BoatApiError extends Error {
-  readonly _tag = "BoatApiError";
-  readonly causeClass;
+export class BoatApiError extends Schema.TaggedError<BoatApiError>()("BoatApiError", {
+  operation: Schema.String,
+  status: Schema.NullOr(Schema.Number),
+  code: Schema.String,
+  /** The class of what failed underneath (a socket reset, a timeout), never its text. */
+  causeClass: Schema.NullOr(causeClassSchema),
   /**
    * Boat's reason, when the call reached Boat (or tried to): set for every refusal Boat answered
    * and for a call it did not answer. Absent for a request sealant refused itself before sending.
    */
-  readonly boat: BoatFailure | undefined;
+  boat: Schema.optional(boatFailureSchema),
+}) {
+  /** `cause` is classified (`causeClass`) and not kept: its text may carry what Boat sent. */
+  constructor(props: {
+    readonly operation: string;
+    readonly status: number | null;
+    readonly code: string;
+    readonly cause?: unknown;
+    readonly boat?: BoatFailure | undefined;
+  }) {
+    const boat =
+      props.boat ??
+      (NO_ANSWER_CODES.has(props.code) ? boatNoAnswer(props.operation, props.status) : undefined);
+    super({
+      operation: props.operation,
+      status: props.status,
+      code: props.code,
+      causeClass: props.cause === undefined ? null : providerCauseClass(props.cause),
+      ...(boat === undefined ? {} : { boat }),
+    });
+  }
 
-  constructor(
-    readonly operation: string,
-    readonly status: number | null,
-    readonly code: string,
-    cause?: unknown,
-    boat?: BoatFailure,
-  ) {
-    const classified = cause === undefined ? null : providerCauseClass(cause);
-    const failure =
-      boat ?? (NO_ANSWER_CODES.has(code) ? boatNoAnswer(operation, status) : undefined);
-    super(
-      `Boat request failed during ${operation}: ${code}${status === null ? "" : ` (HTTP ${status})`}${classified === null ? "" : `; cause ${classified}`}${failure === undefined ? "" : `; ${failure.kind}${failure.requestId === undefined ? "" : ` (${failure.requestId})`}`}`,
-    );
-    this.causeClass = classified;
-    this.boat = failure;
+  override get message(): string {
+    const { operation, status, code, causeClass, boat } = this;
+    return `Boat request failed during ${operation}: ${code}${status === null ? "" : ` (HTTP ${status})`}${causeClass === null ? "" : `; cause ${causeClass}`}${boat === undefined ? "" : `; ${boat.kind}${boat.requestId === undefined ? "" : ` (${boat.requestId})`}`}`;
   }
 }
 
@@ -129,7 +140,14 @@ export class BoatSecret {
 
   static parse(value: unknown): BoatResult<BoatSecret> {
     if (typeof value !== "string" || !/^[A-Za-z0-9._~-]{16,4096}$/.test(value)) {
-      return { ok: false, error: new BoatApiError("credential", null, "invalid_credential") };
+      return {
+        ok: false,
+        error: new BoatApiError({
+          operation: "credential",
+          status: null,
+          code: "invalid_credential",
+        }),
+      };
     }
     return { ok: true, value: new BoatSecret(value) };
   }
@@ -210,7 +228,14 @@ export class BoatOwnership {
     const parsed = Schema.decodeUnknownResult(ownershipSchema)(input);
     return Result.isSuccess(parsed)
       ? { ok: true, value: new BoatOwnership(parsed.success) }
-      : { ok: false, error: new BoatApiError("ownership", null, "invalid_ownership") };
+      : {
+          ok: false,
+          error: new BoatApiError({
+            operation: "ownership",
+            status: null,
+            code: "invalid_ownership",
+          }),
+        };
   }
 }
 
@@ -231,7 +256,14 @@ export class BoatBuildOwnership {
           ok: true,
           value: new BoatBuildOwnership(parsed.success.owner, parsed.success.reservation),
         }
-      : { ok: false, error: new BoatApiError("ownership", null, "invalid_build_ownership") };
+      : {
+          ok: false,
+          error: new BoatApiError({
+            operation: "ownership",
+            status: null,
+            code: "invalid_build_ownership",
+          }),
+        };
   }
 }
 
@@ -252,7 +284,10 @@ export type BoatLifetime = typeof lifetimeSchema.Type;
 export function parseBoatLifetime(input: unknown): BoatResult<number | null> {
   const parsed = Schema.decodeUnknownResult(lifetimeSchema)(input);
   if (Result.isFailure(parsed))
-    return { ok: false, error: new BoatApiError("lifetime", null, "invalid_lifetime") };
+    return {
+      ok: false,
+      error: new BoatApiError({ operation: "lifetime", status: null, code: "invalid_lifetime" }),
+    };
   return {
     ok: true,
     value:
@@ -275,10 +310,16 @@ export const parseBoatUrl = (input: string): BoatResult<URL> => {
       url.password !== "" ||
       url.hash !== ""
     ) {
-      return { ok: false, error: new BoatApiError("url", null, "invalid_provider_url") };
+      return {
+        ok: false,
+        error: new BoatApiError({ operation: "url", status: null, code: "invalid_provider_url" }),
+      };
     }
     return { ok: true, value: url };
   } catch {
-    return { ok: false, error: new BoatApiError("url", null, "invalid_provider_url") };
+    return {
+      ok: false,
+      error: new BoatApiError({ operation: "url", status: null, code: "invalid_provider_url" }),
+    };
   }
 };

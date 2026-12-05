@@ -54,13 +54,13 @@ export const readNativeAssets = async (
         : join(directory.root, "boat-image", "asset-lock.json");
     const manifest = JSON.parse(await readFile(lockFile, "utf8"));
     if (JSON.stringify(Schema.decodeUnknownSync(lockSchema)(manifest)) !== JSON.stringify(expected))
-      throw new NativeBuildError("native-asset-manifest-mismatch");
+      throw new NativeBuildError({ code: "native-asset-manifest-mismatch" });
     const entries = await Promise.all(
       expected.files.map(async (file): Promise<readonly [string, Uint8Array]> => {
         const path = assetPath(directory, file);
         const [bytes, info] = await Promise.all([readFile(path), stat(path)]);
         if (!info.isFile() || sha256(bytes) !== file.sha256)
-          throw new NativeBuildError("native-packaged-asset-mismatch");
+          throw new NativeBuildError({ code: "native-packaged-asset-mismatch" });
         return [file.name, bytes];
       }),
     );
@@ -71,7 +71,7 @@ export const readNativeAssets = async (
       error:
         error instanceof NativeBuildError
           ? error
-          : new NativeBuildError("native-packaged-assets-unavailable"),
+          : new NativeBuildError({ code: "native-packaged-assets-unavailable" }),
     };
   }
 };
@@ -91,15 +91,24 @@ export const loadPackagedRuntime = async (
   const assets = await readNativeAssets(directory);
   if (!assets.ok) return assets;
   if (directory.layout !== "staged")
-    return { ok: false, error: new NativeBuildError("native-runtime-bundle-unavailable") };
+    return {
+      ok: false,
+      error: new NativeBuildError({ code: "native-runtime-bundle-unavailable" }),
+    };
   try {
     const [sourceIndex, platformManifest, sealantd, sealantctl] = await Promise.all(
       NATIVE_RUNTIME_FILES.map((name) => readFile(join(directory.root, name))),
     );
     if (!sourceIndex || !platformManifest || !sealantd || !sealantctl)
-      return { ok: false, error: new NativeBuildError("native-runtime-provenance-mismatch") };
+      return {
+        ok: false,
+        error: new NativeBuildError({ code: "native-runtime-provenance-mismatch" }),
+      };
     return VerifiedRuntimeBundle.parse({ sourceIndex, platformManifest, sealantd, sealantctl });
   } catch {
-    return { ok: false, error: new NativeBuildError("native-runtime-bundle-unavailable") };
+    return {
+      ok: false,
+      error: new NativeBuildError({ code: "native-runtime-bundle-unavailable" }),
+    };
   }
 };

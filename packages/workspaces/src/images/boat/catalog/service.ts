@@ -12,54 +12,64 @@ import { Context, Effect, Schema } from "effect";
 import type { IBoatSnapshotBuilder } from "../builder.js";
 import {
   nativeCommandFailureSchema,
+  nativeFailureSummary,
   nativeIdentityMismatchSchema,
   nativeProviderFailureSchema,
+  safeNativeFailures,
   type NativeCommandFailure,
   type NativeIdentityMismatch,
   type NativeProviderFailure,
 } from "../command-diagnostics.js";
 
 /** A pending or failed acquisition keeps its exact durable reservation and consumer pin. */
-export class NativeCatalogError extends Error {
-  readonly _tag = "NativeCatalogError";
-  readonly commandFailure: NativeCommandFailure | undefined;
-  readonly providerFailure: NativeProviderFailure | undefined;
-  /** On `native-snapshot-identity-mismatch`: the fields Boat's saved snapshot differs in. */
-  readonly identityMismatch: NativeIdentityMismatch | undefined;
-  constructor(
-    readonly code:
-      | "publication-pending"
-      | "publication-quarantined"
-      | "publication-build-attempts-exhausted"
-      | "publication-build-replaced"
-      | "mechanism-failed"
-      | "invalid-input",
-    readonly publicationId?: string,
-    readonly detail?: string,
-    commandFailure?: NativeCommandFailure,
-    providerFailure?: NativeProviderFailure,
-    identityMismatch?: NativeIdentityMismatch,
-  ) {
-    const provider =
-      providerFailure === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeProviderFailureSchema)(providerFailure);
-    const diagnostic =
-      commandFailure === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeCommandFailureSchema)(commandFailure);
-    const identity =
-      identityMismatch === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeIdentityMismatchSchema)(identityMismatch);
-    super(
-      `Native catalog: ${code}${code === "publication-build-attempts-exhausted" ? "; this environment build failed twice. Fix the recorded cause before trying a changed environment" : ""}${detail === undefined ? "" : ` (${detail})`}${diagnostic === undefined ? "" : `; command ${JSON.stringify(diagnostic)}`}${provider === undefined ? "" : `; provider ${JSON.stringify(provider)}`}${identity === undefined ? "" : `; identity differs ${JSON.stringify(identity)}`}`,
-    );
-    this.commandFailure = diagnostic;
-    this.providerFailure = provider;
-    this.identityMismatch = identity;
+export class NativeCatalogError extends Schema.TaggedError<NativeCatalogError>()(
+  "NativeCatalogError",
+  {
+    code: Schema.Literals([
+      "publication-pending",
+      "publication-quarantined",
+      "publication-build-attempts-exhausted",
+      "publication-build-replaced",
+      "mechanism-failed",
+      "invalid-input",
+    ]),
+    publicationId: Schema.optional(Schema.String),
+    detail: Schema.optional(Schema.String),
+    commandFailure: Schema.optional(nativeCommandFailureSchema),
+    providerFailure: Schema.optional(nativeProviderFailureSchema),
+    /** On `native-snapshot-identity-mismatch`: the fields Boat's saved snapshot differs in. */
+    identityMismatch: Schema.optional(nativeIdentityMismatchSchema),
+  },
+) {
+  /** The details are held only in their bounded, redacted form (`safeNativeFailures`). */
+  constructor(props: {
+    readonly code: NativeCatalogErrorCode;
+    readonly publicationId?: string | undefined;
+    readonly detail?: string | undefined;
+    readonly commandFailure?: NativeCommandFailure | undefined;
+    readonly providerFailure?: NativeProviderFailure | undefined;
+    readonly identityMismatch?: NativeIdentityMismatch | undefined;
+  }) {
+    super({
+      code: props.code,
+      ...(props.publicationId === undefined ? {} : { publicationId: props.publicationId }),
+      ...(props.detail === undefined ? {} : { detail: props.detail }),
+      ...safeNativeFailures(props),
+    });
+  }
+
+  override get message(): string {
+    return `Native catalog: ${this.code}${this.code === "publication-build-attempts-exhausted" ? "; this environment build failed twice. Fix the recorded cause before trying a changed environment" : ""}${this.detail === undefined ? "" : ` (${this.detail})`}${nativeFailureSummary(this)}`;
   }
 }
+
+export type NativeCatalogErrorCode =
+  | "publication-pending"
+  | "publication-quarantined"
+  | "publication-build-attempts-exhausted"
+  | "publication-build-replaced"
+  | "mechanism-failed"
+  | "invalid-input";
 
 /** Store failures remain distinct from provider/journal observations. */
 export type NativeCatalogFailure = NativeCatalogError | NativeCatalogStoreError;

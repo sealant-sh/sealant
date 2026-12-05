@@ -1920,9 +1920,10 @@ export const ledgerObservationRecorder = (
 });
 
 /** No observation could be marked in flight, so nothing was asked of the daemon. */
-export class CaptureObservationUnrecordedError extends Error {
-  public override readonly name = "CaptureObservationUnrecordedError";
-}
+export class CaptureObservationUnrecordedError extends Schema.TaggedError<CaptureObservationUnrecordedError>()(
+  "CaptureObservationUnrecordedError",
+  { message: Schema.String },
+) {}
 
 /** A round trip bounded by `timeoutMs`; one that runs out is a lost answer (a transport error). */
 const boundedRoundTrip = <E, R>(
@@ -1973,9 +1974,10 @@ const observedRoundTrip = <E, R>(
       const fence = yield* recorder.open;
       if (fence === undefined) {
         return yield* Effect.fail(
-          new CaptureObservationUnrecordedError(
-            "no observation of the executor could be marked in flight, so nothing was asked of its daemon",
-          ),
+          new CaptureObservationUnrecordedError({
+            message:
+              "no observation of the executor could be marked in flight, so nothing was asked of its daemon",
+          }),
         );
       }
       const status = yield* restore(roundTrip).pipe(

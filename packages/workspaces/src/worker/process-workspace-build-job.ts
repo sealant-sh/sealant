@@ -493,15 +493,13 @@ const recordLaunchLoginsOrWarn = (input: {
   );
 
 /** A per-person launch refused because its image's daemon may not apply the owner map. */
-export class OwnerMapRefusedError extends Error {
-  override readonly name = "OwnerMapRefusedError";
-  readonly code: "owner-map-unsupported" | "owner-map-unverified";
-
-  constructor(message: string, code: OwnerMapRefusedError["code"]) {
-    super(message);
-    this.code = code;
-  }
-}
+export class OwnerMapRefusedError extends Schema.TaggedError<OwnerMapRefusedError>()(
+  "OwnerMapRefusedError",
+  {
+    message: Schema.String,
+    code: Schema.Literals(["owner-map-unsupported", "owner-map-unverified"]),
+  },
+) {}
 
 /**
  * Why a launch whose capture source names an owner map cannot run on this image, or `undefined`
@@ -522,10 +520,10 @@ export const ownerMapLaunchRefusal = (
       : applies === "unknown"
         ? "its image's sealantd answered the probe with something sealant cannot read"
         : "its image's sealantd does not report restore.owner_map";
-  return new OwnerMapRefusedError(
-    `The workspace was not launched: its capture source names an owner map, and ${why}. A daemon without it would restore every file as root's and keep no-new-privileges, so nobody could edit them or use sudo. Nothing ran; launch it on an image whose personLayout reports the sealantd capabilities, or without an owner map.`,
-    applies === "no" ? "owner-map-unsupported" : "owner-map-unverified",
-  );
+  return new OwnerMapRefusedError({
+    message: `The workspace was not launched: its capture source names an owner map, and ${why}. A daemon without it would restore every file as root's and keep no-new-privileges, so nobody could edit them or use sudo. Nothing ran; launch it on an image whose personLayout reports the sealantd capabilities, or without an owner map.`,
+    code: applies === "no" ? "owner-map-unsupported" : "owner-map-unverified",
+  });
 };
 
 const swallowingFailure = (operation: string) =>

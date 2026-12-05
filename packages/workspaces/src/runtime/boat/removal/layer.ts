@@ -361,11 +361,11 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           Ref.get(progress).pipe(
             Effect.flatMap((reached) =>
               Effect.fail(
-                new BoatRemovalError(
-                  error === "held" ? "held" : "unavailable",
-                  reached !== "nothing-sent",
-                  reached === "recorded",
-                ),
+                new BoatRemovalError({
+                  code: error === "held" ? "held" : "unavailable",
+                  requested: reached !== "nothing-sent",
+                  recorded: reached === "recorded",
+                }),
               ),
             ),
           ),

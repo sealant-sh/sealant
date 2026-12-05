@@ -137,7 +137,10 @@ const startExchange = async (
 
   const [executable, ...leadingArgs] = command;
   if (executable === undefined) {
-    throw new InferenceEngineError("engine", "Codex engine misconfigured: empty command.");
+    throw new InferenceEngineError({
+      reason: "engine",
+      message: "Codex engine misconfigured: empty command.",
+    });
   }
   const args = [
     ...leadingArgs,
@@ -198,10 +201,10 @@ const startExchange = async (
       const timeout = setTimeout(() => {
         child.kill("SIGKILL");
         fail(
-          new InferenceEngineError(
-            "timeout",
-            `Codex inference timed out after ${timeoutMs / 1_000}s.`,
-          ),
+          new InferenceEngineError({
+            reason: "timeout",
+            message: `Codex inference timed out after ${timeoutMs / 1_000}s.`,
+          }),
         );
       }, timeoutMs);
       timeout.unref?.();
@@ -229,7 +232,9 @@ const startExchange = async (
 
       child.on("error", (error) => {
         fail(
-          new InferenceEngineError("engine", `Failed to spawn the Codex CLI: ${error.message}`, {
+          new InferenceEngineError({
+            reason: "engine",
+            message: `Failed to spawn the Codex CLI: ${error.message}`,
             cause: error,
           }),
         );
@@ -272,10 +277,10 @@ const startExchange = async (
             : `Codex CLI exited with code ${code ?? "unknown"} without producing a result.`);
         const message = input.redact(`Codex inference failed: ${detail}`);
         reject(
-          new InferenceEngineError(
-            soundsLikeAuthFailure(message) ? "auth-words" : "engine",
+          new InferenceEngineError({
+            reason: soundsLikeAuthFailure(message) ? "auth-words" : "engine",
             message,
-          ),
+          }),
         );
       });
     });
@@ -309,8 +314,8 @@ const toEngineError = (error: unknown, redact: (text: string) => string): Infere
   const raw = error instanceof Error ? error.message : String(error);
   const message = redact(raw);
   return soundsLikeAuthFailure(message)
-    ? new InferenceEngineError("auth-words", message, { cause: error })
-    : new InferenceEngineError("engine", message, { cause: error });
+    ? new InferenceEngineError({ reason: "auth-words", message, cause: error })
+    : new InferenceEngineError({ reason: "engine", message, cause: error });
 };
 
 /** An exchange's deadline; tests shorten it through a `ConfigProvider`. */

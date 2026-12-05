@@ -1,14 +1,16 @@
 import { type WorkspaceRuntimeInstanceStopReason } from "@sealant/db";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import type { WorkspaceStopOutcome } from "../../../worker/process-workspace-stop.js";
 import type { RuntimeCallError } from "../../runtime-call.js";
 
 /** The sweep's page could not be read, or its bounds are not a page. */
-export class BoatConvergenceError extends Error {
-  readonly _tag = "BoatConvergenceError";
-  constructor(readonly code: "invalid-page" | "unavailable") {
-    super(`Boat convergence: ${code}`);
+export class BoatConvergenceError extends Schema.TaggedError<BoatConvergenceError>()(
+  "BoatConvergenceError",
+  { code: Schema.Literals(["invalid-page", "unavailable"]) },
+) {
+  override get message(): string {
+    return `Boat convergence: ${this.code}`;
   }
 }
 

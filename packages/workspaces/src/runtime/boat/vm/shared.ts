@@ -18,7 +18,7 @@ import { createHash } from "node:crypto";
 import type { BoatFailureKind } from "@sealant/api-contracts";
 import type { BoatRunRepo, BoatRunStoreError } from "@sealant/db";
 import type { BoatRun, BoatRunAbsentBasis } from "@sealant/validators";
-import { Clock, Context, Effect, Exit } from "effect";
+import { Clock, Context, Effect, Exit, Schema } from "effect";
 
 import type { BoatSandbox } from "../api.js";
 import type { BoatApiError, BoatResult } from "../config.js";
@@ -27,22 +27,26 @@ import {
   boatLaunchDiagnostic,
   boatLaunchSummary,
   type BoatLaunchDiagnostic,
+  BoatLaunchDiagnosticField,
 } from "../launch-diagnostics.js";
 
 /** No provider response text crosses this failure boundary. Uncertain allocations remain pinned. */
-export class BoatAllocationError extends Error {
-  readonly _tag = "BoatAllocationError";
-  constructor(
-    readonly code:
-      | "invalid-input"
-      | "provider-unavailable"
-      | "allocation-pending"
-      | "allocation-held"
-      | "source-mismatch"
-      | "target-mismatch",
-    readonly diagnostic?: BoatLaunchDiagnostic,
-  ) {
-    super(`Boat allocation: ${code}${boatLaunchSummary(diagnostic)}`);
+export class BoatAllocationError extends Schema.TaggedError<BoatAllocationError>()(
+  "BoatAllocationError",
+  {
+    code: Schema.Literals([
+      "invalid-input",
+      "provider-unavailable",
+      "allocation-pending",
+      "allocation-held",
+      "source-mismatch",
+      "target-mismatch",
+    ]),
+    diagnostic: Schema.optional(BoatLaunchDiagnosticField),
+  },
+) {
+  override get message(): string {
+    return `Boat allocation: ${this.code}${boatLaunchSummary(this.diagnostic)}`;
   }
 }
 /** What a launch's preparation can fail with: its own refusals, the store, the bind exchange. */
@@ -176,7 +180,7 @@ export const absence = (run: BoatRun) =>
 
 export const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 export const attempt = <A>(run: () => A) =>
-  Effect.try({ try: run, catch: () => new BoatAllocationError("invalid-input") });
+  Effect.try({ try: run, catch: () => new BoatAllocationError({ code: "invalid-input" }) });
 /** A call to Boat whose answer, `ok` or Boat's own error, the caller reads itself. */
 export const providerReply = <A>(
   step: BoatLaunchDiagnostic["step"],
@@ -185,7 +189,10 @@ export const providerReply = <A>(
   Effect.tryPromise({
     try: run,
     catch: (error) =>
-      new BoatAllocationError("provider-unavailable", boatLaunchDiagnostic(error, step)),
+      new BoatAllocationError({
+        code: "provider-unavailable",
+        diagnostic: boatLaunchDiagnostic(error, step),
+      }),
   });
 
 export const provider = <A>(
@@ -197,10 +204,10 @@ export const provider = <A>(
       result.ok
         ? Effect.succeed(result.value)
         : Effect.fail(
-            new BoatAllocationError(
-              "provider-unavailable",
-              boatLaunchDiagnostic(result.error, step),
-            ),
+            new BoatAllocationError({
+              code: "provider-unavailable",
+              diagnostic: boatLaunchDiagnostic(result.error, step),
+            }),
           ),
     ),
   );
@@ -262,7 +269,7 @@ export const loadRun = (runs: BoatRunRepo["Service"], runId: string) =>
     .pipe(
       Effect.flatMap((run) =>
         run === undefined
-          ? Effect.fail(new BoatAllocationError("invalid-input"))
+          ? Effect.fail(new BoatAllocationError({ code: "invalid-input" }))
           : Effect.succeed(run),
       ),
     );

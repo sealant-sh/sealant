@@ -848,7 +848,7 @@ const test = async (
                         ensure: (request) =>
                           Effect.tryPromise({
                             try: () => gateway.ensure(request),
-                            catch: () => new BoatTunnelError("gateway-unavailable"),
+                            catch: () => new BoatTunnelError({ code: "gateway-unavailable" }),
                           }),
                         remove: () => gateway.remove(),
                       },
@@ -1603,7 +1603,9 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
         expect(failure.diagnostic?.waitedSeconds).toBeGreaterThanOrEqual(waited - 1);
         expect(failure.diagnostic?.waitedSeconds).toBeLessThanOrEqual(waited + 2);
         expect(s.provider.commands).toHaveLength(0);
-        expect(new BoatAdapterError("launch-held", failure.diagnostic).message).toContain(
+        expect(
+          new BoatAdapterError({ code: "launch-held", diagnostic: failure.diagnostic }).message,
+        ).toContain(
           progress(1) === null
             ? "Boat had started this session's VM but was still copying the workspace image onto it when sealant stopped waiting"
             : "Boat had started this session's VM but was still copying the workspace image onto it (hydrating, 50 %) when sealant stopped waiting",
@@ -1644,9 +1646,9 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
           },
         });
         if (!(failure instanceof BoatAllocationError)) throw failure;
-        expect(new BoatAdapterError("launch-held", failure.diagnostic).message).toContain(
-          'Boat was still starting this session\'s VM (it said "cloning")',
-        );
+        expect(
+          new BoatAdapterError({ code: "launch-held", diagnostic: failure.diagnostic }).message,
+        ).toContain('Boat was still starting this session\'s VM (it said "cloning")');
       } finally {
         release.resolve();
       }

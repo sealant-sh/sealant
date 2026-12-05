@@ -29,7 +29,10 @@ export const parseBoatHostedControl = (input: string): BoatResult<BoatHostedCont
     new Set(names).size !== names.length ||
     !url.searchParams.has("_token")
   ) {
-    return { ok: false, error: new BoatApiError("host", null, "invalid_hosted_control") };
+    return {
+      ok: false,
+      error: new BoatApiError({ operation: "host", status: null, code: "invalid_hosted_control" }),
+    };
   }
   return { ok: true, value: { origin: url.origin, cookie: token.value } };
 };

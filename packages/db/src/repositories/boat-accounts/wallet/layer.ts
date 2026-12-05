@@ -40,9 +40,9 @@ export const make: Effect.Effect<BoatWalletRepo["Service"], never, SealantDB> = 
         Effect.gen(function* () {
           const locked = yield* lockOwner(owner);
           if (locked.row !== undefined && locked.row.removalRequestedAt !== null)
-            return yield* Effect.fail(new BoatAccountStoreError("removing"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "removing" }));
           if (locked.organization !== input.expected)
-            return yield* Effect.fail(new BoatAccountStoreError("stale-revision"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "stale-revision" }));
           if (locked.organization === input.organization)
             return locked.row === undefined
               ? ({ kind: "unchanged" } as const)
@@ -63,7 +63,7 @@ export const make: Effect.Effect<BoatWalletRepo["Service"], never, SealantDB> = 
             .where(eq(boatAccounts.id, owner.accountId))
             .returning();
           if (updated === undefined)
-            return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
           return { kind: "changed", account: record(updated) } as const;
         }),
       );

@@ -29,7 +29,7 @@ describe("Boat launch diagnostics", () => {
       },
       "prepare-launch",
     );
-    const wrapper = new BoatAllocationError("provider-unavailable", diagnostic);
+    const wrapper = new BoatAllocationError({ code: "provider-unavailable", diagnostic });
     expect(boatLaunchDiagnostic(new Error("outer", { cause: wrapper }), "readiness")).toEqual(
       diagnostic,
     );
@@ -170,17 +170,17 @@ describe("Boat launch diagnostics", () => {
       expect(boatLaunchSummary(diagnostic)).not.toContain(forbidden);
   });
   it("retains a provider's class, step, operation, status and classified transport cause across wrappers", () => {
-    const original = new BoatApiError(
-      "execute",
-      503,
-      "transport_error",
-      new Error("Bearer secret-credential", { cause: { code: "UND_ERR_SOCKET" } }),
-    );
+    const original = new BoatApiError({
+      operation: "execute",
+      status: 503,
+      code: "transport_error",
+      cause: new Error("Bearer secret-credential", { cause: { code: "UND_ERR_SOCKET" } }),
+    });
     const diagnostic = boatLaunchDiagnostic(original, "read-boot-id");
     expect(boatLaunchDiagnostic(new Error("wrapper", { cause: original }), "read-boot-id")).toEqual(
       diagnostic,
     );
-    const wrapper = new BoatAllocationError("provider-unavailable", diagnostic);
+    const wrapper = new BoatAllocationError({ code: "provider-unavailable", diagnostic });
     expect(
       boatLaunchDiagnostic(new Error("outer", { cause: wrapper }), "prepare-allocation"),
     ).toEqual({
@@ -206,7 +206,11 @@ describe("Boat launch diagnostics", () => {
     );
     expect(
       boatLaunchDiagnostic(
-        new BoatApiError("secret-credential", 401, "secret-credential"),
+        new BoatApiError({
+          operation: "secret-credential",
+          status: 401,
+          code: "secret-credential",
+        }),
         "read-source",
       ),
     ).toEqual({
@@ -216,40 +220,52 @@ describe("Boat launch diagnostics", () => {
     });
   });
   it("says in words that a launch's VM preparation ran out, and what Boat last said of the VM (SLNT-1397)", () => {
-    const starting = new BoatAdapterError("launch-held", {
-      step: "observe-sandbox",
-      errorClass: "TimeoutError",
-      sandboxState: "cloning",
+    const starting = new BoatAdapterError({
+      code: "launch-held",
+      diagnostic: {
+        step: "observe-sandbox",
+        errorClass: "TimeoutError",
+        sandboxState: "cloning",
+      },
     });
     expect(starting.message).toBe(
       'Boat runtime: launch-held: Boat was still starting this session\'s VM (it said "cloning") when sealant stopped waiting after 120 s. Nothing ran in it yet, so starting the session again is safe; a second start of the same workspace image is usually quicker; diagnostic {"step":"observe-sandbox","errorClass":"TimeoutError","sandboxState":"cloning"}',
     );
     expect(
-      new BoatAdapterError("launch-held", {
-        step: "observe-sandbox",
-        errorClass: "TimeoutError",
-        sandboxState: "idle",
-        hydrated: false,
-        hydration: { phase: "sysdelta", percent: 43 },
-        waitedSeconds: 241,
+      new BoatAdapterError({
+        code: "launch-held",
+        diagnostic: {
+          step: "observe-sandbox",
+          errorClass: "TimeoutError",
+          sandboxState: "idle",
+          hydrated: false,
+          hydration: { phase: "sysdelta", percent: 43 },
+          waitedSeconds: 241,
+        },
       }).message,
     ).toContain(
       "launch-held: Boat had started this session's VM but was still copying the workspace image onto it (sysdelta, 43 %) when sealant stopped waiting after 241 s. Nothing ran in it yet",
     );
     expect(
-      new BoatAdapterError("launch-held", { step: "create", errorClass: "TimeoutError" }).message,
+      new BoatAdapterError({
+        code: "launch-held",
+        diagnostic: { step: "create", errorClass: "TimeoutError" },
+      }).message,
     ).toContain(
       "This session's VM was not ready: sealant was waiting for Boat to accept the VM when sealant stopped waiting after 120 s.",
     );
     // A Boat refusal in the diagnostic is still read back from the message after the words.
-    const refused = new BoatAdapterError("launch-held", {
-      step: "observe-sandbox",
-      errorClass: "TimeoutError",
-      provider: {
-        operation: "get",
-        status: 503,
-        causeClass: null,
-        boat: { kind: "no-answer", retryable: true, operation: "get", status: 503 },
+    const refused = new BoatAdapterError({
+      code: "launch-held",
+      diagnostic: {
+        step: "observe-sandbox",
+        errorClass: "TimeoutError",
+        provider: {
+          operation: "get",
+          status: 503,
+          causeClass: null,
+          boat: { kind: "no-answer", retryable: true, operation: "get", status: 503 },
+        },
       },
     });
     expect(boatFailureInMessage(refused.message)).toMatchObject({ kind: "no-answer" });
@@ -261,7 +277,10 @@ describe("Boat launch diagnostics", () => {
       "",
     );
     expect(
-      new BoatAdapterError("launch-held", { step: "read-boot-id", errorClass: "Error" }).message,
+      new BoatAdapterError({
+        code: "launch-held",
+        diagnostic: { step: "read-boot-id", errorClass: "Error" },
+      }).message,
     ).toBe('Boat runtime: launch-held; diagnostic {"step":"read-boot-id","errorClass":"Error"}');
   });
 });

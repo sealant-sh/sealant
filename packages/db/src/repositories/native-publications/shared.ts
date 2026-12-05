@@ -25,25 +25,29 @@ import {
 } from "../../schema/native-publications.js";
 
 /** Persistence failures never imply a publication was absent or a consumer was released. */
-export class NativeCatalogStoreError extends Error {
-  readonly _tag = "NativeCatalogStoreError";
-  constructor(
-    readonly operation: string,
-    readonly code:
-      | "store-unavailable"
-      | "malformed-state"
-      | "consumer-conflict"
-      | "consumer-released"
-      | "stale-claim"
-      | "invalid-input"
-      | "account-unavailable"
-      /**
-       * Reserve: this key's image is being removed (retiring, or its removal pending). Not a
-       * conflict of the caller's: a launch waits for the removal, then builds the image again.
-       */
-      | "publication-removing",
-  ) {
-    super(`Native catalog store failed during ${operation}: ${code}`);
+export class NativeCatalogStoreError extends Schema.TaggedError<NativeCatalogStoreError>()(
+  "NativeCatalogStoreError",
+  {
+    operation: Schema.String,
+    /**
+     * `publication-removing` on reserve: this key's image is being removed (retiring, or its
+     * removal pending). Not a conflict of the caller's: a launch waits for the removal, then
+     * builds the image again.
+     */
+    code: Schema.Literals([
+      "store-unavailable",
+      "malformed-state",
+      "consumer-conflict",
+      "consumer-released",
+      "stale-claim",
+      "invalid-input",
+      "account-unavailable",
+      "publication-removing",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Native catalog store failed during ${this.operation}: ${this.code}`;
   }
 }
 
@@ -126,7 +130,7 @@ export const parseRow = (
       if (record.publication !== null) checkPublication(record.ownership, record.publication);
       return record;
     },
-    catch: () => new NativeCatalogStoreError("read", "malformed-state"),
+    catch: () => new NativeCatalogStoreError({ operation: "read", code: "malformed-state" }),
   });
 
 export const checkPublication = (
@@ -189,7 +193,7 @@ export const boundary = <A, E>(
     Effect.mapError((error) =>
       error instanceof NativeCatalogStoreError
         ? error
-        : new NativeCatalogStoreError(operation, "store-unavailable"),
+        : new NativeCatalogStoreError({ operation, code: "store-unavailable" }),
     ),
   );
 

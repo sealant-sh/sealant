@@ -86,17 +86,16 @@ const refused = async (
 /** What the launch puts in its failure, read back as the API reads a failed runtime's message. */
 const throughLaunch = (error: BoatApiError) =>
   boatFailureInMessage(
-    new BoatAdapterError("launch-held", boatLaunchDiagnostic(error, "create")).message,
+    new BoatAdapterError({ code: "launch-held", diagnostic: boatLaunchDiagnostic(error, "create") })
+      .message,
   );
 /** The same for an image build's failure. */
 const throughBuild = (error: BoatApiError) =>
   boatFailureInMessage(
-    new NativeBuildError(
-      `native-provider-${error.code}`,
-      undefined,
-      undefined,
-      Schema.decodeUnknownSync(nativeProviderFailureSchema)(error),
-    ).message,
+    new NativeBuildError({
+      code: `native-provider-${error.code}`,
+      providerFailure: Schema.decodeUnknownSync(nativeProviderFailureSchema)(error),
+    }).message,
   );
 
 describe("Boat's reasons reach the caller", () => {

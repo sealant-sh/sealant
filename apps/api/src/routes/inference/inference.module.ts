@@ -233,10 +233,10 @@ const onPrivateDir = <D, A, E, R>(
     Effect.try({
       try: provision,
       catch: (cause) =>
-        new InferenceEngineError(
-          "engine",
-          toErrorMessage(cause, `Failed to provision the ${what}.`),
-        ),
+        new InferenceEngineError({
+          reason: "engine",
+          message: toErrorMessage(cause, `Failed to provision the ${what}.`),
+        }),
     }),
     (dir) => start(dir, () => Promise.resolve(remove(dir))),
     (dir, exit) => (Exit.hasInterrupts(exit) ? Effect.sync(() => remove(dir)) : Effect.void),

@@ -104,7 +104,7 @@ describe("Boat control probe failure", () => {
         control,
       });
       // The readiness boundary's message is what the runtime row keeps.
-      expect(new BoatReadinessError("unavailable", diagnostic).message).toContain(
+      expect(new BoatReadinessError({ code: "unavailable", diagnostic }).message).toContain(
         JSON.stringify(control),
       );
     }),

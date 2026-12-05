@@ -33,14 +33,16 @@ const withoutWallet = <
 }: R) => row;
 
 const parse = <A>(run: () => A) =>
-  Effect.try({ try: run, catch: () => new BoatTunnelStoreError("invalid-record") });
+  Effect.try({ try: run, catch: () => new BoatTunnelStoreError({ code: "invalid-record" }) });
 
 const boundary = <A, E, R>(
   effect: Effect.Effect<A, E, R>,
 ): Effect.Effect<A, BoatTunnelStoreError, R> =>
   effect.pipe(
     Effect.mapError((error) =>
-      error instanceof BoatTunnelStoreError ? error : new BoatTunnelStoreError("unavailable"),
+      error instanceof BoatTunnelStoreError
+        ? error
+        : new BoatTunnelStoreError({ code: "unavailable" }),
     ),
   );
 
@@ -84,7 +86,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
         record.reservationId !== row.reservationId ||
         (record.released === true) !== (row.releasedAt !== null)
       )
-        return yield* Effect.fail(new BoatTunnelStoreError("invalid-record"));
+        return yield* Effect.fail(new BoatTunnelStoreError({ code: "invalid-record" }));
       return record;
     });
     const reserve = Effect.fnUntraced(function* (input: BoatTunnelBinding, reservationId: string) {
@@ -109,15 +111,15 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
             run === undefined ||
             ["none", "exchange", "held", "aborted"].includes(boatRunLaunchPhase(run))
           )
-            return yield* Effect.fail(new BoatTunnelStoreError("execution-unavailable"));
+            return yield* Effect.fail(new BoatTunnelStoreError({ code: "execution-unavailable" }));
           if (!isDeepStrictEqual(run.target, binding.target))
-            return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+            return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
           const existing = yield* get(id);
           if (existing !== undefined) {
             if (existing.closeId !== undefined)
-              return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
             if (!isDeepStrictEqual(existing.binding, binding))
-              return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
             return existing;
           }
           // The host's ports in use as this transaction sees them, so a reservation costs one
@@ -162,7 +164,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
             const saved = yield* get(id);
             if (saved !== undefined) {
               if (!isDeepStrictEqual(saved.binding, binding))
-                return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
               return saved;
             }
             const [collision] = yield* db
@@ -170,9 +172,9 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               .from(boatTunnels)
               .where(eq(boatTunnels.reservationId, reservationId));
             if (collision !== undefined)
-              return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
           }
-          return yield* Effect.fail(new BoatTunnelStoreError("ports-exhausted"));
+          return yield* Effect.fail(new BoatTunnelStoreError({ code: "ports-exhausted" }));
         }),
       );
     });
@@ -198,7 +200,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               ]),
             );
             if (rows[0]?.[0] !== true)
-              return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
             yield* Effect.addFinalizer(() =>
               connection
                 .executeValues("select pg_advisory_unlock(hashtextextended($1, 0))", [lockKey])
@@ -221,9 +223,9 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
         Schema.decodeUnknownSync(boatTunnelMaterialSchema)(value),
       );
       if (previous.closeId !== undefined)
-        return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+        return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
       if (previous.material !== null)
-        return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+        return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
       const next = { ...previous, material };
       const rows = yield* db
         .update(boatTunnels)
@@ -243,7 +245,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
         isDeepStrictEqual({ ...saved, material: null }, previous)
       )
         return saved;
-      return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+      return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
     });
 
     return BoatTunnelRepo.of({
@@ -270,7 +272,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
                 before.closeId === undefined ||
                 (before.updates?.length ?? 0) !== 0
               )
-                return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
               const next = yield* parse(() =>
                 Schema.decodeUnknownSync(boatTunnelReservationSchema)({
                   ...before,
@@ -281,7 +283,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               const saved = yield* get(target.runtimeInstanceId, tx);
               if (isDeepStrictEqual(saved, next)) return;
               if (!isDeepStrictEqual(saved, before))
-                return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
               const rows = yield* tx
                 .update(boatTunnels)
                 .set({ record: next, releasedAt: sql`now()` })
@@ -296,7 +298,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               // The record changed between this call's read and its write. Another caller's
               // release is this call's own outcome; anything else is not.
               if (isDeepStrictEqual(yield* get(target.runtimeInstanceId, tx), next)) return;
-              return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
             }),
           ),
         ),
@@ -308,16 +310,16 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
             );
             const id = yield* uuid(operationId);
             if (before.closeId !== undefined || (before.updates?.length ?? 0) >= 16)
-              return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
             if (before.updates?.includes(id)) return "observe-only" as const;
             if (before.material === null)
-              return yield* Effect.fail(new BoatTunnelStoreError("invalid-record"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "invalid-record" }));
             const next = { ...before, updates: [...(before.updates ?? []), id] };
             const rows = yield* update(before, next, db);
             if (rows.length !== 0) return "issued" as const;
             const saved = yield* get(before.binding.target.runtimeInstanceId);
             if (saved?.updates?.includes(id)) return "observe-only" as const;
-            return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+            return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
           }),
         ),
       endUpdate: (binding, operationId) =>
@@ -332,9 +334,9 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
                 .for("update");
               const before = yield* get(binding.target.runtimeInstanceId, tx);
               if (row === undefined || before === undefined)
-                return yield* Effect.fail(new BoatTunnelStoreError("invalid-record"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "invalid-record" }));
               if (!isDeepStrictEqual(before.binding, binding))
-                return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
               if (!before.updates?.includes(id)) return;
               if (
                 (yield* update(
@@ -343,7 +345,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
                   tx,
                 )).length !== 1
               )
-                return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
             }),
           ),
         ),
@@ -357,7 +359,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               );
               const id = yield* uuid(closeId);
               if (before.closeId !== undefined && before.closeId !== id)
-                return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+                return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
               // No host call holds the session lock. The close CAS permanently forbids later
               // dispatch, and adopts orphaned updates from failed calls or an earlier worker.
               // A stale waiter must reread this fence under the same lock before it can dispatch.
@@ -369,7 +371,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               if ((yield* update(before, next, db)).length !== 0) return next;
               if (isDeepStrictEqual(yield* get(before.binding.target.runtimeInstanceId), next))
                 return next;
-              return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
             }),
           ),
         ),
@@ -385,9 +387,9 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               Schema.decodeUnknownSync(boatNetworkIntentSchema)(input),
             );
             if (before.closeId !== undefined)
-              return yield* Effect.fail(new BoatTunnelStoreError("operation-held"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "operation-held" }));
             if (before.material === null)
-              return yield* Effect.fail(new BoatTunnelStoreError("invalid-record"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "invalid-record" }));
             const [row] = yield* db
               .select()
               .from(boatRuns)
@@ -402,13 +404,15 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               !["installed", "issued", "running"].includes(boatRunLaunchPhase(run)) ||
               run.admissionOperationId === null
             )
-              return yield* Effect.fail(new BoatTunnelStoreError("execution-unavailable"));
+              return yield* Effect.fail(
+                new BoatTunnelStoreError({ code: "execution-unavailable" }),
+              );
             if (
               !isDeepStrictEqual(run.target, before.binding.target) ||
               run.admissionEpoch !== network.epoch ||
               run.admissionOperationId !== network.operationId
             )
-              return yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+              return yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
             // A reservation configured before the upgrade may record the address its VM dialled
             // (`endpoint`). That is no part of the intent any more: the rest must match, and the
             // record is kept as it is.
@@ -416,7 +420,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
               const { endpoint: _dialled, ...frozen } = before.network;
               return isDeepStrictEqual(frozen, network)
                 ? before
-                : yield* Effect.fail(new BoatTunnelStoreError("binding-conflict"));
+                : yield* Effect.fail(new BoatTunnelStoreError({ code: "binding-conflict" }));
             }
             const next = { ...before, network };
             const rows = yield* db
@@ -432,7 +436,7 @@ const make: Effect.Effect<BoatTunnelRepo["Service"], never, Dependencies> = Effe
             if (rows.length !== 0) return next;
             const saved = yield* get(before.binding.target.runtimeInstanceId);
             if (isDeepStrictEqual(saved, next)) return next;
-            return yield* Effect.fail(new BoatTunnelStoreError("stale-transition"));
+            return yield* Effect.fail(new BoatTunnelStoreError({ code: "stale-transition" }));
           }),
         ),
     });

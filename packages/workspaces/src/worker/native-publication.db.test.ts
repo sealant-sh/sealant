@@ -791,49 +791,62 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
             return yield* adapterFail(
               new LaunchRetainedError(
                 identity,
-                new BoatAdapterError(
-                  "launch-held",
-                  boatLaunchDiagnostic(
+                new BoatAdapterError({
+                  code: "launch-held",
+                  diagnostic: boatLaunchDiagnostic(
                     failure === "command"
-                      ? new BoatExecutionError("transport-unavailable", {
-                          step: "bind-exchange",
-                          errorClass: "BoatExecutionError",
-                          command: {
-                            exitCode: 1,
-                            timedOut: false,
-                            stdoutTail: "token=private-launch-credential",
-                            stderrTail:
-                              "Bearer private-launch-credential\nValueError: outer-owner-required",
+                      ? new BoatExecutionError({
+                          code: "transport-unavailable",
+                          diagnostic: {
+                            step: "bind-exchange",
+                            errorClass: "BoatExecutionError",
+                            command: {
+                              exitCode: 1,
+                              timedOut: false,
+                              stdoutTail: "token=private-launch-credential",
+                              stderrTail:
+                                "Bearer private-launch-credential\nValueError: outer-owner-required",
+                            },
                           },
                         })
                       : failure === "agent"
-                        ? new BoatExecutionError("agent-not-ready", {
-                            step: "agent-request",
-                            errorClass: "BoatExecutionError",
-                            provider: { operation: "agent-health", status: 503, causeClass: null },
-                            agent: {
-                              pathClass: "/sealant/health",
-                              responseTail: "token=private-launch-credential agent-unavailable",
+                        ? new BoatExecutionError({
+                            code: "agent-not-ready",
+                            diagnostic: {
+                              step: "agent-request",
+                              errorClass: "BoatExecutionError",
+                              provider: {
+                                operation: "agent-health",
+                                status: 503,
+                                causeClass: null,
+                              },
+                              agent: {
+                                pathClass: "/sealant/health",
+                                responseTail: "token=private-launch-credential agent-unavailable",
+                              },
                             },
                           })
                         : failure === "resources"
-                          ? new BoatResourcesError("unavailable", {
-                              step: "readiness",
-                              errorClass: "BoatTunnelError",
-                              code: "gateway-unavailable",
-                              resourceOperation: "configure-gateway",
+                          ? new BoatResourcesError({
+                              code: "unavailable",
+                              diagnostic: {
+                                step: "readiness",
+                                errorClass: "BoatTunnelError",
+                                code: "gateway-unavailable",
+                                resourceOperation: "configure-gateway",
+                              },
                             })
-                          : new BoatApiError(
-                              "execute",
-                              503,
-                              "transport_error",
-                              new Error("Bearer private-launch-credential", {
+                          : new BoatApiError({
+                              operation: "execute",
+                              status: 503,
+                              code: "transport_error",
+                              cause: new Error("Bearer private-launch-credential", {
                                 cause: { code: "UND_ERR_SOCKET" },
                               }),
-                            ),
+                            }),
                     "read-boot-id",
                   ),
-                ),
+                }),
               ),
             );
           }),

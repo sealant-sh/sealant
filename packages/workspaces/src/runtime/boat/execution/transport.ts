@@ -122,26 +122,29 @@ export interface BoatDaemonReady {
 
 /** The daemon probe's cause, as the runtime client classified it, kept for the runtime row. */
 export const boatControlFailure = (error: SealantError | Cause.TimeoutError) =>
-  new BoatExecutionError("transport-unavailable", {
-    step: "readiness",
+  new BoatExecutionError({
     code: "transport-unavailable",
-    ...(Cause.isTimeoutError(error)
-      ? { errorClass: "TimeoutError", control: { operation: "probe" } }
-      : error instanceof TransportError
-        ? {
-            errorClass: "TransportError",
-            control: {
-              operation: error.operation,
-              ...(error.status === undefined ? {} : { status: error.status }),
-              ...(error.reason === undefined ? {} : { reason: error.reason }),
-            },
-          }
-        : error instanceof SealantControlError
+    diagnostic: {
+      step: "readiness",
+      code: "transport-unavailable",
+      ...(Cause.isTimeoutError(error)
+        ? { errorClass: "TimeoutError", control: { operation: "probe" } }
+        : error instanceof TransportError
           ? {
-              errorClass: "SealantControlError",
-              control: { operation: error.operation, daemonCode: error.code },
+              errorClass: "TransportError",
+              control: {
+                operation: error.operation,
+                ...(error.status === undefined ? {} : { status: error.status }),
+                ...(error.reason === undefined ? {} : { reason: error.reason }),
+              },
             }
-          : { errorClass: "SealantUnexpectedError", control: { operation: error.operation } }),
+          : error instanceof SealantControlError
+            ? {
+                errorClass: "SealantControlError",
+                control: { operation: error.operation, daemonCode: error.code },
+              }
+            : { errorClass: "SealantUnexpectedError", control: { operation: error.operation } }),
+    },
   });
 
 /**
@@ -150,7 +153,7 @@ export const boatControlFailure = (error: SealantError | Cause.TimeoutError) =>
  */
 export const boatGuestPublicCommand = (request: BoatAgentBindRequest) => {
   const raw = JSON.stringify(request);
-  if (raw.length > 8192) throw new BoatExecutionError("invalid-input");
+  if (raw.length > 8192) throw new BoatExecutionError({ code: "invalid-input" });
   return `/usr/bin/sudo -n -- /opt/sealant/node /opt/sealant/boat-bind.mjs '${raw.replaceAll("'", "'\\''")}'`;
 };
 
@@ -163,10 +166,10 @@ export const createBoatGuestTransport = (
     const id = Schema.decodeUnknownSync(boatSandboxIdSchema)(target.sandboxId);
     const found = await api.get(id);
     if (!found.ok)
-      throw new BoatExecutionError(
-        "transport-unavailable",
-        boatLaunchDiagnostic(found.error, "observe-sandbox"),
-      );
+      throw new BoatExecutionError({
+        code: "transport-unavailable",
+        diagnostic: boatLaunchDiagnostic(found.error, "observe-sandbox"),
+      });
     const expected = {
       "sealant-runtime": "boat",
       "sealant-deployment": target.deploymentId,
@@ -180,7 +183,7 @@ export const createBoatGuestTransport = (
       found.value.id !== id ||
       !Object.entries(expected).every(([key, value]) => found.value.labels?.[key] === value)
     )
-      throw new BoatExecutionError("target-mismatch");
+      throw new BoatExecutionError({ code: "target-mismatch" });
     return id;
   };
   return {
@@ -209,17 +212,17 @@ export const createBoatGuestTransport = (
         publicRequest.success.boot_id !== target.bootId ||
         publicRequest.success.manifest_digest !== target.manifestDigest
       )
-        throw new BoatExecutionError("invalid-input");
+        throw new BoatExecutionError({ code: "invalid-input" });
       const key = createPublicKey(publicRequest.success.public_key);
       if (key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails?.modulusLength !== 3072)
-        throw new BoatExecutionError("invalid-input");
+        throw new BoatExecutionError({ code: "invalid-input" });
       const command = boatGuestPublicCommand(publicRequest.success);
       const result = await api.execute(id, command, { timeoutSeconds: 90 });
       if (!result.ok)
-        throw new BoatExecutionError(
-          "transport-unavailable",
-          boatLaunchDiagnostic(result.error, "bind-exchange"),
-        );
+        throw new BoatExecutionError({
+          code: "transport-unavailable",
+          diagnostic: boatLaunchDiagnostic(result.error, "bind-exchange"),
+        });
       if (
         result.value.timedOut ||
         result.value.exitCode !== 0 ||
@@ -228,9 +231,9 @@ export const createBoatGuestTransport = (
         // The bind CLI's stderr is one reason code on a refusal; anything else is a lost exchange.
         const stderr = result.value.stderr.trim();
         const refusal = BOAT_AGENT_BIND_REFUSALS.find((reason) => reason === stderr);
-        throw new BoatExecutionError(
-          refusal === undefined ? "transport-unavailable" : "agent-refused",
-          {
+        throw new BoatExecutionError({
+          code: refusal === undefined ? "transport-unavailable" : "agent-refused",
+          diagnostic: {
             step: "bind-exchange",
             errorClass: "BoatExecutionError",
             code: refusal === undefined ? "transport-unavailable" : "agent-refused",
@@ -241,23 +244,23 @@ export const createBoatGuestTransport = (
               stderrTail: safeCommandTail(result.value.stderr),
             },
           },
-        );
+        });
       }
       return JSON.parse(result.value.stdout);
     },
     host: async (target) => {
       const result = await api.hostControl(await verify(target));
       if (!result.ok)
-        throw new BoatExecutionError(
-          "transport-unavailable",
-          boatLaunchDiagnostic(result.error, "host-agent"),
-        );
+        throw new BoatExecutionError({
+          code: "transport-unavailable",
+          diagnostic: boatLaunchDiagnostic(result.error, "host-agent"),
+        });
       return result.value;
     },
     request: async (access, bearer, route, body, signal) => {
       const origin = parseBoatUrl(access.origin);
       if (!origin.ok || origin.value.href !== `${access.origin}/`)
-        throw new BoatExecutionError("invalid-input");
+        throw new BoatExecutionError({ code: "invalid-input" });
       const { method, pathClass, budgetMs, answered } = boatAgentRoutes[route];
       let response: Response;
       try {
@@ -279,12 +282,20 @@ export const createBoatGuestTransport = (
           ...(body === undefined ? {} : { body: Redacted.value(body) }),
         });
       } catch (error) {
-        throw new BoatExecutionError("transport-unavailable", {
-          ...boatLaunchDiagnostic(
-            new BoatApiError(`agent-${route}`, null, "transport_error", error),
-            "agent-request",
-          ),
-          agent: { pathClass, responseTail: "" },
+        throw new BoatExecutionError({
+          code: "transport-unavailable",
+          diagnostic: {
+            ...boatLaunchDiagnostic(
+              new BoatApiError({
+                operation: `agent-${route}`,
+                status: null,
+                code: "transport_error",
+                cause: error,
+              }),
+              "agent-request",
+            ),
+            agent: { pathClass, responseTail: "" },
+          },
         });
       }
       if (!answered.includes(response.status)) {
@@ -295,23 +306,26 @@ export const createBoatGuestTransport = (
         );
         const reason = agentReason(responseTail);
         const code = boatAgentFailureCode(response.status);
-        throw new BoatExecutionError(code, {
-          step: "agent-request",
-          errorClass: "BoatExecutionError",
+        throw new BoatExecutionError({
           code,
-          provider: { operation: `agent-${route}`, status: response.status, causeClass: null },
-          agent: { pathClass, responseTail, ...reason },
+          diagnostic: {
+            step: "agent-request",
+            errorClass: "BoatExecutionError",
+            code,
+            provider: { operation: `agent-${route}`, status: response.status, causeClass: null },
+            agent: { pathClass, responseTail, ...reason },
+          },
         });
       }
       const reader = response.body?.getReader();
-      if (reader === undefined) throw new BoatExecutionError("invalid-reply");
+      if (reader === undefined) throw new BoatExecutionError({ code: "invalid-reply" });
       let raw = "";
       try {
         while (true) {
           const part = await reader.read();
           if (part.done) break;
           raw += Buffer.from(part.value).toString("utf8");
-          if (raw.length > 65536) throw new BoatExecutionError("invalid-reply");
+          if (raw.length > 65536) throw new BoatExecutionError({ code: "invalid-reply" });
         }
         return { status: response.status, body: JSON.parse(raw) };
       } catch (error) {
@@ -321,19 +335,30 @@ export const createBoatGuestTransport = (
         // port not open yet), not an answer: the VM is not ready, and the same request is retried.
         const code = boatAgentFailureCode(response.status);
         if (code === "agent-not-ready")
-          throw new BoatExecutionError(code, {
-            step: "agent-request",
-            errorClass: "BoatExecutionError",
+          throw new BoatExecutionError({
             code,
-            provider: { operation: `agent-${route}`, status: response.status, causeClass: null },
-            agent: { pathClass, responseTail: "" },
+            diagnostic: {
+              step: "agent-request",
+              errorClass: "BoatExecutionError",
+              code,
+              provider: { operation: `agent-${route}`, status: response.status, causeClass: null },
+              agent: { pathClass, responseTail: "" },
+            },
           });
-        throw new BoatExecutionError("invalid-reply", {
-          ...boatLaunchDiagnostic(
-            new BoatApiError(`agent-${route}`, response.status, "invalid_reply", error),
-            "agent-request",
-          ),
-          agent: { pathClass, responseTail: "" },
+        throw new BoatExecutionError({
+          code: "invalid-reply",
+          diagnostic: {
+            ...boatLaunchDiagnostic(
+              new BoatApiError({
+                operation: `agent-${route}`,
+                status: response.status,
+                code: "invalid_reply",
+                cause: error,
+              }),
+              "agent-request",
+            ),
+            agent: { pathClass, responseTail: "" },
+          },
         });
       } finally {
         await reader.cancel().catch(() => {});

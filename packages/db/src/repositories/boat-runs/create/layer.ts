@@ -32,7 +32,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
     const reserve = Effect.fnUntraced(function* (raw: BoatRunInput, manifestDigest: string) {
       const input = yield* Effect.try({
         try: () => Schema.decodeUnknownSync(boatRunInputSchema)(raw),
-        catch: () => new BoatRunStoreError("invalid-record"),
+        catch: () => new BoatRunStoreError({ code: "invalid-record" }),
       });
       const { consumer, publication, scope } = input;
       return yield* db.transaction(() =>
@@ -55,7 +55,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
               account.removalRequestedAt !== null ||
               account.deploymentId !== input.deploymentId
             )
-              return yield* Effect.fail(new BoatRunStoreError("account-unavailable"));
+              return yield* Effect.fail(new BoatRunStoreError({ code: "account-unavailable" }));
           }
           // The wallet the run's VM is created in, and that every request about it names: the
           // account's pin, read under the row its wallet change takes `for update` (the install's own
@@ -74,7 +74,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
                   ([row]) => createWalletOf(row?.organization ?? null, row?.keyKind ?? null),
                 );
           if (wallet.kind === "unresolved")
-            return yield* Effect.fail(new BoatRunStoreError("account-unavailable"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "account-unavailable" }));
           // The catalog uses this same lock order for release and retirement.
           const [owner] = yield* db
             .select()
@@ -112,7 +112,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
               scope,
             )
           )
-            return yield* Effect.fail(new BoatRunStoreError("pin-unavailable"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "pin-unavailable" }));
           // The VM is created from the image's snapshot, which Boat finds only in the wallet the image
           // was made in: an image of another wallet (the account's changed since it was acquired) is
           // not this run's; the launch acquires one in the run's wallet.
@@ -121,7 +121,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
             wallet.kind === "known" &&
             owner.boatWallet !== wallet.wallet
           )
-            return yield* Effect.fail(new BoatRunStoreError("pin-unavailable"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "pin-unavailable" }));
           yield* db
             .insert(boatRuns)
             .values({
@@ -152,7 +152,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
             saved.snapshotName !== publication.snapshot.identity.name ||
             saved.resources !== (input.resources ?? null)
           )
-            return yield* Effect.fail(new BoatRunStoreError("binding-conflict"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "binding-conflict" }));
           // The worker records its selected adapter before dispatch. A matching pending row is
           // deliberately a no-op here: never overwrite its launch lease or repair a foreign binding.
           yield* db
@@ -183,7 +183,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
             runtime.sourceKind !== input.sourceKind ||
             runtime.resourceId !== saved.sandboxId
           )
-            return yield* Effect.fail(new BoatRunStoreError("binding-conflict"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "binding-conflict" }));
           return saved;
         }),
       );
@@ -232,7 +232,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
               Schema.decodeUnknownResult(nativePublicationSchema)(source.publication),
             )?.snapshot.identity.name !== before.snapshotName
           )
-            return yield* Effect.fail(new BoatRunStoreError("pin-unavailable"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "pin-unavailable" }));
           const issued = yield* one(
             yield* db
               .update(boatRuns)
@@ -268,7 +268,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
                 runtime.status === "pending" &&
                 runtime.stopReason === null
               )
-              ? new BoatRunStoreError("run-stopped")
+              ? new BoatRunStoreError({ code: "run-stopped" })
               : stale(),
           );
         }),
@@ -308,7 +308,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
             )
             .returning({ runId: workspaceRuntimeInstances.runId });
           if (projected.length === 0)
-            return yield* Effect.fail(new BoatRunStoreError("run-stopped"));
+            return yield* Effect.fail(new BoatRunStoreError({ code: "run-stopped" }));
           return adopted;
         }),
       );
@@ -359,7 +359,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
           );
       const run = yield* get(runId);
       if (run === undefined || run.sandboxId !== sandboxId)
-        return yield* Effect.fail(new BoatRunStoreError("target-conflict"));
+        return yield* Effect.fail(new BoatRunStoreError({ code: "target-conflict" }));
       return run;
     });
 
@@ -378,7 +378,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
         );
       const run = yield* get(runId);
       if (run === undefined || run.sandboxId !== sandboxId)
-        return yield* Effect.fail(new BoatRunStoreError("target-conflict"));
+        return yield* Effect.fail(new BoatRunStoreError({ code: "target-conflict" }));
       return run;
     });
 

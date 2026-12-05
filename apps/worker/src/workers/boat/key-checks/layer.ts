@@ -88,7 +88,11 @@ export const make: Effect.Effect<
           const everyWallet: BoatKeyProofClient["findKeyProof"] = async (marker) => {
             const unlocated = {
               kind: "unknown",
-              error: new BoatApiError("discover", null, "object_unlocated"),
+              error: new BoatApiError({
+                operation: "discover",
+                status: null,
+                code: "object_unlocated",
+              }),
             } as const;
             const lister = checkClient(credential);
             if (!lister.ok) return unlocated;

@@ -1,5 +1,5 @@
 import { type BoatRun } from "@sealant/validators";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import type { BoatApi } from "../api.js";
 
@@ -15,14 +15,13 @@ import type { BoatApi } from "../api.js";
  * definitive refusal. `recorded` says Boat's deletion operation is on record: Boat accepted the
  * deletion, and what failed is only this call's reading of how far it is.
  */
-export class BoatRemovalError extends Error {
-  readonly _tag = "BoatRemovalError";
-  constructor(
-    readonly code: "held" | "unavailable",
-    readonly requested: boolean,
-    readonly recorded = false,
-  ) {
-    super(`Boat removal: ${code}`);
+export class BoatRemovalError extends Schema.TaggedError<BoatRemovalError>()("BoatRemovalError", {
+  code: Schema.Literals(["held", "unavailable"]),
+  requested: Schema.Boolean,
+  recorded: Schema.Boolean.pipe(Schema.withConstructorDefault(Effect.succeed(false))),
+}) {
+  override get message(): string {
+    return `Boat removal: ${this.code}`;
   }
 }
 

@@ -447,15 +447,18 @@ export class GuestFixture implements BoatGuestTransport {
     if (route === "recover") {
       this.recoverBodies.push(raw);
       if (this.recoveryUnverified !== undefined)
-        throw new BoatExecutionError("agent-not-ready", {
-          step: "agent-request",
-          errorClass: "BoatExecutionError",
+        throw new BoatExecutionError({
           code: "agent-not-ready",
-          provider: { operation: "agent-recover", status: 503, causeClass: null },
-          agent: {
-            pathClass: AGENT_RECOVER_ROUTE,
-            responseTail: "",
-            reason: this.recoveryUnverified,
+          diagnostic: {
+            step: "agent-request",
+            errorClass: "BoatExecutionError",
+            code: "agent-not-ready",
+            provider: { operation: "agent-recover", status: 503, causeClass: null },
+            agent: {
+              pathClass: AGENT_RECOVER_ROUTE,
+              responseTail: "",
+              reason: this.recoveryUnverified,
+            },
           },
         });
       if (this.malformedRecovery) return { status: 200, body: { outcome: "whatever" } };
@@ -530,7 +533,7 @@ export class GatewayFixture {
       return Effect.promise(() => this.beforeRemove()).pipe(
         Effect.andThen(() =>
           this.removalUnavailable
-            ? Effect.fail(new BoatTunnelError("gateway-unavailable"))
+            ? Effect.fail(new BoatTunnelError({ code: "gateway-unavailable" }))
             : Effect.void,
         ),
       );

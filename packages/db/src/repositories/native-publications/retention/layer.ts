@@ -62,7 +62,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
             Schema.decodeUnknownResult(nativePublicationSchema.fields.publicationId)(after),
           ))
       )
-        return yield* Effect.fail(new NativeCatalogStoreError("candidates", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "candidates", code: "invalid-input" }),
+        );
       const rows = yield* db
         .select()
         .from(publications)
@@ -93,7 +95,7 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
                 ),
                 unusedSince: instant(policy.unusedSince),
               },
-        catch: () => new NativeCatalogStoreError("retire", "invalid-input"),
+        catch: () => new NativeCatalogStoreError({ operation: "retire", code: "invalid-input" }),
       });
       return yield* db.transaction(() =>
         Effect.gen(function* () {
@@ -182,7 +184,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
             Schema.decodeUnknownResult(nativePublicationSchema.fields.publicationId)(input.after),
           ))
       )
-        return yield* Effect.fail(new NativeCatalogStoreError("images", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "images", code: "invalid-input" }),
+        );
       // Retention removes an image with requests that name the wallet the account creates in now,
       // so it reads only the images recorded there. One recorded in another wallet is removed by a
       // client that names its own; one whose wallet is unknown or unreachable is never removed.
@@ -211,10 +215,12 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
       readonly after?: string;
     }) {
       if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 500)
-        return yield* Effect.fail(new NativeCatalogStoreError("startable", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "startable", code: "invalid-input" }),
+        );
       const stoppedSince = yield* Effect.try({
         try: () => instant(input.stoppedSince),
-        catch: () => new NativeCatalogStoreError("startable", "invalid-input"),
+        catch: () => new NativeCatalogStoreError({ operation: "startable", code: "invalid-input" }),
       });
       // A stored account's deployment has its row; the install's own account has none, and its
       // workspaces name no account.
@@ -264,7 +270,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
               !(record.state === "quarantined" && record.reason === "native-removal-pending")) ||
             (yield* pins(ownership.publicationId)).length !== 0
           )
-            return yield* Effect.fail(new NativeCatalogStoreError("withdraw", "consumer-conflict"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "withdraw", code: "consumer-conflict" }),
+            );
           if (record.state === "removed" || record.state === "retiring") return record;
           const [updated] = yield* db
             .update(publications)
@@ -290,14 +298,18 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
         Effect.gen(function* () {
           yield* lock(claim.publicationId);
           if (claim.purpose !== "remove" || (yield* pins(claim.publicationId)).length !== 0)
-            return yield* Effect.fail(new NativeCatalogStoreError("removed", "stale-claim"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "removed", code: "stale-claim" }),
+            );
           const [updated] = yield* db
             .update(publications)
             .set({ state: "removed", ...clearClaim })
             .where(and(fence(claim), eq(publications.state, "retiring")))
             .returning({ id: publications.id });
           if (updated === undefined)
-            return yield* Effect.fail(new NativeCatalogStoreError("removed", "stale-claim"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "removed", code: "stale-claim" }),
+            );
         }),
       );
     });
@@ -314,7 +326,10 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
           Effect.gen(function* () {
             if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 200)
               return yield* Effect.fail(
-                new NativeCatalogStoreError("heldByDeployment", "invalid-input"),
+                new NativeCatalogStoreError({
+                  operation: "heldByDeployment",
+                  code: "invalid-input",
+                }),
               );
             const rows = yield* db
               .select()

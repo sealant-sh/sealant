@@ -1,12 +1,14 @@
 import { type BoatTunnelStoreError } from "@sealant/db";
 import { type BoatTunnelBinding } from "@sealant/validators";
-import { Context, Effect, Redacted } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 
 /** Safe errors never include plaintext, ciphertext or parser diagnostics. */
-export class BoatTunnelCredentialsError extends Error {
-  readonly _tag = "BoatTunnelCredentialsError";
-  constructor(readonly code: "keys-unavailable" | "seal-context-mismatch") {
-    super(`Boat tunnel credentials: ${code}`);
+export class BoatTunnelCredentialsError extends Schema.TaggedError<BoatTunnelCredentialsError>()(
+  "BoatTunnelCredentialsError",
+  { code: Schema.Literals(["keys-unavailable", "seal-context-mismatch"]) },
+) {
+  override get message(): string {
+    return `Boat tunnel credentials: ${this.code}`;
   }
 }
 

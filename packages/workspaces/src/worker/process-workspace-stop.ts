@@ -7,7 +7,7 @@ import {
   type WorkspaceRuntimeInstanceStopReason,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
-import { Effect, Schedule } from "effect";
+import { Effect, Schedule, Schema } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -124,22 +124,19 @@ export interface ProcessWorkspaceStopEffectOptions {
   readonly captureDrain?: WorkspaceStopCaptureDrain;
 }
 
-export class WorkspaceStopProcessingError extends Error {
-  public override readonly name = "WorkspaceStopProcessingError";
-
-  public constructor(message: string, options?: { readonly cause?: unknown }) {
-    super(message, options);
-  }
-}
+export class WorkspaceStopProcessingError extends Schema.TaggedError<WorkspaceStopProcessingError>()(
+  "WorkspaceStopProcessingError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
 
 const toWorkspaceStopProcessingError = (cause: unknown): WorkspaceStopProcessingError => {
   if (cause instanceof WorkspaceStopProcessingError) {
     return cause;
   }
-  return new WorkspaceStopProcessingError(
-    cause instanceof Error ? cause.message : "Workspace stop failed.",
-    { cause },
-  );
+  return new WorkspaceStopProcessingError({
+    message: cause instanceof Error ? cause.message : "Workspace stop failed.",
+    cause,
+  });
 };
 
 const swallowingFailure = (operation: string) =>
@@ -439,9 +436,9 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
     const adapter = options.runtimeAdapters.find((candidate) => candidate.id === adapterId);
     if (adapter === undefined) {
       return yield* Effect.fail(
-        new WorkspaceStopProcessingError(
-          `No runtime adapter is registered for '${adapterId}' (run ${options.runId}).`,
-        ),
+        new WorkspaceStopProcessingError({
+          message: `No runtime adapter is registered for '${adapterId}' (run ${options.runId}).`,
+        }),
       );
     }
 

@@ -250,7 +250,10 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         const wrapped: IBoatSnapshotBuilder = {
           plan: (spec) =>
             plans && failPlans.value
-              ? Promise.resolve({ ok: false, error: new NativeBuildError("native-invalid-recipe") })
+              ? Promise.resolve({
+                  ok: false,
+                  error: new NativeBuildError({ code: "native-invalid-recipe" }),
+                })
               : builder.plan(spec),
           build: (input) => builder.build(input),
           findPublished: (input) => builder.findPublished(input),

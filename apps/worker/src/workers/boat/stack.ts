@@ -136,7 +136,7 @@ export const makeStack = (deps: StackDeps, provider: BoatAccountProvider): BoatS
         Effect.provide(accountOwners(key)),
         Effect.provideContext(context),
         Effect.catchTag("BoatOwnersUnavailable", () =>
-          Effect.fail(new BoatControlError("unavailable")),
+          Effect.fail(new BoatControlError({ reason: "unavailable" })),
         ),
       );
   const control = BoatControlMaterial.of({

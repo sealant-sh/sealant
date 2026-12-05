@@ -1,4 +1,4 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import {
   ConnectMaterialError,
@@ -13,10 +13,11 @@ import type { SealantTargetDerivationOptions } from "../../../sealantd/target.js
  * `unavailable`: the database, the sealed record or Boat's API failed. The message never carries
  * the provider key, the run's bearer or the hosted cookie.
  */
-export class BoatControlError extends Error {
-  readonly _tag = "BoatControlError";
-  constructor(readonly reason: "refused" | "unavailable") {
-    super(`Boat interactive control ${reason}`);
+export class BoatControlError extends Schema.TaggedError<BoatControlError>()("BoatControlError", {
+  reason: Schema.Literals(["refused", "unavailable"]),
+}) {
+  override get message(): string {
+    return `Boat interactive control ${this.reason}`;
   }
 }
 

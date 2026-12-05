@@ -11,26 +11,29 @@ import { boatRuns, type BoatRunRow } from "../../schema/boat-runs.js";
 import { workspaceRuntimeInstances } from "../../schema/workspace-build-jobs.js";
 
 /** Safe failure codes: no ciphertext, provider body or launch material. */
-export class BoatRunStoreError extends Error {
-  readonly _tag = "BoatRunStoreError";
-  constructor(
-    readonly code:
-      | "unavailable"
-      | "invalid-record"
-      | "binding-conflict"
-      | "pin-unavailable"
-      | "stale-transition"
-      | "run-stopped"
-      | "target-conflict"
-      | "account-unavailable",
-  ) {
-    super(`Boat run store: ${code}`);
+export class BoatRunStoreError extends Schema.TaggedError<BoatRunStoreError>()(
+  "BoatRunStoreError",
+  {
+    code: Schema.Literals([
+      "unavailable",
+      "invalid-record",
+      "binding-conflict",
+      "pin-unavailable",
+      "stale-transition",
+      "run-stopped",
+      "target-conflict",
+      "account-unavailable",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Boat run store: ${this.code}`;
   }
 }
 
 export type Failing<A> = Effect.Effect<A, BoatRunStoreError>;
 
-export const stale = () => new BoatRunStoreError("stale-transition");
+export const stale = () => new BoatRunStoreError({ code: "stale-transition" });
 
 /**
  * What an absence writes: when and how sealant knows, and it clears the hold and the sealed launch.
@@ -47,7 +50,7 @@ export const absent = (basis: NonNullable<BoatRun["absentBasis"]>) => ({
 export const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
   effect.pipe(
     Effect.mapError((error) =>
-      error instanceof BoatRunStoreError ? error : new BoatRunStoreError("unavailable"),
+      error instanceof BoatRunStoreError ? error : new BoatRunStoreError({ code: "unavailable" }),
     ),
   );
 
@@ -55,7 +58,7 @@ export const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
 export const parsed = ({ boatWallet: _wallet, boatWalletState: _state, ...row }: BoatRunRow) =>
   Effect.try({
     try: () => Schema.decodeUnknownSync(boatRunSchema)(row),
-    catch: () => new BoatRunStoreError("invalid-record"),
+    catch: () => new BoatRunStoreError({ code: "invalid-record" }),
   });
 
 export const one = (rows: readonly BoatRunRow[]) =>

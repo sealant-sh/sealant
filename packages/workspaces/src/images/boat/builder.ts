@@ -202,14 +202,14 @@ export interface BoatSnapshotBuilderOptions {
 const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 const failure = (error: unknown, path?: string) =>
   error instanceof NativeBuildError
-    ? new NativeBuildError(
-        error.code,
-        path ?? error.journalPath,
-        error.commandFailure,
-        error.providerFailure,
-        error.identityMismatch,
-      )
-    : new NativeBuildError("native-local-io-failed", path);
+    ? new NativeBuildError({
+        code: error.code,
+        journalPath: path ?? error.journalPath,
+        commandFailure: error.commandFailure,
+        providerFailure: error.providerFailure,
+        identityMismatch: error.identityMismatch,
+      })
+    : new NativeBuildError({ code: "native-local-io-failed", journalPath: path });
 
 const noop = () => undefined;
 /** A save Boat answered with a refusal (4xx) other than a save already under way. */
@@ -243,22 +243,20 @@ const awaitProviderResponse = async <T>(
   request: () => Promise<BoatResult<T>>,
   signal: AbortSignal,
 ): Promise<T> => {
-  if (signal.aborted) throw new NativeBuildError("native-interrupted");
+  if (signal.aborted) throw new NativeBuildError({ code: "native-interrupted" });
   let abort: () => void = noop;
   try {
     return await Promise.race([
       request().then((r) => {
         if (!r.ok)
-          throw new NativeBuildError(
-            providerFailureCode(r.error),
-            undefined,
-            undefined,
-            Schema.decodeUnknownSync(nativeProviderFailureSchema)(r.error),
-          );
+          throw new NativeBuildError({
+            code: providerFailureCode(r.error),
+            providerFailure: Schema.decodeUnknownSync(nativeProviderFailureSchema)(r.error),
+          });
         return r.value;
       }),
       new Promise<never>((_, reject) => {
-        abort = () => reject(new NativeBuildError("native-interrupted"));
+        abort = () => reject(new NativeBuildError({ code: "native-interrupted" }));
         signal.addEventListener("abort", abort, { once: true });
         if (signal.aborted) abort();
       }),
@@ -268,7 +266,7 @@ const awaitProviderResponse = async <T>(
   }
 };
 const pause = async (ms: number, signal: AbortSignal) => {
-  if (signal.aborted) throw new NativeBuildError("native-interrupted");
+  if (signal.aborted) throw new NativeBuildError({ code: "native-interrupted" });
   await new Promise<void>((done, reject) => {
     const finish = () => {
       clearTimeout(timer);
@@ -278,7 +276,7 @@ const pause = async (ms: number, signal: AbortSignal) => {
     const abort = () => {
       clearTimeout(timer);
       signal.removeEventListener("abort", abort);
-      reject(new NativeBuildError("native-interrupted"));
+      reject(new NativeBuildError({ code: "native-interrupted" }));
     };
     const timer = setTimeout(finish, ms);
     signal.addEventListener("abort", abort, { once: true });
@@ -306,13 +304,10 @@ const identityMismatch = (
       .filter((field) => recorded[field] !== boat[field])
       .map((field) => ({ field, recorded: recorded[field] ?? null, boat: boat[field] ?? null })),
   );
-  return new NativeBuildError(
-    "native-snapshot-identity-mismatch",
-    undefined,
-    undefined,
-    undefined,
-    Result.isSuccess(differences) ? differences.success : undefined,
-  );
+  return new NativeBuildError({
+    code: "native-snapshot-identity-mismatch",
+    identityMismatch: Result.isSuccess(differences) ? differences.success : undefined,
+  });
 };
 
 const persist = async (path: string, journal: Journal) => {
@@ -352,7 +347,7 @@ const lockAttempt = async (path: string): Promise<() => Promise<void>> => {
       info.uid !== process.getuid?.() ||
       (info.mode & 0o077) !== 0
     )
-      throw new NativeBuildError("native-unsafe-journal-lock");
+      throw new NativeBuildError({ code: "native-unsafe-journal-lock" });
   } finally {
     await file.close();
   }
@@ -366,8 +361,8 @@ const lockAttempt = async (path: string): Promise<() => Promise<void>> => {
   );
   const exited = new Promise<void>((done) => child.once("close", () => done()));
   await new Promise<void>((done, reject) => {
-    child.once("error", () => reject(new NativeBuildError("native-attempt-lock-failed")));
-    child.once("exit", () => reject(new NativeBuildError("native-attempt-busy")));
+    child.once("error", () => reject(new NativeBuildError({ code: "native-attempt-lock-failed" })));
+    child.once("exit", () => reject(new NativeBuildError({ code: "native-attempt-busy" })));
     child.stdout.once("data", () => done());
   });
   return async () => {
@@ -388,7 +383,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
 
   async #directoryReady(): Promise<void> {
     if (!Result.isSuccess(Schema.decodeUnknownResult(Uuid)(this.#options.owner)))
-      throw new NativeBuildError("native-invalid-owner");
+      throw new NativeBuildError({ code: "native-invalid-owner" });
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const info = await lstat(this.#directory);
     if (
@@ -397,7 +392,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       info.uid !== process.getuid?.() ||
       (info.mode & 0o077) !== 0
     )
-      throw new NativeBuildError("native-unsafe-journal-directory");
+      throw new NativeBuildError({ code: "native-unsafe-journal-directory" });
   }
 
   #signal(cleanup = false): AbortSignal {
@@ -410,7 +405,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
 
   async #poll<T>(check: () => Promise<T | undefined>, signal: AbortSignal): Promise<T> {
     for (;;) {
-      if (signal.aborted) throw new NativeBuildError("native-interrupted");
+      if (signal.aborted) throw new NativeBuildError({ code: "native-interrupted" });
       const found = await check();
       if (found !== undefined) return found;
       await pause(this.#options.pollIntervalMs ?? 1500, signal);
@@ -422,7 +417,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       owner: journal.owner,
       reservation: journal.ownership,
     });
-    if (!parsed.ok) throw new NativeBuildError("native-build-ownership-missing");
+    if (!parsed.ok) throw new NativeBuildError({ code: "native-build-ownership-missing" });
     return parsed.value;
   }
 
@@ -443,17 +438,18 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     if (allocation.requestVersion === 3) {
       const ownership = this.#buildOwnership(journal);
       const discovered = await this.#options.api.discover(ownership);
-      if (discovered.kind === "conflict") throw new NativeBuildError("native-allocation-conflict");
+      if (discovered.kind === "conflict")
+        throw new NativeBuildError({ code: "native-allocation-conflict" });
       if (discovered.kind === "found") {
         journal.allocation = { ...allocation, state: "known", id: discovered.sandbox.id };
         await persist(path, journal);
         return;
       }
       if (discovered.reason === "inventory-unavailable")
-        throw new NativeBuildError("native-allocation-unknown");
+        throw new NativeBuildError({ code: "native-allocation-unknown" });
     }
     if (Date.now() - Date.parse(allocation.requestedAt) >= 23 * 60 * 60 * 1000)
-      throw new NativeBuildError("native-idempotency-window-expired");
+      throw new NativeBuildError({ code: "native-idempotency-window-expired" });
     let last: unknown;
     for (let retry = 0; retry < 3; retry++) {
       try {
@@ -507,7 +503,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     if (allocation.state === "known" && allocation.deletion === undefined) {
       const vm = await awaitProviderResponse(() => this.#options.api.get(sandboxId), signal);
       if (vm.id !== allocation.id || !this.#matchesAllocation(journal, vm.labels))
-        throw new NativeBuildError("native-sandbox-identity-mismatch");
+        throw new NativeBuildError({ code: "native-sandbox-identity-mismatch" });
       allocation = { ...allocation, state: "deleting" };
       journal.allocation = allocation;
       await persist(path, journal);
@@ -518,7 +514,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         signal,
       );
       if (deletion.targetId !== allocation.id)
-        throw new NativeBuildError("native-deletion-identity-mismatch");
+        throw new NativeBuildError({ code: "native-deletion-identity-mismatch" });
       allocation.deletion = deletion.id;
       await persist(path, journal);
     }
@@ -529,8 +525,9 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         signal,
       );
       if (operation.id !== deletionId || operation.targetId !== allocation.id)
-        throw new NativeBuildError("native-deletion-identity-mismatch");
-      if (operation.status === "blocked") throw new NativeBuildError("native-deletion-blocked");
+        throw new NativeBuildError({ code: "native-deletion-identity-mismatch" });
+      if (operation.status === "blocked")
+        throw new NativeBuildError({ code: "native-deletion-blocked" });
       return operation.status === "completed" ? true : undefined;
     }, signal);
     journal.allocation = { ...allocation, state: "deleted", deletion: deletionId };
@@ -561,9 +558,9 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   ): Promise<BoatSavedSnapshot> {
     const save = journal.save;
     if (save.state !== "intent" && save.state !== "known")
-      throw new NativeBuildError("native-save-intent-missing");
+      throw new NativeBuildError({ code: "native-save-intent-missing" });
     const found = await this.#getSnapshot(save.name, signal);
-    if (found === null) throw new NativeBuildError("native-save-unresolved");
+    if (found === null) throw new NativeBuildError({ code: "native-save-unresolved" });
     if (
       found.sourceSandboxId !== save.sourceSandboxId ||
       Date.parse(found.createdAt) < Date.parse(save.requestedAt) - 5000 ||
@@ -574,7 +571,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
           (save.identity.snapshotId !== undefined &&
             save.identity.snapshotId !== found.snapshotId)))
     )
-      throw new NativeBuildError("native-snapshot-identity-mismatch");
+      throw new NativeBuildError({ code: "native-snapshot-identity-mismatch" });
     if (
       save.state === "intent" ||
       (save.identity.snapshotId === undefined && found.snapshotId !== undefined)
@@ -591,7 +588,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
 
   async #saveOnceThenObserve(journal: Journal, path: string, signal: AbortSignal): Promise<void> {
     const save = journal.save;
-    if (save.state !== "intent") throw new NativeBuildError("native-save-intent-missing");
+    if (save.state !== "intent") throw new NativeBuildError({ code: "native-save-intent-missing" });
     const saved = await awaitProviderResponse(
       () => this.#options.api.saveSnapshot(save.sourceSandboxId, save.name),
       signal,
@@ -606,7 +603,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       saved.sourceSandboxId !== save.sourceSandboxId ||
       Date.parse(saved.createdAt) < Date.parse(save.requestedAt) - 5000
     )
-      throw new NativeBuildError("native-snapshot-identity-mismatch");
+      throw new NativeBuildError({ code: "native-snapshot-identity-mismatch" });
     if (journal.save.state === "intent") {
       journal.save = {
         ...save,
@@ -622,14 +619,14 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     if (save.state === "none" || save.state === "removed") return;
     const found = await this.#getSnapshot(save.name, signal);
     if (found === null) {
-      if (save.state === "intent") throw new NativeBuildError("native-save-unresolved");
+      if (save.state === "intent") throw new NativeBuildError({ code: "native-save-unresolved" });
     } else {
       const settled = await this.#poll(async () => {
         const observed = await this.#observeSave(journal, path, signal);
         return observed.status === "saving" ? undefined : observed;
       }, signal);
       if (journal.save.state !== "known" || !sameIdentity(journal.save.identity, settled))
-        throw new NativeBuildError("native-snapshot-identity-mismatch");
+        throw new NativeBuildError({ code: "native-snapshot-identity-mismatch" });
       await awaitProviderResponse(() => this.#options.api.deleteSnapshot(save.name), signal);
       await this.#poll(
         async () => ((await this.#getSnapshot(save.name, signal)) === null ? true : undefined),
@@ -661,7 +658,8 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     redactions: readonly string[],
   ): Promise<NativePublicationEvidence> {
     const allocation = journal.allocation;
-    if (allocation.state !== "known") throw new NativeBuildError("native-allocation-missing");
+    if (allocation.state !== "known")
+      throw new NativeBuildError({ code: "native-allocation-missing" });
     const id = allocation.id;
     const stage = `/home/user/sealant-dev-boat-stream-${journal.build}`;
     const command = async (
@@ -674,24 +672,28 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         signal,
       ).catch((error: unknown) => {
         if (error instanceof NativeBuildError && error.providerFailure !== undefined)
-          throw new NativeBuildError(error.code, error.journalPath, error.commandFailure, {
-            ...error.providerFailure,
-            step,
+          throw new NativeBuildError({
+            code: error.code,
+            journalPath: error.journalPath,
+            commandFailure: error.commandFailure,
+            providerFailure: {
+              ...error.providerFailure,
+              step,
+            },
           });
         throw error;
       });
       if (output.exitCode !== 0 || output.timedOut)
-        throw new NativeBuildError(
-          "native-guest-command-failed",
-          undefined,
-          nativeCommandFailure(step, output, redactions),
-        );
+        throw new NativeBuildError({
+          code: "native-guest-command-failed",
+          commandFailure: nativeCommandFailure(step, output, redactions),
+        });
       return output.stdout;
     };
     await command("stage-directory", `install -d -m700 ${quote(stage)}`);
     for (let i = 0; i < recipe.files.length; i++) {
       const file = recipe.files[i];
-      if (file === undefined) throw new NativeBuildError("native-file-missing");
+      if (file === undefined) throw new NativeBuildError({ code: "native-file-missing" });
       const staged = `${stage}/file-${i}`;
       await awaitProviderResponse(
         () => this.#options.api.uploadFile(id, staged, file.bytes),
@@ -723,7 +725,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       JSON.parse(await command("read-image-probe", `/usr/bin/sudo cat ${IMAGE_PROBE_PATH}`)),
     );
     if (imagePersonLayoutSupport(probe).status !== "supported")
-      throw new NativeBuildError("native-person-capabilities-unsupported");
+      throw new NativeBuildError({ code: "native-person-capabilities-unsupported" });
     // The manifest the installed image carries is the one the recipe planned: what the bind CLI
     // will compare every bind request against.
     const manifest = Schema.decodeUnknownSync(Schema.Struct({ digest: hashSchema }))(
@@ -732,7 +734,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       ),
     );
     if (manifest.digest !== recipe.agentManifestDigest)
-      throw new NativeBuildError("native-agent-manifest-mismatch");
+      throw new NativeBuildError({ code: "native-agent-manifest-mismatch" });
     const agent = Schema.decodeUnknownSync(agentEvidenceSchema)({
       manifestDigest: manifest.digest,
     });
@@ -784,7 +786,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   /** Complete recipe identity includes every installed asset byte and the verified runtime. */
   async plan(spec: WorkspaceBlueprint): ReturnType<IBoatSnapshotBuilder["plan"]> {
     if (this.#options.runtimeBundle === undefined)
-      return { ok: false, error: new NativeBuildError("native-runtime-bundle-required") };
+      return { ok: false, error: new NativeBuildError({ code: "native-runtime-bundle-required" }) };
     const recipe = await createNativeRecipe(spec, this.#options.runtimeBundle);
     return recipe.ok
       ? {
@@ -804,7 +806,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     input: Parameters<IBoatSnapshotBuilder["build"]>[0],
   ): ReturnType<IBoatSnapshotBuilder["build"]> {
     if (this.#options.runtimeBundle === undefined)
-      return { ok: false, error: new NativeBuildError("native-runtime-bundle-required") };
+      return { ok: false, error: new NativeBuildError({ code: "native-runtime-bundle-required" }) };
     const planned = await createNativeRecipe(input.spec, this.#options.runtimeBundle);
     if (!planned.ok) return planned;
     const recipe = planned.value;
@@ -821,12 +823,18 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         ownership.key.assetsHash !== recipe.assetsHash ||
         !isDeepStrictEqual(ownership.key.runtime, recipe.runtime))
     )
-      return { ok: false, error: new NativeBuildError("native-build-ownership-mismatch") };
+      return {
+        ok: false,
+        error: new NativeBuildError({ code: "native-build-ownership-mismatch" }),
+      };
     if (input.previous !== undefined) {
       const reused = await this.findPublished({ spec: input.spec, previous: input.previous });
       if (!reused.ok) return reused;
       if (input.ownership !== undefined && input.previous.build !== input.ownership.buildId)
-        return { ok: false, error: new NativeBuildError("native-build-ownership-mismatch") };
+        return {
+          ok: false,
+          error: new NativeBuildError({ code: "native-build-ownership-mismatch" }),
+        };
       if (reused.value !== null) {
         try {
           return {
@@ -855,7 +863,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
           !isDeepStrictEqual(existing.ownership, input.ownership) ||
           existing.recipeHash !== recipe.hash
         )
-          throw new NativeBuildError("native-build-ownership-mismatch");
+          throw new NativeBuildError({ code: "native-build-ownership-mismatch" });
         const recovered = await this.#recover(existing, path);
         if (recovered.kind === "published")
           return {
@@ -869,17 +877,17 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
           };
         return {
           ok: false,
-          error: new NativeBuildError(
-            existing.failureCode ?? "native-build-abandoned",
-            path,
-            existing.commandFailure,
-            existing.providerFailure,
-          ),
+          error: new NativeBuildError({
+            code: existing.failureCode ?? "native-build-abandoned",
+            journalPath: path,
+            commandFailure: existing.commandFailure,
+            providerFailure: existing.providerFailure,
+          }),
         };
       }
       const bound = this.#signal();
       const signal = input.signal === undefined ? bound : AbortSignal.any([bound, input.signal]);
-      if (signal.aborted) throw new NativeBuildError("native-interrupted");
+      if (signal.aborted) throw new NativeBuildError({ code: "native-interrupted" });
       const attempt: Journal = {
         version: 1,
         owner: this.#options.owner,
@@ -901,13 +909,14 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       input.onProgress?.("preparing");
       await this.#allocate(attempt, path, signal);
       const allocation = attempt.allocation;
-      if (allocation.state !== "known") throw new NativeBuildError("native-allocation-missing");
+      if (allocation.state !== "known")
+        throw new NativeBuildError({ code: "native-allocation-missing" });
       await this.#poll(async () => {
         const vm = await awaitProviderResponse(() => this.#options.api.get(allocation.id), signal);
         if (vm.id !== allocation.id || !this.#matchesAllocation(attempt, vm.labels))
-          throw new NativeBuildError("native-sandbox-identity-mismatch");
+          throw new NativeBuildError({ code: "native-sandbox-identity-mismatch" });
         if (["error", "cancelled", "archived"].includes(vm.state))
-          throw new NativeBuildError("native-sandbox-failed");
+          throw new NativeBuildError({ code: "native-sandbox-failed" });
         return ["ready", "idle", "running"].includes(vm.state) ? true : undefined;
       }, signal);
       input.onProgress?.("installing");
@@ -931,12 +940,13 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       await this.#saveOnceThenObserve(attempt, path, signal);
       const ready = await this.#poll(async () => {
         const observed = await this.#observeSave(attempt, path, signal);
-        if (observed.status === "failed") throw new NativeBuildError("native-save-failed");
+        if (observed.status === "failed")
+          throw new NativeBuildError({ code: "native-save-failed" });
         return observed.status === "ready" ? observed : undefined;
       }, signal);
       input.onProgress?.("cleaning");
       await this.#deleteScratch(attempt, path, this.#signal(true));
-      if (signal.aborted) throw new NativeBuildError("native-interrupted");
+      if (signal.aborted) throw new NativeBuildError({ code: "native-interrupted" });
       const artifact = Schema.decodeUnknownSync(artifactSchema)({
         kind: "boat-saved-snapshot",
         owner: attempt.owner,
@@ -958,7 +968,10 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
           if (journal.phase === "published")
             return {
               ok: false,
-              error: new NativeBuildError("native-publication-commit-pending", path),
+              error: new NativeBuildError({
+                code: "native-publication-commit-pending",
+                journalPath: path,
+              }),
             };
           journal.phase = "cleanup";
           journal.failureCode = failure(error).code;
@@ -972,14 +985,14 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
           const code = failure(error).code;
           return {
             ok: false,
-            error: new NativeBuildError(
-              code.startsWith("native-boat-")
+            error: new NativeBuildError({
+              code: code.startsWith("native-boat-")
                 ? `native-cleanup-pending-${code.slice("native-".length)}`
                 : "native-cleanup-pending",
-              path,
-              failure(error).commandFailure,
-              failure(error).providerFailure,
-            ),
+              journalPath: path,
+              commandFailure: failure(error).commandFailure,
+              providerFailure: failure(error).providerFailure,
+            }),
           };
         }
       }
@@ -1005,13 +1018,13 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       !isDeepStrictEqual(journal.runtime, artifact.runtime) ||
       !isDeepStrictEqual(journal.save.identity, artifact.identity)
     )
-      throw new NativeBuildError("native-artifact-not-owned");
+      throw new NativeBuildError({ code: "native-artifact-not-owned" });
   }
 
   async #evidence(artifact: NativeSnapshotArtifact): Promise<NativePublicationEvidence> {
     const journal = await this.#readJournal(join(this.#directory, artifact.build + ".json"));
     if (journal?.evidence === undefined)
-      throw new NativeBuildError("native-publication-evidence-missing");
+      throw new NativeBuildError({ code: "native-publication-evidence-missing" });
     this.#checkEvidence(journal);
     return journal.evidence;
   }
@@ -1025,7 +1038,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       evidence.recipeHash !== journal.recipeHash ||
       !isDeepStrictEqual(evidence.runtime, journal.runtime)
     )
-      throw new NativeBuildError("native-publication-evidence-mismatch");
+      throw new NativeBuildError({ code: "native-publication-evidence-mismatch" });
     const receipt = Schema.decodeUnknownSync(
       Schema.Struct({
         version: Schema.Literal(4),
@@ -1048,7 +1061,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       !isDeepStrictEqual(receipt.probe, evidence.imageProbe) ||
       !isDeepStrictEqual(receipt.ownership, journal.ownership)
     )
-      throw new NativeBuildError("native-publication-evidence-mismatch");
+      throw new NativeBuildError({ code: "native-publication-evidence-mismatch" });
   }
 
   async #readJournal(path: string, missing = false): Promise<Journal | undefined> {
@@ -1074,7 +1087,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         info.uid !== process.getuid?.() ||
         (info.mode & 0o077) !== 0
       )
-        throw new NativeBuildError("native-unsafe-journal");
+        throw new NativeBuildError({ code: "native-unsafe-journal" });
       const journal = Schema.decodeUnknownSync(journalSchema)(
         JSON.parse(await file.readFile("utf8")),
       );
@@ -1082,14 +1095,14 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         journal.owner !== this.#options.owner ||
         path !== join(this.#directory, journal.build + ".json")
       )
-        throw new NativeBuildError("native-owner-mismatch");
+        throw new NativeBuildError({ code: "native-owner-mismatch" });
       if (
         journal.ownership !== undefined &&
         (journal.build !== journal.ownership.buildId ||
           journal.recipeHash !== journal.ownership.key.recipeHash ||
           !isDeepStrictEqual(journal.runtime, journal.ownership.key.runtime))
       )
-        throw new NativeBuildError("native-build-ownership-mismatch");
+        throw new NativeBuildError({ code: "native-build-ownership-mismatch" });
       return journal;
     } finally {
       await file.close();
@@ -1098,14 +1111,15 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
 
   async #recover(journal: Journal, path: string): Promise<NativeBuildRecovery> {
     if (journal.phase === "published") {
-      if (journal.removal !== undefined) throw new NativeBuildError("native-publication-retiring");
+      if (journal.removal !== undefined)
+        throw new NativeBuildError({ code: "native-publication-retiring" });
       this.#checkEvidence(journal);
       if (
         journal.save.state !== "known" ||
         journal.allocation.state !== "deleted" ||
         journal.evidence === undefined
       )
-        throw new NativeBuildError("native-publication-incomplete");
+        throw new NativeBuildError({ code: "native-publication-incomplete" });
       const artifact = Schema.decodeUnknownSync(artifactSchema)({
         kind: "boat-saved-snapshot",
         owner: journal.owner,
@@ -1117,9 +1131,10 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       });
       const found = await this.#getSnapshot(artifact.identity.name, this.#signal());
       // Boat has no saved snapshot by that name: the reason a launch's reuse check gives as well.
-      if (found === null) throw new NativeBuildError("native-publication-missing");
+      if (found === null) throw new NativeBuildError({ code: "native-publication-missing" });
       if (!sameIdentity(artifact.identity, found)) throw identityMismatch(artifact.identity, found);
-      if (found.status !== "ready") throw new NativeBuildError("native-snapshot-identity-mismatch");
+      if (found.status !== "ready")
+        throw new NativeBuildError({ code: "native-snapshot-identity-mismatch" });
       return { kind: "published", artifact, evidence: journal.evidence };
     }
     await this.#cleanup(journal, path);
@@ -1146,11 +1161,11 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       const journal = await this.#readJournal(path, true);
       if (journal === undefined) return { ok: true, value: { kind: "missing" } };
       if (!isDeepStrictEqual(journal.ownership, parsed))
-        throw new NativeBuildError("native-build-ownership-mismatch");
+        throw new NativeBuildError({ code: "native-build-ownership-mismatch" });
       if (expected !== undefined) {
         await this.#ownedArtifact(expected.artifact);
         if (!isDeepStrictEqual(await this.#evidence(expected.artifact), expected.evidence))
-          throw new NativeBuildError("native-publication-evidence-mismatch");
+          throw new NativeBuildError({ code: "native-publication-evidence-mismatch" });
       }
       return { ok: true, value: await this.#recover(journal, path) };
     } catch (error) {
@@ -1177,7 +1192,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
             /[/\\]/.test(input.after) ||
             input.after.includes("\0")))
       )
-        throw new NativeBuildError("native-invalid-journal-page");
+        throw new NativeBuildError({ code: "native-invalid-journal-page" });
       const names = (await readdir(this.#directory))
         .filter((name) => !name.endsWith(".lock"))
         .toSorted()
@@ -1187,7 +1202,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       for (const name of names.slice(0, input.limit)) {
         try {
           if (!/^[a-f0-9-]{36}\.json$/.test(name))
-            throw new NativeBuildError("native-invalid-journal-path");
+            throw new NativeBuildError({ code: "native-invalid-journal-path" });
           const journal = await this.#readJournal(join(this.#directory, name));
           if (journal !== undefined)
             entries.push({
@@ -1217,16 +1232,17 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   ): ReturnType<IBoatSnapshotBuilder["findPublished"]> {
     try {
       if (this.#options.runtimeBundle === undefined)
-        throw new NativeBuildError("native-runtime-bundle-required");
+        throw new NativeBuildError({ code: "native-runtime-bundle-required" });
       const artifact = Schema.decodeUnknownSync(artifactSchema)(input.previous);
       if (artifact.owner !== this.#options.owner)
-        throw new NativeBuildError("native-owner-mismatch");
+        throw new NativeBuildError({ code: "native-owner-mismatch" });
       await this.#ownedArtifact(artifact);
       const evidence = await this.#evidence(artifact);
       if (input.evidence !== undefined && !isDeepStrictEqual(input.evidence, evidence))
-        throw new NativeBuildError("native-publication-evidence-mismatch");
+        throw new NativeBuildError({ code: "native-publication-evidence-mismatch" });
       const journal = await this.#readJournal(join(this.#directory, artifact.build + ".json"));
-      if (journal?.removal !== undefined) throw new NativeBuildError("native-publication-retiring");
+      if (journal?.removal !== undefined)
+        throw new NativeBuildError({ code: "native-publication-retiring" });
       const recipe = await createNativeRecipe(input.spec, this.#options.runtimeBundle);
       if (!recipe.ok) return recipe;
       if (
@@ -1249,13 +1265,13 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     try {
       const artifact = Schema.decodeUnknownSync(artifactSchema)(input);
       if (artifact.owner !== this.#options.owner)
-        throw new NativeBuildError("native-owner-mismatch");
+        throw new NativeBuildError({ code: "native-owner-mismatch" });
       await this.#directoryReady();
       unlock = await lockAttempt(join(this.#directory, artifact.build + ".json"));
       await this.#ownedArtifact(artifact);
       const path = join(this.#directory, artifact.build + ".json");
       const journal = await this.#readJournal(path);
-      if (journal === undefined) throw new NativeBuildError("native-journal-missing");
+      if (journal === undefined) throw new NativeBuildError({ code: "native-journal-missing" });
       if (journal.removal === "complete") return { ok: true, value: "absent" };
       const signal = this.#signal(true);
       const found = await this.#getSnapshot(artifact.identity.name, signal);
@@ -1265,8 +1281,8 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         return { ok: true, value: "absent" };
       }
       if (!sameIdentity(artifact.identity, found))
-        throw new NativeBuildError("native-snapshot-identity-mismatch");
-      if (found.status === "saving") throw new NativeBuildError("native-save-pending");
+        throw new NativeBuildError({ code: "native-snapshot-identity-mismatch" });
+      if (found.status === "saving") throw new NativeBuildError({ code: "native-save-pending" });
       journal.removal = "intent";
       await persist(path, journal);
       await awaitProviderResponse(
@@ -1299,10 +1315,10 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         dirname(path) !== this.#directory ||
         !/^[a-f0-9-]{36}\.json$/.test(path.slice(this.#directory.length + 1))
       )
-        throw new NativeBuildError("native-invalid-journal-path");
+        throw new NativeBuildError({ code: "native-invalid-journal-path" });
       unlock = await lockAttempt(path);
       const journal = await this.#readJournal(path);
-      if (journal === undefined) throw new NativeBuildError("native-journal-missing");
+      if (journal === undefined) throw new NativeBuildError({ code: "native-journal-missing" });
       await this.#cleanup(journal, path);
       return { ok: true, value: undefined };
     } catch (error) {

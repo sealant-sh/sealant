@@ -31,7 +31,7 @@ export class BoatProofProvider {
       const response = await this.read(`/sandboxes?${query}`, "account");
       if (!response.ok) {
         await response.body?.cancel();
-        throw new BoatProofError("inventory-unavailable");
+        throw new BoatProofError({ phase: "inventory-unavailable" });
       }
       const page = Schema.decodeUnknownSync(
         Schema.Struct({
@@ -51,13 +51,13 @@ export class BoatProofProvider {
         pages++ >= 100 ||
         (cursor !== null && cursors.has(cursor))
       )
-        throw new BoatProofError("inventory-pagination");
+        throw new BoatProofError({ phase: "inventory-pagination" });
       if (cursor !== null) cursors.add(cursor);
     } while (cursor !== null);
     const response = await this.read("/saved-snapshots?org=personal", "account");
     if (!response.ok) {
       await response.body?.cancel();
-      throw new BoatProofError("snapshot-inventory-unavailable");
+      throw new BoatProofError({ phase: "snapshot-inventory-unavailable" });
     }
     const saved = Schema.decodeUnknownSync(
       Schema.Struct({
@@ -98,7 +98,7 @@ export class BoatProofProvider {
     const response = await this.read(`/saved-snapshots/${encodeURIComponent(name)}`, "account");
     if (!response.ok) {
       await response.body?.cancel();
-      throw new BoatProofError("privacy-snapshot-unavailable");
+      throw new BoatProofError({ phase: "privacy-snapshot-unavailable" });
     }
     const snapshot = Schema.decodeUnknownSync(
       Schema.Struct({

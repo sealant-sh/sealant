@@ -101,10 +101,11 @@ const statusSchema = StrictStruct({
 });
 
 /** Safe failure codes never contain Docker argv, request bodies or WireGuard key material. */
-export class BoatTunnelError extends Error {
-  readonly _tag = "BoatTunnelError";
-  constructor(readonly code: "invalid-input" | "ownership-conflict" | "gateway-unavailable") {
-    super(`Boat resource tunnel: ${code}`);
+export class BoatTunnelError extends Schema.TaggedError<BoatTunnelError>()("BoatTunnelError", {
+  code: Schema.Literals(["invalid-input", "ownership-conflict", "gateway-unavailable"]),
+}) {
+  override get message(): string {
+    return `Boat resource tunnel: ${this.code}`;
   }
 }
 
@@ -272,7 +273,7 @@ export class DockerBoatTunnel implements BoatTunnel {
       }),
     )(raw);
     if (identity.Config.Labels?.[OWNER] !== binding)
-      throw new BoatTunnelError("ownership-conflict");
+      throw new BoatTunnelError({ code: "ownership-conflict" });
     return Schema.decodeUnknownSync(containerSchema)(raw);
   }
   private async ensureNetwork(
@@ -287,7 +288,8 @@ export class DockerBoatTunnel implements BoatTunnel {
     )(subnet.split("/"));
     const octets = address.split(".");
     const lastOctet = Number(octets.pop());
-    if (lastOctet % 2 ** (32 - Number(prefix)) !== 0) throw new BoatTunnelError("invalid-input");
+    if (lastOctet % 2 ** (32 - Number(prefix)) !== 0)
+      throw new BoatTunnelError({ code: "invalid-input" });
     // Docker 28 omits an automatically chosen gateway from network inspection.
     const gateway = [...octets, lastOctet + 1].join(".");
     if (!(await this.exists("network", name))) {
@@ -319,7 +321,7 @@ export class DockerBoatTunnel implements BoatTunnel {
       value.IPAM.Config[0]?.Subnet !== subnet ||
       value.IPAM.Config[0]?.Gateway !== gateway
     )
-      throw new BoatTunnelError("ownership-conflict");
+      throw new BoatTunnelError({ code: "ownership-conflict" });
   }
   /** Replays use the same container, peer and port. Unknown results leave owned obligations in place. */
   ensure(input: BoatTunnelInput): Effect.Effect<BoatTunnelEndpoint, BoatTunnelError> {
@@ -353,7 +355,7 @@ export class DockerBoatTunnel implements BoatTunnel {
             .toString("base64");
           if (peerKey === publicKey) throw new Error();
         } catch {
-          throw new BoatTunnelError("invalid-input");
+          throw new BoatTunnelError({ code: "invalid-input" });
         }
         const name = boatTunnelName(target);
         const binding = bindingOf(target);
@@ -374,7 +376,7 @@ export class DockerBoatTunnel implements BoatTunnel {
           const found = await this.ownedContainer(name, binding);
           const label = found?.Config.Labels[CONFIG];
           if (found !== undefined && label !== configDigest && label !== dialledDigest)
-            throw new BoatTunnelError("ownership-conflict");
+            throw new BoatTunnelError({ code: "ownership-conflict" });
           return found;
         };
         let container = await owned();
@@ -395,10 +397,10 @@ export class DockerBoatTunnel implements BoatTunnel {
           }
           container = await owned();
         }
-        if (container === undefined) throw new BoatTunnelError("gateway-unavailable");
+        if (container === undefined) throw new BoatTunnelError({ code: "gateway-unavailable" });
         const dialled = container.Config.Labels[CONFIG] === dialledDigest;
         const publishedOn = dialled ? "" : publishHost;
-        if (container.Image !== imageId) throw new BoatTunnelError("ownership-conflict");
+        if (container.Image !== imageId) throw new BoatTunnelError({ code: "ownership-conflict" });
         const host = container.HostConfig;
         if (
           host.Privileged ||
@@ -437,7 +439,7 @@ export class DockerBoatTunnel implements BoatTunnel {
             (network) => network !== egress && network !== reachNetworkName(name),
           )
         )
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
         if (!container.State.Running) await this.run(["start", name]);
         const attachments =
           input.link === undefined
@@ -452,7 +454,7 @@ export class DockerBoatTunnel implements BoatTunnel {
             [egress, reachNetworkName(name)].toSorted(),
           )
         )
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
         const reach = await this.network(reachNetworkName(name));
         const subnet = reach.IPAM.Config[0];
         const wanted = new Set([name, ...attachments.map((entry) => entry.container)]);
@@ -464,10 +466,10 @@ export class DockerBoatTunnel implements BoatTunnel {
           Object.values(reach.Containers).some((entry) => !wanted.delete(entry.Name)) ||
           wanted.size !== 0
         )
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
         const egressObserved = await this.network(egress);
         if (Object.values(egressObserved.Containers).some((entry) => entry.Name !== name))
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
         const config = {
           format: "sealant-resource-tunnel-v1",
           binding,
@@ -504,9 +506,9 @@ export class DockerBoatTunnel implements BoatTunnel {
             );
           }
         }
-        if (observed === undefined) throw new BoatTunnelError("gateway-unavailable");
+        if (observed === undefined) throw new BoatTunnelError({ code: "gateway-unavailable" });
         if (!isDeepStrictEqual(observed.config, config))
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
         const receipt = hash(
           JSON.stringify({
             configDigest: dialled ? dialledDigest : configDigest,
@@ -536,7 +538,9 @@ export class DockerBoatTunnel implements BoatTunnel {
         };
       },
       catch: (error) =>
-        error instanceof BoatTunnelError ? error : new BoatTunnelError("gateway-unavailable"),
+        error instanceof BoatTunnelError
+          ? error
+          : new BoatTunnelError({ code: "gateway-unavailable" }),
     });
   }
   /** Removes only the exact target's gateway and networks. Resources and their volumes remain. */
@@ -556,7 +560,7 @@ export class DockerBoatTunnel implements BoatTunnel {
               (entry) => entry.Name !== name && !entry.Name.startsWith("sealres-"),
             )
           )
-            throw new BoatTunnelError("ownership-conflict");
+            throw new BoatTunnelError({ code: "ownership-conflict" });
         }
         if (held !== undefined) await this.run(["rm", "-f", held.Id]);
         await this.options.resources.detachExecutor(name);
@@ -564,7 +568,7 @@ export class DockerBoatTunnel implements BoatTunnel {
         if (await this.exists("network", egress)) {
           const value = await this.network(egress);
           if (value.Labels[OWNER] !== binding || Object.keys(value.Containers).length !== 0)
-            throw new BoatTunnelError("ownership-conflict");
+            throw new BoatTunnelError({ code: "ownership-conflict" });
           await this.run(["network", "rm", egress]);
         }
         await this.options.subnets.release(egress);
@@ -573,10 +577,12 @@ export class DockerBoatTunnel implements BoatTunnel {
           (await this.exists("network", reach)) ||
           (await this.exists("network", egress))
         )
-          throw new BoatTunnelError("ownership-conflict");
+          throw new BoatTunnelError({ code: "ownership-conflict" });
       },
       catch: (error) =>
-        error instanceof BoatTunnelError ? error : new BoatTunnelError("gateway-unavailable"),
+        error instanceof BoatTunnelError
+          ? error
+          : new BoatTunnelError({ code: "gateway-unavailable" }),
     });
   }
 }

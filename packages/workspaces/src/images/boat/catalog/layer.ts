@@ -52,20 +52,25 @@ const mechanism = <A>(
 ): Effect.Effect<A, NativeCatalogError> =>
   Effect.tryPromise({
     try: action,
-    catch: () => new NativeCatalogError("mechanism-failed", id, "native-local-io-failed"),
+    catch: () =>
+      new NativeCatalogError({
+        code: "mechanism-failed",
+        publicationId: id,
+        detail: "native-local-io-failed",
+      }),
   }).pipe(
     Effect.flatMap((result) =>
       result.ok
         ? Effect.succeed(result.value)
         : Effect.fail(
-            new NativeCatalogError(
-              "mechanism-failed",
-              id,
-              result.error.code,
-              result.error.commandFailure,
-              result.error.providerFailure,
-              result.error.identityMismatch,
-            ),
+            new NativeCatalogError({
+              code: "mechanism-failed",
+              publicationId: id,
+              detail: result.error.code,
+              commandFailure: result.error.commandFailure,
+              providerFailure: result.error.providerFailure,
+              identityMismatch: result.error.identityMismatch,
+            }),
           ),
     ),
   );
@@ -154,7 +159,7 @@ export const make: Effect.Effect<
           deploymentId: options.deploymentId,
           scope: input.scope,
         }),
-      catch: () => new NativeCatalogError("invalid-input"),
+      catch: () => new NativeCatalogError({ code: "invalid-input" }),
     });
     const legacy = yield* repo.getActive(key);
     if (
@@ -176,7 +181,10 @@ export const make: Effect.Effect<
           return yield* Effect.fail(repaired.failure);
       } else if (repaired.success === "active-claim" || repaired.success === "active-attempt") {
         return yield* Effect.fail(
-          new NativeCatalogError("publication-pending", legacy.ownership.publicationId),
+          new NativeCatalogError({
+            code: "publication-pending",
+            publicationId: legacy.ownership.publicationId,
+          }),
         );
       }
     }
@@ -187,7 +195,10 @@ export const make: Effect.Effect<
         (error) => error.code === "publication-removing",
         () =>
           Effect.fail(
-            new NativeCatalogError("publication-pending", undefined, "native-publication-removing"),
+            new NativeCatalogError({
+              code: "publication-pending",
+              detail: "native-publication-removing",
+            }),
           ),
       ),
     );
@@ -195,7 +206,9 @@ export const make: Effect.Effect<
     // The account's wallet changed between this catalog's opening and the reservation: the
     // build or the image is the new wallet's, and a catalog that names it does it next time.
     if (!(yield* inThisWallet(id)))
-      return yield* Effect.fail(new NativeCatalogError("publication-pending", id));
+      return yield* Effect.fail(
+        new NativeCatalogError({ code: "publication-pending", publicationId: id }),
+      );
     if (record.state === "ready") {
       const checked = yield* Effect.result(
         mechanism(
@@ -218,21 +231,23 @@ export const make: Effect.Effect<
         yield* repo.rejectReady(record.publication, reason);
         yield* logQuarantine(id, reason, identity);
         return yield* Effect.fail(
-          new NativeCatalogError(
-            "publication-quarantined",
-            id,
-            reason,
-            undefined,
-            undefined,
-            identity,
-          ),
+          new NativeCatalogError({
+            code: "publication-quarantined",
+            publicationId: id,
+            detail: reason,
+            identityMismatch: identity,
+          }),
         );
       }
       return record.publication;
     }
     if (record.state === "superseded")
       return yield* Effect.fail(
-        new NativeCatalogError("publication-build-replaced", id, record.reason ?? undefined),
+        new NativeCatalogError({
+          code: "publication-build-replaced",
+          publicationId: id,
+          detail: record.reason ?? undefined,
+        }),
       );
     if (
       record.state === "quarantined" &&
@@ -241,22 +256,30 @@ export const make: Effect.Effect<
       Result.isSuccess(Schema.decodeUnknownResult(nativeBuildRetryReasonSchema)(record.reason))
     )
       return yield* Effect.fail(
-        new NativeCatalogError(
-          "publication-build-attempts-exhausted",
-          id,
-          record.reason ?? undefined,
-        ),
+        new NativeCatalogError({
+          code: "publication-build-attempts-exhausted",
+          publicationId: id,
+          detail: record.reason ?? undefined,
+        }),
       );
     if (record.state === "quarantined")
       return yield* Effect.fail(
-        new NativeCatalogError("publication-quarantined", id, record.reason ?? undefined),
+        new NativeCatalogError({
+          code: "publication-quarantined",
+          publicationId: id,
+          detail: record.reason ?? undefined,
+        }),
       );
     if (record.state !== "reserved" && record.state !== "building")
-      return yield* Effect.fail(new NativeCatalogError("publication-pending", id));
+      return yield* Effect.fail(
+        new NativeCatalogError({ code: "publication-pending", publicationId: id }),
+      );
     const fresh = record.state === "reserved";
     const claim = yield* repo.claim(id, fresh ? "build" : "reconcile", claimMs);
     if (claim === undefined)
-      return yield* Effect.fail(new NativeCatalogError("publication-pending", id));
+      return yield* Effect.fail(
+        new NativeCatalogError({ code: "publication-pending", publicationId: id }),
+      );
     const work: Effect.Effect<
       {
         readonly artifact: NativePublication["snapshot"];
@@ -270,13 +293,14 @@ export const make: Effect.Effect<
             recovered.kind === "published"
               ? Effect.succeed(recovered)
               : Effect.fail(
-                  new NativeCatalogError(
-                    "mechanism-failed",
-                    id,
-                    recovered.kind === "missing"
-                      ? "native-journal-missing"
-                      : (recovered.failureCode ?? "native-build-abandoned"),
-                  ),
+                  new NativeCatalogError({
+                    code: "mechanism-failed",
+                    publicationId: id,
+                    detail:
+                      recovered.kind === "missing"
+                        ? "native-journal-missing"
+                        : (recovered.failureCode ?? "native-build-abandoned"),
+                  }),
                 ),
           ),
         );
@@ -284,7 +308,9 @@ export const make: Effect.Effect<
     if (Result.isFailure(built)) {
       if (built.failure.detail === "native-attempt-busy") {
         yield* repo.releaseClaim(claim);
-        return yield* Effect.fail(new NativeCatalogError("publication-pending", id));
+        return yield* Effect.fail(
+          new NativeCatalogError({ code: "publication-pending", publicationId: id }),
+        );
       }
       yield* repo.quarantine(claim, failureCode(built.failure));
       yield* logQuarantine(id, failureCode(built.failure), built.failure.identityMismatch);
@@ -324,14 +350,18 @@ export const make: Effect.Effect<
     ownership: NativeBuildOwnership,
   ) {
     if (ownership.key.deploymentId !== options.deploymentId)
-      return yield* Effect.fail(new NativeCatalogError("invalid-input"));
+      return yield* Effect.fail(new NativeCatalogError({ code: "invalid-input" }));
     const record = yield* retention.withdraw(ownership);
-    if (record === undefined) return yield* Effect.fail(new NativeCatalogError("invalid-input"));
+    if (record === undefined)
+      return yield* Effect.fail(new NativeCatalogError({ code: "invalid-input" }));
     if (record.state === "removed") return;
     const result = yield* remove(record);
     if (result !== "removed")
       return yield* Effect.fail(
-        new NativeCatalogError("publication-pending", ownership.publicationId),
+        new NativeCatalogError({
+          code: "publication-pending",
+          publicationId: ownership.publicationId,
+        }),
       );
   });
   type Plan = Pick<NativePublicationKey, "recipeHash" | "runtime" | "assetsHash" | "platform">;
@@ -379,7 +409,7 @@ export const make: Effect.Effect<
     }
     // More workspaces than one pass reads: nothing is removed rather than something wanted.
     return yield* Effect.fail(
-      new NativeCatalogError("mechanism-failed", undefined, "native-retention-unbounded"),
+      new NativeCatalogError({ code: "mechanism-failed", detail: "native-retention-unbounded" }),
     );
   });
   const reap = Effect.fn("sealant.native_image.reap")(function* (
@@ -427,7 +457,11 @@ export const make: Effect.Effect<
       !isDeepStrictEqual(record.ownership, ownership)
     )
       return yield* Effect.fail(
-        new NativeCatalogError("mechanism-failed", id, "native-journal-ownership-unresolved"),
+        new NativeCatalogError({
+          code: "mechanism-failed",
+          publicationId: id,
+          detail: "native-journal-ownership-unresolved",
+        }),
       );
     if (record.state === "removed") return "removed";
     if (record.state === "superseded") return "superseded";
@@ -472,14 +506,12 @@ export const make: Effect.Effect<
         yield* repo.rejectReady(record.publication, reason);
         yield* logQuarantine(id, reason, identity);
         return yield* Effect.fail(
-          new NativeCatalogError(
-            "publication-quarantined",
-            id,
-            reason,
-            undefined,
-            undefined,
-            identity,
-          ),
+          new NativeCatalogError({
+            code: "publication-quarantined",
+            publicationId: id,
+            detail: reason,
+            identityMismatch: identity,
+          }),
         );
       }
       return "verified";
@@ -517,17 +549,23 @@ export const make: Effect.Effect<
           ? "native-journal-missing"
           : (recovered.success.failureCode ?? "native-build-abandoned");
       yield* repo.quarantine(claim, reason);
-      return yield* Effect.fail(new NativeCatalogError("publication-quarantined", id, reason));
+      return yield* Effect.fail(
+        new NativeCatalogError({
+          code: "publication-quarantined",
+          publicationId: id,
+          detail: reason,
+        }),
+      );
     }
     const exact = publication(ownership, recovered.success);
     if (record.publication !== null && !isDeepStrictEqual(record.publication, exact)) {
       yield* repo.quarantine(claim, "native-publication-evidence-mismatch");
       return yield* Effect.fail(
-        new NativeCatalogError(
-          "publication-quarantined",
-          id,
-          "native-publication-evidence-mismatch",
-        ),
+        new NativeCatalogError({
+          code: "publication-quarantined",
+          publicationId: id,
+          detail: "native-publication-evidence-mismatch",
+        }),
       );
     }
     yield* repo.publish(claim, exact);

@@ -5,7 +5,7 @@
 import { createHash } from "node:crypto";
 
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { SealantDB } from "../../client/service.js";
 import {
@@ -19,18 +19,21 @@ import { nativePublications } from "../../schema/native-publications.js";
 import { inWallet } from "../boat-wallets.js";
 
 /** Safe failure codes: never the key, its ciphertext or a provider body. */
-export class BoatAccountStoreError extends Error {
-  readonly _tag = "BoatAccountStoreError";
-  constructor(
-    readonly code:
-      | "unavailable"
-      | "invalid-record"
-      | "not-found"
-      | "removing"
-      | "stale-revision"
-      | "proof-outstanding",
-  ) {
-    super(`Boat account store: ${code}`);
+export class BoatAccountStoreError extends Schema.TaggedError<BoatAccountStoreError>()(
+  "BoatAccountStoreError",
+  {
+    code: Schema.Literals([
+      "unavailable",
+      "invalid-record",
+      "not-found",
+      "removing",
+      "stale-revision",
+      "proof-outstanding",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Boat account store: ${this.code}`;
   }
 }
 
@@ -312,7 +315,9 @@ export const publicationName = sql<
 export const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
   effect.pipe(
     Effect.mapError((error) =>
-      error instanceof BoatAccountStoreError ? error : new BoatAccountStoreError("unavailable"),
+      error instanceof BoatAccountStoreError
+        ? error
+        : new BoatAccountStoreError({ code: "unavailable" }),
     ),
   );
 
@@ -330,7 +335,8 @@ export const makeQueries = (db: SealantDB["Service"]) => {
         .select({ deploymentId: boatAccounts.deploymentId })
         .from(boatAccounts)
         .where(eq(boatAccounts.id, owner.accountId));
-      if (row === undefined) return yield* Effect.fail(new BoatAccountStoreError("not-found"));
+      if (row === undefined)
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "not-found" }));
       return row.deploymentId;
     });
 
@@ -347,7 +353,7 @@ export const makeQueries = (db: SealantDB["Service"]) => {
           .where(eq(boatAccounts.id, owner.accountId))
           .for("update");
         if (row === undefined || row.removedAt !== null)
-          return yield* Effect.fail(new BoatAccountStoreError("not-found"));
+          return yield* Effect.fail(new BoatAccountStoreError({ code: "not-found" }));
         return { row, organization: row.boatOrganization, keyKind: row.keyKind } as const;
       }
       yield* db.insert(boatInstall).values({ id: "install" }).onConflictDoNothing();
@@ -356,7 +362,8 @@ export const makeQueries = (db: SealantDB["Service"]) => {
         .from(boatInstall)
         .where(eq(boatInstall.id, "install"))
         .for("update");
-      if (row === undefined) return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+      if (row === undefined)
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
       return { row: undefined, organization: row.organization, keyKind: row.keyKind } as const;
     });
 

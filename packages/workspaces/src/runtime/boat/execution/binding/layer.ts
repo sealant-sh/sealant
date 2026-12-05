@@ -51,9 +51,10 @@ export const make: Effect.Effect<
       Schema.decodeUnknownSync(boatExecutionTargetSchema)(input),
     );
     let stored = yield* runs.get(target.runId);
-    if (stored === undefined) return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+    if (stored === undefined)
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     if (!isDeepStrictEqual(stored.target, target))
-      return yield* Effect.fail(new BoatExecutionError("target-mismatch"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "target-mismatch" }));
     if (boatRunLaunchPhase(stored) === "none") {
       const key = yield* attempt("invalid-input", () =>
         generateKeyPairSync("rsa", {
@@ -77,10 +78,11 @@ export const make: Effect.Effect<
     }
     const run = yield* bound(stored);
     const phase = boatRunLaunchPhase(run);
-    if (phase === "aborted") return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+    if (phase === "aborted")
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     if (phase !== "exchange") return bindingReceiptOf(target, run.exchangeId);
     if (run.sealedExchange === null || run.exchangePublicKey === null)
-      return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     const request: BoatAgentBindRequest = {
       format: "sealant-bootstrap-v1",
       identity: identity(target),

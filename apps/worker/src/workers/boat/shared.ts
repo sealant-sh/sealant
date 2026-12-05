@@ -400,10 +400,14 @@ export const catalogKey = (accountId: BoatAccountId, wallet: string | null): str
 
 /** A catalog whose owners could not be built, as its callers' catalog failure. */
 export const catalogUnavailable = (error: BoatOwnersUnavailable) =>
-  Effect.fail(new NativeCatalogError("mechanism-failed", undefined, error.message));
+  Effect.fail(new NativeCatalogError({ code: "mechanism-failed", detail: error.message }));
 
 /** The error a check reports when a test's process has no client for it. */
-export const missingCheckClient = new BoatApiError("credential", null, "check_client_missing");
+export const missingCheckClient = new BoatApiError({
+  operation: "credential",
+  status: null,
+  code: "check_client_missing",
+});
 
 /** A process given any client factory of its own (a test) never reaches Boat's real API. */
 export const boatClientsFaked = (input: BoatAssemblyInput): boolean =>

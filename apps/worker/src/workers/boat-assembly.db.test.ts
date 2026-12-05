@@ -81,7 +81,10 @@ const boatWorkspace = (resources?: "none") =>
 
 /** A client factory Boat never answers: every call is refused. */
 const refused = () =>
-  ({ ok: false, error: new BoatApiError("credential", 401, "unauthorized") }) as const;
+  ({
+    ok: false,
+    error: new BoatApiError({ operation: "credential", status: 401, code: "unauthorized" }),
+  }) as const;
 
 describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgres)", () => {
   let db: DB;

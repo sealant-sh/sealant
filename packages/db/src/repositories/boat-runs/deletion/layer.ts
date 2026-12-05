@@ -59,7 +59,7 @@ export const make: Effect.Effect<BoatRunDeletionRepo["Service"], never, SealantD
       // This call sends nothing: the claimant's DELETE, its operation or the absence decides.
       if (state.taken) return undefined;
       return yield* Effect.fail(
-        new BoatRunStoreError(state.startable ? "binding-conflict" : "run-stopped"),
+        new BoatRunStoreError({ code: state.startable ? "binding-conflict" : "run-stopped" }),
       );
     });
 
@@ -112,15 +112,15 @@ export const make: Effect.Effect<BoatRunDeletionRepo["Service"], never, SealantD
       if (recorded !== undefined) return recorded;
       const saved = yield* required(runId);
       if (saved.sandboxId !== operation.sandboxId)
-        return yield* Effect.fail(new BoatRunStoreError("target-conflict"));
+        return yield* Effect.fail(new BoatRunStoreError({ code: "target-conflict" }));
       // Another pass already recorded Boat's absence of it.
       if (saved.absentAt !== null) return saved;
       if (saved.deletionOperationId !== null && saved.deletionOperationId !== operation.id)
-        return yield* Effect.fail(new BoatRunStoreError("target-conflict"));
+        return yield* Effect.fail(new BoatRunStoreError({ code: "target-conflict" }));
       return yield* Effect.fail(
         saved.target !== null && saved.fencedAt === null
-          ? new BoatRunStoreError("binding-conflict")
-          : new BoatRunStoreError("run-stopped"),
+          ? new BoatRunStoreError({ code: "binding-conflict" })
+          : new BoatRunStoreError({ code: "run-stopped" }),
       );
     });
     return BoatRunDeletionRepo.of({

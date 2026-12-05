@@ -213,7 +213,8 @@ export const createNativeRecipe = async (
     if (!loaded.ok) return loaded;
     const asset = (name: string): Uint8Array => {
       const bytes = loaded.value.get(name);
-      if (bytes === undefined) throw new NativeBuildError("native-packaged-asset-missing");
+      if (bytes === undefined)
+        throw new NativeBuildError({ code: "native-packaged-asset-missing" });
       return bytes;
     };
     // The project install runs on the VM's own root: there is no mapped root, the VM is the
@@ -361,9 +362,9 @@ export const createNativeRecipe = async (
     )(error);
     return {
       ok: false,
-      error: new NativeBuildError(
-        Result.isSuccess(code) ? code.success.code : "native-invalid-recipe",
-      ),
+      error: new NativeBuildError({
+        code: Result.isSuccess(code) ? code.success.code : "native-invalid-recipe",
+      }),
     };
   }
 };

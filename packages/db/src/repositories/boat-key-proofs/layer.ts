@@ -20,7 +20,7 @@ const toRecord = ({ boatWallet, boatWalletState, ...row }: ProofRow): BoatKeyPro
 });
 
 const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
-  effect.pipe(Effect.mapError(() => new BoatKeyProofStoreError("unavailable")));
+  effect.pipe(Effect.mapError(() => new BoatKeyProofStoreError({ code: "unavailable" })));
 
 const make: Effect.Effect<BoatKeyProofRepoService, never, SealantDB> = Effect.gen(function* () {
   const db = yield* SealantDB;

@@ -129,7 +129,9 @@ describe("Boat inspect", () => {
         provide: fakeAdapterProvider(
           fakeAdapterServices({
             logged,
-            runs: { getBySandbox: () => Effect.fail(new BoatRunStoreError("unavailable")) },
+            runs: {
+              getBySandbox: () => Effect.fail(new BoatRunStoreError({ code: "unavailable" })),
+            },
           }),
         ),
       }),

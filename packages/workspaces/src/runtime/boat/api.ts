@@ -462,11 +462,17 @@ export class HttpBoatApi implements BoatApi {
         (options.organization !== undefined &&
           !Schema.is(boatOrganizationSchema)(options.organization))
       ) {
-        return { ok: false, error: new BoatApiError("config", null, "invalid_config") };
+        return {
+          ok: false,
+          error: new BoatApiError({ operation: "config", status: null, code: "invalid_config" }),
+        };
       }
       return { ok: true, value: new HttpBoatApi(options, url.href) };
     } catch {
-      return { ok: false, error: new BoatApiError("config", null, "invalid_config") };
+      return {
+        ok: false,
+        error: new BoatApiError({ operation: "config", status: null, code: "invalid_config" }),
+      };
     }
   }
 
@@ -491,7 +497,7 @@ export class HttpBoatApi implements BoatApi {
     ) {
       return Promise.resolve({
         ok: false,
-        error: new BoatApiError("create", null, "invalid_input"),
+        error: new BoatApiError({ operation: "create", status: null, code: "invalid_input" }),
       });
     }
     return this.#request(
@@ -549,7 +555,7 @@ export class HttpBoatApi implements BoatApi {
         return {
           kind: "unknown",
           reason: "inventory-unavailable",
-          error: new BoatApiError("discover", null, "repeated_cursor"),
+          error: new BoatApiError({ operation: "discover", status: null, code: "repeated_cursor" }),
         };
       seenCursors.add(cursor);
     }
@@ -590,7 +596,10 @@ export class HttpBoatApi implements BoatApi {
       cursor = listed.value.pageInfo.nextCursor;
       if (cursor === null) return { kind: "listed", sandboxes: found };
     }
-    return { kind: "unknown", error: new BoatApiError("discover", null, "repeated_cursor") };
+    return {
+      kind: "unknown",
+      error: new BoatApiError({ operation: "discover", status: null, code: "repeated_cursor" }),
+    };
   }
 
   /**
@@ -671,7 +680,7 @@ export class HttpBoatApi implements BoatApi {
     if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) {
       return Promise.resolve({
         ok: false,
-        error: new BoatApiError("execute", null, "invalid_timeout"),
+        error: new BoatApiError({ operation: "execute", status: null, code: "invalid_timeout" }),
       });
     }
     if (seconds > 30) return this.#executeDetached(id, command, seconds, options?.signal);
@@ -749,7 +758,14 @@ export class HttpBoatApi implements BoatApi {
           const status = result.value;
           if (status.status === "lost" || status.known === false) {
             tracked = false;
-            return { ok: false, error: new BoatApiError("commandStatus", 200, "command_lost") };
+            return {
+              ok: false,
+              error: new BoatApiError({
+                operation: "commandStatus",
+                status: 200,
+                code: "command_lost",
+              }),
+            };
           }
           if (!status.running && status.status === "exited") {
             finished = true;
@@ -764,7 +780,14 @@ export class HttpBoatApi implements BoatApi {
             };
           }
           if (status.status !== "running" || !status.running || status.exitCode !== null)
-            return { ok: false, error: new BoatApiError("commandStatus", 200, "invalid_response") };
+            return {
+              ok: false,
+              error: new BoatApiError({
+                operation: "commandStatus",
+                status: 200,
+                code: "invalid_response",
+              }),
+            };
         }
         await delay(1000, undefined, { signal }).catch(() => undefined);
       }
@@ -796,7 +819,10 @@ export class HttpBoatApi implements BoatApi {
     content: BoatSecret | string,
   ): Promise<BoatResult<void>> {
     if (!Schema.is(stagingPathSchema)(path))
-      return { ok: false, error: new BoatApiError("writeFile", null, "invalid_path") };
+      return {
+        ok: false,
+        error: new BoatApiError({ operation: "writeFile", status: null, code: "invalid_path" }),
+      };
     const result = await this.#request(
       "writeFile",
       "PUT",
@@ -813,7 +839,10 @@ export class HttpBoatApi implements BoatApi {
 
   async uploadFile(id: BoatSandboxId, path: string, bytes: Uint8Array): Promise<BoatResult<void>> {
     if (!Schema.is(stagingPathSchema)(path))
-      return { ok: false, error: new BoatApiError("uploadFile", null, "invalid_path") };
+      return {
+        ok: false,
+        error: new BoatApiError({ operation: "uploadFile", status: null, code: "invalid_path" }),
+      };
     const signed = await this.#request(
       "uploadUrl",
       "POST",
@@ -829,7 +858,14 @@ export class HttpBoatApi implements BoatApi {
     if (!signed.ok) return signed;
     const url = parseBoatUrl(signed.value.url);
     if (!url.ok || signed.value.path !== path)
-      return { ok: false, error: new BoatApiError("uploadFile", null, "invalid_provider_url") };
+      return {
+        ok: false,
+        error: new BoatApiError({
+          operation: "uploadFile",
+          status: null,
+          code: "invalid_provider_url",
+        }),
+      };
     let status: number | null = null;
     try {
       const response = await boatFetch(
@@ -846,9 +882,24 @@ export class HttpBoatApi implements BoatApi {
       await response.body?.cancel();
       return response.ok
         ? { ok: true, value: undefined }
-        : { ok: false, error: new BoatApiError("uploadFile", response.status, "upload_failed") };
+        : {
+            ok: false,
+            error: new BoatApiError({
+              operation: "uploadFile",
+              status: response.status,
+              code: "upload_failed",
+            }),
+          };
     } catch (error) {
-      return { ok: false, error: new BoatApiError("uploadFile", status, "transport_error", error) };
+      return {
+        ok: false,
+        error: new BoatApiError({
+          operation: "uploadFile",
+          status,
+          code: "transport_error",
+          cause: error,
+        }),
+      };
     }
   }
 
@@ -973,28 +1024,27 @@ export class HttpBoatApi implements BoatApi {
         // Boat's own code, bounded to its shape; `provider_error` when it sent none.
         return {
           ok: false,
-          error: new BoatApiError(
-            operation,
-            status,
-            boat.code ?? "provider_error",
-            undefined,
-            boat,
-          ),
+          error: new BoatApiError({ operation, status, code: boat.code ?? "provider_error", boat }),
         };
       }
       const parsed = Schema.decodeUnknownResult(schema)(data);
       return Result.isSuccess(parsed)
         ? { ok: true, value: parsed.success }
-        : { ok: false, error: new BoatApiError(operation, status, "invalid_response") };
+        : { ok: false, error: new BoatApiError({ operation, status, code: "invalid_response" }) };
     } catch (error) {
-      const transport = new BoatApiError(operation, status, "transport_error", error);
+      const transport = new BoatApiError({
+        operation,
+        status,
+        code: "transport_error",
+        cause: error,
+      });
       const malformed = new Set(["unknown", "Error", "SyntaxError", "RangeError"]);
       return {
         ok: false,
         error:
           status === null || (transport.causeClass !== null && !malformed.has(transport.causeClass))
             ? transport
-            : new BoatApiError(operation, status, "invalid_response", error),
+            : new BoatApiError({ operation, status, code: "invalid_response", cause: error }),
       };
     }
   }
