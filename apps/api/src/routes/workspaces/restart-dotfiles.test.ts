@@ -7,6 +7,7 @@
  * them (and its image plan loses the managers they need). These tests drive `createWorkspace` and
  * then `restartWorkspace` against one in-memory store, the way the API runs them.
  */
+import { describe, expect, it } from "@effect/vitest";
 import {
   WorkspaceRuntimeRequirementUnsupportedError,
   type CreateWorkspaceRequest,
@@ -57,7 +58,6 @@ import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
 import { planWorkspaceImageBuild, type PackageStandardizer } from "@sealant/workspaces";
 import { Effect, Layer, Result } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import {
@@ -417,74 +417,80 @@ const expectedArchives = [
 ];
 
 describe("restartWorkspace dotfiles", () => {
-  it("preserves a selected image scope on restart and refuses its revocation before another job", async () => {
-    const store = newStore();
-    store.scopeAllowed = true;
-    const domainId = "rdm:00000000-0000-4000-8000-000000000001";
-    await Effect.runPromise(
+  it.effect(
+    "preserves a selected image scope on restart and refuses its revocation before another job",
+    () =>
       Effect.gen(function* () {
-        const owner = "usr_scope_restart";
-        const created = yield* createWorkspace({
-          payload: { ...dotfilesPayload(owner), imageScopeId: domainId },
-          headers: {},
-        });
-        settle(store, store.workspace?.latestRunId ?? "");
-        const restarted = yield* restartWorkspace({
-          workspaceId: created.workspaceId,
-          payload: { ownerUserId: owner },
-        });
-        expect(store.jobs.get(restarted.runId)?.imageScope).toEqual({
-          kind: "resource-domain",
-          domainId,
-        });
-        settle(store, restarted.runId);
-        store.scopeAllowed = false;
-        const count = store.jobs.size;
-        const refused = yield* Effect.result(
-          restartWorkspace({ workspaceId: created.workspaceId, payload: { ownerUserId: owner } }),
-        );
-        expect(Result.isFailure(refused)).toBe(true);
-        expect(store.jobs.size).toBe(count);
-      }).pipe(Effect.provide(makeLayer(store))),
-    );
-  });
-
-  it("stores `runtime.resources` with the workspace on create, and a restart launches with the same answer", async () => {
-    for (const resources of ["none", undefined] as const) {
-      const store = newStore();
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          const owner = `usr_resources_${resources ?? "default"}`;
+        const store = newStore();
+        store.scopeAllowed = true;
+        const domainId = "rdm:00000000-0000-4000-8000-000000000001";
+        yield* Effect.gen(function* () {
+          const owner = "usr_scope_restart";
           const created = yield* createWorkspace({
-            payload: resourcesPayload(owner, resources),
+            payload: { ...dotfilesPayload(owner), imageScopeId: domainId },
             headers: {},
           });
-          const firstRunId = store.workspace?.latestRunId ?? "";
-          // What the worker launches from, and what every later read (a restart, a link) reads.
-          expect(store.jobs.get(firstRunId)?.requestPayload.runtime.resources).toBe(resources);
-          expect(store.snapshots.get(firstRunId)?.runtime.resources).toBe(resources);
-          settle(store, firstRunId);
+          settle(store, store.workspace?.latestRunId ?? "");
           const restarted = yield* restartWorkspace({
             workspaceId: created.workspaceId,
             payload: { ownerUserId: owner },
           });
-          expect(restarted.runId).not.toBe(firstRunId);
-          expect(store.jobs.get(restarted.runId)?.requestPayload.runtime.resources).toBe(resources);
-          expect(store.snapshots.get(restarted.runId)?.runtime.resources).toBe(resources);
-          // Absent stays absent: nothing is written for a workspace created without the option.
-          if (resources === undefined)
-            expect(store.jobs.get(restarted.runId)?.requestPayload.runtime).not.toHaveProperty(
-              "resources",
-            );
-        }).pipe(Effect.provide(makeLayer(store))),
-      );
-    }
-  });
+          expect(store.jobs.get(restarted.runId)?.imageScope).toEqual({
+            kind: "resource-domain",
+            domainId,
+          });
+          settle(store, restarted.runId);
+          store.scopeAllowed = false;
+          const count = store.jobs.size;
+          const refused = yield* Effect.result(
+            restartWorkspace({ workspaceId: created.workspaceId, payload: { ownerUserId: owner } }),
+          );
+          expect(Result.isFailure(refused)).toBe(true);
+          expect(store.jobs.size).toBe(count);
+        }).pipe(Effect.provide(makeLayer(store)));
+      }),
+  );
 
-  it("refuses a `runtime.resources` value it does not know at create", async () => {
-    const store = newStore();
-    const refused = await Effect.runPromise(
-      Effect.result(
+  it.effect(
+    "stores `runtime.resources` with the workspace on create, and a restart launches with the same answer",
+    () =>
+      Effect.gen(function* () {
+        for (const resources of ["none", undefined] as const) {
+          const store = newStore();
+          yield* Effect.gen(function* () {
+            const owner = `usr_resources_${resources ?? "default"}`;
+            const created = yield* createWorkspace({
+              payload: resourcesPayload(owner, resources),
+              headers: {},
+            });
+            const firstRunId = store.workspace?.latestRunId ?? "";
+            // What the worker launches from, and what every later read (a restart, a link) reads.
+            expect(store.jobs.get(firstRunId)?.requestPayload.runtime.resources).toBe(resources);
+            expect(store.snapshots.get(firstRunId)?.runtime.resources).toBe(resources);
+            settle(store, firstRunId);
+            const restarted = yield* restartWorkspace({
+              workspaceId: created.workspaceId,
+              payload: { ownerUserId: owner },
+            });
+            expect(restarted.runId).not.toBe(firstRunId);
+            expect(store.jobs.get(restarted.runId)?.requestPayload.runtime.resources).toBe(
+              resources,
+            );
+            expect(store.snapshots.get(restarted.runId)?.runtime.resources).toBe(resources);
+            // Absent stays absent: nothing is written for a workspace created without the option.
+            if (resources === undefined)
+              expect(store.jobs.get(restarted.runId)?.requestPayload.runtime).not.toHaveProperty(
+                "resources",
+              );
+          }).pipe(Effect.provide(makeLayer(store)));
+        }
+      }),
+  );
+
+  it.effect("refuses a `runtime.resources` value it does not know at create", () =>
+    Effect.gen(function* () {
+      const store = newStore();
+      const refused = yield* Effect.result(
         createWorkspace({
           payload: {
             ownerUserId: "usr_resources_invalid",
@@ -505,30 +511,30 @@ describe("restartWorkspace dotfiles", () => {
           },
           headers: {},
         }),
-      ).pipe(Effect.provide(makeLayer(store))),
-    );
-    expect(Result.isFailure(refused) && refused.failure).toMatchObject({
-      _tag: "WorkspaceBadRequestError",
-    });
-    expect(store.jobs.size).toBe(0);
-  });
+      ).pipe(Effect.provide(makeLayer(store)));
+      expect(Result.isFailure(refused) && refused.failure).toMatchObject({
+        _tag: "WorkspaceBadRequestError",
+      });
+      expect(store.jobs.size).toBe(0);
+    }),
+  );
 
-  it("keeps the archives out of the snapshot and in the build job on create", async () => {
-    const store = newStore();
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("keeps the archives out of the snapshot and in the build job on create", () =>
+    Effect.gen(function* () {
+      const store = newStore();
+      yield* Effect.gen(function* () {
         yield* createWorkspace({ payload: dotfilesPayload("usr_dotfiles_create"), headers: {} });
         const runId = store.workspace?.latestRunId ?? "";
         expect(archivesOf(store.snapshots.get(runId))).toEqual([]);
         expect(archivesOf(store.jobs.get(runId)?.requestPayload)).toEqual(expectedArchives);
-      }).pipe(Effect.provide(makeLayer(store))),
-    );
-  });
+      }).pipe(Effect.provide(makeLayer(store)));
+    }),
+  );
 
-  it("re-stages the previous launch's archives, in order, on the restart's build job", async () => {
-    const store = newStore();
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("re-stages the previous launch's archives, in order, on the restart's build job", () =>
+    Effect.gen(function* () {
+      const store = newStore();
+      yield* Effect.gen(function* () {
         const owner = "usr_dotfiles_restart";
         const created = yield* createWorkspace({ payload: dotfilesPayload(owner), headers: {} });
         const firstRunId = store.workspace?.latestRunId ?? "";
@@ -569,14 +575,14 @@ describe("restartWorkspace dotfiles", () => {
           payload: { ownerUserId: owner },
         });
         expect(archivesOf(store.jobs.get(again.runId)?.requestPayload)).toEqual(expectedArchives);
-      }).pipe(Effect.provide(makeLayer(store))),
-    );
-  });
+      }).pipe(Effect.provide(makeLayer(store)));
+    }),
+  );
 
-  it("refuses a restart whose recorded archives do not parse instead of dropping them", async () => {
-    const store = newStore();
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("refuses a restart whose recorded archives do not parse instead of dropping them", () =>
+    Effect.gen(function* () {
+      const store = newStore();
+      yield* Effect.gen(function* () {
         const owner = "usr_dotfiles_corrupt";
         const created = yield* createWorkspace({ payload: dotfilesPayload(owner), headers: {} });
         const runId = store.workspace?.latestRunId ?? "";
@@ -602,9 +608,9 @@ describe("restartWorkspace dotfiles", () => {
           expect(result.failure.message).toContain("dotfiles archives");
         }
         expect(store.stops).toEqual([]);
-      }).pipe(Effect.provide(makeLayer(store))),
-    );
-  });
+      }).pipe(Effect.provide(makeLayer(store)));
+    }),
+  );
 });
 
 describe("restartWorkspace · the workspace's pinned network policy", () => {

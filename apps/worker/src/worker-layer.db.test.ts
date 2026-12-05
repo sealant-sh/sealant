@@ -11,8 +11,8 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import { describe, expect, layer } from "@effect/vitest";
-import { SealantDB, SealantDBLayer } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { scopedSealantDB } from "@sealant/db/testing/handles";
 import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect";
 
 import { WorkerMainLayer } from "./worker-layer.js";
@@ -53,22 +53,27 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's root layer", () => {
   own.pathname = `/${databaseName}`;
   const url = own.toString();
 
-  /** The suite's own database: created and migrated before its tests, dropped after them. */
+  /**
+   * The suite's own database: created and migrated before its tests, dropped after them. The admin
+   * handle is a scoped one, not a layer, so the root the test builds takes nothing of it.
+   */
   const OwnDatabase = Layer.effectDiscard(
-    Effect.acquireRelease(
-      Effect.gen(function* () {
-        const adminDb = yield* SealantDB;
-        yield* adminDb.execute(`CREATE DATABASE "${databaseName}"`);
-        yield* Effect.promise(() =>
-          runMigrations({ databaseUrl: url, migrationsFolder, log: () => {} }),
-        );
-      }),
-      () =>
-        Effect.flatMap(SealantDB, (adminDb) =>
-          adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`),
-        ).pipe(Effect.orDie),
-    ),
-  ).pipe(Layer.provide(SealantDBLayer.layerFromUrl(admin.toString())));
+    Effect.gen(function* () {
+      const adminDb = yield* scopedSealantDB(admin.toString());
+      yield* Effect.acquireRelease(
+        Effect.gen(function* () {
+          yield* adminDb.execute(`CREATE DATABASE "${databaseName}"`);
+          yield* Effect.promise(() =>
+            runMigrations({ databaseUrl: url, migrationsFolder, log: () => {} }),
+          );
+        }),
+        () =>
+          adminDb
+            .execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`)
+            .pipe(Effect.orDie),
+      );
+    }),
+  );
 
   layer(OwnDatabase, { excludeTestServices: true, timeout: "120 seconds" })((it) => {
     it.effect(

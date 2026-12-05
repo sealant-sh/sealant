@@ -8,6 +8,7 @@
  * Driven against fake repositories, a recording stage channel and a recording wake-up; nothing
  * reaches an executor.
  */
+import { beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   WorkspaceBadGatewayError,
   WorkspaceBadRequestError,
@@ -43,8 +44,7 @@ import {
   SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result, Tracer } from "effect";
-import { beforeAll, describe, expect, it } from "vitest";
+import { Effect, Exit, Layer, Result, Tracer } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import type { RequestPrincipal } from "../../services/service-principals.js";
@@ -133,7 +133,7 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
       }),
   };
   const homes = makeInMemoryCredentialHomes(() => [instance]);
-  const layer = Layer.mergeAll(
+  const serviceLayer = Layer.mergeAll(
     Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
     // The tests' own stage channel stands in for the live one: no daemon is reached.
     Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
@@ -210,42 +210,38 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     payload: Partial<Parameters<typeof routes.applyWorkspaceDotfiles>[0]["payload"]>,
     principal: RequestPrincipal = { kind: "service" },
   ) =>
-    Effect.runPromise(
-      Effect.result(
-        routes
-          .applyWorkspaceDotfiles({
-            workspaceId: workspace.id,
-            payload: {
-              ownerUserId: OWNER,
-              onBehalfOfUserId: "usr_alice",
-              user: "m4lice000",
-              home: HOME,
-              ...payload,
-            },
-            stageChannel: channel,
-          })
-          .pipe(
-            Effect.provide(Layer.merge(layer, testApiEnv())),
-            Effect.provideService(CurrentPrincipal, principal),
-            // A tracer that exports, as the API has with telemetry on: only an exported span is
-            // carried to the job.
-            Effect.withTracer(Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
-          ),
-      ),
+    Effect.result(
+      routes
+        .applyWorkspaceDotfiles({
+          workspaceId: workspace.id,
+          payload: {
+            ownerUserId: OWNER,
+            onBehalfOfUserId: "usr_alice",
+            user: "m4lice000",
+            home: HOME,
+            ...payload,
+          },
+          stageChannel: channel,
+        })
+        .pipe(
+          Effect.provide(Layer.merge(serviceLayer, testApiEnv())),
+          Effect.provideService(CurrentPrincipal, principal),
+          // A tracer that exports, as the API has with telemetry on: only an exported span is
+          // carried to the job.
+          Effect.withTracer(Tracer.make({ span: (options) => new Tracer.NativeSpan(options) })),
+        ),
     );
   /** Records `home` as held by `person`, as a credentials put would. */
   const hold = (home: string, person: string) =>
-    Effect.runPromise(
-      homes.service.withLockedHome({ runId: instance.runId, home }, () =>
-        Effect.succeed({
-          result: undefined,
-          outcome: {
-            kind: "hold" as const,
-            onBehalfOfUserId: person,
-            generation: "g-1",
-          },
-        }),
-      ),
+    homes.service.withLockedHome({ runId: instance.runId, home }, () =>
+      Effect.succeed({
+        result: undefined,
+        outcome: {
+          kind: "hold" as const,
+          onBehalfOfUserId: person,
+          generation: "g-1",
+        },
+      }),
     );
   return {
     apply,
@@ -277,203 +273,240 @@ const failed = <A, E>(result: Result.Result<A, E>): E => {
 const ARCHIVE = Buffer.from("a dotfiles archive, secret-ish", "utf8").toString("base64");
 
 describe("applyWorkspaceDotfiles", () => {
-  it("stages the archives over stdin, queues a dotfiles run naming only the staged directory", async () => {
-    const world = newWorld();
-    const run = succeeded(
-      await world.apply({
-        archives: [{ data: ARCHIVE, manager: "copy" }],
-        repository: { url: "https://github.com/acme/dots.git", ref: "main" },
-      }),
-    );
-    expect(run.harnessId).toBe("dotfiles");
-    expect(run.status).toBe("queued");
-    expect(world.staged).toHaveLength(1);
-    const [stage] = world.staged;
-    // The bytes go over stdin; the script names the user, the home and the run's staging id only.
-    expect(stage?.script).not.toContain(ARCHIVE);
-    expect(stage?.script).toContain("user='m4lice000'");
-    expect(stage?.script).toContain(`home='${HOME}'`);
-    expect(stage?.script).toContain(run.runId);
-    expect(stage?.stdin.split("\n")).toContain(ARCHIVE);
-    expect(world.published).toEqual([
-      {
-        runId: run.runId,
-        dotfiles: {
-          user: "m4lice000",
-          home: HOME,
-          archiveDir: dotfilesStagePath(run.runId),
-          repository: {
-            url: "https://github.com/acme/dots.git",
-            reference: "main",
-            bootstrap: true,
+  it.effect(
+    "stages the archives over stdin, queues a dotfiles run naming only the staged directory",
+    () =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        const run = succeeded(
+          yield* world.apply({
+            archives: [{ data: ARCHIVE, manager: "copy" }],
+            repository: { url: "https://github.com/acme/dots.git", ref: "main" },
+          }),
+        );
+        expect(run.harnessId).toBe("dotfiles");
+        expect(run.status).toBe("queued");
+        expect(world.staged).toHaveLength(1);
+        const [stage] = world.staged;
+        // The bytes go over stdin; the script names the user, the home and the run's staging id only.
+        expect(stage?.script).not.toContain(ARCHIVE);
+        expect(stage?.script).toContain("user='m4lice000'");
+        expect(stage?.script).toContain(`home='${HOME}'`);
+        expect(stage?.script).toContain(run.runId);
+        expect(stage?.stdin.split("\n")).toContain(ARCHIVE);
+        expect(world.published).toEqual([
+          {
+            runId: run.runId,
+            dotfiles: {
+              user: "m4lice000",
+              home: HOME,
+              archiveDir: dotfilesStagePath(run.runId),
+              repository: {
+                url: "https://github.com/acme/dots.git",
+                reference: "main",
+                bootstrap: true,
+              },
+            },
+            // The run's execution continues the apply's trace.
+            trace: { traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/) },
           },
-        },
-        // The run's execution continues the apply's trace.
-        trace: { traceparent: expect.stringMatching(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/) },
-      },
-    ]);
-    // Nothing of an archive reaches the dispatch.
-    expect(JSON.stringify(world.published)).not.toContain(ARCHIVE);
-    expect(world.cleanups).toEqual([]);
-  });
-
-  it("applies a repository alone with nothing staged", async () => {
-    const world = newWorld();
-    const run = succeeded(
-      await world.apply({
-        repository: { url: "https://github.com/acme/dots.git", bootstrap: false },
+        ]);
+        // Nothing of an archive reaches the dispatch.
+        expect(JSON.stringify(world.published)).not.toContain(ARCHIVE);
+        expect(world.cleanups).toEqual([]);
       }),
-    );
-    expect(world.staged[0]?.stdin).toBe("");
-    expect(world.published[0]?.dotfiles).toEqual({
-      user: "m4lice000",
-      home: HOME,
-      repository: { url: "https://github.com/acme/dots.git", bootstrap: false },
-    });
-    expect(run.runId.startsWith("run_")).toBe(true);
-  });
+  );
 
-  it("refuses root, a home under /workspace and an empty apply before reaching the executor", async () => {
-    const world = newWorld();
-    for (const payload of [
-      { user: "root", archives: [{ data: ARCHIVE }] },
-      { user: "0", archives: [{ data: ARCHIVE }] },
-      { home: "/workspace/home/m", archives: [{ data: ARCHIVE }] },
-      { home: "/home/../root", archives: [{ data: ARCHIVE }] },
-      {},
-    ]) {
-      const refusal = failed(await world.apply(payload));
-      expect(refusal).toBeInstanceOf(WorkspaceBadRequestError);
-    }
-    expect(world.staged).toEqual([]);
-    expect(world.created).toEqual([]);
-  });
+  it.effect("applies a repository alone with nothing staged", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      const run = succeeded(
+        yield* world.apply({
+          repository: { url: "https://github.com/acme/dots.git", bootstrap: false },
+        }),
+      );
+      expect(world.staged[0]?.stdin).toBe("");
+      expect(world.published[0]?.dotfiles).toEqual({
+        user: "m4lice000",
+        home: HOME,
+        repository: { url: "https://github.com/acme/dots.git", bootstrap: false },
+      });
+      expect(run.runId.startsWith("run_")).toBe(true);
+    }),
+  );
 
-  it("answers dotfiles-user-unsupported when the daemon cannot apply as a user", async () => {
-    const world = newWorld({ supported: false, exitCode: undefined });
-    const refusal = failed(await world.apply({ archives: [{ data: ARCHIVE }] }));
-    expect(refusal).toMatchObject({
-      _tag: "WorkspaceConflictError",
-      code: "dotfiles-user-unsupported",
-    });
-    expect(world.created).toEqual([]);
-  });
+  it.effect(
+    "refuses root, a home under /workspace and an empty apply before reaching the executor",
+    () =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        for (const payload of [
+          { user: "root", archives: [{ data: ARCHIVE }] },
+          { user: "0", archives: [{ data: ARCHIVE }] },
+          { home: "/workspace/home/m", archives: [{ data: ARCHIVE }] },
+          { home: "/home/../root", archives: [{ data: ARCHIVE }] },
+          {},
+        ]) {
+          const refusal = failed(yield* world.apply(payload));
+          expect(refusal).toBeInstanceOf(WorkspaceBadRequestError);
+        }
+        expect(world.staged).toEqual([]);
+        expect(world.created).toEqual([]);
+      }),
+  );
 
-  it("names the stage script's refusals with stable codes and queues nothing", async () => {
-    for (const [exitCode, code] of [
-      [DOTFILES_STAGE_EXIT.unknownUser, "user-unknown"],
-      [DOTFILES_STAGE_EXIT.rootUser, "user-root"],
-      [DOTFILES_STAGE_EXIT.homeMismatch, "home-mismatch"],
-      [DOTFILES_STAGE_EXIT.homeUnusable, "home-unusable"],
-    ] as const) {
-      const world = newWorld({ exitCode });
-      const refusal = failed(await world.apply({ archives: [{ data: ARCHIVE }] }));
-      expect(refusal).toMatchObject({ _tag: "WorkspaceConflictError", code });
+  it.effect("answers dotfiles-user-unsupported when the daemon cannot apply as a user", () =>
+    Effect.gen(function* () {
+      const world = newWorld({ supported: false, exitCode: undefined });
+      const refusal = failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+      expect(refusal).toMatchObject({
+        _tag: "WorkspaceConflictError",
+        code: "dotfiles-user-unsupported",
+      });
       expect(world.created).toEqual([]);
-      expect(world.published).toEqual([]);
-    }
-  });
+    }),
+  );
 
-  it("answers a bad gateway when the executor does not confirm the staging", async () => {
-    const world = newWorld("throw");
-    expect(failed(await world.apply({ archives: [{ data: ARCHIVE }] }))).toBeInstanceOf(
-      WorkspaceBadGatewayError,
-    );
-    const odd = newWorld({ exitCode: 1 });
-    expect(failed(await odd.apply({ archives: [{ data: ARCHIVE }] }))).toBeInstanceOf(
-      WorkspaceBadGatewayError,
-    );
-  });
+  it.effect("names the stage script's refusals with stable codes and queues nothing", () =>
+    Effect.gen(function* () {
+      for (const [exitCode, code] of [
+        [DOTFILES_STAGE_EXIT.unknownUser, "user-unknown"],
+        [DOTFILES_STAGE_EXIT.rootUser, "user-root"],
+        [DOTFILES_STAGE_EXIT.homeMismatch, "home-mismatch"],
+        [DOTFILES_STAGE_EXIT.homeUnusable, "home-unusable"],
+      ] as const) {
+        const world = newWorld({ exitCode });
+        const refusal = failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+        expect(refusal).toMatchObject({ _tag: "WorkspaceConflictError", code });
+        expect(world.created).toEqual([]);
+        expect(world.published).toEqual([]);
+      }
+    }),
+  );
 
-  it("removes the staged archives when the run and its dispatch are not created", async () => {
-    const world = newWorld();
-    world.failCreate();
-    const refusal = failed(await world.apply({ archives: [{ data: ARCHIVE }] }));
-    expect(refusal).toBeInstanceOf(WorkspaceInternalServerError);
-    expect(world.created).toEqual([]);
-    expect(world.cleanups).toHaveLength(1);
-    expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
-  });
+  it.effect("answers a bad gateway when the executor does not confirm the staging", () =>
+    Effect.gen(function* () {
+      const world = newWorld("throw");
+      expect(failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }))).toBeInstanceOf(
+        WorkspaceBadGatewayError,
+      );
+      const odd = newWorld({ exitCode: 1 });
+      expect(failed(yield* odd.apply({ archives: [{ data: ARCHIVE }] }))).toBeInstanceOf(
+        WorkspaceBadGatewayError,
+      );
+    }),
+  );
 
-  it.each([
+  it.effect("removes the staged archives when the run and its dispatch are not created", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      world.failCreate();
+      const refusal = failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+      expect(refusal).toBeInstanceOf(WorkspaceInternalServerError);
+      expect(world.created).toEqual([]);
+      expect(world.cleanups).toHaveLength(1);
+      expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
+    }),
+  );
+
+  it.effect.each([
     ["a defect", "die"],
     ["an interruption", "interrupt"],
   ] as const)(
     "removes the staged archives when creating the run ends in %s, not a typed failure",
-    async (_end, how) => {
-      const world = newWorld();
-      world.failCreate(how);
-      await expect(world.apply({ archives: [{ data: ARCHIVE }] })).rejects.toBeDefined();
-      expect(world.created).toEqual([]);
-      expect(world.cleanups).toHaveLength(1);
-      expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
-    },
+    ([_end, how]) =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        world.failCreate(how);
+        expect(
+          Exit.isFailure(yield* Effect.exit(world.apply({ archives: [{ data: ARCHIVE }] }))),
+        ).toBe(true);
+        expect(world.created).toEqual([]);
+        expect(world.cleanups).toHaveLength(1);
+        expect(world.cleanups[0]).toMatch(/^rm -rf -- '/);
+      }),
   );
 
-  it("answers the queued run when its wake-up is lost: its dispatch committed with it", async () => {
-    const world = newWorld();
-    world.failWake();
-    const run = succeeded(await world.apply({ archives: [{ data: ARCHIVE }] }));
-    expect(run.status).toBe("queued");
-    // The worker's reaper wakes the dispatch again; the archives stay for it.
-    expect(world.published).toHaveLength(1);
-    expect(world.published[0]?.runId).toBe(run.runId);
-    expect(world.wakes).toEqual([]);
-    expect(world.cleanups).toEqual([]);
-    expect(world.failedRuns).toEqual([]);
-  });
+  it.effect("answers the queued run when its wake-up is lost: its dispatch committed with it", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      world.failWake();
+      const run = succeeded(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+      expect(run.status).toBe("queued");
+      // The worker's reaper wakes the dispatch again; the archives stay for it.
+      expect(world.published).toHaveLength(1);
+      expect(world.published[0]?.runId).toBe(run.runId);
+      expect(world.wakes).toEqual([]);
+      expect(world.cleanups).toEqual([]);
+      expect(world.failedRuns).toEqual([]);
+    }),
+  );
 
-  it("answers another owner's workspace as not found", async () => {
-    const world = newWorld();
-    const refusal = failed(
-      await world.apply({ ownerUserId: "usr_someone_else", archives: [{ data: ARCHIVE }] }),
-    );
-    expect(refusal).toBeInstanceOf(WorkspaceNotFoundError);
-  });
+  it.effect("answers another owner's workspace as not found", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      const refusal = failed(
+        yield* world.apply({ ownerUserId: "usr_someone_else", archives: [{ data: ARCHIVE }] }),
+      );
+      expect(refusal).toBeInstanceOf(WorkspaceNotFoundError);
+    }),
+  );
 
-  it("refuses a gateway or user-token principal: only a service key applies a person's dotfiles", async () => {
-    const world = newWorld();
-    const principals: readonly RequestPrincipal[] = [{ kind: "gateway" }, { kind: "bearer" }];
-    for (const principal of principals) {
-      expect(
-        failed(await world.apply({ archives: [{ data: ARCHIVE }] }, principal)),
-      ).toBeInstanceOf(WorkspaceForbiddenError);
-    }
-    expect(world.staged).toEqual([]);
-  });
+  it.effect(
+    "refuses a gateway or user-token principal: only a service key applies a person's dotfiles",
+    () =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        const principals: readonly RequestPrincipal[] = [{ kind: "gateway" }, { kind: "bearer" }];
+        for (const principal of principals) {
+          expect(
+            failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }, principal)),
+          ).toBeInstanceOf(WorkspaceForbiddenError);
+        }
+        expect(world.staged).toEqual([]);
+      }),
+  );
 
-  it("refuses a repository URL with a credential in it, before anything is queued", async () => {
-    const world = newWorld();
-    for (const url of [
-      "https://x-access-token:ghp_secret@github.com/acme/dots.git",
-      "https://ghp_secret@github.com/acme/dots.git",
-    ]) {
-      const refusal = failed(await world.apply({ repository: { url } }));
-      expect(refusal).toBeInstanceOf(WorkspaceBadRequestError);
-      expect(JSON.stringify(refusal)).not.toContain("ghp_secret");
-    }
-    expect(world.staged).toEqual([]);
-    expect(world.published).toEqual([]);
-  });
+  it.effect("refuses a repository URL with a credential in it, before anything is queued", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      for (const url of [
+        "https://x-access-token:ghp_secret@github.com/acme/dots.git",
+        "https://ghp_secret@github.com/acme/dots.git",
+      ]) {
+        const refusal = failed(yield* world.apply({ repository: { url } }));
+        expect(refusal).toBeInstanceOf(WorkspaceBadRequestError);
+        expect(JSON.stringify(refusal)).not.toContain("ghp_secret");
+      }
+      expect(world.staged).toEqual([]);
+      expect(world.published).toEqual([]);
+    }),
+  );
 
-  it("refuses a home whose logins another person holds, and applies into one its own person holds", async () => {
-    const world = newWorld();
-    await world.hold(HOME, "usr_bob");
-    expect(failed(await world.apply({ archives: [{ data: ARCHIVE }] }))).toMatchObject({
-      _tag: "WorkspaceConflictError",
-      code: "home-held",
-    });
-    expect(world.staged).toEqual([]);
-    const own = newWorld();
-    await own.hold(HOME, "usr_alice");
-    succeeded(await own.apply({ archives: [{ data: ARCHIVE }] }));
-  });
+  it.effect(
+    "refuses a home whose logins another person holds, and applies into one its own person holds",
+    () =>
+      Effect.gen(function* () {
+        const world = newWorld();
+        yield* world.hold(HOME, "usr_bob");
+        expect(failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }))).toMatchObject({
+          _tag: "WorkspaceConflictError",
+          code: "home-held",
+        });
+        expect(world.staged).toEqual([]);
+        const own = newWorld();
+        yield* own.hold(HOME, "usr_alice");
+        succeeded(yield* own.apply({ archives: [{ data: ARCHIVE }] }));
+      }),
+  );
 
-  it("records on the run whose dotfiles it applied, as whom, and where", async () => {
-    const world = newWorld();
-    succeeded(await world.apply({ archives: [{ data: ARCHIVE }] }));
-    expect(world.created[0]?.metadata).toEqual({
-      dotfiles: { onBehalfOfUserId: "usr_alice", user: "m4lice000", home: HOME },
-    });
-  });
+  it.effect("records on the run whose dotfiles it applied, as whom, and where", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      succeeded(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+      expect(world.created[0]?.metadata).toEqual({
+        dotfiles: { onBehalfOfUserId: "usr_alice", user: "m4lice000", home: HOME },
+      });
+    }),
+  );
 });

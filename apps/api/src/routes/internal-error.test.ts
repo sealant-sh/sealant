@@ -4,11 +4,11 @@
  * into its error, so copying that again would hand the caller the SQL and every value bound to it.
  * The server's log keeps the whole failure.
  */
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { SshKeyInternalServerError } from "@sealant/api-contracts";
 import { SshKeyRepo, SshKeyRepoUnexpectedError, type SshKeyRepoService } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Cause, Effect, Layer, Logger } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
 
 import { serveControlPlane } from "./control-plane.fixture.js";
 import { internalErrors } from "./internal-error.js";
@@ -60,27 +60,29 @@ describe("a route whose query fails", () => {
 });
 
 describe("internalErrors", () => {
-  it("logs the failure with its cause and fails with only the route's sentence", async () => {
-    const logged: Array<{ readonly message: unknown; readonly cause: Cause.Cause<unknown> }> = [];
-    const capture = Logger.make(({ message, cause }) => {
-      logged.push({ message, cause });
-    });
-    const { withInternalError } = internalErrors(
-      (message) => new SshKeyInternalServerError({ message }),
-    );
+  it.effect("logs the failure with its cause and fails with only the route's sentence", () =>
+    Effect.gen(function* () {
+      const logged: Array<{ readonly message: unknown; readonly cause: Cause.Cause<unknown> }> = [];
+      const capture = Logger.make(({ message, cause }) => {
+        logged.push({ message, cause });
+      });
+      const { withInternalError } = internalErrors(
+        (message) => new SshKeyInternalServerError({ message }),
+      );
 
-    const failure = await Effect.runPromise(
-      withInternalError(Effect.fail(queryFailure()), "Failed to list SSH keys.").pipe(
-        Effect.flip,
-        Effect.provide(Logger.layer([capture])),
-      ),
-    );
+      const failure = yield* withInternalError(
+        Effect.fail(queryFailure()),
+        "Failed to list SSH keys.",
+      ).pipe(Effect.flip, Effect.provide(Logger.layer([capture])));
 
-    expect(failure).toEqual(new SshKeyInternalServerError({ message: "Failed to list SSH keys." }));
-    expect(logged).toHaveLength(1);
-    expect(logged[0]?.message).toEqual(["Failed to list SSH keys."]);
-    const loggedError = Cause.squash(logged[0]?.cause ?? Cause.empty);
-    expect(loggedError).toBeInstanceOf(SshKeyRepoUnexpectedError);
-    expect(loggedError).toMatchObject({ message: expect.stringContaining(PARAM) });
-  });
+      expect(failure).toEqual(
+        new SshKeyInternalServerError({ message: "Failed to list SSH keys." }),
+      );
+      expect(logged).toHaveLength(1);
+      expect(logged[0]?.message).toEqual(["Failed to list SSH keys."]);
+      const loggedError = Cause.squash(logged[0]?.cause ?? Cause.empty);
+      expect(loggedError).toBeInstanceOf(SshKeyRepoUnexpectedError);
+      expect(loggedError).toMatchObject({ message: expect.stringContaining(PARAM) });
+    }),
+  );
 });

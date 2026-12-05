@@ -2,9 +2,9 @@
  * Signalling a session over HTTP, and how a closed session's run records its end, against a
  * recording daemon and in-memory rows.
  */
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it } from "vitest";
 
 import {
   close,
@@ -68,19 +68,21 @@ describe("a closed session's run", () => {
     expect(h.recorded.runExits).toEqual([{ exitSignal: 1 }]);
   });
 
-  it("records no exit code when its exit is never recorded", async () => {
-    const { h, sessionId } = await opened({ exit: undefined });
+  it.effect("records no exit code when its exit is never recorded", () =>
+    Effect.gen(function* () {
+      const { h, sessionId } = yield* Effect.promise(() => opened({ exit: undefined }));
 
-    // The close waits for the exit on the clock; a test clock, moved on, runs the wait out.
-    const exit = await Effect.runPromiseExit(
-      Effect.gen(function* () {
-        yield* Effect.forkChild(Effect.forever(TestClock.adjust("250 millis")));
-        return yield* closing(sessionId, h);
-      }).pipe(Effect.provide(TestClock.layer())),
-    );
+      // The close waits for the exit on the clock; a test clock, moved on, runs the wait out.
+      const exit = yield* Effect.exit(
+        Effect.gen(function* () {
+          yield* Effect.forkChild(Effect.forever(TestClock.adjust("250 millis")));
+          return yield* closing(sessionId, h);
+        }).pipe(Effect.provide(TestClock.layer())),
+      );
 
-    expect(Exit.isSuccess(exit)).toBe(true);
-    expect(h.recorded.runExits).toEqual([{ exitUnrecorded: true }]);
-    expect(h.recorded.row?.status).toBe("exited");
-  });
+      expect(Exit.isSuccess(exit)).toBe(true);
+      expect(h.recorded.runExits).toEqual([{ exitUnrecorded: true }]);
+      expect(h.recorded.row?.status).toBe("exited");
+    }),
+  );
 });

@@ -3,6 +3,7 @@
  * changes nothing, but a redelivery of one whose processing failed (here, the installation's
  * repositories could not be listed) runs it again, as GitHub's redelivery is its retry.
  */
+import { describe, expect, it } from "@effect/vitest";
 import {
   GitHubInstallationRepo,
   GitHubInstallationRepositoryCacheRepo,
@@ -17,7 +18,6 @@ import {
   GitHubSourceIntegrationService,
 } from "@sealant/source-integrations";
 import { Deferred, Effect, Fiber, Layer, Result } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { handleWebhook } from "./github.module.js";
 
@@ -43,7 +43,7 @@ const world = (failures: number, hold?: Deferred.Deferred<void>) => {
     externalInstallationId: "42",
     status: "active",
   });
-  const layer = Layer.mergeAll(
+  const serviceLayer = Layer.mergeAll(
     Layer.succeed(
       GitHubSourceIntegrationService,
       fakeService({
@@ -137,68 +137,74 @@ const world = (failures: number, hold?: Deferred.Deferred<void>) => {
     Layer.succeed(RepositoryProfileRepo, fakeService({})),
   );
   const delivering = (deliveryId: string) =>
-    handleWebhook(installationEvent(deliveryId)).pipe(Effect.result, Effect.provide(layer));
-  const deliver = (deliveryId: string) => Effect.runPromise(delivering(deliveryId));
+    handleWebhook(installationEvent(deliveryId)).pipe(Effect.result, Effect.provide(serviceLayer));
+  const deliver = (deliveryId: string) => delivering(deliveryId);
   return { deliver, delivering, deliveries, listings: () => listings };
 };
 
 describe("a GitHub webhook delivery", () => {
-  it("runs again when GitHub redelivers one whose processing failed", async () => {
-    const github = world(1);
+  it.effect("runs again when GitHub redelivers one whose processing failed", () =>
+    Effect.gen(function* () {
+      const github = world(1);
 
-    const first = await github.deliver("dlv_1");
-    expect(Result.isFailure(first)).toBe(true);
-    expect(github.deliveries.get("dlv_1")?.status).toBe("failed");
+      const first = yield* github.deliver("dlv_1");
+      expect(Result.isFailure(first)).toBe(true);
+      expect(github.deliveries.get("dlv_1")?.status).toBe("failed");
 
-    const redelivered = await github.deliver("dlv_1");
-    expect(redelivered).toMatchObject({
-      _tag: "Success",
-      success: { deliveryId: "dlv_1", status: "processed" },
-    });
-    expect(github.listings()).toBe(2);
-    expect(github.deliveries.get("dlv_1")).toMatchObject({
-      status: "processed",
-      errorMessage: null,
-    });
-  });
+      const redelivered = yield* github.deliver("dlv_1");
+      expect(redelivered).toMatchObject({
+        _tag: "Success",
+        success: { deliveryId: "dlv_1", status: "processed" },
+      });
+      expect(github.listings()).toBe(2);
+      expect(github.deliveries.get("dlv_1")).toMatchObject({
+        status: "processed",
+        errorMessage: null,
+      });
+    }),
+  );
 
-  it("changes nothing when GitHub redelivers one already processed", async () => {
-    const github = world(0);
+  it.effect("changes nothing when GitHub redelivers one already processed", () =>
+    Effect.gen(function* () {
+      const github = world(0);
 
-    await github.deliver("dlv_2");
-    const redelivered = await github.deliver("dlv_2");
+      yield* github.deliver("dlv_2");
+      const redelivered = yield* github.deliver("dlv_2");
 
-    expect(redelivered).toMatchObject({
-      _tag: "Success",
-      success: { deliveryId: "dlv_2", status: "processed" },
-    });
-    // The installation's repositories were synced once.
-    expect(github.listings()).toBe(1);
-  });
+      expect(redelivered).toMatchObject({
+        _tag: "Success",
+        success: { deliveryId: "dlv_2", status: "processed" },
+      });
+      // The installation's repositories were synced once.
+      expect(github.listings()).toBe(1);
+    }),
+  );
 
-  it("is processed once when GitHub redelivers it while the first delivery is still processing", async () => {
-    const hold = Effect.runSync(Deferred.make<void>());
-    const github = world(0, hold);
-
-    const outcome = await Effect.runPromise(
+  it.effect(
+    "is processed once when GitHub redelivers it while the first delivery is still processing",
+    () =>
       Effect.gen(function* () {
-        const first = yield* Effect.forkChild(github.delivering("dlv_3"));
-        yield* Effect.repeat(Effect.yieldNow, { times: 50 });
-        const redelivered = yield* github.delivering("dlv_3");
-        yield* Deferred.succeed(hold, undefined);
-        return { redelivered, first: yield* Fiber.join(first) };
-      }),
-    );
+        const hold = Effect.runSync(Deferred.make<void>());
+        const github = world(0, hold);
 
-    expect(outcome.redelivered).toMatchObject({
-      _tag: "Success",
-      success: { deliveryId: "dlv_3", status: "received" },
-    });
-    expect(outcome.first).toMatchObject({
-      _tag: "Success",
-      success: { deliveryId: "dlv_3", status: "processed" },
-    });
-    expect(github.listings()).toBe(1);
-    expect(github.deliveries.get("dlv_3")?.status).toBe("processed");
-  });
+        const outcome = yield* Effect.gen(function* () {
+          const first = yield* Effect.forkChild(github.delivering("dlv_3"));
+          yield* Effect.repeat(Effect.yieldNow, { times: 50 });
+          const redelivered = yield* github.delivering("dlv_3");
+          yield* Deferred.succeed(hold, undefined);
+          return { redelivered, first: yield* Fiber.join(first) };
+        });
+
+        expect(outcome.redelivered).toMatchObject({
+          _tag: "Success",
+          success: { deliveryId: "dlv_3", status: "received" },
+        });
+        expect(outcome.first).toMatchObject({
+          _tag: "Success",
+          success: { deliveryId: "dlv_3", status: "processed" },
+        });
+        expect(github.listings()).toBe(1);
+        expect(github.deliveries.get("dlv_3")?.status).toBe("processed");
+      }),
+  );
 });
