@@ -50,12 +50,13 @@ import { testApiEnv } from "../../config/api-env.fixture.js";
 import type { RequestPrincipal } from "../../services/service-principals.js";
 
 let routes: typeof import("./workspace-dotfiles.js");
-let RunExecPublisherService: (typeof import("../../services/control-plane-capabilities.js"))["RunExecPublisherService"];
+let RunExecPublisherService: (typeof import("../../services/control-plane-capabilities/service.js"))["RunExecPublisherService"];
 let CurrentPrincipal: (typeof import("../../services/service-principals.js"))["CurrentPrincipal"];
 
 beforeAll(async () => {
   routes = await import("./workspace-dotfiles.js");
-  ({ RunExecPublisherService } = await import("../../services/control-plane-capabilities.js"));
+  ({ RunExecPublisherService } =
+    await import("../../services/control-plane-capabilities/service.js"));
   ({ CurrentPrincipal } = await import("../../services/service-principals.js"));
 });
 

@@ -19,7 +19,6 @@ import {
   type DB,
   parseSubnetPool,
   ResourceDomainRepo,
-  ResourceDomainRepoLive,
   type ResourceInstanceRecord,
   ResourceInstanceRepo,
   type ResourceInstanceRepoService,
@@ -33,6 +32,7 @@ import {
   ResourceNetworkRepo,
   ResourceNetworkRepoLayer,
   type ResourceNetworkRepoService,
+  ResourceDomainRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
@@ -109,7 +109,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
             ResourceInstanceRepoLayer.layer,
             ResourceLinkRepoLayer.layer,
             ResourceNetworkRepoLayer.layer,
-            ResourceDomainRepoLive,
+            ResourceDomainRepoLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),

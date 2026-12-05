@@ -1,7 +1,8 @@
 import { Console, Effect } from "effect";
 import { Argument, Command } from "effect/cli";
 
-import { CliConfigStoreService, CONFIG_KEYS, currentSettings } from "../config.js";
+import { CliConfigStoreService } from "../config-store/service.js";
+import { CONFIG_KEYS, currentSettings } from "../config.js";
 import { CliFailure } from "../errors.js";
 import { isColorEnabled, makePalette, renderTable } from "../render.js";
 

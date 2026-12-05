@@ -11,7 +11,7 @@
 import type { SessionEnded, SessionWire } from "@sealant/api-contracts";
 import { Deferred, Effect, Option, Stream } from "effect";
 
-import { SealantConfig } from "../effect/config.js";
+import { SealantConfig } from "../effect/config/service.js";
 import {
   closeSessionOp,
   getSessionOp,

@@ -6,7 +6,7 @@
  */
 import type { Effect } from "effect";
 
-import type { ControlPlaneClient } from "./api-client.js";
+import type { ControlPlaneClient } from "./api-client/service.js";
 import type { Transported } from "./errors.js";
 
 export type EndpointError<

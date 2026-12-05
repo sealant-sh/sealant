@@ -15,7 +15,6 @@ import {
   SealantDB,
   user,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceBuildJobRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -27,6 +26,7 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  WorkspaceAttemptRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -146,7 +146,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         WorkspaceRuntimeInstanceRepoLayer.layer,
         WorkspaceRuntimeLaunchRepoLayer.layer,
         WorkspaceRuntimeRemainsRepoLayer.layer,
-        WorkspaceAttemptRepoLive,
+        WorkspaceAttemptRepoLayer.layer,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
       const run = <A, E>(
         effect: Effect.Effect<

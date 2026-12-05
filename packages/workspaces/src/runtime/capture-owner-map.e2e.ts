@@ -36,11 +36,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantSession,
-} from "../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantSession } from "../sealantd/runtime/service.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import { startCaptureChannel, type CaptureChannel } from "./capture-channel.fixture.js";
 import {
@@ -125,7 +122,7 @@ const withDaemon = <A, E>(
         const session = yield* runtime.connect(sealantTargetForDockerContainer(containerId));
         return yield* use(session);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
   );
 
 /** What the daemon reports of its own privilege posture (`runtime.getCapabilities`). */

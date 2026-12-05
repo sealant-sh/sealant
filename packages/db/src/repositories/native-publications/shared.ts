@@ -18,7 +18,7 @@ import {
 import { and, eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { SealantDB } from "../../client.js";
+import { SealantDB } from "../../client/service.js";
 import {
   nativePublicationConsumers as consumers,
   nativePublications as publications,

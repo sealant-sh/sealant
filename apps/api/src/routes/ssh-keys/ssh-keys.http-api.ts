@@ -8,7 +8,7 @@ import {
   resolveSshPrincipal,
 } from "./ssh-keys.module.js";
 
-export const SshKeysHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "sshKeys", (handlers) => {
+export const SshKeysHandlers = HttpApiBuilder.group(ControlPlaneAPI, "sshKeys", (handlers) => {
   return handlers
     .handle("createSshKey", ({ payload }) => createSshKey({ payload }))
     .handle("listSshKeys", ({ query }) => listSshKeys({ ownerUserId: query.ownerUserId }))

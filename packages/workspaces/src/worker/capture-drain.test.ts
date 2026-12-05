@@ -16,7 +16,7 @@ import {
   type CaptureFlushReport,
   type SealantSession,
   type SealantTarget,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { captureStatusFromStored } from "./capture-drain-ledger.js";
 import {

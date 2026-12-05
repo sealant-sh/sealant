@@ -47,7 +47,7 @@ import {
 } from "./command-output.js";
 import type { TelemetrySinkConflictError } from "./errors.js";
 import { normalizeEnvelope } from "./normalize.js";
-import { TelemetrySink } from "./sink.js";
+import { TelemetrySink } from "./sink/service.js";
 
 const WORKDIR = "/workspace/repo";
 const RECORD_BATCH_SIZE = 256;
@@ -204,7 +204,10 @@ export const recordProcess = (input: {
               closeReason: exitCode === undefined ? "transport-close" : "stream-end",
               suspicious: exitCode === undefined,
             }),
-          ).pipe(Effect.timeout(bound), Effect.ignore);
+          ).pipe(
+            Effect.timeout(bound),
+            Effect.ignore({ log: "Warn", message: "The run's telemetry epoch did not close" }),
+          );
         }),
       ),
       Effect.result,

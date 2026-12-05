@@ -1,9 +1,8 @@
 import { randomUUID } from "node:crypto";
 
-import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  makeSealantDBLayer,
   SealantDB,
   user,
   workspaceAttempts,
@@ -11,6 +10,7 @@ import {
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
   BoatRunDeletionRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -24,7 +24,7 @@ import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import type { SealantTarget } from "../../sealantd/runtime.js";
+import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { GuestFixture } from "./allocation.fixture.js";
 import { BoatSecret } from "./config.js";
 import {
@@ -78,8 +78,8 @@ const test = async (
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
     const guest = new GuestFixture();
     const Infra = Layer.mergeAll(
-      makeSealantDBLayer(url),
-      credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
+      SealantDBLayer.layerFromUrl(url),
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
       Layer.succeed(BoatGuestTransportService, guest),
     );
     const Test = boatGuestLayerNoDeps.pipe(

@@ -2,8 +2,9 @@ import { Duration, Effect, Layer, Stream } from "effect";
 import type { HttpClient } from "effect/http";
 
 import { READY_TIMEOUT_MS, STOP_TIMEOUT_MS } from "../../internal/workspace-phase.js";
-import { CurrentRequestPriority, SealantApiClient } from "../api-client.js";
-import { SealantConfig } from "../config.js";
+import * as SealantApiClientLayer from "../api-client/layer.js";
+import { CurrentRequestPriority, SealantApiClient } from "../api-client/service.js";
+import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { SealantWaitTimeoutError, transported } from "../errors.js";
 import * as SealantEventsLayer from "../events/layer.js";
@@ -209,4 +210,4 @@ export const layerNoDeps: Layer.Layer<
 > = Layer.effect(Workspaces, make);
 
 export const layer: Layer.Layer<Workspaces, never, SealantConfig | HttpClient.HttpClient> =
-  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClient.layer]));
+  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClientLayer.layer]));

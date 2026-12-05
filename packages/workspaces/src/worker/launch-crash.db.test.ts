@@ -21,10 +21,8 @@ import {
   SealantDB,
   user,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
@@ -36,6 +34,8 @@ import {
   WorkspaceRuntimeInstanceRepoLayer,
   WorkspaceRuntimeLaunchRepoLayer,
   WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  WorkspaceRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
@@ -45,7 +45,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { executorIsRetained, resolveWorkspaceStatus } from "../api/workspace.js";
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
-import { SealantRuntime } from "../sealantd/runtime.js";
+import { SealantRuntime } from "../sealantd/runtime/service.js";
 import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
 import { fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
@@ -111,8 +111,8 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,
       WorkspaceCaptureRecoveryRepoLayer.layer,
-      WorkspaceAttemptRepoLive,
-      WorkspaceRepoLive,
+      WorkspaceAttemptRepoLayer.layer,
+      WorkspaceRepoLayer.layer,
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountSyncRepoLayer.layer,
       ConnectedAccountBindingRepoLayer.layer,

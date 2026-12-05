@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { getWorkspaceOp, resolveInternalConfig, sealantApiClientLayer } from "./effect/index.js";
+import * as SealantApiClientLayer from "./effect/api-client/layer.js";
+import { getWorkspaceOp, resolveInternalConfig } from "./effect/index.js";
 import {
   opencode,
   Sealant,
@@ -421,7 +422,7 @@ describe("public SDK dispatch-time request priority", () => {
         return priority;
       },
     });
-    const layer = sealantApiClientLayer(config);
+    const layer = SealantApiClientLayer.layerFromInternalConfig(config);
     const operation = getWorkspaceOp("ws_1");
     try {
       await Effect.runPromise(
@@ -562,7 +563,7 @@ describe("public SDK dispatch-time request priority", () => {
   it("keeps provider exceptions as defects for Effect-native callers", async () => {
     const s = await serve();
     const failure = new Error("priority provider failed");
-    const layer = sealantApiClientLayer(
+    const layer = SealantApiClientLayer.layerFromInternalConfig(
       resolveInternalConfig({
         baseUrl: s.baseUrl,
         requestPriority: () => {

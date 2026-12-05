@@ -34,11 +34,8 @@ import { Effect, Result, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantSession,
-} from "../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantSession } from "../sealantd/runtime/service.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import { startCaptureChannel, type CaptureChannel } from "./capture-channel.fixture.js";
 import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "./index.js";
@@ -51,7 +48,7 @@ import {
 
 /** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
 const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
-  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive));
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeLayer.layer));
 
 const IMAGE_REF =
   process.env["SEALANT_PROCESS_USER_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
@@ -115,7 +112,7 @@ const withDaemon = <A, E>(
         const session = yield* runtime.connect(sealantTargetForDockerContainer(containerId));
         return yield* use(session);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
   );
 
 /** The output (stdout, or a PTY's output) of one process and its exit, read from the events. */

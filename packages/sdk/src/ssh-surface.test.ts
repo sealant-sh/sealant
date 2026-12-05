@@ -6,7 +6,7 @@ import type { SetupStateResponse, SshKeySummary } from "@sealant/api-contracts";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client.js";
+import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client/service.js";
 import {
   archiveSshKeyOp,
   createSshKeyOp,

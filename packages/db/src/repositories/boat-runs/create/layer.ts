@@ -12,7 +12,7 @@ import {
 import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { boatAccounts } from "../../../schema/boat-accounts.js";
 import { boatRuns } from "../../../schema/boat-runs.js";
 import {

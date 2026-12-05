@@ -1,7 +1,7 @@
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Context, type Effect, type Redacted } from "effect";
 
-import type { SealantTarget } from "../../../../sealantd/runtime.js";
+import type { SealantTarget } from "../../../../sealantd/runtime/service.js";
 import type { BoatDaemonObservation, BoatRecoveryOutcome, Failure } from "../shared.js";
 
 /** A launched run's daemon: capture control over it, a read of whether it is up, its recovery. */

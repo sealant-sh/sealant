@@ -7,7 +7,7 @@ import {
   toApiSettings,
   type ApiSettings,
   type ControlPlaneClient,
-} from "../api-client.js";
+} from "../api-client/service.js";
 import { currentSettings } from "../config.js";
 import { CliFailure } from "../errors.js";
 import {

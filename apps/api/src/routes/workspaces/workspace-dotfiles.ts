@@ -37,7 +37,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Result } from "effect";
 
-import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
+import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { mapRun } from "../runs/runs.module.js";
@@ -191,7 +191,11 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
     const removeStaged =
       archives.length === 0
         ? Effect.void
-        : channel.run(target, buildDotfilesCleanupScript(runId)).pipe(Effect.ignore);
+        : channel
+            .run(target, buildDotfilesCleanupScript(runId))
+            .pipe(
+              Effect.ignore({ log: "Warn", message: "Staged dotfiles archives were not removed" }),
+            );
     const runs = yield* RunRepo;
     const repository = payload.repository;
     // The run and its dispatch commit together, or neither does and the staged archives go.

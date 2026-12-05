@@ -6,7 +6,7 @@ import {
   WorkspaceSshOwnerRefusedError,
   type CreateWorkspaceRequest,
 } from "@sealant/api-contracts";
-import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credentials";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
   DatabaseTransaction,
@@ -15,7 +15,6 @@ import {
   type PersonBinding,
   ProfileRepo,
   ResourceDomainRepo,
-  ResourceDomainRepoLive,
   SealantDB,
   user,
   UserRepo,
@@ -51,6 +50,7 @@ import {
   WorkspaceCaptureRecoveryRepo,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  ResourceDomainRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { buildJobRow } from "@sealant/db/testing/rows";
@@ -83,7 +83,7 @@ import { BoatConfigured } from "../../services/boat-availability.js";
 import {
   PackageStandardizerService,
   WorkspaceBuildJobPublisherService,
-} from "../../services/control-plane-capabilities.js";
+} from "../../services/control-plane-capabilities/service.js";
 import { listWorkspaceRuntimes, runtimeInstall } from "../../services/runtime-support.js";
 import { CurrentPrincipal, type RequestPrincipal } from "../../services/service-principals.js";
 import { cancelWorkspaceCreate, createWorkspace, getWorkspaceCreate } from "./workspaces.module.js";
@@ -1325,7 +1325,7 @@ describe("createWorkspace image scope and Boat refusals", () => {
           { id: other, name: "other", email: `${other}@example.invalid` },
         ]),
       );
-      const authorization = ResourceDomainRepoLive.pipe(
+      const authorization = ResourceDomainRepoLayer.layer.pipe(
         Layer.provide(Layer.succeed(SealantDB, db)),
       );
       for (const kind of ["missing", "fenced", "archived", "unauthorized", "revoked"] as const) {
@@ -1734,7 +1734,7 @@ describe("createWorkspace credentials key", () => {
         createWorkspace({ payload: capturePayload("/workspace/harness-home"), headers: {} }),
       ).pipe(
         // The cipher the API holds without SEALANT_CREDENTIALS_KEY, over the recording one.
-        Effect.provide(CredentialCipherUnconfigured),
+        Effect.provide(CredentialCipherLayer.layerUnconfigured),
         Effect.provide(makeRecordingLayer(state)),
       ),
     );

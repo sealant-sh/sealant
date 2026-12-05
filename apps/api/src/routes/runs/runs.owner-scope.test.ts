@@ -12,7 +12,7 @@ import { describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { CurrentPrincipal, type RequestPrincipal } from "../../services/service-principals.js";
 import { createRun, getRun, getRunChanges, listRuns, updateRun } from "./runs.module.js";
 

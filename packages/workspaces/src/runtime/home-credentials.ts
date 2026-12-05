@@ -21,7 +21,7 @@ import {
   type SealantError,
   type SealantSession,
   type SealantTarget,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 
 /**
  * A SealantControlError keeps the daemon's code as a number (a newer daemon may send one this

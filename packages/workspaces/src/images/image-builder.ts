@@ -39,7 +39,7 @@ import {
 } from "../buildkit/index.js";
 import type { RegistryClient } from "../registry/index.js";
 import type { PublishedImage } from "../runtime/runtime-adapter.js";
-import { guestDockerLayer, microvmDockerServiceFamilies } from "./microvm/recipe.js";
+import { guestDockerSteps, microvmDockerServiceFamilies } from "./microvm/recipe.js";
 
 export interface BuildAndPublishInput {
   readonly spec: NewWorkspace;
@@ -127,7 +127,7 @@ export interface DockerWorkspaceImageBuilderOptions {
   readonly commandRunner?: BuildkitCommandRunner;
   /**
    * The workspace's Docker runs inside its VM (the host VM runtime): an image whose blueprint turns
-   * Docker on carries the engine itself (`guestDockerLayer`), installed by this
+   * Docker on carries the engine itself (`guestDockerSteps`), installed by this
    * `download-docker.sh`. Absent (the Docker and Kubernetes runtimes): the engine runs beside the
    * workspace, and the image carries none.
    */
@@ -145,7 +145,7 @@ export const guestDockerExtender = (downloadScript: Uint8Array): ContainerfileEx
   const digest = createHash("sha256").update(downloadScript).digest("hex");
   return (osFamily, blueprint) => {
     if (blueprint.tooling.services?.docker?.enabled !== true) return undefined;
-    const layer = guestDockerLayer(osFamily);
+    const layer = guestDockerSteps(osFamily);
     if (layer === undefined) {
       throw new Error(
         `Docker inside a host VM workspace needs one of the ${microvmDockerServiceFamilies().join(", ")} OS families; this blueprint resolves to ${osFamily}.`,

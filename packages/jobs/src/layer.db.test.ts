@@ -6,7 +6,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Context, Effect, Exit, Layer, Redacted, Scope } from "effect";
 
-import { JobQueue, layer } from "./layer.js";
+import * as JobQueueLayer from "./layer.js";
+import { JobQueue } from "./service.js";
 import { closeJobQueueSingleton } from "./singleton.js";
 import { defineJobQueue } from "./topology.js";
 
@@ -18,7 +19,7 @@ describe.skipIf(databaseUrl === undefined)("job queue ownership (pg-boss)", () =
   /** Builds one owner's queue layer into a scope of its own. */
   const own = Effect.gen(function* () {
     const scope = yield* Scope.make();
-    const context = yield* Layer.buildWithScope(layer(options), scope);
+    const context = yield* Layer.buildWithScope(JobQueueLayer.layer(options), scope);
     return { scope, queue: Context.get(context, JobQueue) };
   });
 

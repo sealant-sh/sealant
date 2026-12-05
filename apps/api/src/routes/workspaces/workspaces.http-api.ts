@@ -38,7 +38,7 @@ import {
   stopWorkspace,
 } from "./workspaces.module.js";
 
-export const WorkspacesHandlersLive = HttpApiBuilder.group(
+export const WorkspacesHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "workspaces",
   (handlers) => {

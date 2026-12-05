@@ -71,7 +71,7 @@ import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { type CaptureFlushReport } from "../sealantd/runtime.js";
+import { type CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,

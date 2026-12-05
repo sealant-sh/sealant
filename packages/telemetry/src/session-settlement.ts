@@ -25,7 +25,7 @@ import {
 import { Effect, Stream } from "effect";
 
 import type { TelemetryQueryError } from "./errors.js";
-import { TelemetryQuery } from "./query.js";
+import { TelemetryQuery } from "./query/service.js";
 
 /** How a session's leader ended, as its `processExited` event recorded it. */
 export interface SessionExit {

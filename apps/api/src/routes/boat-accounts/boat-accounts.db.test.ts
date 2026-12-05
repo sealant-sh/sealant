@@ -4,7 +4,6 @@ import { CredentialCipher, type CredentialCipherService } from "@sealant/credent
 import {
   BoatAccountRepo,
   BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
   type DB,
   SealantDB,
   user,
@@ -18,6 +17,7 @@ import {
   BoatAccountRemovalRepoLayer,
   BoatWalletRepoLayer,
   BoatObjectWalletRepoLayer,
+  BoatKeyProofRepoLayer,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
@@ -82,7 +82,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
         BoatObjectWalletRepoLayer.layer,
         BoatInstallRepoLayer.layer,
       ),
-      BoatKeyProofRepoLive,
+      BoatKeyProofRepoLayer.layer,
     ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),

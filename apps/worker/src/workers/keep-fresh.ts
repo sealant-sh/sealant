@@ -146,7 +146,12 @@ export const refreshUnderClaim = <Login, E1, R1, E2, R2>(input: {
     }).pipe(
       // A pass that outlived its claim gives back only its own, never the next refresher's.
       Effect.ensuring(
-        accounts.releaseRefresh({ id: claimed.id, claimedUntil: until }).pipe(Effect.ignore),
+        accounts.releaseRefresh({ id: claimed.id, claimedUntil: until }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "A refresh claim was not given back; it lapses on its own",
+          }),
+        ),
       ),
     );
   });

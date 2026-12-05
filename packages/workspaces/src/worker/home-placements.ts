@@ -33,7 +33,7 @@ import {
   type HomeCredentialProvider,
   type HomeOwner,
 } from "../runtime/home-credentials.js";
-import type { SealantRuntime, SealantTarget } from "../sealantd/runtime.js";
+import type { SealantRuntime, SealantTarget } from "../sealantd/runtime/service.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,

@@ -6,7 +6,7 @@
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import type { DB } from "../client.js";
+import type { DB } from "../client/service.js";
 import { markCurrentWriter } from "../repositories/workspace-capture-drains/shared.js";
 import { workspaceCaptureDrains, type WorkspaceCaptureDeletionRequest } from "../schema.js";
 

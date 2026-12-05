@@ -1,6 +1,6 @@
 import { Stream } from "effect";
 
-import type { SealantSessionOutput } from "./runtime.js";
+import type { SealantSessionOutput } from "./runtime/service.js";
 
 /**
  * The records of a journal followed from `fromSequence`, numbered by the sequences sealantd

@@ -2,8 +2,9 @@ import type { TimelineEntry } from "@sealant/api-contracts";
 import { Duration, Effect, Layer, Option, Stream } from "effect";
 import type { HttpClient } from "effect/http";
 
-import { SealantApiClient } from "../api-client.js";
-import { SealantConfig } from "../config.js";
+import * as SealantApiClientLayer from "../api-client/layer.js";
+import { SealantApiClient } from "../api-client/service.js";
+import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { SealantWaitTimeoutError, transported } from "../errors.js";
 import * as SealantEventsLayer from "../events/layer.js";
@@ -159,4 +160,4 @@ export const layerNoDeps: Layer.Layer<
 > = Layer.effect(Runs, make);
 
 export const layer: Layer.Layer<Runs, never, SealantConfig | HttpClient.HttpClient> =
-  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClient.layer]));
+  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClientLayer.layer]));

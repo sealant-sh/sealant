@@ -32,12 +32,12 @@ import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { createLiveKubernetesApi, type KubernetesApi } from "../runtime/kubernetes/api.js";
 import { kubernetesRuntimeConfigSchema } from "../runtime/kubernetes/config.js";
 import type { PublishedImage, RuntimeAdapterLaunchInput } from "../runtime/runtime-adapter.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import {
   SealantRuntime,
-  SealantRuntimeControlLive,
   type SealantSession,
   type SealantTarget,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 import {
   buildWorkspaceImage,
   clientTls,
@@ -141,7 +141,7 @@ const withDaemon = <A, E>(
           const session = yield* runtime.connect(forwarded);
           return yield* use(session);
         }),
-      ).pipe(Effect.provide(SealantRuntimeControlLive)),
+      ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
     ),
   );
 

@@ -818,7 +818,9 @@ const withLiveSession = <A, E>(
     }
     const address = yield* resolveDaemonAddress(session.workspaceId);
     if (address === undefined) {
-      yield* reconcileSession(session).pipe(Effect.ignore);
+      yield* reconcileSession(session).pipe(
+        Effect.ignore({ log: "Warn", message: "The session's record was not reconciled" }),
+      );
       return yield* new SessionConflictError({
         message: "The workspace runtime is not available.",
       });
@@ -828,7 +830,7 @@ const withLiveSession = <A, E>(
     ).pipe(
       Effect.catchIf(isDaemonSessionGone, () =>
         reconcileSession(session).pipe(
-          Effect.ignore,
+          Effect.ignore({ log: "Warn", message: "The session's record was not reconciled" }),
           Effect.andThen(
             new SessionConflictError({
               message: "The PTY session is no longer live on the daemon.",

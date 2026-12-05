@@ -4,24 +4,19 @@ import http from "node:http";
 import { ResourceWorktreeKey, ResourceInstanceKey } from "@sealant/api-contracts";
 import {
   CredentialCipher,
-  credentialCipherLayer,
   type CredentialCipherError,
+  CredentialCipherLayer,
 } from "@sealant/credentials";
 import {
   BoatRunRepo,
   BoatTunnelRepo,
   type BoatTunnelStoreError,
-  DatabaseTransactionLive,
   LAUNCH_RETAINED_ERROR_CODE,
   WorkspaceCaptureDrainRepo,
-  boatTunnelRepoLayer,
   ResourceInstanceRepo,
   NativePublicationRepo,
   SealantDB,
-  WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceAttemptRepoLive,
-  makeSealantDBLayer,
   user,
   workspaceAttempts,
   schema,
@@ -63,6 +58,11 @@ import {
   type WorkspaceRuntimeInstanceRepoService,
   type WorkspaceRuntimeLaunchRepoService,
   type WorkspaceRuntimeRemainsRepoService,
+  DatabaseTransactionLayer,
+  BoatTunnelRepoLayer,
+  WorkspaceRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -124,7 +124,7 @@ import {
 import { BoatTunnelError } from "../../resources/boat-tunnel.js";
 import { makeResourceReconciler } from "../../resources/reconciler.js";
 import { postgresSpec } from "../../resources/resource.fixture.js";
-import { SealantRuntime, TransportError } from "../../sealantd/runtime.js";
+import { SealantRuntime, TransportError } from "../../sealantd/runtime/service.js";
 import { adoptStrandedLaunchesEffect } from "../../worker/adopt-stranded-launches.js";
 import {
   boatReadinessWorkerLayer,
@@ -132,13 +132,14 @@ import {
   boatVmLaunchWorkerLayer,
   verifyBoatBearers,
 } from "../../worker/boat-allocation.js";
-import { BoatReadiness, boatReadinessLayer } from "../../worker/boat-readiness.js";
+import * as BoatReadinessLayer from "../../worker/boat-readiness/layer.js";
+import { BoatReadiness } from "../../worker/boat-readiness/service.js";
+import * as BoatResourcesLayer from "../../worker/boat-resources/layer.js";
 import {
   BOAT_RESOURCE_PASS,
   BoatResources,
   BoatResourcesHost,
-  boatResourcesLayer,
-} from "../../worker/boat-resources.js";
+} from "../../worker/boat-resources/service.js";
 import {
   fakeCaptureDaemon,
   savedStatus,
@@ -162,8 +163,8 @@ import {
   selectRuntimeAdapter,
   type RuntimeAdapterLifecycle,
 } from "../runtime-adapter.js";
-import * as BoatRunControlLayer from "./account-control.js";
-import { BoatRunControlSettings } from "./account-control.js";
+import * as BoatRunControlLayer from "./account-control/layer.js";
+import { BoatRunControlSettings } from "./account-control/service.js";
 import {
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
   BOAT_INSPECT_READ_MS,
@@ -175,22 +176,20 @@ import {
 import { ProviderFixture, GuestFixture, GatewayFixture } from "./allocation.fixture.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatOwnership, BoatSecret } from "./config.js";
+import * as BoatControlMaterialLayer from "./control-material/layer.js";
 import {
   BoatControlError,
   BoatControlMaterial,
   boatConnectMaterial,
-  boatControlMaterialLayer,
-  boatControlMaterialLayerNoDeps,
   boatDrainConnectMaterial,
   BoatRunControl,
-} from "./control-material.js";
+} from "./control-material/service.js";
+import * as BoatConvergenceLayer from "./convergence/layer.js";
 import {
   BOAT_KEPT_REPORT_MS,
   BoatConvergence,
-  boatConvergenceLayer,
-  boatConvergenceLayerNoDeps,
   type BoatConvergenceSweep,
-} from "./convergence.js";
+} from "./convergence/service.js";
 import { BoatGuestBinding } from "./execution/binding/service.js";
 import { BoatGuestControl } from "./execution/control/service.js";
 import {
@@ -204,13 +203,9 @@ import { BoatGuestTransportService } from "./execution/transport.js";
 import { boatFailureInMessage } from "./failure.js";
 import { BoatAllocationProvider } from "./provider.js";
 import { RecordedBoat } from "./recorded-boat.fixture.js";
-import {
-  BOAT_REMOVAL_CLAIM_MS,
-  BoatRemoval,
-  BoatRemovalProvider,
-  boatRemovalLayerNoDeps,
-} from "./removal.js";
-import { BoatTunnelCarrier, type BoatTunnelCarrierInput } from "./tunnel-carrier.js";
+import * as BoatRemovalLayer from "./removal/layer.js";
+import { BOAT_REMOVAL_CLAIM_MS, BoatRemoval, BoatRemovalProvider } from "./removal/service.js";
+import { BoatTunnelCarrier, type BoatTunnelCarrierInput } from "./tunnel-carrier/service.js";
 import * as BoatVmCreateLayer from "./vm/create/layer.js";
 import * as BoatVmLaunchLayer from "./vm/launch/layer.js";
 import { BoatVmLaunch } from "./vm/launch/service.js";
@@ -372,7 +367,9 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
 
 /** The capture token every fixture launch carries, as the recovery sweep unseals it. */
 const CAPTURE_TOKEN = "local-proof-token";
-const cipherLayer = credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") });
+const cipherLayer = CredentialCipherLayer.layerFromOptions({
+  key: Buffer.alloc(32, 7).toString("base64"),
+});
 
 /**
  * The worker's shared paths for a Boat run, over the test database and the fixtures: what the
@@ -514,8 +511,8 @@ const sharedPaths = (input: {
             .pipe(Effect.tap(() => Effect.promise(() => hooks.afterStopRecorded()))),
       }),
       Layer.mergeAll(
-        WorkspaceRepoLive,
-        WorkspaceAttemptRepoLive,
+        WorkspaceRepoLayer.layer,
+        WorkspaceAttemptRepoLayer.layer,
         WorkspaceRuntimeLaunchRepoLayer.layer,
         WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceCaptureDrainRepoLayer.layer,
@@ -525,7 +522,7 @@ const sharedPaths = (input: {
         ConnectedAccountRepoLayer.layer,
         ConnectedAccountSyncRepoLayer.layer,
         ConnectedAccountBindingRepoLayer.layer,
-        DatabaseTransactionLive,
+        DatabaseTransactionLayer.layer,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
       reached,
       recorder,
@@ -700,7 +697,7 @@ const test = async (
 ) => {
   if (databaseUrl === undefined) throw new Error("SEALANT_TEST_DATABASE_URL required");
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
-    const DBLayer = makeSealantDBLayer(url);
+    const DBLayer = SealantDBLayer.layerFromUrl(url);
     const Repos = Layer.mergeAll(
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
@@ -711,7 +708,7 @@ const test = async (
       WorkspaceRuntimeInstanceRepoLayer.layer,
       WorkspaceRuntimeLaunchRepoLayer.layer,
       WorkspaceRuntimeRemainsRepoLayer.layer,
-      boatTunnelRepoLayer,
+      BoatTunnelRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,
@@ -771,7 +768,7 @@ const test = async (
         if (!api.ok) throw api.error;
         const Infra = Layer.mergeAll(
           Layer.succeed(SealantDB, db),
-          credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
+          CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
           Layer.succeed(BoatAllocationProvider, { deploymentId: "test", api: api.value }),
         );
         // The complete production assembly builds with no provider I/O or admission.
@@ -846,13 +843,13 @@ const test = async (
                 : {}),
             }),
           );
-        const ResourceLayer = boatResourcesLayer.pipe(Layer.provide(Exchange));
+        const ResourceLayer = BoatResourcesLayer.layer.pipe(Layer.provide(Exchange));
         const ResourceRoot: Layer.Layer<
           BoatVmLaunch | BoatResources | BoatReadiness | BoatConvergence,
           CredentialCipherError
         > = Layer.mergeAll(
           boatReadinessWorkerLayer,
-          boatConvergenceLayer,
+          BoatConvergenceLayer.layer,
           boatVmLaunchWorkerLayer,
           boatResourcesWorkerLayer,
         ).pipe(
@@ -879,7 +876,7 @@ const test = async (
             ),
           ),
           ResourceLayer,
-          boatReadinessLayer.pipe(Layer.provide(Layer.merge(ResourceLayer, Exchange))),
+          BoatReadinessLayer.layer.pipe(Layer.provide(Layer.merge(ResourceLayer, Exchange))),
           Exchange,
           ResourceInstanceRepoLayer.layer,
           ResourceLinkRepoLayer.layer,
@@ -977,10 +974,10 @@ const test = async (
                     ),
                   ),
                   BoatVmPresenceLayer.layerNoDeps,
-                  boatControlMaterialLayerNoDeps,
+                  BoatControlMaterialLayer.layerNoDeps,
                 ).pipe(Layer.provideMerge(stores));
-                const layer = boatConvergenceLayerNoDeps.pipe(
-                  Layer.provideMerge(boatRemovalLayerNoDeps.pipe(Layer.provideMerge(owners))),
+                const layer = BoatConvergenceLayer.layerNoDeps.pipe(
+                  Layer.provideMerge(BoatRemovalLayer.layerNoDeps.pipe(Layer.provideMerge(owners))),
                 );
                 const built = yield* Layer.buildWithScope(layer, scope);
                 const removal = Context.get(built, BoatRemoval);
@@ -1740,7 +1737,11 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
       try {
         const token = await execute(
           Effect.flatMap(CredentialCipher, (cipher) => cipher.encrypt("local-capture-only")).pipe(
-            Effect.provide(credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") })),
+            Effect.provide(
+              CredentialCipherLayer.layerFromOptions({
+                key: Buffer.alloc(32, 7).toString("base64"),
+              }),
+            ),
           ),
         );
         await execute(
@@ -2159,11 +2160,13 @@ const CONTROL_SECRETS = ["a".repeat(64), "test-cookie-local-only", "test-provide
 /** The API's and the worker's assembly over the real Boat client, against the provider fixture. */
 const controlMaterial = async (s: AllocationFixture, deploymentId: string) => {
   const runtime = ManagedRuntime.make(
-    boatControlMaterialLayer.pipe(
+    BoatControlMaterialLayer.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(SealantDB, s.db),
-          credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }).pipe(Layer.orDie),
+          CredentialCipherLayer.layerFromOptions({
+            key: Buffer.alloc(32, 7).toString("base64"),
+          }).pipe(Layer.orDie),
           Layer.succeed(BoatAllocationProvider, { deploymentId, api: s.api }),
         ),
       ),
@@ -3728,7 +3731,7 @@ describe.runIf(databaseUrl !== undefined)(
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,
           ),
-          WorkspaceAttemptRepoLive,
+          WorkspaceAttemptRepoLayer.layer,
         ).pipe(Layer.provide(Infra));
         expect(
           await execute(
@@ -8766,9 +8769,9 @@ describe.runIf(databaseUrl !== undefined).each([
       }
     }, options));
 
-  it.runIf(tunnelled)(
-    "the sweep's cleanup arriving while the stop's removal is at the gateway leaves the release to it: one gateway removal, and neither says anything",
-    () =>
+  // A run launched without resources has no gateway, so these two races exist only with a tunnel.
+  if (tunnelled) {
+    it("the sweep's cleanup arriving while the stop's removal is at the gateway leaves the release to it: one gateway removal, and neither says anything", () =>
       test(async (s) => {
         const f = await stopping(s);
         try {
@@ -8793,12 +8796,9 @@ describe.runIf(databaseUrl !== undefined).each([
         } finally {
           await f.runtime.dispose();
         }
-      }, options),
-  );
+      }, options));
 
-  it.runIf(tunnelled)(
-    "the stop's removal arriving while the sweep's cleanup is at the gateway leaves the release to the sweep: the stop ends at once, one gateway removal, and neither says anything",
-    () =>
+    it("the stop's removal arriving while the sweep's cleanup is at the gateway leaves the release to the sweep: the stop ends at once, one gateway removal, and neither says anything", () =>
       test(async (s) => {
         const f = await stopping(s);
         const removing = Promise.withResolvers<void>();
@@ -8837,8 +8837,8 @@ describe.runIf(databaseUrl !== undefined).each([
           stopped.resolve();
           await f.runtime.dispose();
         }
-      }, options),
-  );
+      }, options));
+  }
 
   it("the adapter's stop resolves in the same call when Boat's 404 is committed while its operation still reads processing", () =>
     test(async (s) => {
@@ -9228,7 +9228,7 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,
           ),
-          WorkspaceAttemptRepoLive,
+          WorkspaceAttemptRepoLayer.layer,
         ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
         expect(
           await execute(

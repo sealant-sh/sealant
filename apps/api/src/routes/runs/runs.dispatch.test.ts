@@ -25,9 +25,9 @@ import { parseRunExecDispatchPayload } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { serveControlPlane } from "../control-plane.fixture.js";
-import { RunsHandlersLive } from "./runs.http-api.js";
+import { RunsHandlers } from "./runs.http-api.js";
 
 const SECRET_ARG = "--token=ghp_never_kept";
 
@@ -102,7 +102,7 @@ const world = () => {
   });
   const { handler, dispose } = serveControlPlane({
     groups: ["runs"],
-    handlers: RunsHandlersLive,
+    handlers: RunsHandlers,
     provides: Layer.mergeAll(
       Layer.succeed(RunRepo, runs),
       Layer.succeed(WorkspaceRepo, workspaces),

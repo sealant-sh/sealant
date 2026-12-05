@@ -11,13 +11,13 @@ import {
 } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  CredentialPlacementRepoLive,
   type DB,
   SealantDB,
   user,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountSyncRepo,
+  CredentialPlacementRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
@@ -82,7 +82,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     const layer = () =>
       Layer.merge(
         Layer.mergeAll(ConnectedAccountRepoLayer.layer, ConnectedAccountSyncRepoLayer.layer),
-        CredentialPlacementRepoLive,
+        CredentialPlacementRepoLayer.layer,
       ).pipe(
         Layer.provideMerge(Layer.succeed(SealantDB, db)),
         Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),

@@ -5,7 +5,7 @@ import { provisionClaudeKeyDir, removeClaudeConfigDir } from "@sealant/credentia
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { InferenceEngine, type InferenceStartInput } from "./claude-engine.js";
+import { InferenceEngine, type InferenceStartInput } from "./claude-engine/service.js";
 import { claudeEngineFor, type ClaudeEngineTestOptions } from "./engines.fixture.js";
 import { openExchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";

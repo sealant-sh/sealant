@@ -64,7 +64,7 @@ import {
   PackageStandardizerService,
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
-} from "../../services/control-plane-capabilities.js";
+} from "../../services/control-plane-capabilities/service.js";
 import { createWorkspace, restartWorkspace } from "./workspaces.module.js";
 
 const now = new Date("2026-09-24T12:00:00.000Z");

@@ -4,7 +4,7 @@
 # `sync` is the commit the models were last confirmed to describe. A pull request that changes a
 # covered path also changes the models or moves `sync` (CI's drift guard, `pnpm verify formal`).
 # Move it only after reading every covered hunk since it against the models.
-sync d039cc6e40c66b4a274d19085647e0f40458ed29
+sync ecb938d66708bc4a09cbe2b8299ab20290ea8727
 
 path packages/workspaces/src/runtime/boat/vm/shared.ts
 path packages/workspaces/src/runtime/boat/vm/create/layer.ts
@@ -17,8 +17,10 @@ path packages/workspaces/src/runtime/boat/vm/reconciler/layer.ts
 path packages/workspaces/src/runtime/boat/vm/reconciler/service.ts
 path packages/workspaces/src/runtime/boat/api.ts
 path packages/workspaces/src/runtime/boat/failure.ts
-path packages/workspaces/src/runtime/boat/removal.ts
-path packages/workspaces/src/runtime/boat/convergence.ts
+path packages/workspaces/src/runtime/boat/removal/layer.ts
+path packages/workspaces/src/runtime/boat/removal/service.ts
+path packages/workspaces/src/runtime/boat/convergence/layer.ts
+path packages/workspaces/src/runtime/boat/convergence/service.ts
 path packages/workspaces/src/runtime/boat/adapter.ts
 path packages/workspaces/src/runtime/boat/key-proof.ts
 path packages/workspaces/src/runtime/boat/accounts.ts
@@ -31,7 +33,8 @@ path packages/db/src/repositories/boat-runs/launch/service.ts
 path packages/db/src/repositories/boat-runs/run/layer.ts
 path packages/db/src/repositories/boat-runs/run/service.ts
 path packages/db/src/repositories/boat-runs/shared.ts
-path packages/db/src/repositories/boat-key-proofs.ts
+path packages/db/src/repositories/boat-key-proofs/layer.ts
+path packages/db/src/repositories/boat-key-proofs/service.ts
 path packages/db/src/repositories/boat-accounts/account/layer.ts
 path packages/db/src/repositories/boat-accounts/account/service.ts
 path packages/db/src/repositories/boat-accounts/install/layer.ts

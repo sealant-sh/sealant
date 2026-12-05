@@ -2,7 +2,7 @@ import { workspacePublicationSchema, nativeImageScopeSchema } from "@sealant/val
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { workspaceRuntimeInstances } from "../../../schema.js";
 import {
   LAUNCH_OWNERSHIP_LOST_MESSAGE,

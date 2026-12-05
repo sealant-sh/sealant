@@ -11,18 +11,18 @@ import {
   BoatResourcesHost,
   BoatVmPresenceLayer,
   BoatVmReconcilerLayer,
-  boatConvergenceLayer,
-  boatControlMaterialLayer,
   boatGuestBindingWorkerLayer,
   boatGuestControlWorkerLayer,
   boatReadinessWorkerLayer,
-  boatRemovalLayer,
   boatResourcesWorkerLayer,
   boatVmLaunchWorkerLayer,
   type BoatAccountId,
   type BoatAccountProvider,
   type BoatTunnelCarrier,
   type EffectRunner,
+  BoatConvergenceLayer,
+  BoatControlMaterialLayer,
+  BoatRemovalLayer,
 } from "@sealant/workspaces";
 import { Effect, Layer, LayerMap } from "effect";
 
@@ -78,13 +78,13 @@ const ownersLayer = (
     boatResourcesWorkerLayer,
     boatReadinessWorkerLayer,
     // What stays Boat's own: the no-VM cases, the cleanup after absence, the nudge.
-    boatConvergenceLayer,
+    BoatConvergenceLayer.layer,
     // The adapter's `stop`: the one deletion. Presence is read by the VM's presence above.
-    boatRemovalLayer,
+    BoatRemovalLayer.layer,
     boatGuestControlWorkerLayer,
     // The sealed bearers' check at worker start.
     boatGuestBindingWorkerLayer,
-    boatControlMaterialLayer,
+    BoatControlMaterialLayer.layer,
   ).pipe(
     Layer.provide(
       Layer.mergeAll(

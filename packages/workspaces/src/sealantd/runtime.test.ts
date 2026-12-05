@@ -36,18 +36,18 @@ import { Cause, Effect, Exit, Layer, Option, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
   captureFlushReportFromWire,
   snapFailureSummary,
   captureReplanReportFromWire,
   SealantControlError,
   SealantRuntime,
-  SealantRuntimeLive,
   SealantTransport,
   TransportError,
   type SealantSessionOutput,
   type SealantTransportService,
-} from "./runtime.js";
+} from "./runtime/service.js";
 import { DaemonSessionId, DaemonSignals, daemonSignalFromPosix } from "./signals.js";
 
 /**
@@ -164,7 +164,7 @@ const localSocketTransport: SealantTransportService = {
 const LocalSocketTransportLive = Layer.succeed(SealantTransport, localSocketTransport);
 
 /** The runtime service wired to the local-socket test transport. */
-const TestLayer = SealantRuntimeLive.pipe(Layer.provide(LocalSocketTransportLive));
+const TestLayer = SealantRuntimeLayer.layerNoDeps.pipe(Layer.provide(LocalSocketTransportLive));
 
 /** A local sealantd that several connections can reach, torn down with the test. */
 const spawnDaemon = async (): Promise<string> => {
@@ -535,7 +535,7 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
           }),
         ),
     };
-    const spyLayer = SealantRuntimeLive.pipe(
+    const spyLayer = SealantRuntimeLayer.layerNoDeps.pipe(
       Layer.provide(Layer.succeed(SealantTransport, spyTransport)),
     );
 
@@ -625,7 +625,9 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
         }),
       ).pipe(
         Effect.provide(
-          SealantRuntimeLive.pipe(Layer.provide(Layer.succeed(SealantTransport, sharedDaemon))),
+          SealantRuntimeLayer.layerNoDeps.pipe(
+            Layer.provide(Layer.succeed(SealantTransport, sharedDaemon)),
+          ),
         ),
       ),
     );

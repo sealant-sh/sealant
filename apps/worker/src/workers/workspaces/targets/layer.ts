@@ -8,7 +8,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
-import { WorkerSettings } from "../../../settings.js";
+import { WorkerSettings } from "../../../settings/service.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
 import { WorkspaceTargets } from "./service.js";
 

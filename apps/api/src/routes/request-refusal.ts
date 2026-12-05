@@ -86,7 +86,7 @@ const refusalOf = (cause: Cause.Cause<unknown>, endpoint: HttpApiEndpoint.Top) =
     return undefined;
   });
 
-export const RequestRefusalLive: Layer.Layer<RequestRefusal> = Layer.succeed(
+export const RequestRefusalLayer: Layer.Layer<RequestRefusal> = Layer.succeed(
   RequestRefusal,
   (httpEffect, { endpoint }) =>
     httpEffect.pipe(

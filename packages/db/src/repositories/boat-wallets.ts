@@ -14,7 +14,7 @@ import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
 import { Effect } from "effect";
 
-import type { DB } from "../client.js";
+import type { DB } from "../client/service.js";
 import { boatAccounts, boatInstall } from "../schema/boat-accounts.js";
 
 /** The wallet things are created in now: named (or null: the key's only one), or not resolved. */

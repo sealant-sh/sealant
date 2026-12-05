@@ -6,7 +6,7 @@ import {
   NativeCatalogError,
   type BoatNativeCatalogService,
   type NativeAcquireInput,
-} from "../../images/boat/catalog.js";
+} from "../../images/boat/catalog/service.js";
 import { withLaunchTelemetry, type DaemonSentryConfig } from "../daemon-telemetry.js";
 import { failLaunch, type RuntimeAdapterLaunchHooks } from "../launch-retention.js";
 import {
@@ -22,7 +22,7 @@ import {
 } from "../runtime-adapter.js";
 import type { BoatAccountId } from "./accounts.js";
 import { BoatAdapterError, boatAdapterSupports, type BoatRuntimeAdapter } from "./adapter.js";
-import { BoatControlError, type BoatControlMaterial } from "./control-material.js";
+import { BoatControlError, type BoatControlMaterial } from "./control-material/service.js";
 
 /** What one Boat account runs in this process: its adapter, its control, its image catalog. */
 export interface BoatAccountStack {

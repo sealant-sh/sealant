@@ -15,16 +15,16 @@
  */
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { CredentialCipherError } from "@sealant/credentials";
-import { SealantDBLive } from "@sealant/db";
+import { SealantDBLayer } from "@sealant/db";
 import {
-  jobQueueLayerConfig,
+  JobQueueLayer,
   type JobQueueConsumerStartError,
   type JobQueueStartError,
 } from "@sealant/jobs";
 import {
   bundledRelease,
   describeSetting,
-  processObservedLive,
+  ProcessObservedLayer,
   observabilitySettingConfig,
 } from "@sealant/observability";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
@@ -32,7 +32,8 @@ import { Config, Effect, Layer, Redacted } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as DataAccess from "./data-access.js";
-import * as Settings from "./settings.js";
+import * as SettingsLayer from "./settings/layer.js";
+import { WorkerConfigError, WorkerSettings } from "./settings/service.js";
 import * as Boat from "./workers/boat-assembly.js";
 import type { BoatAssemblyError } from "./workers/boat/shared.js";
 import * as Telemetry from "./workers/telemetry.js";
@@ -45,16 +46,16 @@ const DatabaseUrl = Config.Redacted("DATABASE_URL");
 const PgLayer = PgClient.layerConfig({ url: DatabaseUrl });
 
 /** The drizzle client over the one pool. */
-const SqlLayer = SealantDBLive.pipe(Layer.provide(PgLayer));
+const SqlLayer = SealantDBLayer.layer.pipe(Layer.provide(PgLayer));
 
 /** pg-boss, in the same database; a database that is not up yet is waited for. */
-const JobQueueLayer = jobQueueLayerConfig({ databaseUrl: DatabaseUrl });
+const QueueLayer = JobQueueLayer.layerConfig({ databaseUrl: DatabaseUrl });
 
 const Infrastructure = Layer.mergeAll(
   SqlLayer,
-  JobQueueLayer,
-  Settings.layer,
-  Settings.layerCipher,
+  QueueLayer,
+  SettingsLayer.layer,
+  SettingsLayer.layerCipher,
 );
 
 /**
@@ -68,7 +69,7 @@ const ObservabilityLayer: Layer.Layer<never, Config.ConfigError> = Layer.unwrap(
       buildRelease: bundledRelease(),
     });
     return Layer.merge(
-      processObservedLive(setting),
+      ProcessObservedLayer(setting),
       Layer.effectDiscard(Effect.logInfo(`Sealant worker ${describeSetting(setting)}`)),
     );
   }),
@@ -77,7 +78,7 @@ const ObservabilityLayer: Layer.Layer<never, Config.ConfigError> = Layer.unwrap(
 /** Says, once the settings are read, what this worker runs against. */
 const StartupLog = Layer.effectDiscard(
   Effect.gen(function* () {
-    const env = yield* Settings.WorkerSettings;
+    const env = yield* WorkerSettings;
     const databaseUrl = new URL(Redacted.value(yield* DatabaseUrl));
     yield* Effect.logInfo("Sealant worker starting").pipe(
       Effect.annotateLogs({
@@ -121,7 +122,7 @@ export type WorkerStartupError =
   | CredentialCipherError
   | JobQueueStartError
   | JobQueueConsumerStartError
-  | Settings.WorkerConfigError
+  | WorkerConfigError
   | BoatAssemblyError
   | WorkspaceAssemblyError;
 

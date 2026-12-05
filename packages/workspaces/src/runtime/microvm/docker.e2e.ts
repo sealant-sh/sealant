@@ -23,11 +23,8 @@ import { dirname } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantTarget,
-} from "../../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantTarget } from "../../sealantd/runtime/service.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
 import { testControlChannel } from "../control-channel.fixture.js";
 import { parseMicrovmLaunchInput, type RuntimeAdapterLaunchResult } from "../runtime-adapter.js";
@@ -291,7 +288,7 @@ const execChecked = async (
           ...args,
         ],
         cwd: WORKING_DIRECTORY,
-      }).pipe(Effect.provide(SealantRuntimeControlLive)),
+      }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
     ),
   );
   if (!captured.succeeded) {
@@ -365,7 +362,7 @@ const fetchInnerHttp = async (target: SealantTarget, evidence: EvidenceRecorder)
               return Buffer.concat(chunks).toString("utf8");
             });
           }),
-        ).pipe(Effect.provide(SealantRuntimeControlLive), Effect.timeout("10 seconds")),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layer), Effect.timeout("10 seconds")),
       ),
     evidence,
   );

@@ -1,15 +1,18 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
 
-import * as Settings from "./settings.js";
+import * as SettingsLayer from "./settings/layer.js";
+import { WorkerConfigError, WorkerSettings } from "./settings/service.js";
 
 const settingsFrom = (env: Record<string, string>) =>
   Effect.exit(
     Effect.gen(function* () {
-      return yield* Settings.WorkerSettings;
+      return yield* WorkerSettings;
     }).pipe(
       Effect.provide(
-        Settings.layer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
+        SettingsLayer.layer.pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+        ),
       ),
     ),
   );
@@ -44,7 +47,7 @@ describe("the worker's settings", () => {
         expect(Exit.isFailure(read)).toBe(true);
         const reason = Exit.isFailure(read) ? read.cause.reasons[0] : undefined;
         const failure = reason !== undefined && "error" in reason ? reason.error : undefined;
-        expect(failure).toBeInstanceOf(Settings.WorkerConfigError);
+        expect(failure).toBeInstanceOf(WorkerConfigError);
         expect(Runtime.getErrorExitCode(failure)).toBe(78);
         expect(String(failure)).toContain(Object.keys(env)[0]);
       }

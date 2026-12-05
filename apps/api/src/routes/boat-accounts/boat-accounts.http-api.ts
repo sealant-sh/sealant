@@ -13,7 +13,7 @@ import {
   setBoatAccountOrganization,
 } from "./boat-accounts.module.js";
 
-export const BoatAccountsHandlersLive = HttpApiBuilder.group(
+export const BoatAccountsHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "boatAccounts",
   (handlers) =>

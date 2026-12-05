@@ -56,7 +56,7 @@ export const microvmDockerServiceFamilies = (): readonly string[] =>
  * plugins from `download-docker.sh`, which the build context must hold. Undefined for any other
  * family. Shared by every VM runtime whose guest runs its own `dockerd` (MicroVM, host VM).
  */
-export const guestDockerLayer = (osFamily: string): readonly string[] | undefined => {
+export const guestDockerSteps = (osFamily: string): readonly string[] | undefined => {
   const packages = DOCKER_SERVICE_PACKAGES[osFamily];
   return packages === undefined
     ? undefined
@@ -137,7 +137,7 @@ export const microvmRecipe = (
       "The planned Containerfile copies no sealantd from a released image, so the MicroVM recipe cannot take sealantctl from beside it.",
     );
   }
-  const dockerPackages = guestDockerLayer(planned.osFamily);
+  const dockerPackages = guestDockerSteps(planned.osFamily);
   if (settings.dockerService && dockerPackages === undefined) {
     throw new Error(
       `Workspace-scoped Docker on a MicroVM needs one of the ${microvmDockerServiceFamilies().join(", ")} OS families; this blueprint resolves to ${planned.osFamily}.`,

@@ -28,10 +28,13 @@ import {
 import { type Cause, Deferred, Effect, Exit, Fiber, Queue, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
-import { ExecutionRunLookupError, type ExecutionRunResolverService } from "./attribution.js";
+import {
+  ExecutionRunLookupError,
+  type ExecutionRunResolverService,
+} from "./attribution/service.js";
 import { TelemetrySinkUnexpectedError } from "./errors.js";
-import { makeTelemetryIngester } from "./ingester.js";
-import type { TelemetrySinkService } from "./sink.js";
+import * as TelemetryIngesterLayer from "./ingester/layer.js";
+import type { TelemetrySinkService } from "./sink/service.js";
 import type { LossSpanInput, NormalizedEvent } from "./types.js";
 
 const RUNTIME_ID = "rt_ingester";
@@ -121,7 +124,7 @@ const world = (options: {
     const resolver =
       options.resolver ??
       fakeService<ExecutionRunResolverService>({ resolve: () => Effect.succeed(new Map()) });
-    const ingester = makeTelemetryIngester(runtime, sink, resolver);
+    const ingester = TelemetryIngesterLayer.makeTelemetryIngester(runtime, sink, resolver);
     return { ingester, seen, acked, closes };
   });
 

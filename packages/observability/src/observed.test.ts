@@ -1,6 +1,6 @@
 /**
  * What a process with telemetry on hands its transports: the OTLP trace and log exporters and the
- * Sentry client. A real Effect HTTP server is run under `observedLive` with both pointed at a local
+ * Sentry client. A real Effect HTTP server is run under `ObservedLayer` with both pointed at a local
  * collector that records every body it is sent. A canary secret is planted in the request (its
  * query and its authorization header), in an environment variable a handler logs, and in the
  * message of the error the handler dies with (as a credential, and as a failed query's bound value). The canary must reach no body; the trace and the
@@ -14,7 +14,7 @@ import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { observabilitySettingFromEnv } from "./config.js";
-import { observedLive, processObservedLive } from "./layer.js";
+import { ObservedLayer, ProcessObservedLayer } from "./observed.js";
 import { withSentryTraceFallback } from "./trace-context.js";
 
 const CANARY = "canary-5c1e-ddb3-4f0a-secret";
@@ -85,7 +85,7 @@ const run = async (env: Record<string, string>) => {
     Layer.provide(
       NodeHttpServer.layer(() => (server = withSentryTraceFallback(createServer())), { port: 0 }),
     ),
-    Layer.provide(observedLive(setting)),
+    Layer.provide(ObservedLayer(setting)),
   );
   const scope = Effect.runSync(Scope.make());
   await Effect.runPromise(Layer.buildWithScope(layer, scope));
@@ -228,7 +228,7 @@ describe("an Effect-launched process with telemetry on", () => {
       ),
     );
     await Effect.runPromise(
-      Effect.scoped(Layer.build(startup.pipe(Layer.provide(processObservedLive(setting))))),
+      Effect.scoped(Layer.build(startup.pipe(Layer.provide(ProcessObservedLayer(setting))))),
     );
 
     const at = (path: string) => collector.received.filter((item) => item.path.startsWith(path));
@@ -252,7 +252,7 @@ describe("the observers a process installs", () => {
     // graph's memo map and finds `counted` already built beneath it.
     const graph = Layer.effectDiscard(Effect.scoped(Layer.build(counted))).pipe(
       Layer.provide(counted),
-      Layer.provide(processObservedLive({ kind: "off" })),
+      Layer.provide(ProcessObservedLayer({ kind: "off" })),
     );
     await Effect.runPromise(Effect.scoped(Layer.build(graph)));
     expect(builds).toBe(1);

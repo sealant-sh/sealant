@@ -54,51 +54,46 @@ export {
   BoatResourcesHost,
   BoatResourcesError,
   boatResourceObligations,
-  boatResourcesLayer,
-  boatResourcesLayerNoDeps,
   type BoatCarriersReopened,
   type BoatGatewayHost,
   type BoatResourcesOutcome,
   type BoatResourcesPage,
   type BoatResourcesReceipt,
   type BoatResourcesSweep,
-} from "./worker/boat-resources.js";
-export * as BoatTunnelCarrierLayer from "./runtime/boat/tunnel-carrier.js";
+} from "./worker/boat-resources/service.js";
+export * as BoatResourcesLayer from "./worker/boat-resources/layer.js";
 export {
   BoatTunnelCarrier,
-  BoatTunnelCarrierConfig,
   type BoatTunnelCarrierInput,
   type BoatTunnelCarrierOptions,
-} from "./runtime/boat/tunnel-carrier.js";
+} from "./runtime/boat/tunnel-carrier/service.js";
+export * as BoatTunnelCarrierLayer from "./runtime/boat/tunnel-carrier/layer.js";
 
 export {
   BoatReadiness,
   BoatReadinessError,
-  boatReadinessLayer,
-  boatReadinessLayerNoDeps,
   type BoatReadinessService,
-} from "./worker/boat-readiness.js";
+} from "./worker/boat-readiness/service.js";
+export * as BoatReadinessLayer from "./worker/boat-readiness/layer.js";
 
 export {
   BoatConvergence,
   BoatConvergenceError,
-  boatConvergenceLayer,
-  boatConvergenceLayerNoDeps,
   boatConvergenceObligations,
   type BoatConvergenceOutcome,
   type BoatConvergenceSweep,
   type BoatSharedStop,
-} from "./runtime/boat/convergence.js";
+} from "./runtime/boat/convergence/service.js";
+export * as BoatConvergenceLayer from "./runtime/boat/convergence/layer.js";
 
 export {
   BoatRemoval,
   BoatRemovalError,
   BoatRemovalProvider,
-  boatRemovalLayer,
-  boatRemovalLayerNoDeps,
   type BoatRemovalOptions,
   type BoatRemovalOutcome,
-} from "./runtime/boat/removal.js";
+} from "./runtime/boat/removal/service.js";
+export * as BoatRemovalLayer from "./runtime/boat/removal/layer.js";
 
 export { loadBoatCredential } from "./runtime/boat/credential.js";
 export {
@@ -121,11 +116,11 @@ export {
   type BoatAccountStack,
   type BoatAccountStacks,
 } from "./runtime/boat/account-router.js";
-export * as BoatRunControlLayer from "./runtime/boat/account-control.js";
+export * as BoatRunControlLayer from "./runtime/boat/account-control/layer.js";
 export {
   BoatRunControlSettings,
   type BoatRunControlSettingsShape,
-} from "./runtime/boat/account-control.js";
+} from "./runtime/boat/account-control/service.js";
 export {
   readBoatInstallNames,
   boatProviderFromEnv,
@@ -137,9 +132,9 @@ export {
   BoatControlMaterial,
   boatConnectMaterial,
   boatDrainConnectMaterial,
-  boatControlMaterialLayer,
   BoatRunControl,
-} from "./runtime/boat/control-material.js";
+} from "./runtime/boat/control-material/service.js";
+export * as BoatControlMaterialLayer from "./runtime/boat/control-material/layer.js";
 export {
   BoatRuntimeAdapter,
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,

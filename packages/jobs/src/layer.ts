@@ -1,27 +1,8 @@
-import { Config, Context, Effect, Layer, Redacted, Schedule, Schema, type Scope } from "effect";
+import { Config, Effect, Layer, Redacted, Schedule, type Scope } from "effect";
 
 import { type JobQueueConsumer, JobQueueConsumerStartError } from "./consumer.js";
+import { JobQueue, type JobQueueOptions, JobQueueStartError } from "./service.js";
 import { leaseJobQueue, type JobQueueSingleton } from "./singleton.js";
-
-export class JobQueueStartError extends Schema.TaggedError<JobQueueStartError>()(
-  "JobQueueStartError",
-  { cause: Schema.Defect() },
-) {}
-
-export { JobQueueConsumerStartError };
-
-/**
- * The process's started pg-boss, owned by a layer scope: started when the layer is built and
- * stopped (gracefully, in-flight handlers first) when the scope closes. Yielding it is how a
- * consumer or a sweep says it needs the queue running; the consumers below are released before it.
- */
-export class JobQueue extends Context.Service<JobQueue, JobQueueSingleton>()(
-  "@sealant/jobs/layer/JobQueue",
-) {}
-
-export interface JobQueueOptions {
-  readonly databaseUrl: Redacted.Redacted;
-}
 
 /**
  * A database that is not up yet (the worker boots beside it) is waited for: the start is retried
@@ -48,9 +29,9 @@ const STOP_BOUND = "40 seconds";
 //
 // The release gives back this scope's own lease on the handle it was given, never whatever handle
 // the process holds by then: a second owner of the same database keeps its queue running.
-const make = (
+const make: (
   options: JobQueueOptions,
-): Effect.Effect<JobQueueSingleton, JobQueueStartError, Scope.Scope> =>
+) => Effect.Effect<JobQueueSingleton, JobQueueStartError, Scope.Scope> = (options) =>
   Effect.acquireRelease(
     Effect.tryPromise({
       try: () => leaseJobQueue(Redacted.value(options.databaseUrl)),
@@ -66,12 +47,13 @@ const make = (
     Effect.retry(startRetry),
   );
 
-export const layer = (options: JobQueueOptions): Layer.Layer<JobQueue, JobQueueStartError> =>
-  Layer.effect(JobQueue, make(options));
+export const layer: (options: JobQueueOptions) => Layer.Layer<JobQueue, JobQueueStartError> = (
+  options,
+) => Layer.effect(JobQueue, make(options));
 
-export const layerConfig = (
+export const layerConfig: (
   config: Config.Wrap<JobQueueOptions>,
-): Layer.Layer<JobQueue, Config.ConfigError | JobQueueStartError> =>
+) => Layer.Layer<JobQueue, Config.ConfigError | JobQueueStartError> = (config) =>
   Layer.effect(JobQueue, Effect.flatMap(Config.unwrap(config), make));
 
 /**

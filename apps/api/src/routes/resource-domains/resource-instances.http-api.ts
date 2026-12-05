@@ -12,7 +12,7 @@ import {
   upResourceInstance,
 } from "./resource-instances.module.js";
 
-export const ResourceInstancesHandlersLive = HttpApiBuilder.group(
+export const ResourceInstancesHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "resourceInstances",
   (handlers) =>

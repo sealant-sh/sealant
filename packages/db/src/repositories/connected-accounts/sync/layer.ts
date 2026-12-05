@@ -1,7 +1,7 @@
 import { and, eq, isNull, lt, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { connectedAccounts } from "../../../schema.js";
 import { API_KEY_KIND, revisionAfterStoring, withConnectedAccountRepoError } from "../shared.js";
 import { ConnectedAccountSyncRepo } from "./service.js";

@@ -7,9 +7,9 @@ import {
   type PublishedWorkspaceImage,
   SealantDB,
   type WorkspaceBuildJob,
-  WorkspaceRepoLive,
   WorkspaceBuildJobRepoLayer,
   WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRepoLayer,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
@@ -84,15 +84,18 @@ vi.mock("@sealant/db", async (importOriginal) => {
   ]);
   return {
     ...actual,
-    WorkspaceRepoLive: effect.Layer.succeed(
-      actual.WorkspaceRepo,
-      fake({
-        listWorkspaces: () =>
-          effect.Effect.succeed([
-            workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
-          ]),
-      }),
-    ),
+    WorkspaceRepoLayer: {
+      ...actual.WorkspaceRepoLayer,
+      layer: effect.Layer.succeed(
+        actual.WorkspaceRepo,
+        fake({
+          listWorkspaces: () =>
+            effect.Effect.succeed([
+              workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
+            ]),
+        }),
+      ),
+    },
     WorkspaceRuntimeInstanceRepoLayer: {
       ...actual.WorkspaceRuntimeInstanceRepoLayer,
       layer: effect.Layer.succeed(
@@ -167,7 +170,7 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
     reapWorkspaceImagesEffect(options).pipe(
       Effect.provide(
         Layer.mergeAll(
-          WorkspaceRepoLive,
+          WorkspaceRepoLayer.layer,
           WorkspaceRuntimeInstanceRepoLayer.layer,
           WorkspaceBuildJobRepoLayer.layer,
         ).pipe(

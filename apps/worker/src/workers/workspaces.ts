@@ -72,7 +72,7 @@ import {
 } from "effect";
 
 import type { WorkerServices } from "../data-access.js";
-import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
+import { WorkerCredentialCipher, WorkerSettings } from "../settings/service.js";
 import type { BoatWorkerServices } from "./boat-assembly.js";
 import { BoatImageReaper } from "./boat/image-reaper/service.js";
 import { BoatKeyChecks } from "./boat/key-checks/service.js";

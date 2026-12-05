@@ -3,11 +3,13 @@ import type { Sse } from "effect/encoding";
 import type { HttpClient } from "effect/http";
 import { Socket } from "effect/socket";
 
-import { CurrentRequestPriority, SealantApiClient } from "../api-client.js";
-import { SealantConfig } from "../config.js";
+import * as SealantApiClientLayer from "../api-client/layer.js";
+import { CurrentRequestPriority, SealantApiClient } from "../api-client/service.js";
+import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { type SealantStreamRefusedError, SealantTransportError, transported } from "../errors.js";
-import { SseClient } from "../http.js";
+import * as SseClientLayer from "../http/layer.js";
+import { SseClient } from "../http/service.js";
 import { attachSession } from "./attach.js";
 import {
   Sessions,
@@ -293,4 +295,4 @@ export const layer: Layer.Layer<
   Sessions,
   never,
   SealantConfig | HttpClient.HttpClient | Socket.WebSocketConstructor
-> = layerNoDeps.pipe(Layer.provide([SealantApiClient.layer, SseClient.layer]));
+> = layerNoDeps.pipe(Layer.provide([SealantApiClientLayer.layer, SseClientLayer.layer]));

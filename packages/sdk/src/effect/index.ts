@@ -3,19 +3,20 @@
  * Promise in the way.
  *
  *   import { Effect, Layer } from "effect"
- *   import { ActingOwner, SealantConfig, SealantLayer, Workspaces } from "@sealant/sdk/effect"
+ *   import { ActingOwner, SealantConfigLayer, SealantLayer, Workspaces } from "@sealant/sdk/effect"
  *
  *   const ready = Effect.gen(function* () {
  *     const workspaces = yield* Workspaces
  *     return yield* workspaces.waitReady("ws_123")
  *   }).pipe(Effect.provideService(ActingOwner, "usr_alice"))
  *
- *   ready.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfig.layerFromEnv))))
+ *   ready.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfigLayer.layerFromEnv))))
  *
  *   - Services: `Workspaces`, `Runs`, `Sessions` (with `attach`, a scoped duplex socket that
  *     resumes across cuts) and `SealantEvents` (the control plane's push channel). Every wait is
  *     woken by events, not a timer.
- *   - Context: `SealantConfig` (where the control plane is, the API key as `Redacted`),
+ *   - Context: `SealantConfig` (where the control plane is, the API key as `Redacted`; built by
+ *     `SealantConfigLayer.layer`, `.layerConfig` or `.layerFromEnv`),
  *     `ActingOwner` (who a call acts for, per fiber: one layer serves every user) and
  *     `RequestPriority`.
  *   - Layers: `SealantLayer` (fetch and the global `WebSocket` provided; needs `SealantConfig`)
@@ -30,8 +31,9 @@
  */
 
 // Configuration and per-fiber context.
-export { DEFAULT_OWNER_USER_ID, DEFAULT_REGISTRY_ID, SealantConfig } from "./config.js";
-export type { SealantConfigOptions, SealantConfigShape } from "./config.js";
+export { DEFAULT_OWNER_USER_ID, DEFAULT_REGISTRY_ID, SealantConfig } from "./config/service.js";
+export type { SealantConfigOptions, SealantConfigShape } from "./config/service.js";
+export * as SealantConfigLayer from "./config/layer.js";
 export { ActingOwner, currentOwner, RequestPriority } from "./context.js";
 export type { RequestPriorityLevel } from "./context.js";
 
@@ -84,13 +86,15 @@ export type {
 export * as SessionsLayer from "./sessions/layer.js";
 
 // The composed layers.
-export { SealantLayer, SealantLayerNoInfra } from "./layer.js";
-export type { SealantServices } from "./layer.js";
+export { SealantLayer, SealantLayerNoInfra } from "./sealant-layer.js";
+export type { SealantServices } from "./sealant-layer.js";
 export { WebSocketConstructorLayer } from "./websocket.js";
 
-// The contract-derived client service + layer.
-export { SealantApiClient, sealantApiClientLayer } from "./api-client.js";
-export type { ControlPlaneClient } from "./api-client.js";
+// The contract-derived client service, and its layers (`SealantApiClientLayer.layer` over the
+// root's `HttpClient`, `.layerFromInternalConfig` over fetch).
+export { SealantApiClient } from "./api-client/service.js";
+export * as SealantApiClientLayer from "./api-client/layer.js";
+export type { ControlPlaneClient } from "./api-client/service.js";
 
 // HTTP retry/timeout middleware policy and Effect-level transient retry combinator.
 export {

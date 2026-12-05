@@ -55,7 +55,7 @@ import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
-import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities.js";
+import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities/service.js";
 import {
   flushWorkspaceCapture,
   getWorkspaceCaptureStatus,

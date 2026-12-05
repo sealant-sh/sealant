@@ -2,7 +2,7 @@ import { and, desc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 import { SqlError } from "effect/sql/SqlError";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import {
   connectedAccountDefaults,
   workspaceCredentialPlacements,

@@ -61,8 +61,8 @@ import {
   InferenceEngine,
   InferenceEngineError,
   type InferenceEngineTurn,
-} from "./claude-engine.js";
-import { CodexInferenceEngine } from "./codex-engine.js";
+} from "./claude-engine/service.js";
+import { CodexInferenceEngine } from "./codex-engine/service.js";
 import { openExchange, type Exchange, type ExchangeLogin } from "./exchange.js";
 import { redactStrings } from "./support.js";
 

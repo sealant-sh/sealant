@@ -2,7 +2,7 @@ import { and, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
 import { drainLabelsKeptOverProgress } from "../../../capture-evidence-order.js";
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import {
   workspaceCaptureDrains,
   type NewWorkspaceCaptureDrain,

@@ -13,7 +13,6 @@ import {
   SealantDB,
   user,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   WorkspaceControlScopeTakenError,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLayer,
@@ -21,6 +20,7 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  WorkspaceAttemptRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer, Result } from "effect";
@@ -50,7 +50,7 @@ describe.skipIf(DATABASE_URL === undefined)("executor control scopes (Postgres)"
       effect.pipe(
         Effect.provide(
           Layer.mergeAll(
-            WorkspaceAttemptRepoLive,
+            WorkspaceAttemptRepoLayer.layer,
             WorkspaceRuntimeInstanceRepoLayer.layer,
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,

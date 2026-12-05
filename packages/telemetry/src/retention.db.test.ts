@@ -7,7 +7,6 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  makeSealantDBLayer,
   runs,
   SealantDB,
   telemetryArtifacts,
@@ -18,6 +17,7 @@ import {
   telemetryTimeline,
   user,
   workspaces,
+  SealantDBLayer,
 } from "@sealant/db";
 import { count, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
@@ -87,7 +87,7 @@ const storeRecord = (runId: string) =>
   });
 
 describe.skipIf(DATABASE_URL === undefined)("run-record retention (Postgres)", () => {
-  const db = makeSealantDBLayer(DATABASE_URL!);
+  const db = SealantDBLayer.layerFromUrl(DATABASE_URL!);
   const suffix = randomUUID();
   const userId = `user_retention_${suffix}`;
   const workspaceId = `ws_retention_${suffix}`;

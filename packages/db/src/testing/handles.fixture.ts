@@ -1,12 +1,13 @@
 import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 
-import { type DB, makeSealantDBLayer, SealantDB } from "../client.js";
+import * as SealantDBLayer from "../client/layer.js";
+import { type DB, SealantDB } from "../client/service.js";
 
 /**
  * Database handles for tests and the scripts beside them, which are not Effect: each handle's pool
  * is held by a runtime the handle owns until it is closed. Effect code provides
- * `makeSealantDBLayer`; a non-Effect host (the web app) keeps its own runtime.
+ * `SealantDBLayer.layerFromUrl`; a non-Effect host (the web app) keeps its own runtime.
  */
 
 /** A database handle that owns its connection pool until it is closed. */
@@ -18,7 +19,7 @@ export interface SealantDBHandle extends AsyncDisposable {
 
 /** Opens a database handle, its pool held until `close` (or `await using`). */
 export const openSealantDB = async (databaseUrl: string): Promise<SealantDBHandle> => {
-  const runtime = ManagedRuntime.make(makeSealantDBLayer(databaseUrl));
+  const runtime = ManagedRuntime.make(SealantDBLayer.layerFromUrl(databaseUrl));
   const close = () => runtime.dispose();
   const db = await runtime.runPromise(Effect.service(SealantDB)).catch(async (error: unknown) => {
     await close();

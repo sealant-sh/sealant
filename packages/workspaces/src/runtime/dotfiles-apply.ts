@@ -36,7 +36,7 @@ import {
   type SealantError,
   type SealantSession,
   type SealantTarget,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 import { homePathProblem } from "./home-credentials.js";
 import { buildDotfilesArchiveManifest } from "./launch-material.js";
 

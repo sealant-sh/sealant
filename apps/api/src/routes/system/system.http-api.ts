@@ -3,7 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { getIndex, getSetupState, health, ready } from "./system.module.js";
 
-export const SystemHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "system", (handlers) => {
+export const SystemHandlers = HttpApiBuilder.group(ControlPlaneAPI, "system", (handlers) => {
   return handlers
     .handle("getIndex", () => getIndex())
     .handle("health", () => health())

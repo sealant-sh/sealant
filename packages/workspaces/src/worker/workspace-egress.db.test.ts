@@ -14,7 +14,6 @@ import {
   user,
   workspaceAttempts,
   WorkspaceEgressRepo,
-  workspaceEgressRepoLayer,
   WorkspaceRuntimeInstanceRepo,
   workspaces,
   WorkspaceRuntimeInstanceRepoLayer,
@@ -22,6 +21,7 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  WorkspaceEgressRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
@@ -69,7 +69,7 @@ describe.skipIf(DATABASE_URL === undefined)("the workspace egress store (Postgre
       effect.pipe(
         Effect.provide(
           Layer.mergeAll(
-            workspaceEgressRepoLayer,
+            WorkspaceEgressRepoLayer.layer,
             WorkspaceRuntimeInstanceRepoLayer.layer,
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,

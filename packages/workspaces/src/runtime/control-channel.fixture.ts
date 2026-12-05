@@ -1,6 +1,6 @@
 import { Effect } from "effect";
 
-import { SealantRuntimeControlLive } from "../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { liveControlChannel } from "./kubernetes/adapter.js";
 
 /**
@@ -8,5 +8,5 @@ import { liveControlChannel } from "./kubernetes/adapter.js";
  * for a test that reaches a real or fake daemon over it.
  */
 export const testControlChannel = liveControlChannel((effect, options) =>
-  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive), options),
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeLayer.layer), options),
 );

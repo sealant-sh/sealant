@@ -663,7 +663,9 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
               target,
               channel,
               nextFence,
-            }).pipe(Effect.ignore);
+            }).pipe(
+              Effect.ignore({ log: "Warn", message: "Leftover credential files were not removed" }),
+            );
             if (ran.stale) {
               revisionMoves += 1;
               if (revisionMoves < MAX_PUT_RESOLUTIONS_WHILE_REVISIONS_MOVE) continue;

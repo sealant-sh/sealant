@@ -7,10 +7,10 @@ import {
 import { makeResourceReconciler } from "@sealant/workspaces";
 import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
-import { WorkerCredentialCipher, WorkerSettings } from "../../../settings.js";
+import { WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import { BoatRunSweeps } from "../../boat/run-sweeps/service.js";
-import * as ResourceHostModule from "../../resource-host.js";
-import { ResourceHost } from "../../resource-host.js";
+import * as ResourceHostModule from "../../resource-host/layer.js";
+import { ResourceHost } from "../../resource-host/service.js";
 import { WorkspaceResources, type WorkspaceResourceReconciler } from "./service.js";
 
 export const make: Effect.Effect<

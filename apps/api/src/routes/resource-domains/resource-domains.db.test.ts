@@ -10,7 +10,6 @@ import { RESOURCE_DOMAIN_ID_PREFIX } from "@sealant/api-contracts";
 import {
   type DB,
   ResourceDomainRepo,
-  ResourceDomainRepoLive,
   schema,
   SealantDB,
   user,
@@ -21,6 +20,7 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  ResourceDomainRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Cause, Effect, Exit, Layer } from "effect";
@@ -68,7 +68,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domains (Postgres)", () =>
     effect.pipe(
       Effect.provide(
         Layer.mergeAll(
-          ResourceDomainRepoLive,
+          ResourceDomainRepoLayer.layer,
           WorkspaceRuntimeInstanceRepoLayer.layer,
           WorkspaceRuntimeLaunchRepoLayer.layer,
           WorkspaceRuntimeRemainsRepoLayer.layer,

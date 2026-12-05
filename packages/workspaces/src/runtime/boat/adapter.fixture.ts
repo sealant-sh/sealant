@@ -30,11 +30,11 @@ import {
 } from "@sealant/validators";
 import { type Context, Effect, Layer, Logger, Redacted } from "effect";
 
-import { BoatReadiness, type BoatReadinessService } from "../../worker/boat-readiness.js";
+import { BoatReadiness, type BoatReadinessService } from "../../worker/boat-readiness/service.js";
 import type { RuntimeLaunch } from "../runtime-adapter.js";
 import type { BoatAdapterServices } from "./adapter.js";
 import { BoatGuestControl, type BoatGuestControlService } from "./execution/control/service.js";
-import { BoatRemoval } from "./removal.js";
+import { BoatRemoval } from "./removal/service.js";
 import { BoatVmLaunch, type BoatVmLaunchService } from "./vm/launch/service.js";
 import { BoatVmPresence, type BoatVmPresenceService } from "./vm/presence/service.js";
 

@@ -4,8 +4,8 @@ import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted } from "effect"
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
-import * as BoatTunnelCarrierLayer from "./tunnel-carrier.js";
-import { BoatTunnelCarrier } from "./tunnel-carrier.js";
+import * as BoatTunnelCarrierLayer from "./tunnel-carrier/layer.js";
+import { BoatTunnelCarrier } from "./tunnel-carrier/service.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {

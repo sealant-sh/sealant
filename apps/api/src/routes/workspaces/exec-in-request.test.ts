@@ -8,7 +8,7 @@
  * a test `ConfigProvider` (`testApiEnv`).
  */
 import { WorkspacesGroup } from "@sealant/api-contracts";
-import { credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipherLayer } from "@sealant/credentials";
 import {
   FAKE_WORKSPACE_ID,
   fakeExecWorld,
@@ -42,7 +42,7 @@ const world = (
   const exec = fakeExecWorld(options);
   const services = Layer.mergeAll(
     exec.layer,
-    credentialCipherLayer({ key: KEY }),
+    CredentialCipherLayer.layerFromOptions({ key: KEY }),
     fakeWorkspaceRepos(OWNER, {
       ...(options.ready === undefined ? {} : { ready: options.ready }),
       ...(options.answers === undefined ? {} : { answers: options.answers }),

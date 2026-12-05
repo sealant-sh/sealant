@@ -1,12 +1,12 @@
 import { Console, Effect, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 
-import { ControlPlaneClientService, toApiSettings } from "../api-client.js";
+import { ControlPlaneClientService, toApiSettings } from "../api-client/service.js";
 import { currentSettings } from "../config.js";
 import { CliFailure } from "../errors.js";
 import { confirmStep, hiddenInput, isInteractive } from "../prompts.js";
 import { isColorEnabled, makePalette } from "../render.js";
-import { ExternalToolsService } from "../tools.js";
+import { ExternalToolsService } from "../tools/service.js";
 
 /*
  * COMPLIANCE (docs/connected-accounts-design.md §2, Claude — strictest provider):

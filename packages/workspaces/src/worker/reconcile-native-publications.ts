@@ -1,4 +1,4 @@
-import type { BoatNativeCatalogService } from "../images/boat/catalog.js";
+import type { BoatNativeCatalogService } from "../images/boat/catalog/service.js";
 
 /** One bounded page per tick. The composition root keeps the returned cursor for the next tick. */
 export const reconcileNativePublications = (input: {

@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
   BoatTunnelRepo,
-  boatTunnelRepoLayer,
-  makeSealantDBLayer,
   BoatRunRepoLayer,
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
@@ -13,6 +11,8 @@ import {
   BoatRunCreateRepo,
   BoatRunLaunchRepo,
   BoatRunDeletionRepo,
+  BoatTunnelRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
 import { withDatabaseBeforeMigration } from "@sealant/db/testing/workspace-publications";
 import {
@@ -40,7 +40,9 @@ const MIGRATION = "20261110223249_boat_runs";
 const DEPLOYMENT = "test";
 const BEARER = "a".repeat(64);
 const OPERATION = `bdop_${"c".repeat(32)}`;
-const cipherLayer = credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") });
+const cipherLayer = CredentialCipherLayer.layerFromOptions({
+  key: Buffer.alloc(32, 7).toString("base64"),
+});
 
 type Before = Parameters<Parameters<typeof withDatabaseBeforeMigration>[2]>[0];
 type Sql = Before["client"];
@@ -347,12 +349,12 @@ const upgraded = async <A>(
               BoatRunCreateRepoLayer.layer,
               BoatRunLaunchRepoLayer.layer,
               BoatRunDeletionRepoLayer.layer,
-              boatTunnelRepoLayer,
+              BoatTunnelRepoLayer.layer,
             ),
           ),
           Layer.provide(
             Layer.mergeAll(
-              makeSealantDBLayer(url),
+              SealantDBLayer.layerFromUrl(url),
               cipherLayer,
               Layer.succeed(BoatGuestTransportService, new GuestFixture()),
             ),

@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 
 import { it } from "@effect/vitest";
 import {
-  makeSealantDBLayer,
   NativePublicationRepo,
   SealantDB,
   user,
@@ -19,6 +18,7 @@ import {
   type NativePublicationConsumerRepoService,
   NativePublicationRetentionRepo,
   type NativePublicationRetentionRepoService,
+  SealantDBLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import {
@@ -42,17 +42,17 @@ import { boatFailureInMessage } from "../../runtime/boat/failure.js";
 import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
 import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderFixture } from "./builder.fixture.js";
+import * as BoatNativeCatalogLayer from "./catalog/layer.js";
 import {
   BoatNativeCatalog,
   NativeCatalogError,
   BoatNativeCatalogTarget,
   type BoatNativeCatalogService,
-} from "./catalog.js";
-import * as BoatNativeCatalogLayer from "./catalog.js";
+} from "./catalog/service.js";
 
 const databaseUrl = process.env.SEALANT_BOAT_CATALOG_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;
-const infrastructure = makeSealantDBLayer(
+const infrastructure = SealantDBLayer.layerFromUrl(
   databaseUrl ?? "postgresql://invalid:invalid@127.0.0.1:1/invalid",
 );
 const TestLayer = Layer.mergeAll(

@@ -12,7 +12,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { serveControlPlane } from "./control-plane.fixture.js";
 import { internalErrors } from "./internal-error.js";
-import { SshKeysHandlersLive } from "./ssh-keys/ssh-keys.http-api.js";
+import { SshKeysHandlers } from "./ssh-keys/ssh-keys.http-api.js";
 
 const SQL = 'select "id", "public_key" from "ssh_keys" where "owner_user_id" = $1';
 const PARAM = "usr_param_value_7f3a";
@@ -38,7 +38,7 @@ const failingRepo = Layer.succeed(
 
 const { handler, dispose } = serveControlPlane({
   groups: ["sshKeys"],
-  handlers: SshKeysHandlersLive,
+  handlers: SshKeysHandlers,
   provides: failingRepo,
 });
 afterAll(() => dispose());

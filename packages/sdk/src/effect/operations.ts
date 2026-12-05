@@ -67,7 +67,7 @@ import {
 } from "@sealant/api-contracts";
 import { Effect, Schema } from "effect";
 
-import { CurrentRequestPriority, SealantApiClient } from "./api-client.js";
+import { CurrentRequestPriority, SealantApiClient } from "./api-client/service.js";
 
 // ---- workspaces ----
 

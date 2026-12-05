@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { boatConvergenceObligations } from "./convergence.js";
+import { boatConvergenceObligations } from "./convergence/service.js";
 import { BOAT_KEPT_REPORT_MS, boatKeptReports } from "./kept-report.js";
 import { boatAllocationObligations } from "./vm/shared.js";
 

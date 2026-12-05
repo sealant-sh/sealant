@@ -3,15 +3,14 @@ import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { sha256Hex } from "./cipher/digest.js";
+import * as CredentialCipherLayer from "./cipher/layer.js";
 import {
   CredentialCipher,
   CredentialCipherError,
-  CredentialCipherUnconfigured,
-  credentialCipherLayer,
-  sha256Hex,
   type CredentialCipherOptions,
   type CredentialCipherService,
-} from "./cipher.js";
+} from "./cipher/service.js";
 
 const keyA = randomBytes(32).toString("base64");
 const keyB = randomBytes(32).toString("base64");
@@ -25,7 +24,7 @@ const withCipher = <A, E>(
       const cipher = yield* CredentialCipher;
 
       return yield* use(cipher);
-    }).pipe(Effect.provide(credentialCipherLayer(options))),
+    }).pipe(Effect.provide(CredentialCipherLayer.layerFromOptions(options))),
   );
 };
 
@@ -139,7 +138,7 @@ describe("CredentialCipher", () => {
   });
 });
 
-describe("CredentialCipherUnconfigured", () => {
+describe("CredentialCipherLayer.layerUnconfigured", () => {
   it("refuses to seal or open anything, as a configuration failure", async () => {
     const [encrypted, decrypted] = await Effect.runPromise(
       Effect.gen(function* () {
@@ -148,7 +147,7 @@ describe("CredentialCipherUnconfigured", () => {
           Effect.flip(cipher.encrypt("payload")),
           Effect.flip(cipher.decrypt("v1.k1.a.b.c")),
         ]);
-      }).pipe(Effect.provide(CredentialCipherUnconfigured)),
+      }).pipe(Effect.provide(CredentialCipherLayer.layerUnconfigured)),
     );
 
     for (const error of [encrypted, decrypted]) {

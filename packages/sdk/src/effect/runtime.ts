@@ -13,11 +13,12 @@ import type { Socket } from "effect/socket";
 
 import type { SealantInternalConfig } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
-import { fetchHttpClientFrom, HostRequestPriority, sealantConfigFrom } from "./api-client.js";
-import type { SealantApiClient } from "./api-client.js";
-import type { SealantConfig } from "./config.js";
+import * as SealantApiClientLayer from "./api-client/layer.js";
+import { HostRequestPriority } from "./api-client/service.js";
+import type { SealantApiClient } from "./api-client/service.js";
+import type { SealantConfig } from "./config/service.js";
 import type { SealantEvents } from "./events/service.js";
-import { SealantLayerNoInfra, type SealantServices } from "./layer.js";
+import { SealantLayerNoInfra, type SealantServices } from "./sealant-layer.js";
 import { captureCallerTrace, continueCallerTrace, type CallerTrace } from "./trace.js";
 import { WebSocketConstructorLayer } from "./websocket.js";
 
@@ -53,17 +54,19 @@ export interface SdkRuntime {
 }
 
 /** The SDK's layer over the facade's resolved config, with its config in the context too. */
-export const sdkLayer = (
+export const sdkLayer: (
   config: SealantInternalConfig,
-): Layer.Layer<SealantServices | SdkServices> =>
+) => Layer.Layer<SealantServices | SdkServices> = (config) =>
   SealantLayerNoInfra.pipe(
     Layer.provide([
-      fetchHttpClientFrom(config),
+      SealantApiClientLayer.fetchHttpClientFrom(config),
       Layer.succeed(HostRequestPriority, config.requestPriority),
     ]),
     // Merged, not only provided: the facade's effects yield `SealantConfig` (the owner) and the
     // attach socket's `WebSocketConstructor` themselves (`SdkServices`).
-    Layer.provideMerge(Layer.merge(sealantConfigFrom(config), WebSocketConstructorLayer)),
+    Layer.provideMerge(
+      Layer.merge(SealantApiClientLayer.sealantConfigFrom(config), WebSocketConstructorLayer),
+    ),
   );
 
 /**

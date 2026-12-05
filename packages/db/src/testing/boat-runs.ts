@@ -4,7 +4,7 @@ import { boatExecutionTargetSchema, type BoatExecutionTarget } from "@sealant/va
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import type { DB } from "../client.js";
+import type { DB } from "../client/service.js";
 import { boatRuns } from "../schema/boat-runs.js";
 import { nativePublications } from "../schema/native-publications.js";
 import {

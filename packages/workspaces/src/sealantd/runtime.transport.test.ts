@@ -5,12 +5,8 @@ import { tmpdir } from "node:os";
 import { Cause, Effect, Exit, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
-import {
-  createControlWebSocket,
-  ControlTransportLive,
-  SealantTransport,
-  TransportError,
-} from "./runtime.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantTransport, TransportError } from "./runtime/service.js";
 
 const listen = (server: ReturnType<typeof createServer>, socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -29,7 +25,7 @@ const close = (server: ReturnType<typeof createServer>): Promise<void> =>
     });
   });
 
-describe("ControlTransportLive", () => {
+describe("SealantRuntimeLayer.layerControlTransport", () => {
   it("opens a persisted host Unix socket as a scoped Duplex", async () => {
     const dir = mkdtempSync(`${tmpdir()}/sealant-control-transport-`);
     const socketPath = `${dir}/control.sock`;
@@ -55,7 +51,7 @@ describe("ControlTransportLive", () => {
                 }),
             );
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
 
       expect(response).toBe("round-trip");
@@ -76,7 +72,7 @@ describe("ControlTransportLive", () => {
             const transport = yield* SealantTransport;
             return yield* transport.open({ kind: "unix-socket", socketPath });
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
 
       expect(Exit.isFailure(exit)).toBe(true);
@@ -134,7 +130,7 @@ describe("websocket control transport auth", () => {
                 }),
             );
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
       expect(response).toBe("authed-round-trip");
       expect(seenAuth).toEqual(["Bearer token-abc"]);
@@ -145,7 +141,7 @@ describe("websocket control transport auth", () => {
             const transport = yield* SealantTransport;
             return yield* transport.open({ kind: "websocket", url });
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       if (Exit.isFailure(exit)) {
@@ -172,7 +168,7 @@ const echo = (stream: import("node:stream").Duplex) =>
 describe("websocket control transport prepare", () => {
   it("requires explicit daemon authority even with prepared headers, and accepts fresh authority on both openers", async () => {
     expect(() =>
-      createControlWebSocket(
+      SealantRuntimeLayer.createControlWebSocket(
         { kind: "websocket", url: "wss://unused.invalid" },
         { headers: { authorization: "Bearer header-only" } },
       ),
@@ -209,7 +205,7 @@ describe("websocket control transport prepare", () => {
               const stream = yield* transport.open(target);
               return yield* Effect.promise(() => echo(stream));
             }),
-          ).pipe(Effect.provide(ControlTransportLive)),
+          ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
         ),
       ).toBe("fresh");
       const plain = openControlTransport(target);
@@ -290,7 +286,7 @@ describe("websocket control transport prepare", () => {
                 }),
             );
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
       expect(effectEcho).toBe("effect-round-trip");
 
@@ -326,7 +322,7 @@ describe("websocket control transport prepare", () => {
             const transport = yield* SealantTransport;
             return yield* transport.open(failing);
           }),
-        ).pipe(Effect.provide(ControlTransportLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
       );
       expect(Exit.isFailure(exit)).toBe(true);
       if (Exit.isFailure(exit)) {

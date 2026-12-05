@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../client.js";
+import { SealantDB } from "../client/service.js";
 import { telemetryIngestLeases } from "../schema/telemetry.js";
 import { TelemetryIngestLeaseError, TelemetryIngestLeases } from "./service.js";
 

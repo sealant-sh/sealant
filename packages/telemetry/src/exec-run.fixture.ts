@@ -57,7 +57,7 @@ import {
 } from "@sealant/workspaces";
 import { Deferred, Effect, Layer, Stream } from "effect";
 
-import { TelemetrySink, type TelemetrySinkService } from "./sink.js";
+import { TelemetrySink, type TelemetrySinkService } from "./sink/service.js";
 
 export const FAKE_TARGET: SealantTarget = {
   kind: "docker-exec",

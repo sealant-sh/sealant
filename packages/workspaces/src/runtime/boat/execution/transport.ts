@@ -17,7 +17,7 @@ import {
   TransportError,
   type SealantError,
   type SealantRuntimeService,
-} from "../../../sealantd/runtime.js";
+} from "../../../sealantd/runtime/service.js";
 import {
   BOAT_AGENT_BIND_REFUSALS,
   boatAgentRefusalSchema,

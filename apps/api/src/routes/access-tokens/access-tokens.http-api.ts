@@ -3,7 +3,7 @@ import { HttpApiBuilder } from "effect/http-api";
 
 import { createAccessToken, listAccessTokens, revokeAccessToken } from "./access-tokens.module.js";
 
-export const AccessTokensHandlersLive = HttpApiBuilder.group(
+export const AccessTokensHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "accessTokens",
   (handlers) => {

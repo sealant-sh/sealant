@@ -4,10 +4,10 @@
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import { type DB, SealantDB } from "@sealant/db";
-import { SealantRuntimeControlLive } from "@sealant/workspaces";
+import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { Context, Effect, Exit, Layer, Option, Scope } from "effect";
 
-import { WorkerCredentialCipher } from "../settings.js";
+import { WorkerCredentialCipher } from "../settings/service.js";
 import { layerNoDeps } from "./boat-assembly.js";
 import { BoatImageReaper, type BoatImageReaperService } from "./boat/image-reaper/service.js";
 import { BoatAssemblyInputs } from "./boat/inputs.js";
@@ -58,7 +58,7 @@ export const assembleBoatFor = async (
           Layer.provide([
             services,
             // The worker's control runtime, as its data access gives the Boat assembly.
-            SealantRuntimeControlLive,
+            SealantRuntimeLayer.layer,
             Layer.succeed(BoatAssemblyInputs, input),
           ]),
         ),

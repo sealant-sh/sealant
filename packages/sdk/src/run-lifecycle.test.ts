@@ -9,7 +9,7 @@ import type { Run as WireRun, RunChangesResponse } from "@sealant/api-contracts"
 import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import { runHarness, startHarness } from "./effect/run-harness.js";
 import type { SdkContext } from "./facade/context.js";
 import type { WorkspaceInit } from "./facade/workspace.js";

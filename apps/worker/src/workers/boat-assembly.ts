@@ -14,7 +14,7 @@ import {
 } from "@sealant/workspaces";
 import { type Config, Context, Effect, Layer, Option } from "effect";
 
-import { WorkerSettings } from "../settings.js";
+import { WorkerSettings } from "../settings/service.js";
 import { makeBoatAccounts } from "./boat/accounts/layer.js";
 import { BoatAccounts } from "./boat/accounts/service.js";
 import * as BoatImageReaperLayer from "./boat/image-reaper/layer.js";
@@ -38,8 +38,8 @@ import {
 import * as BoatStacksLayer from "./boat/stacks/layer.js";
 import * as BoatWalletResolverLayer from "./boat/wallets/layer.js";
 import { BoatWalletResolver } from "./boat/wallets/service.js";
-import * as ResourceHostModule from "./resource-host.js";
-import { ResourceHost } from "./resource-host.js";
+import * as ResourceHostModule from "./resource-host/layer.js";
+import { ResourceHost } from "./resource-host/service.js";
 
 /** What the rest of the worker yields of its Boat, each `none` where Boat is off for it. */
 export type BoatWorkerServices =

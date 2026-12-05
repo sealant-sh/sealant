@@ -10,12 +10,10 @@ import { randomUUID } from "node:crypto";
 
 import {
   DatabaseTransaction,
-  DatabaseTransactionLive,
   type DB,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -31,6 +29,8 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  DatabaseTransactionLayer,
+  WorkspaceAttemptRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
@@ -79,8 +79,8 @@ describe.skipIf(DATABASE_URL === undefined)(
               WorkspaceCaptureObservationRepoLayer.layer,
               WorkspaceCaptureDeletionRepoLayer.layer,
               WorkspaceCaptureRecoveryRepoLayer.layer,
-              WorkspaceAttemptRepoLive,
-              DatabaseTransactionLive,
+              WorkspaceAttemptRepoLayer.layer,
+              DatabaseTransactionLayer.layer,
             ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
           ),
         ),

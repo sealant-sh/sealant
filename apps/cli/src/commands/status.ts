@@ -1,7 +1,7 @@
 import { Console, Effect } from "effect";
 import { Command } from "effect/cli";
 
-import { ControlPlaneClientService, toApiSettings } from "../api-client.js";
+import { ControlPlaneClientService, toApiSettings } from "../api-client/service.js";
 import { currentSettings } from "../config.js";
 import {
   accountDetails,

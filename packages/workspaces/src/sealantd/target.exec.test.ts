@@ -12,7 +12,7 @@ import {
   type SealantAttachedExit,
   type SealantExecOptions,
   type SealantSession,
-} from "./runtime.js";
+} from "./runtime/service.js";
 import {
   EXEC_IN_WORKSPACE_TIMEOUT_MS,
   ExecInWorkspaceTimeout,

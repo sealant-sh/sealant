@@ -5,7 +5,7 @@ import {
 } from "@sealant/api-contracts";
 import { Effect } from "effect";
 
-import { PackageStandardizerService } from "../../services/control-plane-capabilities.js";
+import { PackageStandardizerService } from "../../services/control-plane-capabilities/service.js";
 
 const toErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;

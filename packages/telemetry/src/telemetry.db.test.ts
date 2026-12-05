@@ -13,14 +13,7 @@
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
-import {
-  makeSealantDBLayer,
-  runs,
-  workspaces,
-  SealantDB,
-  telemetryEvents,
-  user,
-} from "@sealant/db";
+import { runs, workspaces, SealantDB, telemetryEvents, user, SealantDBLayer } from "@sealant/db";
 import { EventPriority, ExitReason, StreamKind } from "@sealant/runtime-client";
 import {
   CapabilitiesSchema,
@@ -37,12 +30,15 @@ import { count, eq, sql } from "drizzle-orm";
 import { Effect, Layer, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { InlineByteaArtifactStoreLive } from "./artifact-store.js";
-import { ExecutionRunResolverLive } from "./attribution.js";
-import { TelemetryIngester, TelemetryIngesterLive } from "./ingester.js";
-import { TelemetryProjector, TelemetryProjectorLive } from "./projector.js";
-import { TelemetryQuery, TelemetryQueryLive } from "./query.js";
-import { PostgresTelemetrySinkLive } from "./sink.js";
+import * as ArtifactStoreLayer from "./artifact-store/layer.js";
+import * as ExecutionRunResolverLayer from "./attribution/layer.js";
+import * as TelemetryIngesterLayer from "./ingester/layer.js";
+import { TelemetryIngester } from "./ingester/service.js";
+import * as TelemetryProjectorLayer from "./projector/layer.js";
+import { TelemetryProjector } from "./projector/service.js";
+import * as TelemetryQueryLayer from "./query/layer.js";
+import { TelemetryQuery } from "./query/service.js";
+import * as TelemetrySinkLayer from "./sink/layer.js";
 
 // CI sets SEALANT_TEST_DATABASE_URL (a migrated, disposable database); DATABASE_URL is the dev one.
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -210,21 +206,19 @@ const makeStubRuntime = (events: readonly EventEnvelope[], runtimeId: string) =>
   return runtime;
 };
 
-const dbLayer = DATABASE_URL === undefined ? undefined : makeSealantDBLayer(DATABASE_URL);
+const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
 
 const buildTestLayer = (db: NonNullable<typeof dbLayer>, runtime: SealantRuntimeService) => {
   const runtimeLayer = Layer.succeed(SealantRuntime, runtime);
-  const artifactLayer = InlineByteaArtifactStoreLive.pipe(Layer.provide(db));
-  const sinkLayer = PostgresTelemetrySinkLive.pipe(
-    Layer.provide(Layer.mergeAll(db, artifactLayer)),
-  );
-  const resolverLayer = ExecutionRunResolverLive.pipe(Layer.provide(db));
+  const artifactLayer = ArtifactStoreLayer.layer.pipe(Layer.provide(db));
+  const sinkLayer = TelemetrySinkLayer.layer.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer)));
+  const resolverLayer = ExecutionRunResolverLayer.layer.pipe(Layer.provide(db));
   return Layer.mergeAll(
     db,
     sinkLayer,
-    TelemetryProjectorLive.pipe(Layer.provide(db)),
-    TelemetryQueryLive.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer))),
-    TelemetryIngesterLive.pipe(
+    TelemetryProjectorLayer.layer.pipe(Layer.provide(db)),
+    TelemetryQueryLayer.layer.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer))),
+    TelemetryIngesterLayer.layer.pipe(
       Layer.provide(Layer.mergeAll(runtimeLayer, sinkLayer, resolverLayer)),
     ),
   );

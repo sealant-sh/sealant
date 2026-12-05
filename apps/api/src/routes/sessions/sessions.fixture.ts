@@ -28,7 +28,7 @@ import { runRow, runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/d
 import { TelemetryQuery } from "@sealant/telemetry";
 import { capabilitiesReport } from "@sealant/telemetry/testing";
 import {
-  DaemonConnections,
+  DaemonConnectionsLayer,
   SealantRuntime,
   TransportError,
   type SealantError,
@@ -291,7 +291,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
           ),
       }),
     ),
-    DaemonConnections.layer.pipe(
+    DaemonConnectionsLayer.layer.pipe(
       Layer.provideMerge(
         Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(live) })),
       ),

@@ -6,10 +6,10 @@ import {
   createConnectedAccount,
   listConnectedAccounts,
   markConnectedAccountInvalid,
-  setConnectedAccountDefault,
+  chooseDefaultConnectedAccount,
 } from "./connected-accounts.module.js";
 
-export const ConnectedAccountsHandlersLive = HttpApiBuilder.group(
+export const ConnectedAccountsHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "connectedAccounts",
   (handlers) => {
@@ -32,7 +32,7 @@ export const ConnectedAccountsHandlersLive = HttpApiBuilder.group(
         }),
       )
       .handle("setConnectedAccountDefault", ({ params, payload }) =>
-        setConnectedAccountDefault({
+        chooseDefaultConnectedAccount({
           ownerUserId: payload.ownerUserId,
           provider: params.provider,
           connectedAccountId: payload.connectedAccountId,

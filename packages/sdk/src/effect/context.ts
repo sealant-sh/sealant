@@ -10,7 +10,7 @@
  */
 import { Context, Effect } from "effect";
 
-import { SealantConfig } from "./config.js";
+import { SealantConfig } from "./config/service.js";
 
 /**
  * The user a call acts for. Unset (`undefined`), a call acts for `SealantConfig.ownerUserId`. A

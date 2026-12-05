@@ -21,9 +21,9 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
 import {
   SealantRuntime,
-  SealantRuntimeLive,
   SealantTransport,
   TransportError,
+  SealantRuntimeLayer,
 } from "@sealant/workspaces";
 import { Effect, Exit, Layer, Scope } from "effect";
 
@@ -81,7 +81,7 @@ export interface LiveSession {
 }
 
 const runtimeOn = (daemon: LocalDaemon) =>
-  SealantRuntimeLive.pipe(
+  SealantRuntimeLayer.layerNoDeps.pipe(
     Layer.provide(
       Layer.succeed(SealantTransport, {
         open: () =>

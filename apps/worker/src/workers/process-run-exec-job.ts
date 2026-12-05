@@ -221,7 +221,9 @@ export const produceDotfilesRun = (
       }
 
       const close = (closeReason: "stream-end" | "transport-close", suspicious: boolean) =>
-        sink.closeEpoch({ runId, runtimeId, closeReason, suspicious }).pipe(Effect.ignore);
+        sink
+          .closeEpoch({ runId, runtimeId, closeReason, suspicious })
+          .pipe(Effect.ignore({ log: "Warn", message: "The run's telemetry epoch did not close" }));
 
       if (Result.isFailure(applied)) {
         yield* close("stream-end", false);
@@ -263,7 +265,9 @@ export const produceDotfilesRun = (
       if (Result.isFailure(drained) && Cause.isTimeoutError(drained.failure)) {
         yield* session
           .signalProcess(DaemonProcessId(bootstrap.processId), DaemonSignals.TERM)
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.ignore({ log: "Debug", message: "SIGTERM to the run's process did not land" }),
+          );
         yield* runs.markRunFailed({
           id: runId,
           errorMessage: `The dotfiles were applied as ${dotfiles.user}; their bootstrap ran for more than 30 minutes and was stopped.`,
@@ -355,7 +359,7 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
             id: options.runId,
             errorMessage: "Run execution failed before the workspace runtime was resolved.",
           })
-          .pipe(Effect.ignore),
+          .pipe(Effect.ignore({ log: "Warn", message: "Marking the run failed did not land" })),
       ),
     );
 
@@ -368,7 +372,9 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
         options.processUserChannel ?? liveProcessUserChannel,
       );
       if (refusal !== undefined) {
-        yield* runs.markRunFailed({ id: options.runId, errorMessage: refusal }).pipe(Effect.ignore);
+        yield* runs
+          .markRunFailed({ id: options.runId, errorMessage: refusal })
+          .pipe(Effect.ignore({ log: "Warn", message: "Marking the run failed did not land" }));
         return;
       }
     }
@@ -382,7 +388,7 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
               id: options.runId,
               errorMessage: "Applying the dotfiles failed before completion.",
             })
-            .pipe(Effect.ignore),
+            .pipe(Effect.ignore({ log: "Warn", message: "Marking the run failed did not land" })),
         ),
       );
       return;
@@ -440,7 +446,7 @@ export const processRunExecJobEffect = (
           errorMessage:
             "Run-exec job was redelivered while the run was already marked running: a previous delivery died mid-run or is still executing. Failed rather than executed twice.",
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.ignore({ log: "Warn", message: "Marking the run failed did not land" }));
       return;
     }
     yield* executeClaimedRun(options);
@@ -584,7 +590,7 @@ export const runDispatchedRun = <E, R>(
           id: options.runId,
           errorMessage: "The run's dispatch could not be read; nothing was started.",
         })
-        .pipe(Effect.ignore);
+        .pipe(Effect.ignore({ log: "Warn", message: "Marking the run failed did not land" }));
       yield* finish;
       return;
     }

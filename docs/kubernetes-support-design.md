@@ -245,7 +245,8 @@ interface StagedLaunchMaterial { readonly secretEnvDir?: string; readonly dotfil
 - `sealantTargetForRuntimeInstance` handles `k8s`/`k3s` via the persisted `wss://` endpoint; Docker
   keeps unix-socket preference and docker-exec fallback.
 - `process-run-exec-job.ts`, the SSH gateway, sync-back, stop and reapers use the generic
-  derivation; `SealantRuntimeDockerExecLive` is removed in favour of `SealantRuntimeControlLive`.
+  derivation; `SealantRuntimeDockerExecLive` is removed in favour of `SealantRuntimeLayer.layer`
+  (then `SealantRuntimeControlLive`).
 - Kubernetes TLS client material for the worker and gateway comes from
   `SEALANT_K8S_CONTROL_CLIENT_{CERT,KEY,CA}_PATH` (mounted from a cert-manager client Certificate).
 

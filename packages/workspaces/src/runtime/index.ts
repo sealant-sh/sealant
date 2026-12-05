@@ -391,11 +391,10 @@ export {
 export {
   BoatTunnelCredentialsOwner,
   BoatTunnelCredentialsError,
-  boatTunnelCredentialsLayer,
-  boatTunnelCredentialsLayerNoDeps,
   type BoatTunnelCredentials,
   type BoatTunnelCredentialsService,
-} from "./boat/tunnel-credentials.js";
+} from "./boat/tunnel-credentials/service.js";
+export * as BoatTunnelCredentialsOwnerLayer from "./boat/tunnel-credentials/layer.js";
 export {
   EXECUTOR_CA_ENV,
   EXECUTOR_CA_VALIDITY_MS,

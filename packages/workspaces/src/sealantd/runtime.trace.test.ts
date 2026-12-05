@@ -1,6 +1,6 @@
 import { Duplex } from "node:stream";
 
-import { TracingOffLive } from "@sealant/observability";
+import { TracingOffLayer } from "@sealant/observability";
 import {
   create,
   encodeFrame,
@@ -11,7 +11,8 @@ import {
 import { Effect, Layer, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantRuntime, SealantRuntimeLive, SealantTransport } from "./runtime.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantRuntime, SealantTransport } from "./runtime/service.js";
 
 const TRACEPARENT = /00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]/;
 
@@ -65,7 +66,7 @@ const healthRequest = async (observability: Layer.Layer<never>) => {
     ).pipe(
       Effect.provide(
         Layer.mergeAll(
-          SealantRuntimeLive.pipe(
+          SealantRuntimeLayer.layerNoDeps.pipe(
             Layer.provide(
               Layer.succeed(SealantTransport, { open: () => Effect.succeed(daemon.duplex) }),
             ),
@@ -87,7 +88,7 @@ describe("a request to sealantd", () => {
   });
 
   it("carries no trace context with telemetry off", async () => {
-    const { sent } = await healthRequest(TracingOffLive);
+    const { sent } = await healthRequest(TracingOffLayer);
     expect(sent).not.toMatch(TRACEPARENT);
   });
 });

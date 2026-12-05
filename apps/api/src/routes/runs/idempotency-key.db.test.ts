@@ -8,11 +8,11 @@ import { randomUUID } from "node:crypto";
 import {
   type DB,
   RunRepo,
-  RunRepoLive,
   SealantDB,
   user,
   WorkspaceRepo,
-  WorkspaceRepoLive,
+  RunRepoLayer,
+  WorkspaceRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
@@ -34,7 +34,7 @@ describe.skipIf(DATABASE_URL === undefined)("run idempotency key (Postgres)", ()
     Effect.runPromise(
       effect.pipe(
         Effect.provide(
-          Layer.mergeAll(RunRepoLive, WorkspaceRepoLive).pipe(
+          Layer.mergeAll(RunRepoLayer.layer, WorkspaceRepoLayer.layer).pipe(
             Layer.provide(Layer.succeed(SealantDB, db)),
           ),
         ),

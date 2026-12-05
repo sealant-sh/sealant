@@ -26,7 +26,7 @@ import {
   type SealantTarget,
   type SealantWebSocketClientTls,
   type WebSocketConnectMaterial,
-} from "./runtime.js";
+} from "./runtime/service.js";
 
 /** Default control socket path the workspace entrypoint launches sealantd on (matches boot.ts). */
 export const DEFAULT_CONTROL_SOCKET_PATH = "/run/sealant/control.sock";

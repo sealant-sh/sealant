@@ -16,21 +16,25 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted, Result } from "effect";
 
-import { SealantDB, SealantDBLive } from "../client.js";
+import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import { user } from "../schema/auth.js";
 import { runExecDispatches, runs, workspaces } from "../schema/control-plane.js";
-import { RunExecDispatchRepo, RunExecDispatchRepoLive } from "./run-exec-dispatches.js";
-import { RunRepo, RunRepoLive } from "./runs.js";
-import { DatabaseTransaction, DatabaseTransactionLive } from "./transaction.js";
+import * as RunExecDispatchRepoLayer from "./run-exec-dispatches/layer.js";
+import { RunExecDispatchRepo } from "./run-exec-dispatches/service.js";
+import * as RunRepoLayer from "./runs/layer.js";
+import { RunRepo } from "./runs/service.js";
+import * as DatabaseTransactionLayer from "./transaction/layer.js";
+import { DatabaseTransaction } from "./transaction/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
 const TestLayer = Layer.mergeAll(
-  RunRepoLive,
-  RunExecDispatchRepoLive,
-  DatabaseTransactionLive,
+  RunRepoLayer.layer,
+  RunExecDispatchRepoLayer.layer,
+  DatabaseTransactionLayer.layer,
 ).pipe(
-  Layer.provideMerge(SealantDBLive),
+  Layer.provideMerge(SealantDBLayer.layer),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
 

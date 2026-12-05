@@ -1,7 +1,7 @@
 import { and, asc, count, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { boatAccounts, boatKeyProofs } from "../../../schema/boat-accounts.js";
 import { boatRuns } from "../../../schema/boat-runs.js";
 import { nativePublications } from "../../../schema/native-publications.js";

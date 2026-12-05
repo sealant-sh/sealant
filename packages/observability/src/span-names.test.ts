@@ -57,8 +57,11 @@ const CODE_SUFFIXES: ReadonlySet<string> = new Set(["as", "for", "needed", "of",
  */
 const TEMPLATED: Readonly<Record<string, (source: (file: string) => string) => string[]>> = {
   // `sealant.daemon.<operation>` for each operation but `connect`, which has its own span.
-  "packages/workspaces/src/sealantd/runtime.ts|sealant.daemon.${}": (source) =>
-    stringArray(source("packages/workspaces/src/sealantd/runtime.ts"), "sealantOperationSchema")
+  "packages/workspaces/src/sealantd/runtime/layer.ts|sealant.daemon.${}": (source) =>
+    stringArray(
+      source("packages/workspaces/src/sealantd/runtime/service.ts"),
+      "sealantOperationSchema",
+    )
       .filter((operation) => operation !== "connect")
       .map(
         (operation) =>

@@ -2,7 +2,7 @@ import { workspacePublicationSchema } from "@sealant/validators";
 import { and, asc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { workspaceBuildJobs } from "../../../schema.js";
 import { parseJob, requiredDate, withWorkspaceBuildJobRepoError, attemptsLeft } from "../shared.js";
 import { WorkspaceBuildJobStateRepo } from "./service.js";

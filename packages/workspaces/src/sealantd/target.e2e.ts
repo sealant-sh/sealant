@@ -63,7 +63,7 @@ import {
   docker,
   isImagePresent,
 } from "./boot.js";
-import { SealantRuntimeControlLive } from "./runtime.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
   execInWorkspace,
   readWorkspaceFileUnredacted,
@@ -282,7 +282,7 @@ describe.skipIf(!imageAvailable)(
 
       const result = await Effect.runPromise(
         execInWorkspace(target, { executable: "/bin/echo", args: ["hi"] }).pipe(
-          Effect.provide(SealantRuntimeControlLive),
+          Effect.provide(SealantRuntimeLayer.layer),
         ),
       );
 
@@ -300,7 +300,7 @@ describe.skipIf(!imageAvailable)(
         execInWorkspace(sealantTargetForDockerContainer(containerId!), {
           executable: "/bin/sh",
           args: ["-c", 'printf %s "$WORKSPACE_ENV_PROOF"'],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
 
       expect(result.stdout).toBe("canary-e2e-value");
@@ -328,7 +328,7 @@ describe.skipIf(!imageAvailable)(
             "-c",
             'test "$STRIPE_API_KEY" = "sk_live_e2e_secret_value_1234" && test "$DATABASE_URL" = "postgres://user:hunter2-e2e-pass@db.internal/app" && echo INHERITED',
           ],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
       expect(check.stdout).toBe("INHERITED\n");
       expect(check.exitCode).toBe(0);
@@ -338,7 +338,7 @@ describe.skipIf(!imageAvailable)(
         execInWorkspace(sealantTargetForDockerContainer(containerId!), {
           executable: "/bin/sh",
           args: ["-c", 'printf "%s|%s" "$DATABASE_URL" "$STRIPE_API_KEY"'],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
       expect(echoed.stdout).toBe("***REDACTED***|***REDACTED***");
     }, 45_000);
@@ -359,14 +359,14 @@ describe.skipIf(!imageAvailable)(
         execInWorkspace(target, {
           executable: "sh",
           args: ["-c", 'cat "/tmp/login/.credentials.json"'],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
       expect(recorded.stdout).toContain("***REDACTED***");
       expect(recorded.stdout).not.toContain("e2eRawTokenValue");
 
       const raw = await Effect.runPromise(
         readWorkspaceFileUnredacted(target, "/tmp/login/.credentials.json").pipe(
-          Effect.provide(SealantRuntimeControlLive),
+          Effect.provide(SealantRuntimeLayer.layer),
         ),
       );
       expect(Redacted.value(raw)).toBe(login);
@@ -383,7 +383,7 @@ describe.skipIf(!imageAvailable)(
         execInWorkspace(sealantTargetForDockerContainer(containerId!), {
           executable: "/bin/sh",
           args: ["-c", 'printf %s "${PROOF_TOKEN-unset}"'],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
 
       expect(result.stdout).toBe("unset");

@@ -6,7 +6,7 @@ import { boatRunSchema, type BoatRun } from "@sealant/validators";
 import { and, eq, exists, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { SealantDB } from "../../client.js";
+import { SealantDB } from "../../client/service.js";
 import { boatRuns, type BoatRunRow } from "../../schema/boat-runs.js";
 import { workspaceRuntimeInstances } from "../../schema/workspace-build-jobs.js";
 

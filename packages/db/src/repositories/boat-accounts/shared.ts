@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, ne, or, sql, type SQL } from "drizzle-orm";
 import { Effect } from "effect";
 
-import { SealantDB } from "../../client.js";
+import { SealantDB } from "../../client/service.js";
 import {
   boatAccounts,
   boatInstall,

@@ -15,10 +15,10 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
 import {
   RunExecDispatchRepo,
-  RunExecDispatchRepoLive,
   RunRepo,
-  RunRepoLive,
-  SealantDBLive,
+  RunExecDispatchRepoLayer,
+  RunRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
 import { runExecDispatchOf } from "@sealant/workspaces";
 import { Deferred, Duration, Effect, Fiber, Layer, Redacted, Ref } from "effect";
@@ -29,8 +29,8 @@ import { reapStrandedRunsEffect, WORKER_LOST_MESSAGE } from "./reap-stranded-run
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
-const TestLayer = Layer.mergeAll(RunRepoLive, RunExecDispatchRepoLive).pipe(
-  Layer.provideMerge(SealantDBLive),
+const TestLayer = Layer.mergeAll(RunRepoLayer.layer, RunExecDispatchRepoLayer.layer).pipe(
+  Layer.provideMerge(SealantDBLayer.layer),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
 

@@ -19,7 +19,6 @@ import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
 import {
-  makeSealantDBLayer,
   runs,
   SealantDB,
   telemetryEvents,
@@ -29,6 +28,7 @@ import {
   workspaces,
   describeArguments,
   type NewTelemetryEvent,
+  SealantDBLayer,
 } from "@sealant/db";
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
@@ -79,7 +79,7 @@ const tablesHolding = (needle: string) =>
   });
 
 describe.skipIf(DATABASE_URL === undefined)("the process-arguments purge (Postgres)", () => {
-  const db = makeSealantDBLayer(DATABASE_URL!);
+  const db = SealantDBLayer.layerFromUrl(DATABASE_URL!);
   const suffix = randomUUID();
   const userId = `user_purge_${suffix}`;
   const workspaceId = `ws_purge_${suffix}`;

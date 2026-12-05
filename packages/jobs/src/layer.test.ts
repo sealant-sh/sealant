@@ -6,7 +6,8 @@ import { Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vitest";
 
-import { CONSUMER_DRAIN_BOUND, consumeScoped, JobQueue } from "./layer.js";
+import { CONSUMER_DRAIN_BOUND, consumeScoped } from "./layer.js";
+import { JobQueue } from "./service.js";
 import type { JobQueueSingleton } from "./singleton.js";
 
 // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- consumeScoped only requires the queue to be running; it calls nothing on it.

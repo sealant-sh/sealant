@@ -5,7 +5,7 @@ import { boatExecutionTargetSchema, boatNetworkIntentSchema } from "@sealant/val
 import { Effect, Redacted } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SealantRuntimeService } from "../../sealantd/runtime.js";
+import type { SealantRuntimeService } from "../../sealantd/runtime/service.js";
 import type { BoatSandbox } from "./api.js";
 import { BoatSecret, boatSandboxIdSchema } from "./config.js";
 import { BoatExecutionError, boatLaunchRequest, type BoatAgentRoute } from "./execution/shared.js";

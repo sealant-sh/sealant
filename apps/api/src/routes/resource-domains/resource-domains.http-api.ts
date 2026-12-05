@@ -11,7 +11,7 @@ import {
   setResourceDomainBudget,
 } from "./resource-domains.module.js";
 
-export const ResourceDomainsHandlersLive = HttpApiBuilder.group(
+export const ResourceDomainsHandlers = HttpApiBuilder.group(
   ControlPlaneAPI,
   "resourceDomains",
   (handlers) =>

@@ -17,22 +17,20 @@ export {
 } from "./singleton.js";
 
 export {
-  createJobQueueService,
-  jobQueueServiceLayer,
-  jobQueueServiceLiveLayer,
-  JobQueueServiceTag,
   JobQueueConnectionConfig,
+  JobQueueServiceTag,
   type JobQueueService,
-} from "./service.js";
+} from "./job-queue-service/service.js";
+export * as JobQueueServiceLayer from "./job-queue-service/layer.js";
+export { createJobQueueService } from "./job-queue-service/layer.js";
 
 export { JobFailure, toJobFailure } from "./failure.js";
 
 export {
-  consumeScoped,
   JobQueue,
   JobQueueConsumerStartError,
   type JobQueueOptions,
   JobQueueStartError,
-  layer as jobQueueLayer,
-  layerConfig as jobQueueLayerConfig,
-} from "./layer.js";
+} from "./service.js";
+export * as JobQueueLayer from "./layer.js";
+export { consumeScoped } from "./layer.js";

@@ -13,16 +13,15 @@ import {
   createBoatGuestTransport,
 } from "../runtime/boat/execution/transport.js";
 import { BoatAllocationProvider } from "../runtime/boat/provider.js";
-import type { BoatTunnelCarrier } from "../runtime/boat/tunnel-carrier.js";
+import type { BoatTunnelCarrier } from "../runtime/boat/tunnel-carrier/service.js";
 import * as BoatVmLaunchLayer from "../runtime/boat/vm/launch/layer.js";
 import type { BoatVmLaunch } from "../runtime/boat/vm/launch/service.js";
-import { SealantRuntime, SealantRuntimeControlLive } from "../sealantd/runtime.js";
-import { type BoatReadiness, boatReadinessLayer } from "./boat-readiness.js";
-import {
-  type BoatResources,
-  type BoatResourcesHost,
-  boatResourcesLayer,
-} from "./boat-resources.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime } from "../sealantd/runtime/service.js";
+import * as BoatReadinessLayer from "./boat-readiness/layer.js";
+import { type BoatReadiness } from "./boat-readiness/service.js";
+import * as BoatResourcesLayer from "./boat-resources/layer.js";
+import { type BoatResources, type BoatResourcesHost } from "./boat-resources/service.js";
 
 /**
  * The authenticated guest transport over Boat's real API and the live control runtime: one per
@@ -42,7 +41,7 @@ export const boatGuestTransportLayer: Layer.Layer<
     // observers, as fibers its scope interrupts when it closes.
     return createBoatGuestTransport(provider.api, runtime, yield* FiberSet.makeRuntimePromise());
   }),
-).pipe(Layer.provide(SealantRuntimeControlLive));
+).pipe(Layer.provide(SealantRuntimeLayer.layer));
 
 /** A launch's VM through authenticated held bootstrap, over Boat's real API. */
 export const boatVmLaunchWorkerLayer: Layer.Layer<
@@ -56,7 +55,7 @@ export const boatResourcesWorkerLayer: Layer.Layer<
   BoatResources,
   never,
   SealantDB | CredentialCipher | BoatAllocationProvider | BoatResourcesHost | BoatTunnelCarrier
-> = boatResourcesLayer.pipe(
+> = BoatResourcesLayer.layer.pipe(
   Layer.provide(BoatGuestNetworkLayer.layer),
   Layer.provide(boatGuestTransportLayer),
 );
@@ -66,7 +65,7 @@ export const boatReadinessWorkerLayer: Layer.Layer<
   BoatReadiness,
   never,
   SealantDB | CredentialCipher | BoatAllocationProvider | BoatResourcesHost | BoatTunnelCarrier
-> = boatReadinessLayer.pipe(
+> = BoatReadinessLayer.layer.pipe(
   Layer.provide(Layer.merge(boatResourcesWorkerLayer, BoatGuestLaunchLayer.layer)),
   Layer.provide(boatGuestTransportLayer),
 );

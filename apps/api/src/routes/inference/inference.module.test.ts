@@ -50,9 +50,9 @@ import type {
   InferenceEngineService,
   InferenceEngineTurn,
   InferenceStartInput,
-} from "./claude-engine.js";
-import { InferenceEngine, InferenceEngineError } from "./claude-engine.js";
-import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+} from "./claude-engine/service.js";
+import { InferenceEngine, InferenceEngineError } from "./claude-engine/service.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine/service.js";
 import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
 import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
@@ -61,13 +61,13 @@ import { startFakeOpenAi } from "./fake-openai.fixture.js";
 let respond: (typeof import("./inference.module.js"))["respond"];
 let ownerLaunchWindow: (typeof import("../../services/budget-limits.js"))["ownerLaunchWindow"];
 let budgetLimitsOf: (typeof import("../../services/budget-limits.js"))["budgetLimitsOf"];
-let InferenceHandlersLive: (typeof import("./inference.http-api.js"))["InferenceHandlersLive"];
+let InferenceHandlers: (typeof import("./inference.http-api.js"))["InferenceHandlers"];
 let serveControlPlane: (typeof import("../control-plane.fixture.js"))["serveControlPlane"];
 
 beforeAll(async () => {
   ({ respond } = await import("./inference.module.js"));
   ({ ownerLaunchWindow, budgetLimitsOf } = await import("../../services/budget-limits.js"));
-  ({ InferenceHandlersLive } = await import("./inference.http-api.js"));
+  ({ InferenceHandlers } = await import("./inference.http-api.js"));
   ({ serveControlPlane } = await import("../control-plane.fixture.js"));
 });
 
@@ -731,7 +731,7 @@ describe("inference.module receipts", () => {
     });
     const { handler, dispose } = serveControlPlane({
       groups: ["inference"],
-      handlers: InferenceHandlersLive,
+      handlers: InferenceHandlers,
       provides: layer,
     });
     const send = async (allowedLogin: "subscription" | "any") => {

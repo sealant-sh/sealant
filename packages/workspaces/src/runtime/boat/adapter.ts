@@ -19,8 +19,8 @@ import { z } from "zod";
 import type { EffectRunner } from "../../effect-runner.js";
 import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
 import { nativeLaunchBootEntries } from "../../images/boat/recipe.js";
-import { SealantControlError } from "../../sealantd/runtime.js";
-import { BoatReadiness } from "../../worker/boat-readiness.js";
+import { SealantControlError } from "../../sealantd/runtime/service.js";
+import { BoatReadiness } from "../../worker/boat-readiness/service.js";
 import { withLaunchTelemetry, type DaemonSentryConfig } from "../daemon-telemetry.js";
 import type { ControlChannel } from "../kubernetes/adapter.js";
 import {
@@ -55,7 +55,7 @@ import {
   boatLaunchSummary,
   type BoatLaunchDiagnostic,
 } from "./launch-diagnostics.js";
-import { BoatRemoval, BoatRemovalError } from "./removal.js";
+import { BoatRemoval, BoatRemovalError } from "./removal/service.js";
 import { BoatVmLaunch } from "./vm/launch/service.js";
 import { BoatVmPresence } from "./vm/presence/service.js";
 

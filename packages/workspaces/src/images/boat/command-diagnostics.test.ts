@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import { BoatApiError, boatProviderFailureSchema } from "../../runtime/boat/config.js";
 import { toWorkspaceBuildJobProcessingError } from "../../worker/errors.js";
-import { NativeCatalogError } from "./catalog.js";
+import { NativeCatalogError } from "./catalog/service.js";
 import { nativeCommandFailure, nativeCommandFailureSchema } from "./command-diagnostics.js";
 import { NativeBuildError } from "./runtime-bundle.js";
 

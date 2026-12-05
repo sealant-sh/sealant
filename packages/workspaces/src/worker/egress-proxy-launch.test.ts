@@ -1,6 +1,6 @@
 import { randomBytes, X509Certificate } from "node:crypto";
 
-import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
 import {
   tombstonesOf,
   type WorkspaceEgressPolicy,
@@ -22,7 +22,11 @@ import {
 const cipher = Effect.runSync(
   Effect.gen(function* () {
     return yield* CredentialCipher;
-  }).pipe(Effect.provide(credentialCipherLayer({ key: randomBytes(32).toString("base64") }))),
+  }).pipe(
+    Effect.provide(
+      CredentialCipherLayer.layerFromOptions({ key: randomBytes(32).toString("base64") }),
+    ),
+  ),
 );
 
 /** The test's own runner: the launch's owner hands one in. */

@@ -29,7 +29,7 @@ import { FetchHttpClient } from "effect/http";
 import { TestClock } from "effect/testing";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
 
-import { SealantConfig } from "../config.js";
+import * as SealantConfigLayer from "../config/layer.js";
 import { SessionAttachError, SessionEndedError } from "../errors.js";
 import { WebSocketConstructorLayer } from "../websocket.js";
 import { MAX_QUEUED_BYTES, MAX_QUEUED_RECORDS } from "./attach.js";
@@ -100,7 +100,7 @@ const serveWith = (options: { readonly refuse?: boolean } = {}) =>
     if (typeof address !== "object" || address === null) return yield* Effect.die("no TCP address");
     const layer = SessionsLayer.layer.pipe(
       Layer.provide([
-        SealantConfig.layer({
+        SealantConfigLayer.layer({
           baseUrl: `http://127.0.0.1:${String(address.port)}`,
           apiKey: Redacted.make(KEY),
           ownerUserId: "usr_alice",

@@ -31,7 +31,7 @@ import {
   type CaptureFlushReport,
   type CaptureFlushRequest,
   type SealantSession,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 
 /**
  * `closed`: the connection opens and the request goes out, then the connection closes before any

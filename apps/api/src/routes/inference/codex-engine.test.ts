@@ -14,8 +14,8 @@ import { codexApiKeyAuthJson } from "@sealant/credentials";
 import { Effect, Fiber, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { InferenceEngineError, type InferenceEngineTurn } from "./claude-engine.js";
-import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+import { InferenceEngineError, type InferenceEngineTurn } from "./claude-engine/service.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine/service.js";
 import { codexEngineFor } from "./engines.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";
 import { exchangeRedaction } from "./support.js";

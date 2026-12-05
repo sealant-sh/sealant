@@ -14,11 +14,12 @@ same shape.
 
 Wire every domain from persistence to transport, in this order:
 
-1. **DB service** (`packages/db/src/client.ts`) — one typed Drizzle DB service tag. Provides
-   `SealantDB` via `SealantDBLive`. No route or business logic here.
-2. **Repository services** (`packages/db/src/repositories/*.ts`) — one service per aggregate/table
-   boundary. Each exports a service interface, a `Context.Tag`, and a `*Live` layer built with
-   `Layer.effect`. Persistence only — no HTTP or provider calls.
+1. **DB service** (`packages/db/src/client/`) — one typed Drizzle DB service tag, `SealantDB`, built
+   by `SealantDBLayer.layer`. No route or business logic here.
+2. **Repository services** (`packages/db/src/repositories/<repo>/`) — one service per
+   aggregate/table boundary. `service.ts` holds the interface, the `Context.Service` tag and its
+   errors; `layer.ts` holds the typed `make` and the typed `layer`. The package exports the layers
+   as a namespace (`WorkspaceRepoLayer.layer`). Persistence only — no HTTP or provider calls.
 3. **Capability services** (e.g. `packages/source-integrations/src/github/*`) — external/provider
    logic behind a service tag and a live layer (GitHub App auth is the current example). No imports
    from `apps/api`.
@@ -43,17 +44,20 @@ repo.
 
 ## Concrete example: the GitHub route
 
-Repository service and live layer (`packages/db/src/repositories/github-installations.ts`):
+Repository service (`packages/db/src/repositories/github-installations/service.ts`):
 
 ```ts
-export class GitHubInstallationRepo extends Context.Tag("GitHubInstallationRepo")<
+export class GitHubInstallationRepo extends Context.Service<
   GitHubInstallationRepo,
   GitHubInstallationRepoService
->() {}
+>()("@sealant/db/GitHubInstallationRepo") {}
+```
 
-export const GitHubInstallationRepoLive = Layer.effect(
-  GitHubInstallationRepo,
-  Effect.gen(function* () {
+Its layer (`packages/db/src/repositories/github-installations/layer.ts`):
+
+```ts
+export const make: Effect.Effect<GitHubInstallationRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
     return {
       getInstallationById: (id) =>
@@ -70,18 +74,12 @@ export const GitHubInstallationRepoLive = Layer.effect(
         ),
       // ...other repository operations
     };
-  }),
+  },
 );
-```
 
-Repo bundle layer (`packages/db/src/layers.ts`):
-
-```ts
-export const GitHubDataAccessLive = Layer.mergeAll(
-  GitHubInstallationRepoLive,
-  GitHubInstallationRepositoryCacheRepoLive,
-  GitHubWebhookDeliveryRepoLive,
-  RepositoryProfileRepoLive,
+export const layer: Layer.Layer<GitHubInstallationRepo, never, SealantDB> = Layer.effect(
+  GitHubInstallationRepo,
+  make,
 );
 ```
 
@@ -121,7 +119,7 @@ export const listInstallations = (query: GitHubInstallationsQuery) => {
 Thin handler binding (`apps/api/src/routes/github/github.http-api.ts`):
 
 ```ts
-const GitHubHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
+const GitHubHandlers = HttpApiBuilder.group(ControlPlaneAPI, "github", (handlers) => {
   return handlers
     .handle("listInstallations", ({ query }) => listInstallations(query))
     .handle("importInstallation", ({ payload }) => importInstallation(payload));
@@ -131,10 +129,10 @@ const GitHubHandlersLive = HttpApiBuilder.group(ControlPlaneAPI, "github", (hand
 Runtime composition (`apps/api/src/server.ts`) provides layers bottom-up:
 
 ```ts
-const databaseClientLayer = SealantDBLive.pipe(
+const databaseClientLayer = SealantDBLayer.layer.pipe(
   Layer.provide(PgClient.layer({ url: Redacted.make(env.DATABASE_URL) })),
 );
-const databaseLayer = GitHubDataAccessLive.pipe(Layer.provide(databaseClientLayer));
+const databaseLayer = ControlPlaneDataAccessLayer.pipe(Layer.provide(databaseClientLayer));
 const apiLayer = makeGitHubHttpApiLayer().pipe(
   Layer.provide(gitHubSourceIntegrationLayer({ apiBaseUrl: env.GITHUB_API_BASE_URL })),
   Layer.provide(databaseLayer),
@@ -142,46 +140,45 @@ const apiLayer = makeGitHubHttpApiLayer().pipe(
 ```
 
 That is the full stack, from Drizzle repository implementation to served HTTP handler:
-`PgClient.layer(...)` → `SealantDBLive` → `GitHubDataAccessLive` → the capability layer → the
-`HttpApi` layer → OpenAPI/Scalar and CORS middleware → `HttpApiBuilder.serve()` +
+`PgClient.layer(...)` → `SealantDBLayer.layer` → `ControlPlaneDataAccessLayer` → the capability
+layer → the `HttpApi` layer → OpenAPI/Scalar and CORS middleware → `HttpApiBuilder.serve()` +
 `NodeHttpServer.layer(...)`.
 
-## The DB service tag (`packages/db/src/client.ts`)
+## The DB service tag (`packages/db/src/client/`)
 
 `@sealant/db` exposes Postgres access as one Effect service, `SealantDB`:
 
 - `SealantDB` — a `Context.Service` tag whose shape is the typed Drizzle instance (schema- and
   relations-aware, built via `PgDrizzle.makeWithDefaults`).
-- `SealantDBLive` — `Layer.effect(SealantDB, dbEffect)`, the live layer. It still needs a
-  `PgClient.layer(...)` provided underneath it for the actual connection.
-- `makeSealantDBLayer(databaseUrl)` — convenience wrapper that provides
-  `PgClient.layer({ url: ... })` for you.
+- `SealantDBLayer.layer` — `Layer.effect(SealantDB, make)`. It still needs a `PgClient.layer(...)`
+  provided underneath it for the actual connection.
+- `SealantDBLayer.layerFromUrl(databaseUrl)` — the same with `PgClient.layer({ url: ... })` provided
+  for you.
 - `@sealant/db/testing/handles` — for tests and the scripts beside them, which are not Effect:
   `openSealantDB(databaseUrl)` answers `{ db, close }` and is `AsyncDisposable` (the handle owns its
   connection pool until `close()` or the end of an `await using` block), and `makeSealantDBs()`
   opens several handles for one test file and closes them all in `afterAll`. Production code
-  provides `makeSealantDBLayer` instead; no library builds a runtime of its own.
+  provides `SealantDBLayer.layerFromUrl` instead; no library builds a runtime of its own.
 
-Repository services (`packages/db/src/repositories/*.ts`) depend only on `SealantDB`, never on
+Repository services (`packages/db/src/repositories/*/`) depend only on `SealantDB`, never on
 `PgClient` directly — that keeps the Postgres/pooling concern isolated to one place while repository
 implementations stay stable. Usage inside an Effect program:
 
 ```ts
 import { Effect } from "effect";
-import { SealantDB, makeSealantDBLayer } from "@sealant/db";
+import { SealantDB, SealantDBLayer } from "@sealant/db";
 
 const program = Effect.gen(function* () {
   const db = yield* SealantDB;
   return yield* Effect.promise(() => db.query.repositories.findMany());
 });
 
-const runnable = program.pipe(Effect.provide(makeSealantDBLayer(databaseUrl)));
+const runnable = program.pipe(Effect.provide(SealantDBLayer.layerFromUrl(databaseUrl)));
 ```
 
-`packages/db/src/layers.ts` then bundles repository layers into convenience aggregates —
-`GitHubDataAccessLive` for the GitHub-only surface, `ControlPlaneDataAccessLive` as the "most
-repositories" default most of `apps/api` provides. Neither constructs `SealantDB` itself; the app
-boundary (`apps/api/src/server.ts`) provides it.
+`packages/db/src/layers.ts` then bundles repository layers into `ControlPlaneDataAccessLayer`, the
+"most repositories" default most of `apps/api` provides. It does not construct `SealantDB` itself;
+the app boundary (`apps/api/src/server.ts`) provides it.
 
 ## Error strategy
 
@@ -225,6 +222,6 @@ multiple runtimes (HTTP + worker + scheduled job, for example).
 ## Reference
 
 - `apps/api/src/server.ts` — layer composition (`ServerLayer`); `apps/api/src/index.ts` launches it.
-- `packages/db/src/client.ts`, `packages/db/src/layers.ts`, and `packages/db/src/repositories/*.ts`.
+- `packages/db/src/client/`, `packages/db/src/layers.ts`, and `packages/db/src/repositories/*/`.
 - `packages/api-contracts/src/core-api/control-plane.ts`.
 - Effect patterns generally: the home repo's `effect` skill, which `AGENTS.md` points to.

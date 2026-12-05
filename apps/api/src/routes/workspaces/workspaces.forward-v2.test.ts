@@ -39,10 +39,10 @@ import {
   type SealantForwardConnectionOptions,
   SealantRuntime,
   type SealantSession,
-  SealantRuntimeLive,
   type SealantTarget,
   SealantTransport,
   TransportError,
+  SealantRuntimeLayer,
 } from "@sealant/workspaces";
 import { Cause, Context, Effect, Exit, Layer, Logger, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -224,7 +224,7 @@ const runtimeLosingItsConnection = Effect.runSync(
     return yield* SealantRuntime;
   }).pipe(
     Effect.provide(
-      SealantRuntimeLive.pipe(
+      SealantRuntimeLayer.layerNoDeps.pipe(
         Layer.provide(
           Layer.succeed(SealantTransport, {
             open: () =>

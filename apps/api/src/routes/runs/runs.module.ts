@@ -38,7 +38,7 @@ import {
 import { getHarnessIntegration, runExecDispatchOf } from "@sealant/workspaces";
 import { Context, Effect, Stream } from "effect";
 
-import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
+import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
 import { requireActiveRunRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { OWNER_REQUIRED_HINT, ownerScopeOf, scopeAdmits } from "../../services/owner-scope.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";

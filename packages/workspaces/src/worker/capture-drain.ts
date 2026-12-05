@@ -84,7 +84,7 @@ import {
   type SealantError,
   type SealantSession,
   type SealantTarget,
-} from "../sealantd/runtime.js";
+} from "../sealantd/runtime/service.js";
 
 export interface CaptureDrainSettings {
   /** How often `capture.status` is polled while the queue drains. */

@@ -8,7 +8,8 @@ import type { ControlPlaneEvent } from "@sealant/api-contracts";
 import { Effect, Layer, Queue, Ref, Stream, type Cause } from "effect";
 import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { SealantConfig } from "./config.js";
+import * as SealantConfigLayer from "./config/layer.js";
+import { SealantConfig } from "./config/service.js";
 
 export interface RecordedRequest {
   readonly method: string;
@@ -101,7 +102,7 @@ export const scriptedControlPlane = (
       }),
       layer: Layer.merge(
         Layer.succeed(HttpClient.HttpClient, client),
-        SealantConfig.layer({
+        SealantConfigLayer.layer({
           baseUrl: "http://control-plane.test",
           ownerUserId: options.ownerUserId ?? "usr_default",
         }),

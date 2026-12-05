@@ -13,7 +13,6 @@ import { CredentialCipher, type CredentialCipherService } from "@sealant/credent
 import {
   BoatAccountRepo,
   BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
   BoatRunRepo,
   type DB,
   schema,
@@ -36,6 +35,7 @@ import {
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
   BoatRunDeletionRepoLayer,
+  BoatKeyProofRepoLayer,
 } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
@@ -146,7 +146,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               BoatWalletRepoLayer.layer,
               BoatObjectWalletRepoLayer.layer,
               BoatInstallRepoLayer.layer,
-              BoatKeyProofRepoLive,
+              BoatKeyProofRepoLayer.layer,
               BoatRunRepoLayer.layer,
               BoatRunCreateRepoLayer.layer,
               BoatRunLaunchRepoLayer.layer,

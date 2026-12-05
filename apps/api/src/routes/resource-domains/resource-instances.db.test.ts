@@ -15,7 +15,6 @@ import {
   type DB,
   parseSubnetPool,
   ResourceDomainRepo,
-  ResourceDomainRepoLive,
   ResourceInstanceRepo,
   type ResourceInstanceRepoService,
   schema,
@@ -28,6 +27,7 @@ import {
   type ResourceLinkRepoService,
   ResourceNetworkRepo,
   type ResourceNetworkRepoService,
+  ResourceDomainRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -104,7 +104,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource instances (Postgres)", () 
             ResourceInstanceRepoLayer.layer,
             ResourceLinkRepoLayer.layer,
             ResourceNetworkRepoLayer.layer,
-            ResourceDomainRepoLive,
+            ResourceDomainRepoLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
