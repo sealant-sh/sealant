@@ -21,7 +21,7 @@ transaction. Resource links can change concurrently, so acknowledgements describ
 configuration; readiness must obtain fresh observations and authorization before admitting
 execution.
 
-`BoatExecution.isolate` owns access to the sealed bearer. It refreshes authenticated hosted access
+`BoatGuestNetwork.isolate` owns access to the sealed bearer. It refreshes authenticated hosted access
 and delivers the strict network request to the [guest agent](boat-guest-agent.md)
 (`POST /sealant/network`). The guest private key remains redacted until HTTPS serialization and
 reaches `wg` on its stdin only. It validates the returned binding, configured state and receipt, and
@@ -35,7 +35,7 @@ authority: readiness reads the handshake and the gateway's DNS afterwards.
 A workspace created with `runtime.resources: "none"` (SDK `resources: "none"`) is never linked to
 project resources. Its run's allocation input carries `resources: "none"`, and for such a run
 nothing in this layer runs: `prepare` refuses it, `reconcile` reports `no-resources`, `reach` omits
-it, and `BoatExecution` freezes `isolation: { resources: "none" }` before the launch is pushed,
+it, and `BoatGuestLaunch` freezes `isolation: { resources: "none" }` before the launch is pushed,
 after which `isolate` and `tunnel` refuse the run for good. The guest is sent the ordinary launch
 body and never `POST /sealant/network`, so it has no `sealant-wg`, no forwarder, and its own
 `resolv.conf`. Readiness is the agent's health, then the daemon's own. Linking such a workspace is

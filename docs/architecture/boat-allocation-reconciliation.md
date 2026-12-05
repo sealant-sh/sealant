@@ -5,7 +5,7 @@ ownership to the sealed worker exchange from #459. It does not stage launch payl
 or tunnel permits, start the daemon, report readiness, close FINAL, recover a writer or delete
 disks.
 
-`BoatVm.prepare` (`src/runtime/boat/vm.ts`) takes an already authorized scope, actual workspace/run
+`BoatVmLaunch.prepare` (`src/runtime/boat/vm/`) takes an already authorized scope, actual workspace/run
 identity and the exact publication returned by the native catalog. The catalog must have an
 unreleased consumer pin for that same run/runtime instance. Reservation checks the canonical ready
 publication and scope under the catalog's publication/consumer locks. One transaction reserves the
@@ -39,13 +39,13 @@ work. A reservation stopped before issuance never creates. The publication pin o
 row is released on one thing only: Boat's committed absence on that row (`absent_at`), after its
 tunnel slot is released. There is deliberately no reset, replacement or delete of a run's row.
 
-The sweep (`BoatVm.reconcile`) resolves what a launch left unresolved and nothing more: an issued
+The sweep (`BoatVmReconciler.reconcile`) resolves what a launch left unresolved and nothing more: an issued
 create with no VM on record, and a run that stopped before its create. It issues no first create,
 reads no boot, binds nothing and exchanges nothing. A VM its launch never bound stays unbound and is
 removed on sealant's own record that nothing ran on it.
 
 Before bootstrap, the launch verifies provider ownership and reads the current boot UUID. It
-persists the complete target on the run's row before calling `BoatExecution.exchange`. Retries use
+persists the complete target on the run's row before calling `BoatGuestBinding.exchange`. Retries use
 that target and the existing sealed exchange operation, and refuse a changed boot rather than
 silently rebinding. Bootstrap proves authenticated held compatibility only. It is not daemon
 readiness or session admission.
@@ -77,8 +77,8 @@ listed.
 
 The existing `BoatApi` owns HTTP and inventory parsing. `BoatRunRepo` is necessary because neither
 an ephemeral job claim nor the publication catalog can own a run's issued create and atomic runtime
-projection. `BoatExecution` continues to own the bind exchange's sealed bearer and the launch's
-state, on the same row. `BoatVm` centralizes issuance and positive adoption so callers cannot
+projection. Boat's guest execution (`src/runtime/boat/execution/`) continues to own the bind exchange's sealed bearer and the launch's
+state, on the same row. The create's resolution (`BoatVmCreate`) centralizes issuance and positive adoption so callers cannot
 accidentally turn an uncertain result into a new disk.
 
 At start the worker opens every live run's sealed bearer once and logs, by run, any that does not

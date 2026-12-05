@@ -158,7 +158,7 @@ the tmpfs is empty and nothing is adopted.
 
 `src/runtime/boat/agent-boat.test.ts` runs the real agent and bind CLI on a fake VM against the
 contract. `src/runtime/boat/agent-transport.test.ts` runs sealant's real execution owner and
-transport (`execution.ts`) against that same real agent: bind, health proof, network, launch and
+transport (`execution/transport.ts`) against that same real agent: bind, health proof, network, launch and
 adoption of a lost reply, readiness, every recovery answer, and the control relay's typed refusal.
 `src/runtime/boat/execution.test.ts` pins how each agent status is classified. These are local
 proofs; they do not replace a live Boat session.
