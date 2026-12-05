@@ -595,13 +595,25 @@ export * from "./repositories/workspace-credential-placements.js";
 
 export type { ResourceInstanceAllocation } from "./repositories/resource-instances.js";
 export {
-  NativePublicationRepo,
-  NativePublicationRepoLive,
   NativeCatalogStoreError,
-  type NativePublicationRepoService,
   type NativeRetentionPolicy,
   type NativeStartableWorkspace,
-} from "./repositories/native-publications.js";
+} from "./repositories/native-publications/shared.js";
+export {
+  NativePublicationRepo,
+  type NativePublicationRepoService,
+} from "./repositories/native-publications/publication/service.js";
+export * as NativePublicationRepoLayer from "./repositories/native-publications/publication/layer.js";
+export {
+  NativePublicationConsumerRepo,
+  type NativePublicationConsumerRepoService,
+} from "./repositories/native-publications/consumer/service.js";
+export * as NativePublicationConsumerRepoLayer from "./repositories/native-publications/consumer/layer.js";
+export {
+  NativePublicationRetentionRepo,
+  type NativePublicationRetentionRepoService,
+} from "./repositories/native-publications/retention/service.js";
+export * as NativePublicationRetentionRepoLayer from "./repositories/native-publications/retention/layer.js";
 
 export {
   BoatAccountStoreError,

@@ -5,7 +5,6 @@ import {
   BoatTunnelRepo,
   boatTunnelRepoLayer,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
   WorkspaceRepo,
@@ -16,6 +15,9 @@ import {
   WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
   BoatRunRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationRetentionRepo,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -44,7 +46,8 @@ export const makeBoatProofCore = (input: {
   const Repos = Layer.mergeAll(
     BoatRunRepoLayer.layer,
     boatTunnelRepoLayer,
-    NativePublicationRepoLive,
+    NativePublicationRepoLayer.layer,
+    NativePublicationRetentionRepoLayer.layer,
     WorkspaceAttemptRepoLive,
     WorkspaceRepoLive,
     WorkspaceBuildJobRepoLive,
@@ -175,7 +178,7 @@ export const makeBoatProofCore = (input: {
     accountInventory: (inventory: BoatProofInventory): Promise<BoatProofInventory> =>
       runtime.runPromise(
         Effect.gen(function* () {
-          const repo = yield* NativePublicationRepo;
+          const repo = yield* NativePublicationRetentionRepo;
           const retainedSnapshots: { publicationId: string; name: string }[] = [];
           let after: string | undefined;
           for (let page = 0; page < 100; page++) {

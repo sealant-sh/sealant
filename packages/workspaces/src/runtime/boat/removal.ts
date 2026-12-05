@@ -7,7 +7,6 @@ import {
   BoatTunnelStoreError,
   boatTunnelRepoLayer,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
@@ -16,6 +15,9 @@ import {
   BoatRunDeletionRepoLayer,
   BoatRunLaunchRepo,
   BoatRunDeletionRepo,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
 } from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer, Ref, Result } from "effect";
@@ -182,6 +184,7 @@ type Dependencies =
   | BoatTunnelRepo
   | WorkspaceRuntimeInstanceRepo
   | NativePublicationRepo
+  | NativePublicationConsumerRepo
   | BoatResourcesHost
   | BoatRemovalProvider
   | BoatVm;
@@ -192,7 +195,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
   const launches = yield* BoatRunLaunchRepo;
   const tunnels = yield* BoatTunnelRepo;
   const runtimes = yield* WorkspaceRuntimeInstanceRepo;
-  const catalog = yield* NativePublicationRepo;
+  const catalog = yield* NativePublicationConsumerRepo;
   const host = yield* BoatResourcesHost;
   const provider = yield* BoatRemovalProvider;
   const vm = yield* BoatVm;
@@ -695,7 +698,8 @@ export const boatRemovalLayer: Layer.Layer<
       BoatRunLaunchRepoLayer.layer,
       BoatRunDeletionRepoLayer.layer,
       boatTunnelRepoLayer,
-      NativePublicationRepoLive,
+      NativePublicationRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
     ),
   ),

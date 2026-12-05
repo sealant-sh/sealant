@@ -59,6 +59,7 @@
                   "**/images/boat/recipe*",
                   "**/images/boat/runtime-bundle*",
                   "**/repositories/native-publications*",
+                  "**/repositories/native-publications/**",
                   "**/schema/native-publications*",
                   "@sealant/db/testing/*"
                 ],

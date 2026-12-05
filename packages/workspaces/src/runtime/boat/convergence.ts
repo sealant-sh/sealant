@@ -1,7 +1,6 @@
 import {
   BoatRunRepo,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
@@ -11,6 +10,9 @@ import {
   BoatRunRepoLayer,
   BoatRunCreateRepoLayer,
   BoatRunCreateRepo,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer } from "effect";
@@ -139,6 +141,7 @@ type Dependencies =
   | BoatRunRepo
   | BoatRunCreateRepo
   | NativePublicationRepo
+  | NativePublicationConsumerRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceCaptureDrainRepo
   | BoatRemoval
@@ -148,7 +151,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
   function* () {
     const runs = yield* BoatRunRepo;
     const creates = yield* BoatRunCreateRepo;
-    const catalog = yield* NativePublicationRepo;
+    const catalog = yield* NativePublicationConsumerRepo;
     const runtimes = yield* WorkspaceRuntimeInstanceRepo;
     const canonical = yield* WorkspaceCaptureDrainRepo;
     const removal = yield* BoatRemoval;
@@ -410,7 +413,8 @@ export const boatConvergenceLayer: Layer.Layer<
       boatRemovalLayer,
       BoatRunRepoLayer.layer,
       BoatRunCreateRepoLayer.layer,
-      NativePublicationRepoLive,
+      NativePublicationRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
       WorkspaceCaptureDrainRepoLive,
       WorkspaceRuntimeInstanceRepoLive,
     ),

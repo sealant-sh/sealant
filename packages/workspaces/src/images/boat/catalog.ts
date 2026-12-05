@@ -3,10 +3,14 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   NativePublicationRepo,
-  NativePublicationRepoLive,
   type NativeCatalogStoreError,
   type NativeRetentionPolicy,
   type SealantDB,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationConsumerRepo,
+  NativePublicationRetentionRepo,
 } from "@sealant/db";
 import {
   boatLaunchSupport,
@@ -238,9 +242,14 @@ const logQuarantine = (id: string, reason: string, identity: NativeIdentityMisma
 const make: Effect.Effect<
   BoatNativeCatalog["Service"],
   never,
-  NativePublicationRepo | BoatNativeCatalogTarget
+  | NativePublicationRepo
+  | NativePublicationConsumerRepo
+  | NativePublicationRetentionRepo
+  | BoatNativeCatalogTarget
 > = Effect.gen(function* () {
   const repo = yield* NativePublicationRepo;
+  const consumers = yield* NativePublicationConsumerRepo;
+  const retention = yield* NativePublicationRetentionRepo;
   const options = yield* BoatNativeCatalogTarget;
   const builder = options.builder;
   /** Whether the publication is recorded in the wallet this catalog's builder names. */
@@ -412,7 +421,7 @@ const make: Effect.Effect<
     const id = record.ownership.publicationId;
     // An image recorded in another wallet is removed by a catalog that names that wallet.
     if (!(yield* inThisWallet(id))) return "retained";
-    const retiring = yield* repo.retire(id, policy);
+    const retiring = yield* retention.retire(id, policy);
     if (retiring?.state !== "retiring") return "retained";
     const claim = yield* repo.claim(id, "remove", claimMs);
     if (claim === undefined) return "active-claim";
@@ -427,7 +436,7 @@ const make: Effect.Effect<
       yield* repo.quarantine(claim, "native-removal-pending");
       return yield* Effect.fail(removed.failure);
     }
-    yield* repo.removed(claim);
+    yield* retention.removed(claim);
     return "removed";
   });
   const withdraw = Effect.fn("sealant.native_image.withdraw")(function* (
@@ -435,7 +444,7 @@ const make: Effect.Effect<
   ) {
     if (ownership.key.deploymentId !== options.deploymentId)
       return yield* Effect.fail(new NativeCatalogError("invalid-input"));
-    const record = yield* repo.withdraw(ownership);
+    const record = yield* retention.withdraw(ownership);
     if (record === undefined) return yield* Effect.fail(new NativeCatalogError("invalid-input"));
     if (record.state === "removed") return;
     const result = yield* remove(record);
@@ -453,7 +462,7 @@ const make: Effect.Effect<
     const wanted: NativePublicationKey[] = [];
     let after: string | undefined;
     for (let page = 0; page < startablePages; page++) {
-      const rows = yield* repo.startable({
+      const rows = yield* retention.startable({
         deploymentId: options.deploymentId,
         stoppedSince,
         limit: startablePage,
@@ -494,7 +503,7 @@ const make: Effect.Effect<
       wanted: yield* wantedKeys(input.stoppedSince),
       unusedSince: input.unusedSince,
     };
-    const records = yield* repo.images({
+    const records = yield* retention.images({
       deploymentId: options.deploymentId,
       limit: input.limit,
       ...(input.after === undefined ? {} : { after: input.after }),
@@ -678,8 +687,8 @@ const make: Effect.Effect<
   return BoatNativeCatalog.of({
     reconcilePublication,
     acquire,
-    markConsumer: repo.markConsumer,
-    release: repo.release,
+    markConsumer: consumers.markConsumer,
+    release: consumers.release,
     reap,
     withdraw,
     reconcile,
@@ -689,7 +698,10 @@ const make: Effect.Effect<
 export const layerNoDeps: Layer.Layer<
   BoatNativeCatalog,
   never,
-  NativePublicationRepo | BoatNativeCatalogTarget
+  | NativePublicationRepo
+  | NativePublicationConsumerRepo
+  | NativePublicationRetentionRepo
+  | BoatNativeCatalogTarget
 > = Layer.effect(BoatNativeCatalog, make);
 
 /**
@@ -698,4 +710,12 @@ export const layerNoDeps: Layer.Layer<
  * target's catalog (and its repository) to another.
  */
 export const layer: Layer.Layer<BoatNativeCatalog, never, SealantDB | BoatNativeCatalogTarget> =
-  layerNoDeps.pipe(Layer.provide(NativePublicationRepoLive));
+  layerNoDeps.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        NativePublicationRepoLayer.layer,
+        NativePublicationConsumerRepoLayer.layer,
+        NativePublicationRetentionRepoLayer.layer,
+      ),
+    ),
+  );

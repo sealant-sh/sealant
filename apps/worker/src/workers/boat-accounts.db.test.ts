@@ -11,7 +11,6 @@ import {
   BoatKeyProofRepoLive,
   BoatRunRepo,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
   boatAccountBuilderOwner,
   makeSealantDBLayer,
@@ -36,6 +35,11 @@ import {
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
   BoatRunDeletionRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationRetentionRepo,
+  NativePublicationConsumerRepo,
+  NativePublicationConsumerRepoLayer,
 } from "@sealant/db";
 import {
   boatRunSeedRows,
@@ -85,7 +89,9 @@ type TestRepos =
   | BoatRunCreateRepo
   | BoatRunLaunchRepo
   | BoatRunDeletionRepo
-  | NativePublicationRepo;
+  | NativePublicationRepo
+  | NativePublicationConsumerRepo
+  | NativePublicationRetentionRepo;
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -333,7 +339,9 @@ const withAccounts = async (
                 BoatRunCreateRepoLayer.layer,
                 BoatRunLaunchRepoLayer.layer,
                 BoatRunDeletionRepoLayer.layer,
-                NativePublicationRepoLive,
+                NativePublicationRepoLayer.layer,
+                NativePublicationConsumerRepoLayer.layer,
+                NativePublicationRetentionRepoLayer.layer,
               ),
             ),
             Effect.provideService(SealantDB, db),
@@ -1179,7 +1187,9 @@ describe.skipIf(DATABASE_URL === undefined)(
                     BoatRunCreateRepoLayer.layer,
                     BoatRunLaunchRepoLayer.layer,
                     BoatRunDeletionRepoLayer.layer,
-                    NativePublicationRepoLive,
+                    NativePublicationRepoLayer.layer,
+                    NativePublicationConsumerRepoLayer.layer,
+                    NativePublicationRetentionRepoLayer.layer,
                   ),
                 ),
                 Effect.provideService(SealantDB, db),
@@ -1329,7 +1339,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             building: async (deploymentId) =>
               (
                 await repo(
-                  Effect.flatMap(NativePublicationRepo, (catalog) =>
+                  Effect.flatMap(NativePublicationRetentionRepo, (catalog) =>
                     catalog.heldByDeployment({ deploymentId, limit: 50 }),
                   ),
                 )

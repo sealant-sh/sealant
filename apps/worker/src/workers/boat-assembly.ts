@@ -7,7 +7,6 @@ import {
   BoatKeyProofRepoLive,
   BoatRunRepo,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
@@ -26,6 +25,11 @@ import {
   BoatInstallRepo,
   BoatRunRepoLayer,
   BoatRunLaunchRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationRetentionRepo,
+  NativePublicationConsumerRepo,
+  NativePublicationConsumerRepoLayer,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -296,7 +300,9 @@ const AssemblyRepos = Layer.mergeAll(
   BoatRunRepoLayer.layer,
   // The adapter's launch reads (`BoatAdapterServices`) run on the assembly's repositories.
   BoatRunLaunchRepoLayer.layer,
-  NativePublicationRepoLive,
+  NativePublicationRepoLayer.layer,
+  NativePublicationConsumerRepoLayer.layer,
+  NativePublicationRetentionRepoLayer.layer,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
 );
@@ -1036,7 +1042,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
   // The default account's catalog is made at start, as it always was: its builder's runtime is
   // checked before the worker serves anything. Pins are the catalog repository's, any account's.
 
-  const publications = Context.get(repos, NativePublicationRepo);
+  const pins = Context.get(repos, NativePublicationConsumerRepo);
   const registration = !launches
     ? undefined
     : {
@@ -1044,7 +1050,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         adapter: router,
         artifacts: boatAccountCatalog({
           stacks,
-          pins: { markConsumer: publications.markConsumer, release: publications.release },
+          pins: { markConsumer: pins.markConsumer, release: pins.release },
         }),
       };
 
@@ -1060,7 +1066,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         const stack = await stackOf(account.id);
         if (stack?.catalogIn === undefined) return "pending" as const;
         const held = await runAssembly(
-          Effect.flatMap(NativePublicationRepo, (catalog) =>
+          Effect.flatMap(NativePublicationRetentionRepo, (catalog) =>
             catalog.heldByDeployment({ deploymentId: account.deploymentId, limit: 50 }),
           ),
         );

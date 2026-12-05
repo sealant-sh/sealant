@@ -19,7 +19,6 @@ import {
   ResourceInstanceRepo,
   ResourceInstanceRepoLive,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
@@ -40,6 +39,9 @@ import {
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -607,6 +609,7 @@ const test = async (
     launches: BoatRunLaunchRepo["Service"];
     deletions: BoatRunDeletionRepo["Service"];
     catalog: NativePublicationRepo["Service"];
+    consumers: NativePublicationConsumerRepo["Service"];
     runtimes: WorkspaceRuntimeInstanceRepo["Service"];
     provider: ProviderFixture;
     guest: GuestFixture;
@@ -622,7 +625,8 @@ const test = async (
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
     const DBLayer = makeSealantDBLayer(url);
     const Repos = Layer.mergeAll(
-      NativePublicationRepoLive,
+      NativePublicationRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
       BoatRunRepoLayer.layer,
       BoatRunCreateRepoLayer.layer,
       BoatRunLaunchRepoLayer.layer,
@@ -635,6 +639,7 @@ const test = async (
       Effect.gen(function* () {
         const db = yield* SealantDB;
         const catalog = yield* NativePublicationRepo;
+        const consumers = yield* NativePublicationConsumerRepo;
         const repo = yield* BoatRunRepo;
         const creates = yield* BoatRunCreateRepo;
         const launches = yield* BoatRunLaunchRepo;
@@ -813,11 +818,12 @@ const test = async (
                 const daemon = fakeCaptureDaemon(script);
                 const pathsHost = hostLayer(gatewayHostId, "127.0.0.1", resourceGateway);
                 const stores = Layer.mergeAll(
-                  Layer.succeed(NativePublicationRepo, {
-                    ...catalog,
+                  Layer.succeed(NativePublicationRepo, catalog),
+                  Layer.succeed(NativePublicationConsumerRepo, {
+                    ...consumers,
                     release: (consumer, publicationId) =>
                       Effect.promise(() => pin.beforeRelease()).pipe(
-                        Effect.andThen(catalog.release(consumer, publicationId)),
+                        Effect.andThen(consumers.release(consumer, publicationId)),
                       ),
                   }),
                   Layer.succeed(BoatRunRepo, repo),
@@ -910,6 +916,7 @@ const test = async (
             launches,
             deletions,
             catalog,
+            consumers,
             runtimes,
             provider,
             guest,
@@ -1840,7 +1847,7 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
         expect(s.provider.deleteCalls).toBe(0);
         expect(await vmOf(s, f.input.runId)).toMatchObject({ phase: "allocated" });
         await expect(
-          execute(s.catalog.release(s.input.consumer, s.input.publication.publicationId)),
+          execute(s.consumers.release(s.input.consumer, s.input.publication.publicationId)),
         ).rejects.toThrow("consumer-conflict");
         s.provider.foreign = false;
         s.provider.bootReadUnavailable = false;
@@ -2343,13 +2350,13 @@ describe.runIf(databaseUrl !== undefined)(
         await expect(execute(s.tunnels.releaseAbsent(beforeClose))).rejects.toThrow(
           "operation-held",
         );
-        await expect(execute(s.catalog.release(s.input.consumer, target.sourceId))).rejects.toThrow(
-          "consumer-conflict",
-        );
-        expect(await execute(paths.stop(target))).toBe("stopped");
-        await execute(s.catalog.release(s.input.consumer, target.sourceId));
         await expect(
-          execute(s.catalog.markConsumer(s.input.consumer, target.sourceId, "live")),
+          execute(s.consumers.release(s.input.consumer, target.sourceId)),
+        ).rejects.toThrow("consumer-conflict");
+        expect(await execute(paths.stop(target))).toBe("stopped");
+        await execute(s.consumers.release(s.input.consumer, target.sourceId));
+        await expect(
+          execute(s.consumers.markConsumer(s.input.consumer, target.sourceId, "live")),
         ).rejects.toThrow("consumer-released");
         expect(daemon.flushRequests[0]?.kind).toBe("final");
         expect(s.provider.deleteCalls).toBe(1);
@@ -3294,7 +3301,7 @@ describe.runIf(databaseUrl !== undefined)(
           { publicationId: s.input.publication.publicationId, state: "pending" },
         ]);
         await expect(
-          execute(s.catalog.release(s.input.consumer, s.input.publication.publicationId)),
+          execute(s.consumers.release(s.input.consumer, s.input.publication.publicationId)),
         ).rejects.toThrow("consumer-conflict");
         expect(await execute(s.allocations.prepare(s.input))).toEqual(target);
         expect(s.provider.creates).toHaveLength(1);
@@ -3380,7 +3387,7 @@ describe.runIf(databaseUrl !== undefined)(
         );
         expect(s.provider.creates).toHaveLength(0);
         await expect(
-          execute(s.catalog.release(s.input.consumer, s.input.publication.publicationId)),
+          execute(s.consumers.release(s.input.consumer, s.input.publication.publicationId)),
         ).rejects.toThrow("consumer-conflict");
         // An empty inventory: the create was lost before Boat accepted it, or Boat has not listed
         // it yet. Replaying it under the same idempotency key yields a positive identity.
@@ -3639,7 +3646,7 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("refuses release-before-reservation and never recreates a released consumer pin", () =>
       test(async (s) => {
-        await execute(s.catalog.release(s.input.consumer, s.input.publication.publicationId));
+        await execute(s.consumers.release(s.input.consumer, s.input.publication.publicationId));
         await expect(execute(s.allocations.prepare(s.input))).rejects.toThrow("pin-unavailable");
         expect(await execute(s.repo.get(s.input.consumer.runId))).toBeUndefined();
         expect(s.provider.creates).toHaveLength(0);

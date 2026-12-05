@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  NativePublicationRepoLive,
   SealantDB,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
@@ -16,6 +15,9 @@ import {
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
   BoatRunDeletionRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -255,7 +257,9 @@ const test = async (
       BoatRunCreateRepoLayer.layer,
       BoatRunLaunchRepoLayer.layer,
       BoatRunDeletionRepoLayer.layer,
-      NativePublicationRepoLive,
+      NativePublicationRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
+      NativePublicationRetentionRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
       WorkspaceCaptureDrainRepoLive,
     );

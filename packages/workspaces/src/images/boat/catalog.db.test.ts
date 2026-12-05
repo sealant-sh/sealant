@@ -7,12 +7,18 @@ import { it } from "@effect/vitest";
 import {
   makeSealantDBLayer,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
   user,
   workspaceAttempts,
   type DB,
   type NativePublicationRepoService,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationConsumerRepo,
+  type NativePublicationConsumerRepoService,
+  NativePublicationRetentionRepo,
+  type NativePublicationRetentionRepoService,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import {
@@ -48,10 +54,22 @@ const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BU
 const infrastructure = makeSealantDBLayer(
   databaseUrl ?? "postgresql://invalid:invalid@127.0.0.1:1/invalid",
 );
-const TestLayer = NativePublicationRepoLive.pipe(Layer.provideMerge(infrastructure));
-const test = <A, E>(run: (repo: NativePublicationRepoService, db: DB) => Effect.Effect<A, E>) =>
+const TestLayer = Layer.mergeAll(
+  NativePublicationRepoLayer.layer,
+  NativePublicationConsumerRepoLayer.layer,
+  NativePublicationRetentionRepoLayer.layer,
+).pipe(Layer.provideMerge(infrastructure));
+/** The three publication repositories as one handle, for tests that drive every step. */
+type Publications = NativePublicationRepoService &
+  NativePublicationConsumerRepoService &
+  NativePublicationRetentionRepoService;
+const test = <A, E>(run: (repo: Publications, db: DB) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const repo = yield* NativePublicationRepo;
+    const repo: Publications = {
+      ...(yield* NativePublicationRepo),
+      ...(yield* NativePublicationConsumerRepo),
+      ...(yield* NativePublicationRetentionRepo),
+    };
     const db = yield* SealantDB;
     return yield* run(repo, db);
   }).pipe(Effect.provide(TestLayer));
@@ -83,7 +101,7 @@ const prepare = (db: DB) =>
     };
     return { ...fixture, owner, key };
   });
-const published = (repo: NativePublicationRepoService, db: DB) =>
+const published = (repo: Publications, db: DB) =>
   Effect.gen(function* () {
     const fixture = yield* prepare(db);
     const pin = yield* consumer(db, fixture.owner);
