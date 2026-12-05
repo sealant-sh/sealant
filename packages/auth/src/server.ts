@@ -7,7 +7,7 @@ import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { tanstackStartCookies } from "better-auth/tanstack-start";
 
-import { authEnv, type AuthEnv } from "./runtime-env.js";
+import { parseAuthEnv, type AuthEnv } from "./runtime-env.js";
 
 export interface CreateSealantAuthOptions {
   // This is intentionally promise-based Drizzle for Better Auth compatibility.
@@ -42,7 +42,8 @@ const toTrustedOrigins = (env: AuthEnv): Array<string> => {
 };
 
 export const createSealantAuth = async (options: CreateSealantAuthOptions = {}) => {
-  const resolvedEnv = options.env ?? authEnv;
+  // The web app's own environment, read here when auth is built (the web app is no Effect program).
+  const resolvedEnv = options.env ?? parseAuthEnv(process.env);
 
   if (options.databaseClient === undefined) {
     await ensureDatabaseReady(resolvedEnv);

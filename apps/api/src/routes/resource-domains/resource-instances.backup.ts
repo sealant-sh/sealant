@@ -8,7 +8,7 @@ import { logFailure } from "@sealant/observability";
 import { Effect, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
-import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
+import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
 
 const refuse = (status: number, message: string) =>

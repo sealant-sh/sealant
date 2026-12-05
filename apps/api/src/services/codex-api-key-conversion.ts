@@ -15,7 +15,7 @@ import {
 import { sealPlacedLogin } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 
-import { env } from "../runtime-env.js";
+import { ApiEnv } from "../config/service.js";
 
 /*
 Codex accounts stored before an API key had its own kind hold a key-only auth.json under kind
@@ -101,12 +101,17 @@ export const convertLegacyCodexApiKeys = Effect.gen(function* () {
   return converted;
 });
 
-export const CodexApiKeyConversionLive: Layer.Layer<
+export const CodexApiKeyConversionLayer: Layer.Layer<
   never,
   never,
-  ConnectedAccountRepo | ConnectedAccountSyncRepo | CredentialPlacementRepo | CredentialCipher
+  | ConnectedAccountRepo
+  | ConnectedAccountSyncRepo
+  | CredentialPlacementRepo
+  | CredentialCipher
+  | ApiEnv
 > = Layer.effectDiscard(
   Effect.gen(function* () {
+    const env = yield* ApiEnv;
     if ((env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "") return;
     const converted = yield* convertLegacyCodexApiKeys;
     if (converted > 0) {

@@ -40,7 +40,7 @@ import { Context, Effect, Stream } from "effect";
 
 import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
 import { requireActiveRunRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
-import { OWNER_REQUIRED_HINT, resolveOwnerScope, scopeAdmits } from "../../services/owner-scope.js";
+import { OWNER_REQUIRED_HINT, ownerScopeOf, scopeAdmits } from "../../services/owner-scope.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 
@@ -116,7 +116,7 @@ export const mapRun = (run: RunRecord): Run => ({
 const requireRun = (runId: string, ownerUserId: string | undefined) =>
   Effect.gen(function* () {
     // Before the lookup: a call that names no owner learns nothing, not even a timing difference.
-    const scope = resolveOwnerScope(ownerUserId);
+    const scope = yield* ownerScopeOf(ownerUserId);
     if (scope.kind === "missing") {
       return yield* new RunNotFoundError({
         message: `Run not found: ${runId} (${OWNER_REQUIRED_HINT})`,
@@ -320,7 +320,7 @@ export const createRun = Effect.fn("sealant.run.create")(function* (
 });
 
 export const listRuns = Effect.fn("sealant.run.list")(function* (query: ListRunsQuery) {
-  if (resolveOwnerScope(query.ownerUserId).kind === "missing") {
+  if ((yield* ownerScopeOf(query.ownerUserId)).kind === "missing") {
     return yield* new RunBadRequestError({ message: `${OWNER_REQUIRED_HINT}.` });
   }
   const limit = yield* parseLimit(query.limit, 50, 200);

@@ -39,7 +39,7 @@ import { BoatResourceLinkPublisherService } from "../../services/control-plane-c
 import {
   ResourceRuntimeHost,
   type ResourceRuntimeHostShape,
-} from "../../services/resource-runtime.js";
+} from "../../services/resource-runtime/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
 import { ResourceInstanceExecRoute } from "./resource-instances.exec.js";

@@ -125,7 +125,9 @@ import {
   workspaceDotfilesArchiveSchema,
   type NewWorkspace,
 } from "@sealant/validators";
+import type { AppEnv } from "@sealant/validators/env";
 import {
+  bakedImagesFromEnv,
   personLayoutCapability,
   processUserCapability,
   type ProcessUserChannel,
@@ -173,8 +175,8 @@ import {
 import { Cause, type Context, Duration, Effect, Option, Result, Schema } from "effect";
 import { z } from "zod";
 
+import { ApiEnv } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
-import { env } from "../../runtime-env.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
 import {
   wakeDispatchedRun,
@@ -182,7 +184,7 @@ import {
   WorkspaceLifecyclePublisherService,
 } from "../../services/control-plane-capabilities.js";
 import { requireLiveWorkspaceRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
-import { OWNER_REQUIRED_HINT, resolveOwnerScope, scopeAdmits } from "../../services/owner-scope.js";
+import { OWNER_REQUIRED_HINT, ownerScopeOf, scopeAdmits } from "../../services/owner-scope.js";
 import { runtimeInstall } from "../../services/runtime-support.js";
 import { internalErrors } from "../internal-error.js";
 import {
@@ -344,6 +346,7 @@ export const isUniqueConstraintError = (error: unknown): boolean => {
 
 /** The runtime an image's per-person capability is answered for, and its ACL support. */
 const personLayoutContext = (
+  env: AppEnv,
   /** The workspace's own runtime when it has one; the deployment's default otherwise. */
   adapter?: RuntimeAdapterId | null,
 ): PersonLayoutContext => ({
@@ -351,7 +354,11 @@ const personLayoutContext = (
   acl: env.SEALANT_WORKSPACE_ACLS,
 });
 
-export const parseWorkspaceSpec = (spec: unknown) => {
+/** The spec, parsed and checked against this API's default runtime. */
+export const parseWorkspaceSpec = (spec: unknown) =>
+  Effect.flatMap(ApiEnv, (env) => parseWorkspaceSpecFor(env, spec));
+
+const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
   const parsed = newWorkspaceSchema.safeParse(spec);
 
   if (!parsed.success) {
@@ -449,6 +456,7 @@ const recordedDotfilesArchives = (workspaceId: string, jobPayload: unknown) => {
  */
 const validateCaptureDestination = (spec: NewWorkspace) =>
   Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const source = spec.sources.workspace;
     if (source.kind !== "capture") return;
     const allowedOrigins = parseAllowedCaptureOrigins(env.SEALANT_CAPTURE_ALLOWED_ENDPOINTS);
@@ -558,6 +566,7 @@ export const sealBrokeredSecretValues = Effect.fn("sealant.workspace.seal_secret
   brokeredSecrets: readonly BrokeredSecret[],
   values: Readonly<Record<string, string>>,
 ) {
+  const env = yield* ApiEnv;
   const problems = brokeredSecretValuesProblems(brokeredSecrets, values);
   if (problems.length > 0) {
     return yield* new WorkspaceBadRequestError({ message: problems.join("; ") });
@@ -755,6 +764,8 @@ const cloneSpecForSourceSelection = (spec: NewWorkspace): NewWorkspace => {
 };
 
 const buildGitHubWorkspaceSource = (input: {
+  /** `GITHUB_API_BASE_URL`: the web host the minted URL names. */
+  readonly gitHubApiBaseUrl: string;
   readonly installationRepositoryId: string;
   readonly fullName: string;
   readonly ref: string;
@@ -764,13 +775,15 @@ const buildGitHubWorkspaceSource = (input: {
     provider: "github",
     // The same host `validateClientSuppliedAuthRefs` binds the ref to, so a rerun that resubmits
     // this minted spec passes on GitHub Enterprise Server as it does on github.com.
-    url: `https://${gitHubWebHostOf(env.GITHUB_API_BASE_URL)}/${input.fullName}.git`,
+    url: `https://${gitHubWebHostOf(input.gitHubApiBaseUrl)}/${input.fullName}.git`,
     ref: input.ref,
     authRef: createGitHubInstallationRepositoryAuthRef(input.installationRepositoryId),
   };
 };
 
 const buildGitHubDotfilesInput = (input: {
+  /** `GITHUB_API_BASE_URL`: the web host the minted URL names. */
+  readonly gitHubApiBaseUrl: string;
   readonly installationRepositoryId: string;
   readonly fullName: string;
   readonly ref: string;
@@ -782,7 +795,7 @@ const buildGitHubDotfilesInput = (input: {
     provider: "github",
     // The same host `validateClientSuppliedAuthRefs` binds the ref to, so a rerun that resubmits
     // this minted spec passes on GitHub Enterprise Server as it does on github.com.
-    url: `https://${gitHubWebHostOf(env.GITHUB_API_BASE_URL)}/${input.fullName}.git`,
+    url: `https://${gitHubWebHostOf(input.gitHubApiBaseUrl)}/${input.fullName}.git`,
     ref: input.ref,
     authRef: createGitHubInstallationRepositoryAuthRef(input.installationRepositoryId),
   };
@@ -842,6 +855,7 @@ const validateWorkspaceMounts = (input: {
   readonly sourceSelection: GitHubWorkspaceSourceSelection | undefined;
 }) => {
   return Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const source = input.spec.sources.workspace;
     const extraMounts = input.spec.sources.mounts;
     if (source.kind !== "git" && input.sourceSelection !== undefined) {
@@ -941,6 +955,7 @@ const resolveGitHubSourceSelection = (input: {
   readonly sourceSelection: GitHubWorkspaceSourceSelection | undefined;
 }) => {
   return Effect.gen(function* () {
+    const env = yield* ApiEnv;
     if (input.sourceSelection === undefined) {
       return {
         spec: input.spec,
@@ -1014,6 +1029,7 @@ const resolveGitHubSourceSelection = (input: {
 
     const effectiveSpec = cloneSpecForSourceSelection(input.spec);
     const workspaceSource = buildGitHubWorkspaceSource({
+      gitHubApiBaseUrl: env.GITHUB_API_BASE_URL,
       installationRepositoryId: installationRepositoryRecord.id,
       fullName: installationRepositoryRecord.fullName,
       ref: input.sourceSelection.ref ?? installationRepositoryRecord.defaultBranch,
@@ -1039,6 +1055,7 @@ const resolveGitHubDotfilesSelection = (input: {
   readonly dotfilesSelection: GitHubWorkspaceSourceSelection | undefined;
 }) => {
   return Effect.gen(function* () {
+    const env = yield* ApiEnv;
     if (input.dotfilesSelection === undefined) {
       return {
         spec: input.spec,
@@ -1111,6 +1128,7 @@ const resolveGitHubDotfilesSelection = (input: {
     }
 
     const dotfilesInput = buildGitHubDotfilesInput({
+      gitHubApiBaseUrl: env.GITHUB_API_BASE_URL,
       installationRepositoryId: installationRepositoryRecord.id,
       fullName: installationRepositoryRecord.fullName,
       ref: input.dotfilesSelection.ref ?? installationRepositoryRecord.defaultBranch,
@@ -1246,6 +1264,7 @@ export const resolveWorkspaceCredentialRefs = Effect.fn(
 });
 
 const mapWorkspaceAttemptSummary = (
+  env: AppEnv,
   link: WorkspaceRunLinkRecord,
   attempt: WorkspaceAttemptRecord,
   latestJob: WorkspaceBuildJobRecord,
@@ -1261,7 +1280,7 @@ const mapWorkspaceAttemptSummary = (
   const publication = resolveWorkspacePublication(latestJob);
   const publishedImage = resolveWorkspacePublishedImage(
     latestJob,
-    personLayoutContext(runtimeInstance?.adapter),
+    personLayoutContext(env, runtimeInstance?.adapter),
   );
   const error = resolveWorkspaceError(latestJob, runtimeInstance);
   const startedAt = attempt.startedAt ?? latestJob?.startedAt;
@@ -1320,6 +1339,7 @@ const toEventResponse = (input: WorkspaceEventDraft): WorkspaceEvent => {
 };
 
 const mapWorkspaceSummary = (
+  env: AppEnv,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -1349,7 +1369,7 @@ const mapWorkspaceSummary = (
   const publication = resolveWorkspacePublication(latestJob);
   const publishedImage = resolveWorkspacePublishedImage(
     latestJob,
-    personLayoutContext(runtimeInstance?.adapter),
+    personLayoutContext(env, runtimeInstance?.adapter),
   );
   // From the sealantd of the image the latest launch built; the exec or session asks the daemon.
   const processUser =
@@ -1410,6 +1430,7 @@ const mapWorkspaceSummary = (
 };
 
 const mapWorkspaceDetails = (
+  env: AppEnv,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -1419,6 +1440,7 @@ const mapWorkspaceDetails = (
   retained: boolean,
 ): WorkspaceDetails => {
   const summary = mapWorkspaceSummary(
+    env,
     workspace,
     attempt,
     latestJob,
@@ -1459,6 +1481,7 @@ const acceptedWorkspaceResponse = (
  */
 const replayedWorkspaceResponse = (workspace: WorkspaceRecord) => {
   return Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const runId = workspace.latestRunId ?? undefined;
     const attempt =
       runId === undefined
@@ -1491,11 +1514,12 @@ const replayedWorkspaceResponse = (workspace: WorkspaceRecord) => {
             "Failed to load the workspace capture drain.",
           );
     const summary = mapWorkspaceSummary(
+      env,
       workspace,
       attempt,
       latestJob,
       runtimeInstance,
-      resolveWorkspaceSshGatewayConfig(),
+      resolveWorkspaceSshGatewayConfig(env),
       executorIsRetained({
         runtimeInstance,
         retainedAt: drain?.retainedAt,
@@ -1707,6 +1731,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
   readonly payload: CreateWorkspaceRequest;
   readonly headers: CreateWorkspaceHeaders;
 }) {
+  const env = yield* ApiEnv;
   const body = input.payload;
   const idempotencyKey = body.idempotencyKey ?? readIdempotencyKey(input.headers);
 
@@ -2236,6 +2261,7 @@ export const renameWorkspace = Effect.fn("sealant.workspace.rename")(function* (
 export const listWorkspaces = Effect.fn("sealant.workspace.list")(function* (
   query: ListWorkspacesQuery,
 ) {
+  const env = yield* ApiEnv;
   const workspaceLimit = yield* parseLimit({
     raw: query.limit,
     fallback: 25,
@@ -2311,7 +2337,7 @@ export const listWorkspaces = Effect.fn("sealant.workspace.list")(function* (
     "Failed to load workspace capture drains.",
   );
 
-  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig();
+  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig(env);
 
   const items = workspaces
     .map((workspace) => {
@@ -2319,6 +2345,7 @@ export const listWorkspaces = Effect.fn("sealant.workspace.list")(function* (
       const runtimeInstance = runId === undefined ? undefined : runtimeInstancesByRunId.get(runId);
 
       return mapWorkspaceSummary(
+        env,
         workspace,
         runId === undefined ? undefined : attemptsByRunId.get(runId),
         runId === undefined ? undefined : latestJobsByRunId.get(runId),
@@ -2346,7 +2373,7 @@ export const listWorkspaces = Effect.fn("sealant.workspace.list")(function* (
  */
 const requireScopedWorkspace = (workspaceId: string, ownerUserId: string | undefined) => {
   return Effect.gen(function* () {
-    const scope = resolveOwnerScope(ownerUserId);
+    const scope = yield* ownerScopeOf(ownerUserId);
     if (scope.kind === "missing") {
       return yield* new WorkspaceNotFoundError({
         message: `Workspace not found: ${workspaceId} (${OWNER_REQUIRED_HINT})`,
@@ -2369,12 +2396,14 @@ export const getWorkspace = Effect.fn("sealant.workspace.get")(function* (
   workspaceId: string,
   ownerUserId: string | undefined,
 ) {
+  const env = yield* ApiEnv;
   const workspace = yield* requireScopedWorkspace(workspaceId, ownerUserId);
 
-  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig();
+  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig(env);
 
   if (workspace.latestRunId === null) {
     return mapWorkspaceDetails(
+      env,
       workspace,
       undefined,
       undefined,
@@ -2413,6 +2442,7 @@ export const getWorkspace = Effect.fn("sealant.workspace.get")(function* (
   );
 
   const details = mapWorkspaceDetails(
+    env,
     workspace,
     attempt,
     latestJob,
@@ -2532,6 +2562,7 @@ export const mapWorkspaceCaptureDrain = (
 
 export const getWorkspaceSshTarget = Effect.fn("sealant.workspace.get_ssh_target")(
   function* (input: { readonly workspaceId: string; readonly headers: WorkspaceGatewayHeaders }) {
+    const env = yield* ApiEnv;
     const expectedGatewayToken = env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim();
 
     if (expectedGatewayToken === undefined || expectedGatewayToken.length === 0) {
@@ -2642,6 +2673,7 @@ export const getWorkspaceSshTarget = Effect.fn("sealant.workspace.get_ssh_target
 
 export const listWorkspaceAttempts = Effect.fn("sealant.workspace.list_attempts")(
   function* (input: { readonly workspaceId: string; readonly query: ListWorkspaceAttemptsQuery }) {
+    const env = yield* ApiEnv;
     const limit = yield* parseLimit({
       raw: input.query.limit,
       fallback: 25,
@@ -2696,7 +2728,7 @@ export const listWorkspaceAttempts = Effect.fn("sealant.workspace.list_attempts"
       (yield* WorkspaceCaptureDrainRepo).listByRunIds(runIds),
       "Failed to load workspace capture drains.",
     );
-    const sshGatewayConfig = resolveWorkspaceSshGatewayConfig();
+    const sshGatewayConfig = resolveWorkspaceSshGatewayConfig(env);
 
     const items = links.flatMap((link) => {
       const attempt = attemptsByRunId.get(link.runId);
@@ -2707,6 +2739,7 @@ export const listWorkspaceAttempts = Effect.fn("sealant.workspace.list_attempts"
 
       return [
         mapWorkspaceAttemptSummary(
+          env,
           link,
           attempt,
           latestJobsByRunId.get(link.runId),
@@ -2731,6 +2764,7 @@ export const listWorkspaceEvents = Effect.fn("sealant.workspace.list_events")(fu
   readonly workspaceId: string;
   readonly query: ListWorkspaceEventsQuery;
 }) {
+  const env = yield* ApiEnv;
   const limit = yield* parseLimit({
     raw: input.query.limit,
     fallback: 50,
@@ -2778,7 +2812,7 @@ export const listWorkspaceEvents = Effect.fn("sealant.workspace.list_events")(fu
     workspaceRuntimeInstanceRepo.listRuntimeInstancesByRunIds(runIds),
     "Failed to load workspace runtime instances.",
   );
-  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig();
+  const sshGatewayConfig = resolveWorkspaceSshGatewayConfig(env);
 
   const events: WorkspaceEventDraft[] = [
     {
@@ -3089,6 +3123,7 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
     readonly bounds?: Partial<Record<keyof typeof EXEC_IN_REQUEST_BOUNDS, Duration.Input>>;
   },
 ) {
+  const env = yield* ApiEnv;
   const bounds = { ...EXEC_IN_REQUEST_BOUNDS, ...input.bounds };
   const { workspace, executor } = yield* admitExec(input).pipe(
     Effect.flatMap((admitted) =>
@@ -3937,6 +3972,7 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   readonly workspaceId: string;
   readonly payload: RestartWorkspaceRequest;
 }) {
+  const env = yield* ApiEnv;
   const workspace = yield* requireOwnedWorkspace(input.workspaceId, input.payload.ownerUserId);
 
   if (workspace.latestRunId === null) {
@@ -4227,6 +4263,7 @@ export const expireWorkspace = Effect.fn("sealant.workspace.expire")(function* (
  */
 export const inspectWorkspaceImage = Effect.fn("sealant.workspace.inspect_image")(
   function* (input: { readonly payload: InspectWorkspaceImageRequest }) {
+    const env = yield* ApiEnv;
     const body = input.payload;
     if (body.registryId !== env.REGISTRY_NAME) {
       return yield* new WorkspaceNotFoundError({ message: `Unknown registry: ${body.registryId}` });
@@ -4265,6 +4302,7 @@ export const inspectWorkspaceImage = Effect.fn("sealant.workspace.inspect_image"
                 agentPort: config.agentPort,
                 memoryMiB: config.memoryMiB,
                 contextDigest: context.digest,
+                images: bakedImagesFromEnv(env),
               });
             },
             catch: () =>
@@ -4277,6 +4315,7 @@ export const inspectWorkspaceImage = Effect.fn("sealant.workspace.inspect_image"
               planWorkspaceImageBuild({
                 blueprint: spec,
                 platform: env.SEALANT_WORKSPACE_IMAGE_PLATFORM ?? processImagePlatform(),
+                images: bakedImagesFromEnv(env),
               }),
             catch: (error) =>
               new WorkspaceBadRequestError({
@@ -4298,7 +4337,7 @@ export const inspectWorkspaceImage = Effect.fn("sealant.workspace.inspect_image"
             (yield* WorkspaceAttemptRepo).getAttemptById(job.runId),
             "Failed to load the build's launch.",
           );
-    const context = personLayoutContext();
+    const context = personLayoutContext(env);
     const visible = family === BOAT_RUNTIME_ID || attempt?.ownerUserId === body.ownerUserId;
     const image = visible ? resolveWorkspacePublishedImage(job, context) : undefined;
     const publication = visible ? resolveWorkspacePublication(job) : undefined;

@@ -25,7 +25,7 @@ import {
   bundledRelease,
   describeSetting,
   processObservedLive,
-  observabilitySettingFromEnv,
+  observabilitySettingConfig,
 } from "@sealant/observability";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
 import { Config, Effect, Layer, Redacted } from "effect";
@@ -61,9 +61,9 @@ const Infrastructure = Layer.mergeAll(
  * The observers (traces, logs and errors to Sentry when SENTRY_DSN is set; the credential
  * redaction always), provided to every fiber of this graph. Released last.
  */
-const ObservabilityLayer: Layer.Layer<never> = Layer.unwrap(
-  Effect.sync(() => {
-    const setting = observabilitySettingFromEnv(process.env, {
+const ObservabilityLayer: Layer.Layer<never, Config.ConfigError> = Layer.unwrap(
+  Effect.gen(function* () {
+    const setting = yield* observabilitySettingConfig({
       serviceName: "sealant-worker",
       buildRelease: bundledRelease(),
     });

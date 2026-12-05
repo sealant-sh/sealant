@@ -30,7 +30,7 @@ import { HttpRouter } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities.js";
-import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
+import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
 import { ResourceInstanceBackupRoute } from "./resource-instances.backup.js";

@@ -153,6 +153,11 @@ export interface ProcessWorkspaceBuildJobEffectOptions {
    */
   readonly launchMaterialStager?: LaunchMaterialStager;
   /**
+   * Images the operator declares to have sealantd's recovery boot
+   * (`SEALANT_SEALANTD_RECOVERY_BOOT_IMAGES`, `declaredRecoveryBootImages`). None when unset.
+   */
+  readonly recoveryBootImages?: readonly string[];
+  /**
    * How a failed write of a capture launch's recovery credential is retried before the launch
    * is refused. Default `DEFAULT_RECOVERY_CREDENTIAL_RETRY`.
    */
@@ -1257,7 +1262,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   const daemonRecoveryBoot =
     publication.kind === "boat-native"
       ? publication.evidence.daemonRecovery === "supported"
-      : sealantdHasRecoveryBoot(daemonImage);
+      : sealantdHasRecoveryBoot(daemonImage, options.recoveryBootImages ?? []);
   // Launch ownership: from the first `pending` row until the terminal launch write, the row names
   // this launch as its owner under a lease the heartbeat below renews. The build job is already
   // `succeeded`, so nothing else would ever look at this launch again if the worker died: a

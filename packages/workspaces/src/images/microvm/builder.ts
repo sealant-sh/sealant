@@ -17,6 +17,7 @@ import { randomUUID } from "node:crypto";
 import type { NewWorkspace, WorkspaceBuild } from "@sealant/validators";
 
 import {
+  type BakedImages,
   ARCHLINUXARM_BUILDER_KEY,
   ARCHLINUXARM_KEY_FILE,
   planWorkspaceImageBuild,
@@ -91,6 +92,8 @@ export interface MicrovmWorkspaceImageBuilderOptions {
   readonly readContextFile: (name: MicrovmContextFile) => Promise<Uint8Array>;
   /** A digest of those files, so a release that changes the agent builds new images. */
   readonly contextDigest: string;
+  /** The images sealant's binaries are copied from (`bakedImagesFromEnv`); the pins when unset. */
+  readonly images?: BakedImages;
   /** Test seams. */
   readonly planWorkspaceSpec?: (spec: NewWorkspace) => PlannedWorkspaceImageBuild;
   readonly sleep?: (milliseconds: number) => Promise<void>;
@@ -121,12 +124,23 @@ export const planMicrovmWorkspaceImage = (
     readonly agentPort: number;
     readonly memoryMiB: number;
     readonly contextDigest: string;
+    /** The images sealant's binaries are copied from; the pins when unset. */
+    readonly images?: BakedImages;
   },
   planWorkspaceSpec = (blueprint: NewWorkspace) =>
-    planWorkspaceImageBuild({ blueprint, platform: MICROVM_IMAGE_PLATFORM }),
+    planWorkspaceImageBuild({
+      blueprint,
+      platform: MICROVM_IMAGE_PLATFORM,
+      ...(settings.images === undefined ? {} : { images: settings.images }),
+    }),
 ): PlannedWorkspaceImageBuild => {
   const planned = planWorkspaceSpec(spec);
-  const recipe = microvmRecipe(planned, { ...settings, dockerService: wantsDockerService(spec) });
+  const recipe = microvmRecipe(planned, {
+    agentPort: settings.agentPort,
+    memoryMiB: settings.memoryMiB,
+    contextDigest: settings.contextDigest,
+    dockerService: wantsDockerService(spec),
+  });
   return { ...planned, containerfile: recipe.containerfile, planHash: recipe.planHash };
 };
 
@@ -147,6 +161,7 @@ export class MicrovmWorkspaceImageBuilder implements WorkspaceImageBuilder {
         agentPort: this.#options.config.agentPort,
         memoryMiB: this.#options.config.memoryMiB,
         contextDigest: this.#options.contextDigest,
+        ...(this.#options.images === undefined ? {} : { images: this.#options.images }),
       },
       this.#options.planWorkspaceSpec,
     );

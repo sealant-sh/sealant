@@ -46,6 +46,7 @@ import {
 import { Effect, Layer, Result, Tracer } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import type { RequestPrincipal } from "../../services/service-principals.js";
 
 let routes: typeof import("./workspace-dotfiles.js");
@@ -223,7 +224,7 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
             stageChannel: channel,
           })
           .pipe(
-            Effect.provide(layer),
+            Effect.provide(Layer.merge(layer, testApiEnv())),
             Effect.provideService(CurrentPrincipal, principal),
             // A tracer that exports, as the API has with telemetry on: only an exported span is
             // carried to the job.

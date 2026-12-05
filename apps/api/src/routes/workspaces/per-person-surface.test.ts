@@ -3,8 +3,8 @@
  * a process asked to run as a Linux user runs as them only for a person in Mend's range on an
  * executor whose sealantd reports `exec.user`, is refused (`user-unsupported`, worded by reason)
  * before anything starts otherwise, and is recorded on its run; the control plane reports its
- * features; and an image's per-person capability is readable before create. A service key is
- * configured before the dynamic imports because runtime-env parses process.env at module load.
+ * features; and an image's per-person capability is readable before create. The API's settings
+ * name a service key, through a test `ConfigProvider` (`testApiServices`).
  */
 import {
   ControlPlaneEventBusLayer,
@@ -70,7 +70,7 @@ import {
 import { Effect, Layer, Result, Stream } from "effect";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-process.env["SEALANT_SERVICE_KEYS"] = "svc-test";
+import { testApiEnv, testApiServices } from "../../config/api-env.fixture.js";
 
 let workspacesModule: typeof import("./workspaces.module.js");
 let sessionsModule: typeof import("../sessions/sessions.module.js");
@@ -104,7 +104,9 @@ describe("credentialsHome at create", () => {
     const parse = (credentialsHome: unknown) =>
       Effect.runPromise(
         Effect.result(
-          workspacesModule.parseWorkspaceSpec({ ...spec, runtime: { credentialsHome } }),
+          workspacesModule
+            .parseWorkspaceSpec({ ...spec, runtime: { credentialsHome } })
+            .pipe(Effect.provide(testApiEnv())),
         ),
       );
     const taken = await parse({ path: "/home/m4lice000", uid: 40001, gid: 40000 });
@@ -120,11 +122,13 @@ describe("credentialsHome at create", () => {
     // Not on a runtime that writes logins at $HOME only.
     const onCloudflare = await Effect.runPromise(
       Effect.result(
-        workspacesModule.parseWorkspaceSpec({
-          ...spec,
-          target: { runtime: { family: "cloudflare" } },
-          runtime: { credentialsHome: { path: "/home/m4lice000", uid: 40001, gid: 40000 } },
-        }),
+        workspacesModule
+          .parseWorkspaceSpec({
+            ...spec,
+            target: { runtime: { family: "cloudflare" } },
+            runtime: { credentialsHome: { path: "/home/m4lice000", uid: 40001, gid: 40000 } },
+          })
+          .pipe(Effect.provide(testApiEnv())),
       ),
     );
     expect(failureOf(onCloudflare)).toMatchObject({ _tag: "WorkspaceBadRequestError" });
@@ -139,7 +143,9 @@ const captureSource = (extra: Record<string, unknown> = {}) => ({
 });
 
 const parseSpec = (input: unknown) =>
-  Effect.runPromise(Effect.result(workspacesModule.parseWorkspaceSpec(input)));
+  Effect.runPromise(
+    Effect.result(workspacesModule.parseWorkspaceSpec(input).pipe(Effect.provide(testApiEnv()))),
+  );
 
 describe("a capture source's owner map at create", () => {
   const ownerMap = { gid: 40000, worktreeUid: 40012, people: [{ id: "acct_a", uid: 40012 }] };
@@ -271,6 +277,7 @@ describe("a process as a Linux user", () => {
       },
     };
     const layer = Layer.mergeAll(
+      testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
       Layer.succeed(
         WorkspaceRepo,
         fakeService<WorkspaceRepoService>({
@@ -547,6 +554,7 @@ describe("a session as a user, on the connection that opens it", () => {
       },
     });
     const layer = Layer.mergeAll(
+      testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
       Layer.succeed(
         WorkspaceRepo,
         fakeService<WorkspaceRepoService>({
@@ -695,6 +703,7 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
+              testApiEnv(),
               Layer.mergeAll(
                 Layer.mock(WorkspaceBuildJobRepo, {
                   getLatestSucceededJobByPlanHash: (input) =>
@@ -757,6 +766,7 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
+              testApiEnv(),
               Layer.mergeAll(
                 Layer.succeed(
                   WorkspaceBuildJobRepo,
@@ -890,6 +900,7 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
+              testApiEnv(),
               Layer.succeed(BoatImageInspection, {
                 plan: (blueprint) => {
                   planned.push(blueprint);

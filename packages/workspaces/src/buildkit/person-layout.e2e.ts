@@ -27,7 +27,7 @@ import {
 } from "@sealant/validators";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { compileWorkspaceBuildSpec } from "./buildkit-builder.js";
+import { bakedImagesFromEnv, compileWorkspaceBuildSpec } from "./buildkit-builder.js";
 import { NIX_DAEMON_START, NIX_PROFILE, imagePersonLayoutSupport } from "./person-layout.js";
 import { processImagePlatform } from "./platform.js";
 
@@ -213,6 +213,7 @@ for (const family of families) {
 
     beforeAll(async () => {
       const result = await compileWorkspaceBuildSpec({
+        images: bakedImagesFromEnv(process.env),
         platform: processImagePlatform(),
         blueprint: blueprintFor(family),
         options: { emitTarball: false },

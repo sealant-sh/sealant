@@ -39,20 +39,23 @@ export interface OwnerBudgetOptions {
 
 /** One launch for this owner: a workspace create or restart, a run create, an inference exchange. */
 export const spendOwnerLaunch = (ownerUserId: string, options: OwnerBudgetOptions = {}) =>
-  refuse(
-    rateDecision(
-      options.window ?? ownerLaunchWindow,
-      "ownerLaunchesPerMinute",
-      `owner:${ownerUserId}`,
-      (options.limits ?? budgetLimits).ownerLaunchesPerMinute,
-      options.now ?? Date.now(),
-    ),
-  );
+  Effect.gen(function* () {
+    const limits = options.limits ?? (yield* budgetLimits);
+    yield* refuse(
+      rateDecision(
+        options.window ?? ownerLaunchWindow,
+        "ownerLaunchesPerMinute",
+        `owner:${ownerUserId}`,
+        limits.ownerLaunchesPerMinute,
+        options.now ?? Date.now(),
+      ),
+    );
+  });
 
 /** Room for one more live workspace. A count that cannot be read fails the request (500): it is neither a refusal nor a pass. */
 export const requireLiveWorkspaceRoom = (ownerUserId: string, options: OwnerBudgetOptions = {}) =>
   Effect.gen(function* () {
-    const limit = (options.limits ?? budgetLimits).ownerLiveWorkspaces;
+    const limit = (options.limits ?? (yield* budgetLimits)).ownerLiveWorkspaces;
     if (limit <= 0) return;
     const live = yield* (yield* WorkspaceRepo)
       .listWorkspaces({ ownerUserId, statuses: ["queued", "running", "ready"], limit: limit + 1 })
@@ -65,7 +68,7 @@ export const requireLiveWorkspaceRoom = (ownerUserId: string, options: OwnerBudg
 /** Room for one more active run. */
 export const requireActiveRunRoom = (ownerUserId: string, options: OwnerBudgetOptions = {}) =>
   Effect.gen(function* () {
-    const limit = (options.limits ?? budgetLimits).ownerActiveRuns;
+    const limit = (options.limits ?? (yield* budgetLimits)).ownerActiveRuns;
     if (limit <= 0) return;
     const active = yield* (yield* RunRepo)
       .listRuns({ ownerUserId, statuses: ["queued", "running"], limit: limit + 1 })

@@ -9,6 +9,8 @@ import { runRow, workspaceRow } from "@sealant/db/testing/rows";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../config/api-env.fixture.js";
+import type { ApiEnv } from "../config/service.js";
 import {
   bearerSubject,
   budgetMessage,
@@ -169,9 +171,10 @@ const counted = (live: number, active: number) =>
     ),
   );
 const outcome = <A, E>(
-  effect: Effect.Effect<A, E, WorkspaceRepo | RunRepo>,
+  effect: Effect.Effect<A, E, WorkspaceRepo | RunRepo | ApiEnv>,
   layer = counted(0, 0),
-) => Effect.runPromise(effect.pipe(Effect.provide(layer), Effect.result));
+) =>
+  Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(layer, testApiEnv())), Effect.result));
 
 describe("per-owner budgets as handlers apply them", () => {
   it("an owner at the workspace ceiling is refused a new one with a 429 error", async () => {

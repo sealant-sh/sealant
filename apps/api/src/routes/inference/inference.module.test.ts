@@ -1,8 +1,8 @@
 /**
  * Routing tests for the inference module: provider resolution (explicit claude/codex, ambiguous
  * selections, profile-binding fallback), the codex arm's tool rejection and auth policy, and the
- * point-of-use auth.json persist hook — all against stub engines and repos. SEALANT_CREDENTIALS_KEY
- * is stubbed before the dynamic import because runtime-env parses process.env at module load.
+ * point-of-use auth.json persist hook — all against stub engines and repos. The API's settings
+ * (SEALANT_CREDENTIALS_KEY set) come through a test `ConfigProvider` (`testApiEnv`).
  */
 import {
   existsSync,
@@ -41,9 +41,11 @@ import {
   type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
+import { parseAppEnv } from "@sealant/validators/env";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type {
   InferenceEngineService,
   InferenceEngineTurn,
@@ -56,17 +58,15 @@ import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";
 
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
-
 let respond: (typeof import("./inference.module.js"))["respond"];
 let ownerLaunchWindow: (typeof import("../../services/budget-limits.js"))["ownerLaunchWindow"];
-let budgetLimits: (typeof import("../../services/budget-limits.js"))["budgetLimits"];
+let budgetLimitsOf: (typeof import("../../services/budget-limits.js"))["budgetLimitsOf"];
 let InferenceHandlersLive: (typeof import("./inference.http-api.js"))["InferenceHandlersLive"];
 let serveControlPlane: (typeof import("../control-plane.fixture.js"))["serveControlPlane"];
 
 beforeAll(async () => {
   ({ respond } = await import("./inference.module.js"));
-  ({ ownerLaunchWindow, budgetLimits } = await import("../../services/budget-limits.js"));
+  ({ ownerLaunchWindow, budgetLimitsOf } = await import("../../services/budget-limits.js"));
   ({ InferenceHandlersLive } = await import("./inference.http-api.js"));
   ({ serveControlPlane } = await import("../control-plane.fixture.js"));
 });
@@ -211,6 +211,7 @@ const makeLayers = (input: {
     ConnectedAccountSyncRepoService &
     ConnectedAccountBindingRepoService;
   const layer = Layer.mergeAll(
+    testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
     Layer.succeed(ConnectedAccountRepo, accounts),
     Layer.succeed(ConnectedAccountSyncRepo, accounts),
     Layer.succeed(ConnectedAccountBindingRepo, accounts),
@@ -488,6 +489,7 @@ describe("inference.module provider routing", () => {
     const started: string[] = [];
     const { layer } = makeLayers({ accounts: accountsStub() });
     const stalled = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(
         InferenceEngine,
@@ -524,6 +526,7 @@ describe("inference.module provider routing", () => {
     let configDir = "";
     const { layer } = makeLayers({ accounts: accountsStub() });
     const reading = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(
         InferenceEngine,
@@ -565,6 +568,7 @@ describe("inference.module provider routing", () => {
     const continued = vi.fn(() => Effect.succeed(doneTurn("finished")));
     const { layer } = makeLayers({ accounts });
     const withParkedSession = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(
         InferenceEngine,
@@ -616,6 +620,7 @@ const parkingLayers = (
 ) => {
   const { layer } = makeLayers({ accounts });
   return Layer.mergeAll(
+    testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
     layer,
     Layer.succeed(
       InferenceEngine,
@@ -676,6 +681,7 @@ describe("inference.module receipts", () => {
     });
     const { layer } = makeLayers({ accounts });
     const undecryptable = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(CredentialCipher, {
         ...fakeCipher,
@@ -747,7 +753,7 @@ describe("inference.module receipts", () => {
         status: 409,
         body: { code: "login-not-allowed", receipt },
       });
-      const launches = budgetLimits.ownerLaunchesPerMinute;
+      const launches = budgetLimitsOf(parseAppEnv({})).ownerLaunchesPerMinute;
       expect(launches).toBeGreaterThan(0);
       for (let launch = 0; launch < launches; launch++) {
         expect(await send("any")).toMatchObject({ status: 200, body: { receipt } });
@@ -861,6 +867,7 @@ describe("inference.module redaction", () => {
         }),
     });
     const parked = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       makeLayers({ accounts: accountsStub() }).layer,
       Layer.succeed(
         InferenceEngine,
@@ -999,6 +1006,7 @@ describe("inference.module 401 feedback", () => {
     const logged: string[] = [];
     const { layer } = makeLayers({ accounts });
     const refusing = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(
         InferenceEngine,
@@ -1034,6 +1042,7 @@ describe("inference.module 401 feedback", () => {
       codexStart: () => Promise.reject(new InferenceEngineError("auth-words", "401 Unauthorized")),
     });
     const claudeLayer = Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       layer,
       Layer.succeed(
         InferenceEngine,
@@ -1335,6 +1344,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const accounts = gatewayAccounts(onEndpoint("claude", gateway.baseUrl));
       const layer = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
         makeLayers({ accounts }).layer,
         claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
@@ -1368,6 +1378,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const accounts = gatewayAccounts(onEndpoint("codex", gateway.baseUrl));
       const layer = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
         makeLayers({ accounts }).layer,
         codexEngineFor({ timeoutMs: 60_000 }),
       );
@@ -1395,6 +1406,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     const gateway = await startFakeAnthropic({ path: privatePath });
     try {
       const layer = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
         makeLayers({ accounts: gatewayAccounts(onEndpoint("claude", gateway.baseUrl)) }).layer,
         claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
@@ -1423,6 +1435,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     const gateway = await startFakeOpenAi({ path: `${privatePath}/v1`, refuseWith: 403 });
     try {
       const layer = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
         makeLayers({ accounts: gatewayAccounts(onEndpoint("codex", gateway.baseUrl)) }).layer,
         codexEngineFor({ timeoutMs: 60_000 }),
       );

@@ -35,6 +35,7 @@ import {
 } from "@sealant/workspaces";
 import { Cause, Clock, Effect, Option, Schema, Stream, SubscriptionRef } from "effect";
 
+import type { ApiEnv } from "../../config/service.js";
 import { reconcileSession, resolveDaemonTarget } from "./sessions.module.js";
 
 /**
@@ -60,6 +61,7 @@ export class SessionOutputCut extends Schema.TaggedError<SessionOutputCut>()("Se
 
 /** What reading a session's output needs: its record, and the rows that say whether it settled. */
 export type SessionOutputServices =
+  | ApiEnv
   | DatabaseTransaction
   | TelemetryQuery
   | RunRepo

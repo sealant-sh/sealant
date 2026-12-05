@@ -2,6 +2,7 @@
  * Pure helpers for the inference route — separated for unit tests.
  */
 import type { EndpointUrl } from "@sealant/api-contracts";
+import { inheritedProcessEnv } from "@sealant/workspaces";
 
 const REDACTED = "[redacted]";
 const escapedForRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -81,15 +82,10 @@ const HOST_SETTINGS = new Set([
  * settings, then `own`. Nothing else the API process holds reaches the CLI: not its secrets, not a
  * switch to a cloud provider's identity, not another base URL or header.
  */
-export const providerCliEnv = (own: Readonly<Record<string, string>>): Record<string, string> => {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(process.env)) {
-    if (value !== undefined && (HOST_SETTINGS.has(name) || name.startsWith("LC_"))) {
-      env[name] = value;
-    }
-  }
-  return { ...env, ...own };
-};
+export const providerCliEnv = (own: Readonly<Record<string, string>>): Record<string, string> => ({
+  ...inheritedProcessEnv((name) => HOST_SETTINGS.has(name) || name.startsWith("LC_")),
+  ...own,
+});
 
 export const soundsLikeAuthFailure = (message: string): boolean =>
   /authentication_failed|invalid api key|oauth token|\b401\b|unauthorized|token.*(expired|revoked)/i.test(

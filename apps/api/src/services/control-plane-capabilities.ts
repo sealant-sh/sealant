@@ -10,25 +10,25 @@ import {
 } from "@sealant/workspaces";
 import { Effect, Layer, Context, Schema } from "effect";
 
+import { ApiEnv } from "../config/service.js";
 import { createApiPackageStandardizer } from "../lib/create-package-standardizer.js";
 import { createRegistryClient } from "../lib/create-registry-client.js";
 import { createWorkspaceBuildJobPublisher } from "../lib/create-workspace-build-job-publisher.js";
 import type { WorkspaceBuildJobPublisher } from "../lib/types.js";
-import { env } from "../runtime-env.js";
 
 export class PackageStandardizerService extends Context.Service<
   PackageStandardizerService,
   PackageStandardizer
->()("@sealant/api/PackageStandardizerService") {}
+>()("@sealant/api/services/control-plane-capabilities/PackageStandardizerService") {}
 
 export class RegistryClientService extends Context.Service<RegistryClientService, RegistryClient>()(
-  "@sealant/api/RegistryClientService",
+  "@sealant/api/services/control-plane-capabilities/RegistryClientService",
 ) {}
 
 export class WorkspaceBuildJobPublisherService extends Context.Service<
   WorkspaceBuildJobPublisherService,
   WorkspaceBuildJobPublisher
->()("@sealant/api/WorkspaceBuildJobPublisherService") {}
+>()("@sealant/api/services/control-plane-capabilities/WorkspaceBuildJobPublisherService") {}
 
 export interface RunExecPublisher {
   /**
@@ -46,7 +46,7 @@ export interface RunExecPublisher {
 export class RunExecPublisherService extends Context.Service<
   RunExecPublisherService,
   RunExecPublisher
->()("@sealant/api/RunExecPublisherService") {}
+>()("@sealant/api/services/control-plane-capabilities/RunExecPublisherService") {}
 
 /** Publishing a dispatched run's wake-up failed. */
 class RunWakeUpError extends Schema.TaggedError<RunWakeUpError>()("RunWakeUpError", {
@@ -90,7 +90,7 @@ export interface WorkspaceLifecyclePublisher {
 export class WorkspaceLifecyclePublisherService extends Context.Service<
   WorkspaceLifecyclePublisherService,
   WorkspaceLifecyclePublisher
->()("@sealant/api/WorkspaceLifecyclePublisherService") {}
+>()("@sealant/api/services/control-plane-capabilities/WorkspaceLifecyclePublisherService") {}
 
 export interface BoatResourceLinkPublisher {
   /**
@@ -109,11 +109,16 @@ export interface BoatResourceLinkPublisher {
 export class BoatResourceLinkPublisherService extends Context.Service<
   BoatResourceLinkPublisherService,
   BoatResourceLinkPublisher
->()("@sealant/api/BoatResourceLinkPublisherService") {}
+>()("@sealant/api/services/control-plane-capabilities/BoatResourceLinkPublisherService") {}
 
-export const PackageStandardizerServiceLive = Layer.effect(
+const PackageStandardizerServiceLive: Layer.Layer<
+  PackageStandardizerService,
+  never,
+  PackageResolutionCacheRepo | ApiEnv
+> = Layer.effect(
   PackageStandardizerService,
   Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const cacheRepository = yield* PackageResolutionCacheRepo;
 
     return createApiPackageStandardizer({
@@ -123,37 +128,63 @@ export const PackageStandardizerServiceLive = Layer.effect(
   }),
 );
 
-export const RegistryClientServiceLive = Layer.succeed(
+const RegistryClientServiceLive: Layer.Layer<RegistryClientService, never, ApiEnv> = Layer.effect(
   RegistryClientService,
-  createRegistryClient(env),
+  Effect.map(ApiEnv, createRegistryClient),
 );
 
-export const WorkspaceBuildJobPublisherServiceLive = Layer.succeed(
+const WorkspaceBuildJobPublisherServiceLive: Layer.Layer<
   WorkspaceBuildJobPublisherService,
-  createWorkspaceBuildJobPublisher(env),
+  never,
+  ApiEnv
+> = Layer.effect(
+  WorkspaceBuildJobPublisherService,
+  Effect.map(ApiEnv, createWorkspaceBuildJobPublisher),
 );
 
-export const RunExecPublisherServiceLive = Layer.succeed(RunExecPublisherService, {
-  wake: ({ runId, trace }) => publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
-});
+const RunExecPublisherServiceLive: Layer.Layer<RunExecPublisherService, never, ApiEnv> =
+  Layer.effect(
+    RunExecPublisherService,
+    Effect.map(ApiEnv, (env) => ({
+      wake: ({ runId, trace }) => publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
+    })),
+  );
 
-export const WorkspaceLifecyclePublisherServiceLive = Layer.succeed(
+const WorkspaceLifecyclePublisherServiceLive: Layer.Layer<
   WorkspaceLifecyclePublisherService,
-  {
+  never,
+  ApiEnv
+> = Layer.effect(
+  WorkspaceLifecyclePublisherService,
+  Effect.map(ApiEnv, (env) => ({
     publishStopRequested: ({ trace, ...input }) =>
       publishWorkspaceStopRequested(env.DATABASE_URL, input, trace),
-  },
+  })),
 );
 
-export const BoatResourceLinkPublisherServiceLive = Layer.succeed(
+const BoatResourceLinkPublisherServiceLive: Layer.Layer<
   BoatResourceLinkPublisherService,
-  {
+  never,
+  ApiEnv
+> = Layer.effect(
+  BoatResourceLinkPublisherService,
+  Effect.map(ApiEnv, (env) => ({
     publishLinkChanged: ({ trace, ...input }) =>
       publishBoatResourceLinkChanged(env.DATABASE_URL, input, trace),
-  },
+  })),
 );
 
-export const ControlPlaneCapabilitiesLive = Layer.mergeAll(
+/** Every capability above, over the API's settings and the package resolution cache. */
+export const ControlPlaneCapabilitiesLayer: Layer.Layer<
+  | PackageStandardizerService
+  | RegistryClientService
+  | WorkspaceBuildJobPublisherService
+  | RunExecPublisherService
+  | WorkspaceLifecyclePublisherService
+  | BoatResourceLinkPublisherService,
+  never,
+  PackageResolutionCacheRepo | ApiEnv
+> = Layer.mergeAll(
   PackageStandardizerServiceLive,
   RegistryClientServiceLive,
   WorkspaceBuildJobPublisherServiceLive,

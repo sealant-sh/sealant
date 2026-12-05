@@ -16,7 +16,7 @@ import {
 import {
   bundledRelease,
   describeSetting,
-  observabilitySettingFromEnv,
+  observabilitySettingConfig,
   processObservedLive,
   UntracedProbesLive,
   withSentryTraceFallback,
@@ -38,10 +38,30 @@ import {
   BoatRunControlSettings,
   boatProviderFromEnv,
 } from "@sealant/workspaces";
-import { Config, Effect, Layer, Option, Redacted, Runtime, Schema } from "effect";
-import { type HttpServerError, HttpMiddleware, HttpRouter, HttpServerResponse } from "effect/http";
+import {
+  Config,
+  Effect,
+  type FileSystem,
+  Layer,
+  Option,
+  type Path,
+  Redacted,
+  Runtime,
+  Schema,
+} from "effect";
+import {
+  type Etag,
+  type HttpPlatform,
+  type HttpServer,
+  type HttpServerError,
+  HttpMiddleware,
+  HttpRouter,
+  HttpServerResponse,
+} from "effect/http";
 import type { SqlError } from "effect/sql/SqlError";
 
+import * as ApiEnvLayer from "./config/layer.js";
+import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import { InferenceEngineLive } from "./routes/inference/claude-engine.js";
@@ -54,22 +74,19 @@ import { parseAllowedCaptureOrigins } from "./routes/workspaces/credential-desti
 import { captureUpgradeHeads } from "./routes/workspaces/forward-upgrade.js";
 import { WorkspaceForwardV2Route } from "./routes/workspaces/workspaces.forward-v2.js";
 import { WorkspaceForwardRoute } from "./routes/workspaces/workspaces.ws.js";
-import { env } from "./runtime-env.js";
-import { budgetLimits } from "./services/budget-limits.js";
+import { BoatSettingsLayer } from "./services/boat-availability.js";
+import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
-import { CodexApiKeyConversionLive } from "./services/codex-api-key-conversion.js";
+import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
 import { ConnectedAccountDefaultsBackfillLive } from "./services/connected-account-defaults-backfill.js";
-import { ControlPlaneCapabilitiesLive } from "./services/control-plane-capabilities.js";
-import { ResourceRuntimeHostLive } from "./services/resource-runtime.js";
-import {
-  authPosture,
-  resolveAuthPosture,
-  servicePrincipalMiddleware,
-  servicePrincipals,
-} from "./services/service-principals.js";
+import { ControlPlaneCapabilitiesLayer } from "./services/control-plane-capabilities.js";
+import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
+import * as ServiceAuthLayer from "./services/service-auth/layer.js";
+import { ServiceAuth } from "./services/service-auth/service.js";
+import { servicePrincipalMiddleware } from "./services/service-principals.js";
 
 /**
- * Parse `CORS_ALLOWED_ORIGINS` from env into a normalized set.
+ * Parse `CORS_ALLOWED_ORIGINS` into a normalized set.
  *
  * We keep this logic local to startup because it is static process config,
  * not request-scoped behavior.
@@ -82,14 +99,6 @@ const parseAllowedOrigins = (value: string): Set<string> => {
       .filter((item) => item.length > 0),
   );
 };
-
-/**
- * We support two CORS modes:
- * - wildcard `*` means allow everything
- * - explicit list means allow only configured origins
- */
-const allowAllOrigins = env.CORS_ALLOWED_ORIGINS.trim() === "*";
-const allowedOrigins = parseAllowedOrigins(env.CORS_ALLOWED_ORIGINS);
 
 /**
  * Database client layer (low-level):
@@ -129,20 +138,23 @@ const databaseLayer = Layer.merge(ControlPlaneDataAccessLive, workspaceEgressRep
  * Source integration layer:
  *
  * This binds GitHub integration capabilities (API + app auth + webhook verification)
- * from process env into an Effect service.
+ * from the API's settings into an Effect service.
  */
 const sourceIntegrationLayer = GitHubSourceIntegrationLayer.layer.pipe(
   Layer.provide(
-    Layer.succeed(GitHubSourceIntegrationConfig, {
-      apiBaseUrl: env.GITHUB_API_BASE_URL,
-      ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
-      ...(env.GITHUB_APP_PRIVATE_KEY === undefined
-        ? {}
-        : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
-      ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
-        ? {}
-        : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
-    }),
+    Layer.effect(
+      GitHubSourceIntegrationConfig,
+      Effect.map(ApiEnv, (env) => ({
+        apiBaseUrl: env.GITHUB_API_BASE_URL,
+        ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
+        ...(env.GITHUB_APP_PRIVATE_KEY === undefined
+          ? {}
+          : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
+        ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
+          ? {}
+          : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
+      })),
+    ),
   ),
 );
 
@@ -216,22 +228,24 @@ const credentialCipher = Layer.unwrap(
  * the default account, a stored account's own key otherwise. An install with no env key still
  * reaches its stored accounts' runs.
  */
-const boatProvider = boatProviderFromEnv(env);
-const boatControlLayer =
-  env.SEALANT_CREDENTIALS_KEY === undefined
-    ? Layer.empty
-    : BoatRunControlLayer.layer.pipe(
-        Layer.provide(
-          Layer.mergeAll(
-            databaseClientLayer,
-            credentialCipher,
-            Layer.succeed(
-              BoatRunControlSettings,
-              boatProvider === undefined ? {} : { defaultAccount: boatProvider },
-            ),
+const boatControlLayer = Layer.unwrap(
+  Effect.map(ApiEnv, (env) => {
+    if (env.SEALANT_CREDENTIALS_KEY === undefined) return Layer.empty;
+    const boatProvider = boatProviderFromEnv(env);
+    return BoatRunControlLayer.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          databaseClientLayer,
+          credentialCipher,
+          Layer.succeed(
+            BoatRunControlSettings,
+            boatProvider === undefined ? {} : { defaultAccount: boatProvider },
           ),
         ),
-      );
+      ),
+    );
+  }),
+);
 
 /**
  * Warm daemon connections for the short control calls (session input, resize, signal, close, a
@@ -252,7 +266,7 @@ export const REQUEST_SERVICES_READY = "[api] request services ready";
 export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
   Layer.mergeAll(
     sourceIntegrationLayer,
-    ControlPlaneCapabilitiesLive,
+    ControlPlaneCapabilitiesLayer,
     telemetryQueryLayer,
     telemetrySinkLayer,
     credentialCipher,
@@ -267,13 +281,16 @@ export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
     // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
     CodexInferenceEngineLive,
     // Resource instances run on this process's Docker host (or refuse by the runtime's name).
-    ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
+    ResourceRuntimeHostLayer.layer.pipe(Layer.provide([databaseLayer, credentialCipher])),
     // Session creation waits on the recorder's `run.recording` event.
     controlPlaneEventBusLayer,
+    // The install's Boat settings and how callers authenticate, from the API's settings.
+    BoatSettingsLayer,
+    ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
-    // Merged, not only provided: the handlers yield the repositories (see above).
-  ).pipe(Layer.provideMerge(databaseLayer)),
+    // Merged, not only provided: the handlers yield the repositories (see above) and the settings.
+  ).pipe(Layer.provideMerge(databaseLayer), Layer.provideMerge(ApiEnvLayer.layer)),
 );
 
 /**
@@ -332,37 +349,42 @@ const docsLayer = HttpRouter.use(
  *
  * This runs at HTTP transport level, not inside domain handlers.
  */
-const corsMiddleware = HttpMiddleware.cors({
-  allowedOrigins: (origin) => {
-    // Explicit wildcard support for local/dev and trusted edge deployments.
-    if (allowAllOrigins) {
-      return true;
-    }
+const corsMiddleware = (corsAllowedOrigins: string) => {
+  // Two modes: wildcard `*` allows everything; an explicit list allows only configured origins.
+  const allowAllOrigins = corsAllowedOrigins.trim() === "*";
+  const allowedOrigins = parseAllowedOrigins(corsAllowedOrigins);
+  return HttpMiddleware.cors({
+    allowedOrigins: (origin) => {
+      // Explicit wildcard support for local/dev and trusted edge deployments.
+      if (allowAllOrigins) {
+        return true;
+      }
 
-    // Non-browser / missing-origin requests should still pass.
-    if (typeof origin !== "string" || origin.length === 0) {
-      return true;
-    }
+      // Non-browser / missing-origin requests should still pass.
+      if (typeof origin !== "string" || origin.length === 0) {
+        return true;
+      }
 
-    // Browser requests are constrained to configured origin allowlist.
-    return allowedOrigins.has(origin);
-  },
-  allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-  allowedHeaders: [
-    "content-type",
-    "authorization",
-    "idempotency-key",
-    "x-sealant-gateway-token",
-    "x-sealant-request-priority",
-    // Trace context from browser callers (Sentry's browser SDK sends W3C and its own headers).
-    "traceparent",
-    "tracestate",
-    "baggage",
-    "sentry-trace",
-  ],
-  exposedHeaders: ["location", "retry-after"],
-  maxAge: 86_400,
-});
+      // Browser requests are constrained to configured origin allowlist.
+      return allowedOrigins.has(origin);
+    },
+    allowedMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: [
+      "content-type",
+      "authorization",
+      "idempotency-key",
+      "x-sealant-gateway-token",
+      "x-sealant-request-priority",
+      // Trace context from browser callers (Sentry's browser SDK sends W3C and its own headers).
+      "traceparent",
+      "tracestate",
+      "baggage",
+      "sentry-trace",
+    ],
+    exposedHeaders: ["location", "retry-after"],
+    maxAge: 86_400,
+  });
+};
 
 /** The raw streaming routes (outside the schema-derived contract): the SSE session-output tail. */
 const sseLayer = SessionOutputStreamRoute;
@@ -425,54 +447,50 @@ export class ApiStartupError extends Schema.TaggedError<ApiStartupError>()("ApiS
 /**
  * What the API refuses to start with, checked when the server layer is built (never at import):
  * malformed capture origins, and an authentication posture that is not allowed (no service keys
- * outside the development exception, `resolveAuthPosture`). Read through `Config`, so a test
- * gives its own provider.
+ * outside the development exception, `resolveAuthPosture`). Read from the API's settings, so a
+ * test gives its own `ConfigProvider`.
  */
-export const StartupChecksLayer: Layer.Layer<never, ApiStartupError | Config.ConfigError> =
+export const StartupChecksLayer: Layer.Layer<never, ApiStartupError | ApiConfigError> =
   Layer.effectDiscard(
     Effect.gen(function* () {
-      const captureEndpoints = yield* Config.option(
-        Config.String("SEALANT_CAPTURE_ALLOWED_ENDPOINTS"),
-      );
-      if (parseAllowedCaptureOrigins(Option.getOrUndefined(captureEndpoints)) === null) {
+      const env = yield* ApiEnv;
+      if (parseAllowedCaptureOrigins(env.SEALANT_CAPTURE_ALLOWED_ENDPOINTS) === null) {
         return yield* new ApiStartupError({
           message:
             "SEALANT_CAPTURE_ALLOWED_ENDPOINTS must be comma-separated http(s) origins with no path.",
         });
       }
-      const posture = resolveAuthPosture({
-        serviceKeys: Option.getOrUndefined(
-          yield* Config.option(Config.String("SEALANT_SERVICE_KEYS")),
-        ),
-        nodeEnv: yield* Config.Literals(["development", "test", "production"], "NODE_ENV").pipe(
-          Config.withDefault("development" as const),
-        ),
-        allowOpenApi: yield* Config.Boolean("SEALANT_ALLOW_OPEN_API").pipe(
-          Config.withDefault(false),
-        ),
-      });
+      const { posture } = yield* ServiceAuth;
       if (posture.kind === "refused")
         return yield* new ApiStartupError({ message: posture.message });
     }),
-  );
+  ).pipe(Layer.provide(ServiceAuthLayer.layer), Layer.provide(ApiEnvLayer.layer));
 
-const authGate = servicePrincipalMiddleware(
-  servicePrincipals,
-  env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim(),
-  {
+/**
+ * The authentication gate (services/service-principals.ts), inside CORS so preflights and the 401
+ * itself carry CORS headers. Without service keys the process has already refused to start,
+ * unless the development exception made it open (`resolveAuthPosture`).
+ */
+const serverMiddleware = Effect.gen(function* () {
+  const env = yield* ApiEnv;
+  const { principals } = yield* ServiceAuth;
+  const limits = budgetLimitsOf(env);
+  const authGate = servicePrincipalMiddleware(principals, env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim(), {
     window: makeRateWindow(),
-    requestsPerMinute: budgetLimits.principalRequestsPerMinute,
-    ownerRequestsPerMinute: budgetLimits.serviceOwnerRequestsPerMinute,
-    unownedRequestsPerMinute: budgetLimits.serviceUnownedRequestsPerMinute,
+    requestsPerMinute: limits.principalRequestsPerMinute,
+    ownerRequestsPerMinute: limits.serviceOwnerRequestsPerMinute,
+    unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
     interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
-  },
-);
+  });
+  const cors = corsMiddleware(env.CORS_ALLOWED_ORIGINS);
+  return HttpMiddleware.make((app) => cors(authGate(app)));
+});
 
 /**
  * Where this process's spans, logs and errors go: off unless `SENTRY_DSN` is set
  * (@sealant/observability).
  */
-const observability = observabilitySettingFromEnv(process.env, {
+const observabilitySetting = observabilitySettingConfig({
   serviceName: "sealant-api",
   buildRelease: bundledRelease(),
 });
@@ -480,18 +498,20 @@ const observability = observabilitySettingFromEnv(process.env, {
 /** Startup diagnostics for operational visibility, logged once the server layer is built. */
 const StartupLogLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const databaseUrl = new URL(Redacted.value(yield* Config.Redacted("DATABASE_URL")));
+    const env = yield* ApiEnv;
+    const databaseUrl = new URL(env.DATABASE_URL);
     yield* Effect.logInfo(
       `[api] database: ${databaseUrl.protocol}//${databaseUrl.host}${databaseUrl.pathname}`,
     );
-    yield* Effect.logInfo(`[api] ${describeSetting(observability)}`);
+    yield* Effect.logInfo(`[api] ${describeSetting(yield* observabilitySetting)}`);
     yield* Effect.logInfo(`[api] repology endpoint: ${urlForDisplay(env.REPOLOGY_API_BASE_URL)}`);
+    const { posture } = yield* ServiceAuth;
     yield* Effect.logInfo(
-      authPosture.kind === "closed"
+      posture.kind === "closed"
         ? "[api] authentication: service keys required on /v1"
         : "[api] authentication: OPEN (SEALANT_ALLOW_OPEN_API, development only) — every /v1 route is served without a credential; keep this API on loopback",
     );
-    const budgetsTurnedOff = budgetsOff(budgetLimits);
+    const budgetsTurnedOff = budgetsOff(budgetLimitsOf(env));
     yield* Effect.logInfo(
       budgetsTurnedOff.length === 0
         ? "[api] budgets: all set"
@@ -503,7 +523,7 @@ const StartupLogLayer = Layer.effectDiscard(
       );
     }
   }),
-);
+).pipe(Layer.provide(ServiceAuthLayer.layer), Layer.provide(ApiEnvLayer.layer));
 
 // What the server observes (request spans, logs, error reports) holds credentials: the browser
 // routes take their bearer as `?token=`, headers carry others, HTTP errors quote and hold their
@@ -512,6 +532,7 @@ const StartupLogLayer = Layer.effectDiscard(
 // the startup layers (which read sealed credentials) are beneath it.
 /** Why the API did not start; each is reported once and exits the process non-zero. */
 export type ServerStartupError =
+  | ApiConfigError
   | ApiStartupError
   | Config.ConfigError
   | CredentialCipherError
@@ -525,9 +546,23 @@ export type ServerStartupError =
  * routes' one `provideRequest` builds in a child map that reads through to this one, so it finds
  * every request service already built.
  */
-export const ServedAppLayer = HttpRouter.serve(appLayer, {
-  middleware: (app) => corsMiddleware(authGate(app)),
-}).pipe(Layer.provide(RequestServicesLayer));
+export const ServedAppLayer: Layer.Layer<
+  never,
+  ApiConfigError | Config.ConfigError | CredentialCipherError | SqlError,
+  | HttpServer.HttpServer
+  | HttpPlatform.HttpPlatform
+  | Etag.Generator
+  | FileSystem.FileSystem
+  | Path.Path
+> = Layer.unwrap(
+  Effect.map(serverMiddleware, (middleware) =>
+    HttpRouter.serve(appLayer, { middleware: (app) => middleware(app) }),
+  ),
+).pipe(
+  Layer.provide(RequestServicesLayer),
+  Layer.provide(ServiceAuthLayer.layer),
+  Layer.provide(ApiEnvLayer.layer),
+);
 
 const HttpServerLayer = Layer.unwrap(
   Effect.map(Config.Port("PORT").pipe(Config.withDefault(4000)), (port) =>
@@ -541,11 +576,13 @@ export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLaye
   Layer.provide(HttpServerLayer),
   Layer.provide(ConnectedAccountDefaultsBackfillLive.pipe(Layer.provide(databaseLayer))),
   Layer.provide(
-    CodexApiKeyConversionLive.pipe(Layer.provide(Layer.merge(databaseLayer, credentialCipher))),
+    CodexApiKeyConversionLayer.pipe(
+      Layer.provide(Layer.mergeAll(databaseLayer, credentialCipher, ApiEnvLayer.layer)),
+    ),
   ),
   // Health and readiness polls start no trace of their own (one would land in Sentry per poll).
   Layer.provide(UntracedProbesLive),
   Layer.provide(StartupLogLayer),
   Layer.provide(StartupChecksLayer),
-  Layer.provide(processObservedLive(observability)),
+  Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, processObservedLive))),
 );

@@ -17,13 +17,12 @@ import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import { resolveSelectedConnectedAccount } from "../workspaces/connected-account-selection.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
 afterAll(() => databases.close());
-
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -67,6 +66,7 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
     ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
+      Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
     );
 
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>) =>
@@ -336,6 +336,7 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
     ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
+      Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
     );
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer())));
@@ -634,6 +635,7 @@ describe.skipIf(DATABASE_URL === undefined)("API keys on an endpoint (Postgres)"
     ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
+      Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
     );
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer())));

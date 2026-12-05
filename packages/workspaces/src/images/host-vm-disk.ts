@@ -28,6 +28,7 @@ import { join as joinPath, posix } from "node:path";
 
 import { z } from "zod";
 
+import { childProcessEnv } from "../child-process-env.js";
 import type { DockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
 
 const MiB = 1024 * 1024;
@@ -196,7 +197,7 @@ const STDERR_LIMIT = 64 * 1024;
 export const createDockerPipeRunner =
   (dockerSocketPath: string): DockerPipeRunner =>
   async (from, to, options) => {
-    const env = { ...process.env, DOCKER_HOST: `unix://${dockerSocketPath}` };
+    const env = childProcessEnv({ set: { DOCKER_HOST: `unix://${dockerSocketPath}` } });
     const producer = spawn("docker", [...from], { env, stdio: ["ignore", "pipe", "pipe"] });
     const consumer = spawn("docker", [...to], { env, stdio: ["pipe", "pipe", "pipe"] });
     let stdout = "";

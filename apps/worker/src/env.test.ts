@@ -2,7 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { parseWorkerEnv, parseAppEnv } from "@sealant/validators/env";
+import { parseWorkerEnv, parseAppEnv, workerEnvConfig } from "@sealant/validators/env";
+import { ConfigProvider, Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 describe("parseWorkerEnv · the host VM runtime", () => {
@@ -170,7 +171,7 @@ describe("parseWorkerEnv", () => {
     // The gateway port is published on the relay host: every interface is never one address.
     expect(() =>
       parseWorkerEnv({ ...base, ...carriedOnly, SEALANT_BOAT_GATEWAY_RELAY_HOST: "0.0.0.0" }),
-    ).toThrow("Invalid environment variables");
+    ).toThrow("not 0.0.0.0");
   });
   it("requires one credential source with the cipher, including file-only gateway configuration", () => {
     const base = {
@@ -460,10 +461,14 @@ describe("parseWorkerEnv", () => {
     try {
       writeFileSync(privateKeyPath, privateKey, "utf8");
 
-      const env = parseWorkerEnv({
-        GITHUB_APP_ID: "123456",
-        GITHUB_APP_PRIVATE_KEY_PATH: privateKeyPath,
-      });
+      // Read as the worker reads it: through `Config`, from the provider the test gives.
+      const env = Effect.runSync(
+        workerEnvConfig.parse(
+          ConfigProvider.fromEnv({
+            env: { GITHUB_APP_ID: "123456", GITHUB_APP_PRIVATE_KEY_PATH: privateKeyPath },
+          }),
+        ),
+      );
 
       expect(env.GITHUB_APP_PRIVATE_KEY_PATH).toBe(privateKeyPath);
       expect(env.GITHUB_APP_PRIVATE_KEY).toBe(privateKey);

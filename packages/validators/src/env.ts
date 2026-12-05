@@ -1,156 +1,115 @@
 import { readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 
-import { createEnv } from "@t3-oss/env-core";
-import { z } from "zod";
+import { Config, ConfigProvider, Effect, Schema, SchemaGetter } from "effect";
 
-import { workspaceImagePlatformSchema } from "./workspaces/image-platform.js";
-import { runtimeAdapterIdSchema } from "./workspaces/runtime-adapter-ids.js";
-
-/**
- * The job queue (pg-boss) lives in the control-plane database — `DATABASE_URL` is its connection
- * too, so the only queue-specific knobs are how many deliveries one worker process handles at once.
- */
-export const jobQueueEnvSchema = z.object({
-  WORKSPACE_BUILD_QUEUE_PREFETCH: z.coerce.number().int().positive().default(1),
-  /**
-   * Run-exec deliveries (harness runs and workspace execs) one worker process handles at once.
-   * Separate from the build prefetch: an exec mostly waits on its executor, and a single slot let
-   * one slow exec (a cold binary read, an executor that is gone) hold every other workspace's
-   * setup for minutes (Mend alpha 2026-09-30).
-   */
-  RUN_EXEC_QUEUE_CONCURRENCY: z.coerce.number().int().positive().default(4),
-});
-
-export type JobQueueEnv = z.infer<typeof jobQueueEnvSchema>;
-
-export const parseJobQueueEnv = (input: Record<string, string | undefined>): JobQueueEnv => {
-  return jobQueueEnvSchema.parse(input);
-};
-
-export const databaseEnvSchema = z.object({
-  DATABASE_URL: z
-    .string()
-    .url()
-    .default("postgresql://sealant:sealant@127.0.0.1:5433/sealant_control_plane"),
-});
-
-export type DatabaseEnv = z.infer<typeof databaseEnvSchema>;
-
-export const parseDatabaseEnv = (input: Record<string, string | undefined>): DatabaseEnv => {
-  return databaseEnvSchema.parse(input);
-};
-
-export const runtimeEnvSchema = z.object({
-  NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-});
-
-export const httpServerEnvSchema = runtimeEnvSchema.extend({
-  PORT: z.coerce.number().int().positive().default(4000),
-});
-
-export const corsEnvSchema = z.object({
-  CORS_ALLOWED_ORIGINS: z
-    .string()
-    .trim()
-    .min(1)
-    .default("http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001"),
-});
-
-export const registryCredentialsEnvSchema = z.object({
-  REGISTRY_USERNAME: z.string().trim().min(1).optional(),
-  REGISTRY_PASSWORD: z.string().min(1).optional(),
-});
+import { workspaceImagePlatforms } from "./workspaces/image-platform.js";
+import { runtimeAdapterIds } from "./workspaces/runtime-adapter-ids.js";
 
 /**
- * Where workspace images live. Both unset (the default) selects the local Docker Engine store:
- * images are built, tagged, and launched on one daemon and never pushed. Set both to publish to an
- * OCI registry instead — required on Kubernetes, where the builder and the kubelet are different
- * machines. `REGISTRY_BASE_URL` is the registry's HTTP API (`http://host:5000`);
- * `REGISTRY_PUSH_REGISTRY` is the `host[:port]` prefix the Docker CLI / BuildKit push to.
+ * Every sealant process's settings, as Effect `Schema`s over the text of environment variables.
+ *
+ * An Effect process reads its settings through `Config` (`appEnvConfig`, `workerEnvConfig`,
+ * `sshGatewayEnvConfig`), so they come from whichever `ConfigProvider` the process or a test
+ * installs, and a refused setting fails startup with a typed `Config.ConfigError`. A host that is
+ * not an Effect program (the web app's auth, drizzle-kit) decodes a record it holds with the
+ * `parse*Env` functions instead. Nothing here reads `process.env` itself.
+ *
+ * A variable set to the empty string counts as unset, as `ConfigProvider.fromEnv` reads it.
  */
-export const registryConnectionEnvSchema = z.object({
-  REGISTRY_BASE_URL: z.string().url().optional(),
-  REGISTRY_PUSH_REGISTRY: z.string().trim().min(1).optional(),
-});
 
-export const registryEnvSchema = registryConnectionEnvSchema
-  .merge(registryCredentialsEnvSchema)
-  .extend({
-    REGISTRY_NAME: z.string().trim().min(1).default("default"),
-  });
+// -----------------------------------------------------------------------------
+// The grammar of one variable
+// -----------------------------------------------------------------------------
 
-export const repologyEnvSchema = z.object({
-  REPOLOGY_API_BASE_URL: z.string().url().default("https://repology.org/api/v1"),
-  REPOLOGY_USER_AGENT: z
-    .string()
-    .trim()
-    .min(1)
-    .default("sealant-control-plane/0.1 (+https://github.com/sealant-ops/sealant)"),
-  REPOLOGY_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(10_000),
-  REPOLOGY_MINIMUM_INTERVAL_MS: z.coerce.number().int().positive().default(1_000),
-});
+/** Text, trimmed, that is not empty once trimmed. */
+const Text = Schema.Trim.check(Schema.isMinLength(1));
 
-export const githubApiEnvSchema = z.object({
-  GITHUB_API_BASE_URL: z.string().url().default("https://api.github.com"),
-});
+/** An optional variable of {@link Text}. */
+const optionalText = Schema.optionalKey(Text);
 
-export const githubAppEnvSchema = z.object({
-  GITHUB_APP_ID: z.string().trim().min(1).optional(),
-  GITHUB_APP_PRIVATE_KEY: z.string().min(1).optional(),
-  GITHUB_APP_PRIVATE_KEY_PATH: z.string().trim().min(1).optional(),
-  GITHUB_APP_WEBHOOK_SECRET: z.string().min(1).optional(),
-  GITHUB_APP_SLUG: z.string().trim().min(1).optional(),
-});
+/** A variable that takes `encoded` (its text, before decoding) when it is unset. */
+const withDefault = <S extends Schema.Constraint>(schema: S, encoded: S["Encoded"]) =>
+  Schema.withDecodingDefaultKey<S>(Effect.succeed(encoded))(schema);
 
-export const githubOAuthEnvSchema = z.object({
-  GITHUB_APP_CLIENT_ID: z.string().trim().min(1).optional(),
-  GITHUB_APP_CLIENT_SECRET: z.string().min(1).optional(),
-});
+/** A whole number, at least `minimum` and at most `maximum` when given. */
+const Int = (minimum?: number, maximum?: number) =>
+  Schema.NumberFromString.check(
+    Schema.isInt(),
+    ...(minimum === undefined ? [] : [Schema.isGreaterThanOrEqualTo(minimum)]),
+    ...(maximum === undefined ? [] : [Schema.isLessThanOrEqualTo(maximum)]),
+  );
 
-export const githubEnvSchema = githubApiEnvSchema
-  .merge(githubAppEnvSchema)
-  .merge(githubOAuthEnvSchema);
+/** A finite number, at least `minimum` and at most `maximum` when given. */
+const Finite = (minimum: number, maximum?: number) =>
+  Schema.NumberFromString.check(
+    Schema.isFinite(),
+    Schema.isGreaterThanOrEqualTo(minimum),
+    ...(maximum === undefined ? [] : [Schema.isLessThanOrEqualTo(maximum)]),
+  );
 
-export const servicePrincipalsEnvSchema = z.object({
-  // Comma-separated bearer secrets for SERVICE PRINCIPALS — trusted products (Mend) that act on
-  // behalf of any owner. When set, every /v1 request must carry one of these as a bearer, except
-  // the session surface (scoped user access tokens still authenticate alone) and the gateway
-  // routes (their own shared secret). Unset, the API refuses to start: see SEALANT_ALLOW_OPEN_API.
-  SEALANT_SERVICE_KEYS: z.string().trim().min(1).optional(),
-  // The explicit development exception to the rule above: with no service keys the API serves
-  // every /v1 route to anyone who can reach it. Honoured only outside NODE_ENV=production; a
-  // production process with no keys refuses to start whatever this says.
-  SEALANT_ALLOW_OPEN_API: z
-    .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-    .default(false),
-  // Budgets (CORE-04). Each refuses new work with 429 and a Retry-After and never stops running
-  // work; 0 turns one off. Request windows are per API process; the rest are read from Postgres.
-  // One service key is one credential however many people the product behind it serves, so this
-  // one is sized for a whole product: 200 requests a second.
-  SEALANT_BUDGET_SERVICE_OWNER_REQUESTS_PER_MINUTE: z.coerce.number().int().min(0).default(6000),
-  SEALANT_BUDGET_SERVICE_UNOWNED_REQUESTS_PER_MINUTE: z.coerce.number().int().min(0).default(6000),
-  SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT: z.coerce.number().min(0).max(99).default(20),
-  SEALANT_BUDGET_PRINCIPAL_REQUESTS_PER_MINUTE: z.coerce.number().int().min(0).default(12000),
-  SEALANT_BUDGET_OWNER_LAUNCHES_PER_MINUTE: z.coerce.number().int().min(0).default(120),
-  SEALANT_BUDGET_OWNER_LIVE_WORKSPACES: z.coerce.number().int().min(0).default(100),
-  SEALANT_BUDGET_OWNER_ACTIVE_RUNS: z.coerce.number().int().min(0).default(100),
-  // Inference tokens (input + output) per owner per UTC day. Off by default: a sensible ceiling
-  // depends on the subscription behind each connected account, which only the operator knows.
-  SEALANT_BUDGET_OWNER_INFERENCE_TOKENS_PER_DAY: z.coerce.number().int().min(0).default(0),
-  // Every owned operation must name its owner (CORE-03). `false` restores unscoped reads and
-  // ID-only updates for one rollout, while an SDK caller that predates the rule is upgraded.
-  SEALANT_REQUIRE_OWNER_SCOPE: z
-    .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-    .default(true),
-});
+const Port = Int(1, 65_535);
 
-export const credentialsEnvSchema = z.object({
-  // Generated once per install (install.sh / compose bootstrap write it into the deployment env);
-  // encrypts connected-account credentials at rest (AES-256-GCM in @sealant/credentials).
-  // Base64 encoding of exactly 32 random bytes — enforced by superRefine below.
-  SEALANT_CREDENTIALS_KEY: z.string().trim().min(1).optional(),
-});
+/** Text that parses as an absolute URL. */
+const Url = Schema.String.check(
+  Schema.makeFilter((value) => URL.canParse(value) || "Expected a URL"),
+);
+
+/** Exactly `true` or `false`. */
+const StrictBoolean = Schema.Literals(["true", "false"]).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((value) => value === "true"),
+    encode: SchemaGetter.transform((value): "true" | "false" => (value ? "true" : "false")),
+  }),
+);
+
+const TRUTHY = new Set(["true", "1", "yes", "on", "y", "enabled"]);
+const FALSY = new Set(["false", "0", "no", "off", "n", "disabled"]);
+
+/** A switch written any of the usual ways: `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`... */
+const Switch = Schema.String.check(
+  Schema.makeFilter((value) => {
+    const word = value.trim().toLowerCase();
+    return (
+      TRUTHY.has(word) ||
+      FALSY.has(word) ||
+      "Expected a boolean: true, false, 1, 0, yes, no, on, off, y, n, enabled or disabled"
+    );
+  }),
+).pipe(
+  Schema.decodeTo(Schema.Boolean, {
+    decode: SchemaGetter.transform((value) => TRUTHY.has(value.trim().toLowerCase())),
+    encode: SchemaGetter.transform((value) => String(value)),
+  }),
+);
+
+/** An absolute path that names a file, not a directory: no NUL and no trailing slash. */
+const AbsoluteFilePath = Schema.String.check(
+  Schema.isPattern(/^\//),
+  Schema.makeFilter((value) => !value.includes("\0") && !value.endsWith("/")),
+);
+
+/** An absolute path, trimmed. */
+const AbsolutePath = Schema.Trim.check(Schema.isPattern(/^\//));
+
+const Uuid = Schema.String.check(Schema.isUUID());
+
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
+
+const IPV4_RANGE = /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/u;
+
+/** One cross-field rule's refusal: the variable it names and what is wrong. */
+type EnvIssue = { readonly path: ReadonlyArray<string>; readonly issue: string } | string;
+
+/** The cross-field rules of a settings struct, each returning its refusals. */
+const crossFieldRules = <T>(...rules: ReadonlyArray<(input: T) => ReadonlyArray<EnvIssue>>) =>
+  Schema.makeFilter<T>((input) => rules.flatMap((rule) => rule(input)));
+
+const issueAt = (key: string, issue: string): EnvIssue => ({ path: [key], issue });
+
+// -----------------------------------------------------------------------------
+// Reading a settings struct
+// -----------------------------------------------------------------------------
 
 // Compat shim for the sandbox → workspace rename: composes generated by pre-rename installers
 // still pass the sandbox-era names, and 0.5.0 turned that into a boot-time validation crash on
@@ -165,172 +124,301 @@ const renamedEnvAliases: ReadonlyArray<readonly [oldName: string, newName: strin
   ["SANDBOX_CONTROL_SOCKET_HOST_DIR", "WORKSPACE_CONTROL_SOCKET_HOST_DIR"],
 ];
 
-const applyRenamedEnvAliases = (input: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
-  const output = { ...input };
+type EnvRecord = Readonly<Record<string, string | undefined>>;
 
+/** The variables a struct reads, with the empty ones dropped and the renamed ones filled in. */
+const settingsInput = (input: EnvRecord, keys: ReadonlyArray<string>): Record<string, string> => {
+  const present = (name: string): string | undefined => {
+    const value = input[name];
+    return value === undefined || value === "" ? undefined : value;
+  };
+  const output: Record<string, string> = {};
+  for (const key of keys) {
+    const value = present(key);
+    if (value !== undefined) output[key] = value;
+  }
   for (const [oldName, newName] of renamedEnvAliases) {
-    const oldValue = output[oldName];
-    const newValue = output[newName];
-
-    // Empty string counts as absent, matching the parsers' emptyStringAsUndefined.
-    if ((newValue === undefined || newValue === "") && oldValue !== undefined && oldValue !== "") {
-      output[newName] = oldValue;
+    const old = present(oldName);
+    if (keys.includes(newName) && output[newName] === undefined && old !== undefined) {
+      output[newName] = old;
     }
   }
-
   return output;
 };
 
-export const workspaceSshGatewayEnvSchema = z.object({
-  WORKSPACE_SSH_GATEWAY_TOKEN: z.string().trim().min(1).optional(),
-  WORKSPACE_SSH_GATEWAY_HOST: z.string().trim().min(1).optional(),
-  WORKSPACE_SSH_GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).optional(),
-  WORKSPACE_SSH_GATEWAY_USERNAME_PREFIX: z.string().trim().min(1).optional(),
-});
+interface SettingsSchema<A> extends Schema.Codec<A, unknown> {
+  readonly fields: Readonly<Record<string, unknown>>;
+}
 
-const addRegistryConnectionIssue = (
-  registryBaseUrl: string | undefined,
-  registryPushRegistry: string | undefined,
-  ctx: z.RefinementCtx,
-) => {
-  if ((registryBaseUrl === undefined) !== (registryPushRegistry === undefined)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["REGISTRY_PUSH_REGISTRY"],
-      message:
-        "REGISTRY_BASE_URL and REGISTRY_PUSH_REGISTRY must be provided together (leave both unset to use the local Docker Engine).",
-    });
-  }
+/** The names a struct reads. */
+const keysOf = <A>(schema: SettingsSchema<A>): ReadonlyArray<string> => Object.keys(schema.fields);
+
+const readKeys = (keys: ReadonlyArray<string>) =>
+  Config.schema(
+    Schema.Struct(
+      Object.fromEntries(
+        [
+          ...keys,
+          ...renamedEnvAliases.filter(([, newName]) => keys.includes(newName)).map(([old]) => old),
+        ].map((key) => [key, Schema.optionalKey(Schema.String)]),
+      ),
+    ),
+  ).pipe(Config.withDefault({}));
+
+/**
+ * The struct read through `Config`: each variable it names from the current `ConfigProvider`,
+ * decoded together so the cross-field rules see every value. A refusal is a `Config.ConfigError`.
+ */
+const settingsConfig = <A>(schema: SettingsSchema<A>): Config.Config<A> => {
+  const keys = keysOf(schema);
+  const decode = Schema.decodeUnknownEffect(schema);
+  return readKeys(keys).pipe(
+    Config.mapEffect((raw) =>
+      decode(settingsInput(raw, keys)).pipe(
+        Effect.mapError((error) => new Config.ConfigError(error)),
+      ),
+    ),
+  );
 };
 
-const addRegistryCredentialsIssue = (
-  registryUsername: string | undefined,
-  registryPassword: string | undefined,
-  ctx: z.RefinementCtx,
-) => {
-  if ((registryUsername === undefined) !== (registryPassword === undefined)) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["REGISTRY_PASSWORD"],
-      message: "REGISTRY_USERNAME and REGISTRY_PASSWORD must be provided together.",
-    });
-  }
+/** The struct decoded from a record a non-Effect host holds; throws the `SchemaError`. */
+const settingsFromRecord = <A>(schema: SettingsSchema<A>) => {
+  const keys = keysOf(schema);
+  const decode = Schema.decodeUnknownSync(schema);
+  return (input: EnvRecord): A => decode(settingsInput(input, keys));
 };
 
-const addGitHubAppCredentialsIssue = (
-  appId: string | undefined,
-  privateKey: string | undefined,
-  privateKeyPath: string | undefined,
-  ctx: z.RefinementCtx,
-) => {
-  const hasGitHubPrivateKey = privateKey !== undefined || privateKeyPath !== undefined;
+/** A file a setting names could not be read: the setting's source failed. */
+const unreadableFile = (variable: string, path: string, cause: unknown): Config.ConfigError =>
+  new Config.ConfigError(
+    new ConfigProvider.SourceError({
+      message: `${variable} names ${path}, which could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
+      cause,
+    }),
+  );
 
-  if ((appId === undefined) !== !hasGitHubPrivateKey) {
-    if (appId === undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["GITHUB_APP_ID"],
-        message:
-          "GITHUB_APP_ID must be provided when GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH is set.",
-      });
-    }
+/** `~` and `$HOME` at the start of a path, as this user's home directory. */
+export const expandEnvironmentPath = (value: string, home: string = homedir()): string =>
+  value.replace(/^~(?=\/|$)/, home).replace(/^\$HOME(?=\/|$)/, home);
 
-    if (!hasGitHubPrivateKey) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ["GITHUB_APP_PRIVATE_KEY"],
-        message:
-          "GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH must be provided when GITHUB_APP_ID is set.",
-      });
-    }
-  }
+// -----------------------------------------------------------------------------
+// Groups of variables
+// -----------------------------------------------------------------------------
+
+/**
+ * The job queue (pg-boss) lives in the control-plane database — `DATABASE_URL` is its connection
+ * too, so the only queue-specific knobs are how many deliveries one worker process handles at once.
+ */
+const jobQueueEnvFields = {
+  WORKSPACE_BUILD_QUEUE_PREFETCH: withDefault(Int(1), "1"),
+  /**
+   * Run-exec deliveries (harness runs and workspace execs) one worker process handles at once.
+   * Separate from the build prefetch: an exec mostly waits on its executor, and a single slot let
+   * one slow exec (a cold binary read, an executor that is gone) hold every other workspace's
+   * setup for minutes (Mend alpha 2026-09-30).
+   */
+  RUN_EXEC_QUEUE_CONCURRENCY: withDefault(Int(1), "4"),
 };
 
-const addCredentialsKeyIssue = (credentialsKey: string | undefined, ctx: z.RefinementCtx) => {
-  if (credentialsKey === undefined) {
-    return;
-  }
+export const jobQueueEnvSchema = Schema.Struct(jobQueueEnvFields);
 
-  // Buffer.from(.., "base64") silently ignores invalid characters, so also gate on the alphabet.
-  const isBase64 = /^[A-Za-z0-9+/]+={0,2}$/.test(credentialsKey);
+export type JobQueueEnv = typeof jobQueueEnvSchema.Type;
 
-  if (!isBase64 || Buffer.from(credentialsKey, "base64").byteLength !== 32) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["SEALANT_CREDENTIALS_KEY"],
-      message: "SEALANT_CREDENTIALS_KEY must be base64 that decodes to exactly 32 bytes.",
-    });
-  }
+export const parseJobQueueEnv: (input: EnvRecord) => JobQueueEnv =
+  settingsFromRecord(jobQueueEnvSchema);
+
+const databaseEnvFields = {
+  DATABASE_URL: withDefault(
+    Url,
+    "postgresql://sealant:sealant@127.0.0.1:5433/sealant_control_plane",
+  ),
 };
 
-export const expandEnvironmentPath = (value: string): string => {
-  const homeDirectory = process.env.HOME ?? homedir();
+export const databaseEnvSchema = Schema.Struct(databaseEnvFields);
 
-  return value.replace(/^~(?=\/|$)/, homeDirectory).replace(/^\$HOME(?=\/|$)/, homeDirectory);
+export type DatabaseEnv = typeof databaseEnvSchema.Type;
+
+export const parseDatabaseEnv: (input: EnvRecord) => DatabaseEnv =
+  settingsFromRecord(databaseEnvSchema);
+
+const runtimeEnvFields = {
+  NODE_ENV: withDefault(Schema.Literals(["development", "test", "production"]), "development"),
 };
 
-export const appCoreEnvSchema = httpServerEnvSchema
-  .merge(corsEnvSchema)
-  .merge(registryEnvSchema)
-  .merge(repologyEnvSchema)
-  .merge(githubEnvSchema)
-  .merge(workspaceSshGatewayEnvSchema);
+const httpServerEnvFields = {
+  ...runtimeEnvFields,
+  PORT: withDefault(Int(1), "4000"),
+};
 
-export const workspaceLifecycleEnvSchema = z.object({
+const corsEnvFields = {
+  CORS_ALLOWED_ORIGINS: withDefault(
+    Text,
+    "http://localhost:3000,http://127.0.0.1:3000,http://localhost:3001",
+  ),
+};
+
+const registryCredentialsEnvFields = {
+  REGISTRY_USERNAME: optionalText,
+  REGISTRY_PASSWORD: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
+};
+
+/**
+ * Where workspace images live. Both unset (the default) selects the local Docker Engine store:
+ * images are built, tagged, and launched on one daemon and never pushed. Set both to publish to an
+ * OCI registry instead — required on Kubernetes, where the builder and the kubelet are different
+ * machines. `REGISTRY_BASE_URL` is the registry's HTTP API (`http://host:5000`);
+ * `REGISTRY_PUSH_REGISTRY` is the `host[:port]` prefix the Docker CLI / BuildKit push to.
+ */
+const registryConnectionEnvFields = {
+  REGISTRY_BASE_URL: Schema.optionalKey(Url),
+  REGISTRY_PUSH_REGISTRY: optionalText,
+};
+
+const registryEnvFields = {
+  ...registryConnectionEnvFields,
+  ...registryCredentialsEnvFields,
+  REGISTRY_NAME: withDefault(Text, "default"),
+};
+
+const repologyEnvFields = {
+  REPOLOGY_API_BASE_URL: withDefault(Url, "https://repology.org/api/v1"),
+  REPOLOGY_USER_AGENT: withDefault(
+    Text,
+    "sealant-control-plane/0.1 (+https://github.com/sealant-ops/sealant)",
+  ),
+  REPOLOGY_REQUEST_TIMEOUT_MS: withDefault(Int(1), "10000"),
+  REPOLOGY_MINIMUM_INTERVAL_MS: withDefault(Int(1), "1000"),
+};
+
+const githubApiEnvFields = {
+  GITHUB_API_BASE_URL: withDefault(Url, "https://api.github.com"),
+};
+
+const NonEmptyString = Schema.String.check(Schema.isMinLength(1));
+
+const githubAppEnvFields = {
+  GITHUB_APP_ID: optionalText,
+  GITHUB_APP_PRIVATE_KEY: Schema.optionalKey(NonEmptyString),
+  GITHUB_APP_PRIVATE_KEY_PATH: optionalText,
+  GITHUB_APP_WEBHOOK_SECRET: Schema.optionalKey(NonEmptyString),
+  GITHUB_APP_SLUG: optionalText,
+};
+
+const githubOAuthEnvFields = {
+  GITHUB_APP_CLIENT_ID: optionalText,
+  GITHUB_APP_CLIENT_SECRET: Schema.optionalKey(NonEmptyString),
+};
+
+const githubEnvFields = {
+  ...githubApiEnvFields,
+  ...githubAppEnvFields,
+  ...githubOAuthEnvFields,
+};
+
+const servicePrincipalsEnvFields = {
+  // Comma-separated bearer secrets for SERVICE PRINCIPALS — trusted products (Mend) that act on
+  // behalf of any owner. When set, every /v1 request must carry one of these as a bearer, except
+  // the session surface (scoped user access tokens still authenticate alone) and the gateway
+  // routes (their own shared secret). Unset, the API refuses to start: see SEALANT_ALLOW_OPEN_API.
+  SEALANT_SERVICE_KEYS: optionalText,
+  // The explicit development exception to the rule above: with no service keys the API serves
+  // every /v1 route to anyone who can reach it. Honoured only outside NODE_ENV=production; a
+  // production process with no keys refuses to start whatever this says.
+  SEALANT_ALLOW_OPEN_API: withDefault(StrictBoolean, "false"),
+  // Budgets (CORE-04). Each refuses new work with 429 and a Retry-After and never stops running
+  // work; 0 turns one off. Request windows are per API process; the rest are read from Postgres.
+  // One service key is one credential however many people the product behind it serves, so this
+  // one is sized for a whole product: 200 requests a second.
+  SEALANT_BUDGET_SERVICE_OWNER_REQUESTS_PER_MINUTE: withDefault(Int(0), "6000"),
+  SEALANT_BUDGET_SERVICE_UNOWNED_REQUESTS_PER_MINUTE: withDefault(Int(0), "6000"),
+  SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT: withDefault(Finite(0, 99), "20"),
+  SEALANT_BUDGET_PRINCIPAL_REQUESTS_PER_MINUTE: withDefault(Int(0), "12000"),
+  SEALANT_BUDGET_OWNER_LAUNCHES_PER_MINUTE: withDefault(Int(0), "120"),
+  SEALANT_BUDGET_OWNER_LIVE_WORKSPACES: withDefault(Int(0), "100"),
+  SEALANT_BUDGET_OWNER_ACTIVE_RUNS: withDefault(Int(0), "100"),
+  // Inference tokens (input + output) per owner per UTC day. Off by default: a sensible ceiling
+  // depends on the subscription behind each connected account, which only the operator knows.
+  SEALANT_BUDGET_OWNER_INFERENCE_TOKENS_PER_DAY: withDefault(Int(0), "0"),
+  // Every owned operation must name its owner (CORE-03). `false` restores unscoped reads and
+  // ID-only updates for one rollout, while an SDK caller that predates the rule is upgraded.
+  SEALANT_REQUIRE_OWNER_SCOPE: withDefault(StrictBoolean, "true"),
+};
+
+const credentialsEnvFields = {
+  // Generated once per install (install.sh / compose bootstrap write it into the deployment env);
+  // encrypts connected-account credentials at rest (AES-256-GCM in @sealant/credentials).
+  // Base64 encoding of exactly 32 random bytes — enforced by `credentialsKeyIssues` below.
+  SEALANT_CREDENTIALS_KEY: optionalText,
+};
+
+const workspaceSshGatewayEnvFields = {
+  WORKSPACE_SSH_GATEWAY_TOKEN: optionalText,
+  WORKSPACE_SSH_GATEWAY_HOST: optionalText,
+  WORKSPACE_SSH_GATEWAY_PORT: Schema.optionalKey(Port),
+  WORKSPACE_SSH_GATEWAY_USERNAME_PREFIX: optionalText,
+};
+
+/**
+ * The sealantd image every workspace image copies its daemon from, and the Docker CLI image a
+ * Docker-capable workspace copies `docker` from. Read by the API (to plan what a create would
+ * build) and the worker (to build it): set the same values on both, or neither. Unset, the pins in
+ * `@sealant/workspaces`. `SEALANT_SEALANTD_IMAGE` is for daemon development: bake an unreleased
+ * local sealantd build (e.g. `sealantd-dev:mount`) into workspace images.
+ */
+const bakedImagesEnvFields = {
+  SEALANT_SEALANTD_IMAGE: optionalText,
+  SEALANT_DOCKER_CLI_IMAGE: optionalText,
+};
+
+const appCoreEnvFields = {
+  ...httpServerEnvFields,
+  ...corsEnvFields,
+  ...registryEnvFields,
+  ...repologyEnvFields,
+  ...githubEnvFields,
+  ...workspaceSshGatewayEnvFields,
+  ...bakedImagesEnvFields,
+};
+
+const workspaceLifecycleEnvFields = {
   // Default TTL (seconds) stamped on new workspaces when the create request carries no ttlSeconds
   // override; the worker's expiry reaper stops workspaces past their TTL. Unset = new workspaces
   // never expire by default.
-  SEALANT_WORKSPACE_DEFAULT_TTL_SECONDS: z.coerce.number().int().positive().optional(),
+  SEALANT_WORKSPACE_DEFAULT_TTL_SECONDS: Schema.optionalKey(Int(1)),
   // Colon-separated absolute host directories under which mount-sourced workspaces may bind host
   // paths (e.g. "/home/me/.mend/store:/srv/checkouts"). The SAME operator value feeds the API's
   // create-time gate, the worker's launch args, and the in-container daemon's own boot allowlist
   // (sealantd env of the same name) — one knob, enforced at every layer. Paths must be PROPER
   // descendants of a root (mounting a whole root is a config error). Unset or empty = mount
   // sources are REJECTED — mounting host paths into workspaces is opt-in deployment policy.
-  SEALANT_MOUNT_ALLOWED_STORE_ROOTS: z.string().optional(),
+  SEALANT_MOUNT_ALLOWED_STORE_ROOTS: Schema.optionalKey(Schema.String),
   // Capture session channels the control plane will hand a session token to: comma-separated
   // origins (`https://mend.example`). Unset = any http(s) origin the transport rules admit; set =
   // only these. The token is the caller's own credential, so this is an operator's pin on where
   // executors register, not an authorization of the caller.
-  SEALANT_CAPTURE_ALLOWED_ENDPOINTS: z.string().trim().min(1).optional(),
+  SEALANT_CAPTURE_ALLOWED_ENDPOINTS: optionalText,
   // The operator's veto on plain-HTTP capture channels, whatever a launcher states. Set it on an
   // install whose executors are not on a private network with the channel.
-  SEALANT_CAPTURE_REFUSE_PLAINTEXT: z
-    .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-    .default(false),
-});
+  SEALANT_CAPTURE_REFUSE_PLAINTEXT: withDefault(StrictBoolean, "false"),
+};
 
 /**
  * Client mTLS material for reaching sealantd's secure WebSocket frontend (Kubernetes runtimes).
  * Shared by every process that opens control connections (API, worker, SSH gateway). All three
  * are optional and unused for Docker; a Kubernetes instance is unaddressable until all are set.
  */
-export const controlClientTlsEnvSchema = z.object({
-  SEALANT_CONTROL_CLIENT_CERT_PATH: z.string().trim().min(1).optional(),
-  SEALANT_CONTROL_CLIENT_KEY_PATH: z.string().trim().min(1).optional(),
-  SEALANT_CONTROL_CA_PATH: z.string().trim().min(1).optional(),
+const controlClientTlsEnvFields = {
+  SEALANT_CONTROL_CLIENT_CERT_PATH: optionalText,
+  SEALANT_CONTROL_CLIENT_KEY_PATH: optionalText,
+  SEALANT_CONTROL_CA_PATH: optionalText,
   // Bearer token presented on websocket control upgrades for endpoints fronted by a trusted
   // intermediary (the Cloudflare bridge Worker). Independent of the mTLS trio above.
-  SEALANT_CONTROL_BEARER_TOKEN: z.string().trim().min(1).optional(),
-});
-
-export type ControlClientTlsEnv = z.infer<typeof controlClientTlsEnvSchema>;
-
-const addControlClientTlsIssue = (input: ControlClientTlsEnv, ctx: z.RefinementCtx) => {
-  const present = [
-    input.SEALANT_CONTROL_CLIENT_CERT_PATH,
-    input.SEALANT_CONTROL_CLIENT_KEY_PATH,
-    input.SEALANT_CONTROL_CA_PATH,
-  ].filter((value) => value !== undefined).length;
-  if (present !== 0 && present !== 3) {
-    ctx.addIssue({
-      code: "custom",
-      message:
-        "SEALANT_CONTROL_CLIENT_CERT_PATH, SEALANT_CONTROL_CLIENT_KEY_PATH and SEALANT_CONTROL_CA_PATH must be set together.",
-      path: ["SEALANT_CONTROL_CLIENT_CERT_PATH"],
-    });
-  }
+  SEALANT_CONTROL_BEARER_TOKEN: optionalText,
 };
+
+export const controlClientTlsEnvSchema = Schema.Struct(controlClientTlsEnvFields);
+
+export type ControlClientTlsEnv = typeof controlClientTlsEnvSchema.Type;
 
 /**
  * The install's default runtime family, shared by API and worker. The API needs it for the
@@ -338,23 +426,28 @@ const addControlClientTlsIssue = (input: ControlClientTlsEnv, ctx: z.RefinementC
  * accounts) on installs whose workspaces run elsewhere; the worker needs it for adapter
  * selection. Deployments set the SAME value on both processes.
  */
-export const defaultRuntimeAdapterEnvSchema = z.object({
-  DEFAULT_RUNTIME_ADAPTER: runtimeAdapterIdSchema.default("docker"),
+const defaultRuntimeAdapterEnvFields = {
+  DEFAULT_RUNTIME_ADAPTER: withDefault(Schema.Literals(runtimeAdapterIds), "docker"),
   /**
    * Whether the workspace runtimes' `/workspace` filesystem takes POSIX ACLs, as the operator
    * declares it (Mend ADR 0016's per-person layout needs them). Unset: unknown, reported as such.
    */
-  SEALANT_WORKSPACE_ACLS: z.enum(["supported", "unsupported"]).optional(),
+  SEALANT_WORKSPACE_ACLS: Schema.optionalKey(Schema.Literals(["supported", "unsupported"])),
   /**
    * Where people's homes are (Mend ADR 0016): a person binding's home must be a normalised path
    * under it.
    */
-  SEALANT_PERSON_HOMES_ROOT: z
-    .string()
-    .trim()
-    .regex(/^\/(?:[A-Za-z0-9._-]+\/?)*$/u)
-    .transform((root) => (root.length > 1 ? root.replace(/\/$/u, "") : root))
-    .default("/home"),
+  SEALANT_PERSON_HOMES_ROOT: withDefault(
+    Schema.Trim.check(Schema.isPattern(/^\/(?:[A-Za-z0-9._-]+\/?)*$/u)).pipe(
+      Schema.decode({
+        decode: SchemaGetter.transform((root: string) =>
+          root.length > 1 ? root.replace(/\/$/u, "") : root,
+        ),
+        encode: SchemaGetter.passthrough(),
+      }),
+    ),
+    "/home",
+  ),
   /**
    * Whether a Kubernetes install serves `tooling.services.docker` (a rootless dind sidecar in a
    * user-namespaced Pod — an operator decision). The worker reads it to build the Pod; the API
@@ -362,91 +455,70 @@ export const defaultRuntimeAdapterEnvSchema = z.object({
    * blueprint on an install that cannot serve it fails at POST /v1/workspaces, not minutes later
    * in the worker. Set the SAME value on both processes; the chart does.
    */
-  SEALANT_K8S_DOCKER_ENABLED: z.stringbool().or(z.boolean()).default(false),
-});
+  SEALANT_K8S_DOCKER_ENABLED: withDefault(Switch, "false"),
+};
 
 /**
  * AWS Lambda MicroVM runtime configuration surface. Grammar only — semantic validation lives in
  * `@sealant/workspaces`'s `microvmRuntimeConfigFromEnv`. All optional: only a deployment that
  * registers the microvm adapter sets these. The worker needs the whole contract; the API and the
  * SSH gateway read only `SEALANT_MICROVM_REGION` (+ agent port and token knobs) to mint the
- * endpoint tokens their control connections need, so the schema is merged into all three.
+ * endpoint tokens their control connections need, so the fields are merged into all three.
  */
-export const microvmRuntimeEnvSchema = z.object({
+const microvmRuntimeEnvFields = {
   /** AWS region of the MicroVMs; setting it lets a process mint endpoint tokens. */
-  SEALANT_MICROVM_REGION: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_REGION: optionalText,
   /**
    * The role AWS's managed image build runs a blueprint's recipe under (worker). Setting it
    * enables the adapter and makes the rest required. A recipe step can obtain this role's
    * credentials, so it holds `s3:GetObject` on the artifacts prefix and the two log actions only.
    */
-  SEALANT_MICROVM_BUILD_ROLE_ARN: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_BUILD_ROLE_ARN: optionalText,
   /** Bucket the worker uploads build contexts to; each is deleted when its build ends. */
-  SEALANT_MICROVM_ARTIFACT_BUCKET: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_ARTIFACT_BUCKET: optionalText,
   /** Key prefix for build contexts, the only one the build role can read. */
-  SEALANT_MICROVM_ARTIFACT_PREFIX: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_ARTIFACT_PREFIX: optionalText,
   /** The managed base booted under a recipe's root filesystem; the region's `al2023-1` when unset. */
-  SEALANT_MICROVM_BASE_IMAGE_ARN: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_BASE_IMAGE_ARN: optionalText,
   /** Names this control plane's images; two that share an AWS account take different ones. */
-  SEALANT_MICROVM_IMAGE_NAME_PREFIX: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_IMAGE_NAME_PREFIX: optionalText,
   /** `minimumMemoryInMiB` of every built image; vCPU and disk follow from it. */
-  SEALANT_MICROVM_MEMORY_MIB: z.coerce.number().int().positive().optional(),
+  SEALANT_MICROVM_MEMORY_MIB: Schema.optionalKey(Int(1)),
   /** Past this many workspace images the builder refuses to create another. */
-  SEALANT_MICROVM_MAX_IMAGES: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_BUILD_LOG_GROUP: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_BUILD_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_BUILD_POLL_INTERVAL_MS: z.coerce.number().int().positive().optional(),
+  SEALANT_MICROVM_MAX_IMAGES: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_BUILD_LOG_GROUP: optionalText,
+  SEALANT_MICROVM_BUILD_TIMEOUT_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_BUILD_POLL_INTERVAL_MS: Schema.optionalKey(Int(1)),
   /**
    * Whether a MicroVM install serves `tooling.services.docker`. Such a workspace's image is
    * created with the image-level `ALL` OS capability, an operator decision. The worker reads it
    * to build that image; the API reads it for the create-time refusal. Set the SAME value on both.
    */
-  SEALANT_MICROVM_DOCKER_ENABLED: z.stringbool().or(z.boolean()).default(false),
+  SEALANT_MICROVM_DOCKER_ENABLED: withDefault(Switch, "false"),
   /**
    * Retired: one hand-registered image booted for every workspace. Kept in the grammar so a
    * deployment that still sets one is told to remove it instead of having it silently ignored.
    */
-  SEALANT_MICROVM_IMAGE_ARN: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_IMAGE_VERSION: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_DOCKER_IMAGE_ARN: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_DOCKER_IMAGE_VERSION: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_IMAGE_ARN: optionalText,
+  SEALANT_MICROVM_IMAGE_VERSION: optionalText,
+  SEALANT_MICROVM_DOCKER_IMAGE_ARN: optionalText,
+  SEALANT_MICROVM_DOCKER_IMAGE_VERSION: optionalText,
   /** Execution role every VM runs under (worker). */
-  SEALANT_MICROVM_EXEC_ROLE_ARN: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_EXEC_ROLE_ARN: optionalText,
   /** Egress network connector ARN (VPC egress); public internet egress when unset. */
-  SEALANT_MICROVM_EGRESS_CONNECTOR: z.string().trim().min(1).optional(),
+  SEALANT_MICROVM_EGRESS_CONNECTOR: optionalText,
   /** Ingress connector ARN; defaults to the region's managed ALL_INGRESS. */
-  SEALANT_MICROVM_INGRESS_CONNECTOR: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_MAX_DURATION_SECONDS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_LOG_GROUP: z.string().trim().min(1).optional(),
-  SEALANT_MICROVM_AGENT_PORT: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_READINESS_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_TERMINATE_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_EXIT_POLL_INTERVAL_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_TOKEN_TTL_MINUTES: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_TOKEN_REFRESH_MARGIN_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_FLUSH_TIMEOUT_MS: z.coerce.number().int().positive().optional(),
-  SEALANT_MICROVM_WS_AUTH: z.enum(["header", "subprotocol"]).optional(),
-});
-
-const RETIRED_MICROVM_IMAGE_KEYS = [
-  "SEALANT_MICROVM_IMAGE_ARN",
-  "SEALANT_MICROVM_IMAGE_VERSION",
-  "SEALANT_MICROVM_DOCKER_IMAGE_ARN",
-  "SEALANT_MICROVM_DOCKER_IMAGE_VERSION",
-] as const;
-
-const addRetiredMicrovmImageIssues = (
-  input: Readonly<Partial<Record<(typeof RETIRED_MICROVM_IMAGE_KEYS)[number], string | undefined>>>,
-  ctx: z.RefinementCtx,
-): void => {
-  for (const key of RETIRED_MICROVM_IMAGE_KEYS) {
-    if (input[key] === undefined) continue;
-    ctx.addIssue({
-      code: "custom",
-      message: `${key} is retired: a MicroVM workspace boots the image built from its blueprint, not one registered image. Remove it; the worker takes SEALANT_MICROVM_BUILD_ROLE_ARN and SEALANT_MICROVM_ARTIFACT_BUCKET, and Docker is SEALANT_MICROVM_DOCKER_ENABLED.`,
-      path: [key],
-    });
-  }
+  SEALANT_MICROVM_INGRESS_CONNECTOR: optionalText,
+  SEALANT_MICROVM_MAX_DURATION_SECONDS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_LOG_GROUP: optionalText,
+  SEALANT_MICROVM_AGENT_PORT: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_READINESS_TIMEOUT_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_TERMINATE_TIMEOUT_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_EXIT_POLL_INTERVAL_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_TOKEN_TTL_MINUTES: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_TOKEN_REFRESH_MARGIN_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_FLUSH_TIMEOUT_MS: Schema.optionalKey(Int(1)),
+  SEALANT_MICROVM_WS_AUTH: Schema.optionalKey(Schema.Literals(["header", "subprotocol"])),
 };
 
 /**
@@ -457,11 +529,9 @@ const addRetiredMicrovmImageIssues = (
  * Set it where they do not, such as a worker driving a remote Docker daemon of another
  * architecture.
  */
-export const workspaceImagePlatformEnvSchema = z.object({
-  SEALANT_WORKSPACE_IMAGE_PLATFORM: workspaceImagePlatformSchema.optional(),
-});
-
-const IPV4_RANGE = /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/u;
+const workspaceImagePlatformEnvFields = {
+  SEALANT_WORKSPACE_IMAGE_PLATFORM: Schema.optionalKey(Schema.Literals(workspaceImagePlatforms)),
+};
 
 /**
  * Resource instances (Mend ADR 0019): the Docker host that runs them, and the IPv4 ranges sealant
@@ -470,21 +540,27 @@ const IPV4_RANGE = /^(?:\d{1,3}\.){3}\d{1,3}\/\d{1,2}$/u;
  * `/28` of the egress range. Read by the API (up, stop, exec, link) and the worker (the hooks and
  * the tick): set the same values on both.
  */
-export const resourceInstancesEnvSchema = z.object({
+const resourceInstancesEnvFields = {
   /** Operator caller bindings, identical on the API and worker. */
-  SEALANT_RESOURCE_CALLERS: z.string().default("[]"),
-  SEALANT_RESOURCE_CALLER_GUARD_IMAGE: z.string().trim().min(1).optional(),
-  SEALANT_RESOURCE_K8S_NAMESPACE: z.string().trim().min(1).default("sealant-services"),
-  SEALANT_RESOURCE_K8S_KUBECONFIG: z.string().trim().min(1).optional(),
+  SEALANT_RESOURCE_CALLERS: withDefault(Schema.String, "[]"),
+  SEALANT_RESOURCE_CALLER_GUARD_IMAGE: optionalText,
+  SEALANT_RESOURCE_K8S_NAMESPACE: withDefault(Text, "sealant-services"),
+  SEALANT_RESOURCE_K8S_KUBECONFIG: optionalText,
   /** Explicit operator attestation that this namespace has a NetworkPolicy enforcing CNI. */
-  SEALANT_RESOURCE_K8S_NETWORK_POLICY: z.stringbool().or(z.boolean()).default(false),
-  DOCKER_SOCKET_PATH: z.string().trim().min(1).default("/var/run/docker.sock"),
-  SEALANT_DOCKER_NETWORK_GUARD_IMAGE: z.string().trim().min(1).optional(),
-  SEALANT_RESOURCE_REACH_SUBNETS: z.string().trim().regex(IPV4_RANGE).default("10.231.0.0/16"),
-  SEALANT_RESOURCE_EGRESS_SUBNETS: z.string().trim().regex(IPV4_RANGE).default("10.232.0.0/16"),
+  SEALANT_RESOURCE_K8S_NETWORK_POLICY: withDefault(Switch, "false"),
+  DOCKER_SOCKET_PATH: withDefault(Text, "/var/run/docker.sock"),
+  SEALANT_DOCKER_NETWORK_GUARD_IMAGE: optionalText,
+  SEALANT_RESOURCE_REACH_SUBNETS: withDefault(
+    Schema.Trim.check(Schema.isPattern(IPV4_RANGE)),
+    "10.231.0.0/16",
+  ),
+  SEALANT_RESOURCE_EGRESS_SUBNETS: withDefault(
+    Schema.Trim.check(Schema.isPattern(IPV4_RANGE)),
+    "10.232.0.0/16",
+  ),
   /** How often the worker reconciles resource instances (restart, idle stop, reach). */
-  SEALANT_RESOURCE_TICK_MS: z.coerce.number().int().positive().default(30_000),
-});
+  SEALANT_RESOURCE_TICK_MS: withDefault(Int(1), "30000"),
+};
 
 /**
  * The install's own Boat account, read by every process that reaches Boat: the worker (VMs,
@@ -494,361 +570,496 @@ export const resourceInstancesEnvSchema = z.object({
  * With the key, exactly one of the key and the key file; the file must be a root-owned 0400 regular
  * file in a root-owned 0700 directory (`loadBoatCredential`).
  */
-export const boatProviderEnvSchema = z.object({
-  SEALANT_BOAT_API_KEY: z
-    .string()
-    .regex(/^[A-Za-z0-9._~-]{16,4096}$/)
-    .optional(),
-  SEALANT_BOAT_API_KEY_FILE: z
-    .string()
-    .startsWith("/")
-    .refine((value) => !value.includes("\0") && !value.endsWith("/"))
-    .optional(),
+const boatProviderEnvFields = {
+  SEALANT_BOAT_API_KEY: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9._~-]{16,4096}$/)),
+  ),
+  SEALANT_BOAT_API_KEY_FILE: Schema.optionalKey(AbsoluteFilePath),
   /**
    * The `sealant-deployment` label of what sealant makes with the install's own key. Optional:
    * without it sealant makes one name once and keeps it in its database. An install that set it
    * keeps it.
    */
-  SEALANT_BOAT_DEPLOYMENT_ID: z
-    .string()
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/)
-    .optional(),
+  SEALANT_BOAT_DEPLOYMENT_ID: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/)),
+  ),
   /**
    * The Boat organization the install's own key bills (its id or name), sent as `X-Boat-Org` on
    * every request made with that key. Unset, a personal key bills its active wallet.
    */
-  SEALANT_BOAT_ORGANIZATION: z
-    .string()
-    .regex(/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/)
-    .refine((value) => value.trim() === value)
-    .optional(),
-});
-
-type BoatProviderEnvInput = z.infer<typeof boatProviderEnvSchema> & {
-  readonly SEALANT_CREDENTIALS_KEY?: string | undefined;
+  SEALANT_BOAT_ORGANIZATION: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/),
+      Schema.makeFilter((value) => value.trim() === value || "Expected no trailing spaces"),
+    ),
+  ),
 };
+
+// -----------------------------------------------------------------------------
+// Cross-field rules
+// -----------------------------------------------------------------------------
+
+const registryConnectionIssues = (input: {
+  readonly REGISTRY_BASE_URL?: string;
+  readonly REGISTRY_PUSH_REGISTRY?: string;
+}): ReadonlyArray<EnvIssue> =>
+  (input.REGISTRY_BASE_URL === undefined) !== (input.REGISTRY_PUSH_REGISTRY === undefined)
+    ? [
+        issueAt(
+          "REGISTRY_PUSH_REGISTRY",
+          "REGISTRY_BASE_URL and REGISTRY_PUSH_REGISTRY must be provided together (leave both unset to use the local Docker Engine).",
+        ),
+      ]
+    : [];
+
+const registryCredentialsIssues = (input: {
+  readonly REGISTRY_USERNAME?: string;
+  readonly REGISTRY_PASSWORD?: string;
+}): ReadonlyArray<EnvIssue> =>
+  (input.REGISTRY_USERNAME === undefined) !== (input.REGISTRY_PASSWORD === undefined)
+    ? [
+        issueAt(
+          "REGISTRY_PASSWORD",
+          "REGISTRY_USERNAME and REGISTRY_PASSWORD must be provided together.",
+        ),
+      ]
+    : [];
+
+const gitHubAppCredentialsIssues = (input: {
+  readonly GITHUB_APP_ID?: string;
+  readonly GITHUB_APP_PRIVATE_KEY?: string;
+  readonly GITHUB_APP_PRIVATE_KEY_PATH?: string;
+}): ReadonlyArray<EnvIssue> => {
+  const hasPrivateKey =
+    input.GITHUB_APP_PRIVATE_KEY !== undefined || input.GITHUB_APP_PRIVATE_KEY_PATH !== undefined;
+  if ((input.GITHUB_APP_ID === undefined) === !hasPrivateKey) return [];
+  return [
+    ...(input.GITHUB_APP_ID === undefined
+      ? [
+          issueAt(
+            "GITHUB_APP_ID",
+            "GITHUB_APP_ID must be provided when GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH is set.",
+          ),
+        ]
+      : []),
+    ...(hasPrivateKey
+      ? []
+      : [
+          issueAt(
+            "GITHUB_APP_PRIVATE_KEY",
+            "GITHUB_APP_PRIVATE_KEY or GITHUB_APP_PRIVATE_KEY_PATH must be provided when GITHUB_APP_ID is set.",
+          ),
+        ]),
+  ];
+};
+
+const gitHubOAuthIssues = (input: {
+  readonly GITHUB_APP_CLIENT_ID?: string;
+  readonly GITHUB_APP_CLIENT_SECRET?: string;
+}): ReadonlyArray<EnvIssue> =>
+  (input.GITHUB_APP_CLIENT_ID === undefined) !== (input.GITHUB_APP_CLIENT_SECRET === undefined)
+    ? [
+        issueAt(
+          "GITHUB_APP_CLIENT_SECRET",
+          "GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET must be provided together.",
+        ),
+      ]
+    : [];
+
+const credentialsKeyIssues = (input: {
+  readonly SEALANT_CREDENTIALS_KEY?: string;
+}): ReadonlyArray<EnvIssue> => {
+  const key = input.SEALANT_CREDENTIALS_KEY;
+  if (key === undefined) return [];
+  // Buffer.from(.., "base64") silently ignores invalid characters, so also gate on the alphabet.
+  const isBase64 = /^[A-Za-z0-9+/]+={0,2}$/.test(key);
+  return isBase64 && Buffer.from(key, "base64").byteLength === 32
+    ? []
+    : [
+        issueAt(
+          "SEALANT_CREDENTIALS_KEY",
+          "SEALANT_CREDENTIALS_KEY must be base64 that decodes to exactly 32 bytes.",
+        ),
+      ];
+};
+
+const controlClientTlsIssues = (input: ControlClientTlsEnv): ReadonlyArray<EnvIssue> => {
+  const present = [
+    input.SEALANT_CONTROL_CLIENT_CERT_PATH,
+    input.SEALANT_CONTROL_CLIENT_KEY_PATH,
+    input.SEALANT_CONTROL_CA_PATH,
+  ].filter((value) => value !== undefined).length;
+  return present !== 0 && present !== 3
+    ? [
+        issueAt(
+          "SEALANT_CONTROL_CLIENT_CERT_PATH",
+          "SEALANT_CONTROL_CLIENT_CERT_PATH, SEALANT_CONTROL_CLIENT_KEY_PATH and SEALANT_CONTROL_CA_PATH must be set together.",
+        ),
+      ]
+    : [];
+};
+
+const RETIRED_MICROVM_IMAGE_KEYS = [
+  "SEALANT_MICROVM_IMAGE_ARN",
+  "SEALANT_MICROVM_IMAGE_VERSION",
+  "SEALANT_MICROVM_DOCKER_IMAGE_ARN",
+  "SEALANT_MICROVM_DOCKER_IMAGE_VERSION",
+] as const;
+
+const retiredMicrovmImageIssues = (
+  input: Readonly<Partial<Record<(typeof RETIRED_MICROVM_IMAGE_KEYS)[number], string>>>,
+): ReadonlyArray<EnvIssue> =>
+  RETIRED_MICROVM_IMAGE_KEYS.filter((key) => input[key] !== undefined).map((key) =>
+    issueAt(
+      key,
+      `${key} is retired: a MicroVM workspace boots the image built from its blueprint, not one registered image. Remove it; the worker takes SEALANT_MICROVM_BUILD_ROLE_ARN and SEALANT_MICROVM_ARTIFACT_BUCKET, and Docker is SEALANT_MICROVM_DOCKER_ENABLED.`,
+    ),
+  );
+
+interface BoatProviderEnvInput {
+  readonly SEALANT_BOAT_API_KEY?: string;
+  readonly SEALANT_BOAT_API_KEY_FILE?: string;
+  readonly SEALANT_BOAT_ORGANIZATION?: string;
+  readonly SEALANT_CREDENTIALS_KEY?: string;
+}
+
 const hasBoatCredential = (input: BoatProviderEnvInput) =>
   input.SEALANT_BOAT_API_KEY !== undefined || input.SEALANT_BOAT_API_KEY_FILE !== undefined;
+
 /**
  * One key source. The key brings the credential cipher, which seals every Boat run's bearer; the
  * organization names what the key bills, so it needs the key.
  */
-const addBoatProviderIssues = (input: BoatProviderEnvInput, ctx: z.RefinementCtx) => {
-  if (input.SEALANT_BOAT_API_KEY !== undefined && input.SEALANT_BOAT_API_KEY_FILE !== undefined)
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_BOAT_API_KEY_FILE"],
-      message:
-        "Boat credentials require exactly one of SEALANT_BOAT_API_KEY and SEALANT_BOAT_API_KEY_FILE.",
-    });
-  if (input.SEALANT_BOAT_ORGANIZATION !== undefined && !hasBoatCredential(input))
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_BOAT_ORGANIZATION"],
-      message:
-        "SEALANT_BOAT_ORGANIZATION names the Boat organization the install's own key bills, and no key is set (SEALANT_BOAT_API_KEY or SEALANT_BOAT_API_KEY_FILE). A stored Boat account names its organization when it is created.",
-    });
-  if (hasBoatCredential(input) && input.SEALANT_CREDENTIALS_KEY === undefined)
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_CREDENTIALS_KEY"],
-      message:
-        "Boat requires SEALANT_CREDENTIALS_KEY beside its key: every Boat run's bearer is sealed with it.",
-    });
+const boatProviderIssues = (input: BoatProviderEnvInput): ReadonlyArray<EnvIssue> => [
+  ...(input.SEALANT_BOAT_API_KEY !== undefined && input.SEALANT_BOAT_API_KEY_FILE !== undefined
+    ? [
+        issueAt(
+          "SEALANT_BOAT_API_KEY_FILE",
+          "Boat credentials require exactly one of SEALANT_BOAT_API_KEY and SEALANT_BOAT_API_KEY_FILE.",
+        ),
+      ]
+    : []),
+  ...(input.SEALANT_BOAT_ORGANIZATION !== undefined && !hasBoatCredential(input)
+    ? [
+        issueAt(
+          "SEALANT_BOAT_ORGANIZATION",
+          "SEALANT_BOAT_ORGANIZATION names the Boat organization the install's own key bills, and no key is set (SEALANT_BOAT_API_KEY or SEALANT_BOAT_API_KEY_FILE). A stored Boat account names its organization when it is created.",
+        ),
+      ]
+    : []),
+  ...(hasBoatCredential(input) && input.SEALANT_CREDENTIALS_KEY === undefined
+    ? [
+        issueAt(
+          "SEALANT_CREDENTIALS_KEY",
+          "Boat requires SEALANT_CREDENTIALS_KEY beside its key: every Boat run's bearer is sealed with it.",
+        ),
+      ]
+    : []),
+];
+
+/** Reads the GitHub App's private key from the file a setting names, when it names one. */
+const withGitHubPrivateKey = <
+  A extends {
+    readonly GITHUB_APP_PRIVATE_KEY?: string;
+    readonly GITHUB_APP_PRIVATE_KEY_PATH?: string;
+  },
+>(
+  input: A,
+): Effect.Effect<A, Config.ConfigError> => {
+  const configured = input.GITHUB_APP_PRIVATE_KEY_PATH;
+  if (configured === undefined) return Effect.succeed(input);
+  const path = expandEnvironmentPath(configured);
+  return Effect.try({
+    try: () => readFileSync(path, "utf8"),
+    catch: (cause) => unreadableFile("GITHUB_APP_PRIVATE_KEY_PATH", path, cause),
+  }).pipe(
+    Effect.map((privateKey) => ({
+      ...input,
+      GITHUB_APP_PRIVATE_KEY: privateKey,
+      GITHUB_APP_PRIVATE_KEY_PATH: path,
+    })),
+  );
 };
 
-export const appServerEnvSchema = databaseEnvSchema
-  .merge(jobQueueEnvSchema)
-  .merge(appCoreEnvSchema)
-  .merge(credentialsEnvSchema)
-  .merge(servicePrincipalsEnvSchema)
-  .merge(workspaceLifecycleEnvSchema)
-  .merge(controlClientTlsEnvSchema)
-  .merge(defaultRuntimeAdapterEnvSchema)
-  .merge(microvmRuntimeEnvSchema)
-  .merge(workspaceImagePlatformEnvSchema)
-  .merge(resourceInstancesEnvSchema)
-  .merge(boatProviderEnvSchema);
+// -----------------------------------------------------------------------------
+// The API
+// -----------------------------------------------------------------------------
 
-export const appEnvSchema = appServerEnvSchema.superRefine((input, ctx) => {
-  // The API opens Boat runs' control connections itself, with the install's own key or a stored
-  // account's; whether Boat can launch is the worker's to say (`boat_launch_reports`).
-  addBoatProviderIssues(input, ctx);
-  addControlClientTlsIssue(input, ctx);
-  addRetiredMicrovmImageIssues(input, ctx);
-  addRegistryCredentialsIssue(input.REGISTRY_USERNAME, input.REGISTRY_PASSWORD, ctx);
-  addRegistryConnectionIssue(input.REGISTRY_BASE_URL, input.REGISTRY_PUSH_REGISTRY, ctx);
-  addCredentialsKeyIssue(input.SEALANT_CREDENTIALS_KEY, ctx);
-  addGitHubAppCredentialsIssue(
-    input.GITHUB_APP_ID,
-    input.GITHUB_APP_PRIVATE_KEY,
-    input.GITHUB_APP_PRIVATE_KEY_PATH,
-    ctx,
-  );
-
-  if (
-    (input.GITHUB_APP_CLIENT_ID === undefined) !==
-    (input.GITHUB_APP_CLIENT_SECRET === undefined)
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      path: ["GITHUB_APP_CLIENT_SECRET"],
-      message: "GITHUB_APP_CLIENT_ID and GITHUB_APP_CLIENT_SECRET must be provided together.",
-    });
-  }
+const appEnvFields = Schema.Struct({
+  ...databaseEnvFields,
+  ...jobQueueEnvFields,
+  ...appCoreEnvFields,
+  ...credentialsEnvFields,
+  ...servicePrincipalsEnvFields,
+  ...workspaceLifecycleEnvFields,
+  ...controlClientTlsEnvFields,
+  ...defaultRuntimeAdapterEnvFields,
+  ...microvmRuntimeEnvFields,
+  ...workspaceImagePlatformEnvFields,
+  ...resourceInstancesEnvFields,
+  ...boatProviderEnvFields,
 });
 
-export type AppEnv = z.infer<typeof appEnvSchema>;
+export const appEnvSchema = appEnvFields.check(
+  crossFieldRules<typeof appEnvFields.Type>(
+    // The API opens Boat runs' control connections itself, with the install's own key or a stored
+    // account's; whether Boat can launch is the worker's to say (`boat_launch_reports`).
+    boatProviderIssues,
+    controlClientTlsIssues,
+    retiredMicrovmImageIssues,
+    registryCredentialsIssues,
+    registryConnectionIssues,
+    credentialsKeyIssues,
+    gitHubAppCredentialsIssues,
+    gitHubOAuthIssues,
+  ),
+);
 
-const resolveAppGitHubPrivateKey = (input: AppEnv): AppEnv => {
-  if (input.GITHUB_APP_PRIVATE_KEY_PATH === undefined) {
-    return input;
-  }
+/** The API's settings. `GITHUB_APP_PRIVATE_KEY` holds the key file's contents when a path is set. */
+export type AppEnv = typeof appEnvSchema.Type;
 
-  const privateKeyPath = expandEnvironmentPath(input.GITHUB_APP_PRIVATE_KEY_PATH);
-  const privateKey = readFileSync(privateKeyPath, "utf8");
+/** The API's settings from the current `ConfigProvider`, with the GitHub App key file read. */
+export const appEnvConfig: Config.Config<AppEnv> = settingsConfig(appEnvSchema).pipe(
+  Config.mapEffect(withGitHubPrivateKey),
+);
 
-  return {
-    ...input,
-    GITHUB_APP_PRIVATE_KEY: privateKey,
-    GITHUB_APP_PRIVATE_KEY_PATH: privateKeyPath,
-  };
-};
+/** The API's settings from a record, validated only: no file is read. Throws a `SchemaError`. */
+export const parseAppEnv: (input: EnvRecord) => AppEnv = settingsFromRecord(appEnvSchema);
 
-export const parseAppEnv = (input: NodeJS.ProcessEnv): AppEnv => {
-  const runtimeEnv = createEnv({
-    server: appServerEnvSchema.shape,
-    runtimeEnv: applyRenamedEnvAliases(input),
-    emptyStringAsUndefined: true,
-  });
+// -----------------------------------------------------------------------------
+// The worker
+// -----------------------------------------------------------------------------
 
-  return resolveAppGitHubPrivateKey(appEnvSchema.parse(runtimeEnv));
-};
-
-const sshEndpointExposureStrategySchema = z.enum(["host-published", "container-network"]);
-const defaultWorkerId = `worker-${hostname()}-${process.pid}`;
-
-export const workerRuntimeEnvSchema = z.object({
-  DOCKER_SOCKET_PATH: z.string().trim().min(1).default("/var/run/docker.sock"),
+const workerRuntimeEnvFields = {
+  DOCKER_SOCKET_PATH: withDefault(Text, "/var/run/docker.sock"),
   // When set, the docker adapter bind-mounts each workspace's /run/sealant control socket dir to
   // <dir>/<container> on the host, so the gateway can reach the daemon socket directly (unix://) with
   // NO Docker access. Leave unset to keep the universal docker-exec reach. Must be a host path shared
   // (same path) into both the worker (rw) and the ssh-gateway (ro).
-  WORKSPACE_CONTROL_SOCKET_HOST_DIR: z.string().trim().min(1).optional(),
+  WORKSPACE_CONTROL_SOCKET_HOST_DIR: optionalText,
   // Whether this worker registers the Docker adapter at all. Disable on deployments whose
   // workers have no Docker daemon (Kubernetes Pods, hosted runtimes) so "docker" cannot be
   // reached through prefer-fallback and the worker never assumes a socket exists.
-  // Accepts its own output (boolean) because worker env parses pass through the schema twice
-  // (createEnv validation, then the merged-schema parse).
-  DOCKER_RUNTIME_ENABLED: z
-    .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-    .default(true),
-  DEFAULT_SSH_BIND_HOST: z.string().trim().min(1).default("127.0.0.1"),
-  DEFAULT_SSH_ENDPOINT_EXPOSURE_STRATEGY:
-    sshEndpointExposureStrategySchema.default("host-published"),
-  WORKER_ID: z.string().trim().min(1).default(defaultWorkerId),
-  WORKSPACE_BUILD_JOB_LEASE_DURATION_MS: z.coerce.number().int().positive().default(900000),
+  DOCKER_RUNTIME_ENABLED: withDefault(StrictBoolean, "true"),
+  DEFAULT_SSH_BIND_HOST: withDefault(Text, "127.0.0.1"),
+  DEFAULT_SSH_ENDPOINT_EXPOSURE_STRATEGY: withDefault(
+    Schema.Literals(["host-published", "container-network"]),
+    "host-published",
+  ),
+  WORKER_ID: Text.pipe(
+    Schema.withDecodingDefaultKey(Effect.sync(() => `worker-${hostname()}-${process.pid}`)),
+  ),
+  WORKSPACE_BUILD_JOB_LEASE_DURATION_MS: withDefault(Int(1), "900000"),
   // How long a Docker image build may write nothing before the worker stops it and fails the
   // launch as stalled (`image-build-stalled`, naming the step it stopped on). A build that keeps
   // writing is never bounded: a slow package mirror makes a slow build, not a failed one.
-  WORKSPACE_IMAGE_BUILD_STALL_MS: z.coerce.number().int().positive().default(600000),
+  WORKSPACE_IMAGE_BUILD_STALL_MS: withDefault(Int(1), "600000"),
   // How long an image build may run in total, however much it prints, before the worker stops it
   // and fails the launch (`image-build-timeout`): a step that never ends (a dotfiles install.sh
   // run at build time that loops while it prints) cannot hold a worker and its lease forever.
-  WORKSPACE_IMAGE_BUILD_MAX_MS: z.coerce.number().int().positive().default(2700000),
+  WORKSPACE_IMAGE_BUILD_MAX_MS: withDefault(Int(1), "2700000"),
   // A directory BuildKit keeps its layer cache in between Docker image builds (`--cache-from` /
   // `--cache-to type=local`, one subdirectory per image name), so a new plan whose base and package
   // steps match an earlier build's reuses them after the builder's own cache was pruned. Needs a
   // builder that exports cache (Docker's containerd image store, the default since Docker 29).
   // Unset: only the builder's own cache.
-  WORKSPACE_IMAGE_BUILD_CACHE_DIR: z.string().trim().min(1).optional(),
+  WORKSPACE_IMAGE_BUILD_CACHE_DIR: optionalText,
   // How long a launch owns its runtime row without renewal (renewed every third of it while it
   // waits for readiness). A worker lost mid-launch leaves a launch the stranded-launch sweep
   // adopts this long after its last renewal: the executor is retained and preserved.
-  WORKSPACE_LAUNCH_LEASE_MS: z.coerce.number().int().positive().default(120000),
+  WORKSPACE_LAUNCH_LEASE_MS: withDefault(Int(1), "120000"),
   // How often the worker re-drives workspace build jobs stranded by a dead lease holder (#5 reaper).
-  WORKSPACE_BUILD_JOB_REAPER_INTERVAL_MS: z.coerce.number().int().positive().default(30000),
+  WORKSPACE_BUILD_JOB_REAPER_INTERVAL_MS: withDefault(Int(1), "30000"),
   // How often the worker sweeps live runtimes for expired TTLs and stranded containers.
-  WORKSPACE_EXPIRY_REAPER_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
+  WORKSPACE_EXPIRY_REAPER_INTERVAL_MS: withDefault(Int(1), "60000"),
   // How often the worker asks each runtime whether its `ready` instances are still up, so a
   // container or Pod that died on its own (`docker kill`, OOM, node loss) is recorded `failed`
   // with its exit code instead of staying `ready` until someone probes it. Docker (`docker
   // events`) and Kubernetes (a Pod watch) also report exits as they happen; this poll is the
   // convergence net behind those streams and the only mechanism for poll-only runtimes.
-  WORKSPACE_RUNTIME_EXIT_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+  WORKSPACE_RUNTIME_EXIT_POLL_INTERVAL_MS: withDefault(Int(1), "5000"),
   // How often the worker looks for retained executors whose next recovery attempt is due (one
   // indexed query). A newly retained executor is also recovered at once, and an owner's
   // `recover` makes its attempt due now: this bounds how long either waits.
-  WORKSPACE_RECOVERY_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
+  WORKSPACE_RECOVERY_SWEEP_INTERVAL_MS: withDefault(Int(1), "5000"),
   // Drain before stop (no loss of work product): before any platform-initiated stop of a
   // capture-sourced workspace the worker flushes its daemon and polls the capture queue until it
   // is empty. A daemon that answers but whose queue does not move for the stall window keeps its
   // workspace (`not saved · kept`). One that does not answer for the unreachable window keeps it
   // too (`not saved · daemon silent · kept`) while the runtime reports the executor running; only
   // a runtime that reports the executor ended lets the stop proceed.
-  WORKSPACE_CAPTURE_DRAIN_POLL_INTERVAL_MS: z.coerce.number().int().positive().default(5000),
-  WORKSPACE_CAPTURE_DRAIN_STALL_WINDOW_MS: z.coerce.number().int().positive().default(600000),
-  WORKSPACE_CAPTURE_DRAIN_UNREACHABLE_WINDOW_MS: z.coerce.number().int().positive().default(300000),
+  WORKSPACE_CAPTURE_DRAIN_POLL_INTERVAL_MS: withDefault(Int(1), "5000"),
+  WORKSPACE_CAPTURE_DRAIN_STALL_WINDOW_MS: withDefault(Int(1), "600000"),
+  WORKSPACE_CAPTURE_DRAIN_UNREACHABLE_WINDOW_MS: withDefault(Int(1), "300000"),
   // Bound on one flush or status round trip to the daemon. The FINAL flush's deadline sent to the
   // daemon is capped at this less a margin (5 s, or a tenth), so the daemon answers first; set
   // WORKSPACE_CAPTURE_DRAIN_FINAL_DEADLINE_MS to ask for less. A FINAL past its deadline answers
   // incomplete and keeps shipping in the daemon (sealantd #102), so the polls that follow and the
   // next sweep's flush converge on one upload. The grace is SIGTERM → SIGKILL for the daemon's
   // managed processes, counted inside the deadline.
-  WORKSPACE_CAPTURE_DRAIN_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60000),
-  WORKSPACE_CAPTURE_DRAIN_FINAL_DEADLINE_MS: z.coerce.number().int().positive().optional(),
-  WORKSPACE_CAPTURE_DRAIN_FINAL_GRACE_MS: z.coerce.number().int().positive().default(30000),
+  WORKSPACE_CAPTURE_DRAIN_REQUEST_TIMEOUT_MS: withDefault(Int(1), "60000"),
+  WORKSPACE_CAPTURE_DRAIN_FINAL_DEADLINE_MS: Schema.optionalKey(Int(1)),
+  WORKSPACE_CAPTURE_DRAIN_FINAL_GRACE_MS: withDefault(Int(1), "30000"),
   // How long one worker's claim on a run's drain lasts without renewal (every poll renews it). A
   // worker that dies mid-drain loses the run to any worker's next sweep after this.
-  WORKSPACE_CAPTURE_DRAIN_LEASE_MS: z.coerce.number().int().positive().default(180000),
+  WORKSPACE_CAPTURE_DRAIN_LEASE_MS: withDefault(Int(1), "180000"),
   // Preservation before a runtime's own deadline (a Lambda MicroVM's maximum duration): the final
   // drain and a planned stop start this long before the deadline, plus an estimate of the upload
   // still to do (pending bytes over observed throughput) once the daemon reports it. The sweep
   // samples throughput from `lead + watch` before the deadline, every sweep interval.
-  WORKSPACE_CAPTURE_DEADLINE_LEAD_MS: z.coerce.number().int().positive().default(900000),
-  WORKSPACE_CAPTURE_DEADLINE_WATCH_MS: z.coerce.number().int().positive().default(3600000),
-  WORKSPACE_CAPTURE_DEADLINE_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(60000),
+  WORKSPACE_CAPTURE_DEADLINE_LEAD_MS: withDefault(Int(1), "900000"),
+  WORKSPACE_CAPTURE_DEADLINE_WATCH_MS: withDefault(Int(1), "3600000"),
+  WORKSPACE_CAPTURE_DEADLINE_SWEEP_INTERVAL_MS: withDefault(Int(1), "60000"),
   // How long a planned Docker stop waits after SIGTERM (`docker stop -t`) before the kill, so
   // sealantd's final capture flush can ship.
-  SEALANT_DOCKER_STOP_GRACE_SECONDS: z.coerce.number().int().min(1).default(120),
+  SEALANT_DOCKER_STOP_GRACE_SECONDS: withDefault(Int(1), "120"),
   // The same for a capture-sourced workspace container: its final flush ships until complete.
-  SEALANT_DOCKER_CAPTURE_STOP_GRACE_SECONDS: z.coerce.number().int().min(1).default(3600),
+  SEALANT_DOCKER_CAPTURE_STOP_GRACE_SECONDS: withDefault(Int(1), "3600"),
   // A workspace container's own StopTimeout: what a stop Sealant did not plan gives it (a plain
   // `docker stop`, dockerd's shutdown and restore). Kept inside systemd's 90 s stop of
   // docker.service; a killed capture workspace keeps its staging and is recovered.
-  SEALANT_DOCKER_CONTAINER_STOP_TIMEOUT_SECONDS: z.coerce.number().int().min(1).default(60),
+  SEALANT_DOCKER_CONTAINER_STOP_TIMEOUT_SECONDS: withDefault(Int(1), "60"),
   // Image retention: how often the worker deletes workspace images no live workspace launched from
   // and no retained plan still needs (plus stale build scratch under the OS temp dir). `false`
   // leaves the store alone for operators who manage images themselves.
-  WORKSPACE_IMAGE_GC_ENABLED: z
-    .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-    .default(true),
-  WORKSPACE_IMAGE_GC_INTERVAL_MS: z.coerce.number().int().positive().default(3600000),
+  WORKSPACE_IMAGE_GC_ENABLED: withDefault(StrictBoolean, "true"),
+  WORKSPACE_IMAGE_GC_INTERVAL_MS: withDefault(Int(1), "3600000"),
   // How many distinct build plans keep their newest image with no workspace on it, so an unchanged
   // plan is reused by hash instead of rebuilt.
-  WORKSPACE_IMAGE_RETAINED_PLANS: z.coerce.number().int().min(0).default(10),
+  WORKSPACE_IMAGE_RETAINED_PLANS: withDefault(Int(0), "10"),
   // Images published within this window are never deleted, whatever the plan count says.
-  WORKSPACE_IMAGE_MIN_AGE_HOURS: z.coerce.number().min(0).default(168),
+  WORKSPACE_IMAGE_MIN_AGE_HOURS: withDefault(Finite(0), "168"),
   // Run-record retention: unset keeps a run's record (timeline, scrollback, events) for as long as
   // the run; set, the worker deletes the record of every run that finished more than this many
   // days ago, hourly. The run row stays.
-  SEALANT_RUN_RECORD_RETENTION_DAYS: z.coerce.number().int().positive().optional(),
-  // Mount-source allowlist (same operator knob as the API + daemon; see workspaceLifecycleEnvSchema).
-  SEALANT_MOUNT_ALLOWED_STORE_ROOTS: z.string().optional(),
+  SEALANT_RUN_RECORD_RETENTION_DAYS: Schema.optionalKey(Int(1)),
+  // Mount-source allowlist (same operator knob as the API + daemon; see workspaceLifecycleEnvFields).
+  SEALANT_MOUNT_ALLOWED_STORE_ROOTS: Schema.optionalKey(Schema.String),
   // Optional strict Docker named-volume lowering. Semantic parsing and coherence checks live in
   // @sealant/workspaces so Kubernetes and legacy Docker configuration remain unchanged.
-  SEALANT_DOCKER_VOLUME_MAPPINGS: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_VOLUME_MAPPINGS: optionalText,
   // Optional existing Docker network every workspace container joins, so a Compose deployment's
   // sibling services (a session channel, a bucket) resolve by name from inside a workspace. Name
   // grammar is checked by the Docker adapter; the network is never created here.
-  SEALANT_DOCKER_WORKSPACE_NETWORK: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_WORKSPACE_NETWORK: optionalText,
   // Optional registry mirrors every workspace's Docker service asks first for a Docker Hub image,
   // comma-separated http(s) origins (Docker and Kubernetes runtimes). The daemon falls back to
   // Docker Hub when a mirror fails. Grammar is checked by `parseDockerRegistryMirrors`.
-  SEALANT_DOCKER_REGISTRY_MIRRORS: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_REGISTRY_MIRRORS: optionalText,
   // Optional container on this Docker host serving those mirrors: joined to each workspace's Docker
   // service network under the mirrors' host names, and disconnected before that network goes.
-  SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER: optionalText,
   // Memory limits for each Docker workspace container and for its Docker service (the `-docker`
   // sidecar): `auto` (the default, a share of the Docker host's memory), `none`, or a size such as
   // `4g`. Grammar is checked by `parseDockerMemoryPolicy`.
-  SEALANT_DOCKER_WORKSPACE_MEMORY_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_DOCKER_SERVICE_MEMORY_LIMIT: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_WORKSPACE_MEMORY_LIMIT: optionalText,
+  SEALANT_DOCKER_SERVICE_MEMORY_LIMIT: optionalText,
   // Optional image the Docker adapter runs for a moment in each workspace's network namespace to
   // refuse the cloud metadata address (it needs busybox `ip`). Unset: a pinned busybox. Point it
   // at a mirrored copy where the Docker host cannot pull from Docker Hub.
-  SEALANT_DOCKER_NETWORK_GUARD_IMAGE: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_NETWORK_GUARD_IMAGE: optionalText,
   // Optional image of the per-workspace egress proxy (`<name>-proxy`, sealantd's
   // sealant-egress-proxy) that a Docker workspace with a restricted policy or a brokered secret
   // runs behind. Used only with SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS and
   // WORKSPACE_CONTROL_SOCKET_HOST_DIR, which the proxy needs; without them such a workspace is
   // refused. Unset: the image sealant pins.
-  SEALANT_EGRESS_PROXY_IMAGE: z.string().trim().min(1).optional(),
+  SEALANT_EGRESS_PROXY_IMAGE: optionalText,
   // Optional IPv4 range each Docker workspace's own egress network is carved from (one /28 each,
   // held in sealant's subnet table). Set, every workspace runs on a network of its own, never a
   // shared one, behind the private-range guard. Unset: as before. Exclusive with
   // SEALANT_DOCKER_WORKSPACE_NETWORK.
-  SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS: z.string().trim().regex(IPV4_RANGE).optional(),
+  SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS: Schema.optionalKey(
+    Schema.Trim.check(Schema.isPattern(IPV4_RANGE)),
+  ),
   // Comma-separated private addresses and blocks (IPv4 or IPv6) workspaces may still reach behind
   // that guard. Grammar is checked by `parseDockerEgressPolicy`.
-  SEALANT_OPERATOR_ALLOWED_PRIVATE_EGRESS: z.string().trim().min(1).optional(),
+  SEALANT_OPERATOR_ALLOWED_PRIVATE_EGRESS: optionalText,
   // Comma-separated public addresses of the Docker host that guard refuses, and/or `auto` (every
   // public address on the host's own interfaces).
-  SEALANT_HOST_PUBLIC_IPS: z.string().trim().min(1).optional(),
+  SEALANT_HOST_PUBLIC_IPS: optionalText,
   // Comma-separated `container[:alias...]` joined to each workspace's own egress network, such as
   // the npm and Docker mirrors.
-  SEALANT_DOCKER_WORKSPACE_MIRROR_CONTAINERS: z.string().trim().min(1).optional(),
+  SEALANT_DOCKER_WORKSPACE_MIRROR_CONTAINERS: optionalText,
   // The host VM runtime (`host-vm`, each workspace its own microVM on this host's KVM): where this
   // worker keeps the read-only base disks built from workspace images, and each VM's writable data
   // disk. Both set, this worker launches host VM workspaces behind the same egress proxies Docker
   // workspaces use (it needs SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS,
   // WORKSPACE_CONTROL_SOCKET_HOST_DIR and SEALANT_CREDENTIALS_KEY). A path below a
   // SEALANT_DOCKER_VOLUME_MAPPINGS root is mounted from that volume. Unset: no host VM workspaces.
-  SEALANT_HOST_VM_IMAGE_DIR: z.string().trim().startsWith("/").optional(),
-  SEALANT_HOST_VM_DATA_DIR: z.string().trim().startsWith("/").optional(),
+  SEALANT_HOST_VM_IMAGE_DIR: Schema.optionalKey(AbsolutePath),
+  SEALANT_HOST_VM_DATA_DIR: Schema.optionalKey(AbsolutePath),
   // Optional sealant-vm-runner image (sealantd's vm-runner). Unset: the build sealant pins.
-  SEALANT_VM_RUNNER_IMAGE: z.string().trim().min(1).optional(),
+  SEALANT_VM_RUNNER_IMAGE: optionalText,
   // Optional image holding e2fsprogs with glibc libarchive (musl's refuses non-ASCII names),
   // which turns an image into a base disk. Unset: built on this Docker host from Debian on first
   // use.
-  SEALANT_VM_DISK_TOOLS_IMAGE: z.string().trim().min(1).optional(),
+  SEALANT_VM_DISK_TOOLS_IMAGE: optionalText,
   // Host VM VMM backend (`cloud-hypervisor` on Linux KVM, `mac-vmd` on Apple Silicon macOS).
-  SEALANT_HOST_VM_BACKEND: z.enum(["cloud-hypervisor", "mac-vmd"]).default("cloud-hypervisor"),
+  SEALANT_HOST_VM_BACKEND: withDefault(
+    Schema.Literals(["cloud-hypervisor", "mac-vmd"]),
+    "cloud-hypervisor",
+  ),
   // Optional host filesystem bind paths for VM base/data disks (macOS APFS directories under
   // `~/Library/Application Support/Mend/vm/<installId>/{images,data}`).
-  SEALANT_HOST_VM_IMAGE_HOST_PATH: z.string().trim().startsWith("/").optional(),
-  SEALANT_HOST_VM_DATA_HOST_PATH: z.string().trim().startsWith("/").optional(),
+  SEALANT_HOST_VM_IMAGE_HOST_PATH: Schema.optionalKey(AbsolutePath),
+  SEALANT_HOST_VM_DATA_HOST_PATH: Schema.optionalKey(AbsolutePath),
   // macOS `sealant-vmd` loopback endpoint and bearer token paths (required when backend=mac-vmd).
-  SEALANT_MAC_VMD_HOST: z.string().trim().min(1).default("host.docker.internal"),
-  SEALANT_MAC_VMD_PORT: z.coerce.number().int().min(1).max(65535).optional(),
-  SEALANT_MAC_VMD_TOKEN_FILE: z.string().trim().startsWith("/").optional(),
-  SEALANT_MAC_VMD_TOKEN_HOST_PATH: z.string().trim().startsWith("/").optional(),
-  SEALANT_MAC_VMD_NETWORK: z.string().trim().min(1).default("mend-vmd-link"),
-});
+  SEALANT_MAC_VMD_HOST: withDefault(Text, "host.docker.internal"),
+  SEALANT_MAC_VMD_PORT: Schema.optionalKey(Port),
+  SEALANT_MAC_VMD_TOKEN_FILE: Schema.optionalKey(AbsolutePath),
+  SEALANT_MAC_VMD_TOKEN_HOST_PATH: Schema.optionalKey(AbsolutePath),
+  SEALANT_MAC_VMD_NETWORK: withDefault(Text, "mend-vmd-link"),
+  // Where workspace daemons report their traces and errors (`SEALANTD_SENTRY_DSN`, with
+  // `SEALANTD_SENTRY_ENVIRONMENT`, else the worker's own `SENTRY_ENVIRONMENT`, and
+  // `SEALANTD_SENTRY_RELEASE`). Unset, they export nothing. Checked by `daemonSentryConfigFromEnv`.
+  SEALANTD_SENTRY_DSN: optionalText,
+  SEALANTD_SENTRY_ENVIRONMENT: optionalText,
+  SEALANTD_SENTRY_RELEASE: optionalText,
+  SENTRY_ENVIRONMENT: optionalText,
+  // Image references the operator declares to have sealantd's recovery boot (comma-separated).
+  SEALANT_SEALANTD_RECOVERY_BOOT_IMAGES: optionalText,
+  // The Antigravity CLI the login refresher runs; `agy` on the PATH when unset.
+  ANTIGRAVITY_CLI_PATH: optionalText,
+};
 
 /**
  * The host VM runtime's settings: both directories or neither, and what its egress proxies need. A
  * host VM never boots without its proxy, so a half-configured worker refuses to start instead.
  */
-const addHostVmIssues = (
-  input: {
-    readonly SEALANT_HOST_VM_IMAGE_DIR?: string | undefined;
-    readonly SEALANT_HOST_VM_DATA_DIR?: string | undefined;
-    readonly SEALANT_HOST_VM_BACKEND?: "cloud-hypervisor" | "mac-vmd" | undefined;
-    readonly SEALANT_HOST_VM_IMAGE_HOST_PATH?: string | undefined;
-    readonly SEALANT_HOST_VM_DATA_HOST_PATH?: string | undefined;
-    readonly SEALANT_MAC_VMD_PORT?: number | undefined;
-    readonly SEALANT_MAC_VMD_TOKEN_FILE?: string | undefined;
-    readonly SEALANT_MAC_VMD_TOKEN_HOST_PATH?: string | undefined;
-    readonly DEFAULT_RUNTIME_ADAPTER: string;
-    readonly DOCKER_RUNTIME_ENABLED: boolean;
-    readonly SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS?: string | undefined;
-    readonly WORKSPACE_CONTROL_SOCKET_HOST_DIR?: string | undefined;
-    readonly SEALANT_CREDENTIALS_KEY?: string | undefined;
-  },
-  ctx: z.RefinementCtx,
-): void => {
+const hostVmIssues = (input: {
+  readonly SEALANT_HOST_VM_IMAGE_DIR?: string;
+  readonly SEALANT_HOST_VM_DATA_DIR?: string;
+  readonly SEALANT_HOST_VM_BACKEND: "cloud-hypervisor" | "mac-vmd";
+  readonly SEALANT_HOST_VM_IMAGE_HOST_PATH?: string;
+  readonly SEALANT_HOST_VM_DATA_HOST_PATH?: string;
+  readonly SEALANT_MAC_VMD_PORT?: number;
+  readonly SEALANT_MAC_VMD_TOKEN_FILE?: string;
+  readonly SEALANT_MAC_VMD_TOKEN_HOST_PATH?: string;
+  readonly DEFAULT_RUNTIME_ADAPTER: string;
+  readonly DOCKER_RUNTIME_ENABLED: boolean;
+  readonly SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS?: string;
+  readonly WORKSPACE_CONTROL_SOCKET_HOST_DIR?: string;
+  readonly SEALANT_CREDENTIALS_KEY?: string;
+}): ReadonlyArray<EnvIssue> => {
   const images = input.SEALANT_HOST_VM_IMAGE_DIR;
   const data = input.SEALANT_HOST_VM_DATA_DIR;
   if ((images === undefined) !== (data === undefined)) {
-    ctx.addIssue({
-      code: "custom",
-      path: [images === undefined ? "SEALANT_HOST_VM_IMAGE_DIR" : "SEALANT_HOST_VM_DATA_DIR"],
-      message:
+    return [
+      issueAt(
+        images === undefined ? "SEALANT_HOST_VM_IMAGE_DIR" : "SEALANT_HOST_VM_DATA_DIR",
         "The host VM runtime needs both SEALANT_HOST_VM_IMAGE_DIR and SEALANT_HOST_VM_DATA_DIR, or neither.",
-    });
-    return;
+      ),
+    ];
   }
   if (images === undefined) {
-    if (input.DEFAULT_RUNTIME_ADAPTER === "host-vm") {
-      ctx.addIssue({
-        code: "custom",
-        path: ["DEFAULT_RUNTIME_ADAPTER"],
-        message:
-          "DEFAULT_RUNTIME_ADAPTER=host-vm requires SEALANT_HOST_VM_IMAGE_DIR and SEALANT_HOST_VM_DATA_DIR.",
-      });
-    }
-    return;
+    return input.DEFAULT_RUNTIME_ADAPTER === "host-vm"
+      ? [
+          issueAt(
+            "DEFAULT_RUNTIME_ADAPTER",
+            "DEFAULT_RUNTIME_ADAPTER=host-vm requires SEALANT_HOST_VM_IMAGE_DIR and SEALANT_HOST_VM_DATA_DIR.",
+          ),
+        ]
+      : [];
   }
   const missing = [
     ...(input.DOCKER_RUNTIME_ENABLED ? [] : ["DOCKER_RUNTIME_ENABLED=true"]),
@@ -860,35 +1071,40 @@ const addHostVmIssues = (
       : []),
     ...(input.SEALANT_CREDENTIALS_KEY === undefined ? ["SEALANT_CREDENTIALS_KEY"] : []),
   ];
-  if (missing.length > 0) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_HOST_VM_IMAGE_DIR"],
-      message: `Host VM workspaces boot only behind their own egress proxy, which needs ${missing.join(", ")}.`,
-    });
-  }
-  if (input.SEALANT_HOST_VM_BACKEND === "mac-vmd") {
-    const missingMac = [
-      ...(input.SEALANT_HOST_VM_IMAGE_HOST_PATH === undefined
-        ? ["SEALANT_HOST_VM_IMAGE_HOST_PATH"]
-        : []),
-      ...(input.SEALANT_HOST_VM_DATA_HOST_PATH === undefined
-        ? ["SEALANT_HOST_VM_DATA_HOST_PATH"]
-        : []),
-      ...(input.SEALANT_MAC_VMD_PORT === undefined ? ["SEALANT_MAC_VMD_PORT"] : []),
-      ...(input.SEALANT_MAC_VMD_TOKEN_FILE === undefined ? ["SEALANT_MAC_VMD_TOKEN_FILE"] : []),
-      ...(input.SEALANT_MAC_VMD_TOKEN_HOST_PATH === undefined
-        ? ["SEALANT_MAC_VMD_TOKEN_HOST_PATH"]
-        : []),
-    ];
-    if (missingMac.length > 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["SEALANT_HOST_VM_BACKEND"],
-        message: `SEALANT_HOST_VM_BACKEND=mac-vmd requires ${missingMac.join(", ")}.`,
-      });
-    }
-  }
+  const missingMac =
+    input.SEALANT_HOST_VM_BACKEND === "mac-vmd"
+      ? [
+          ...(input.SEALANT_HOST_VM_IMAGE_HOST_PATH === undefined
+            ? ["SEALANT_HOST_VM_IMAGE_HOST_PATH"]
+            : []),
+          ...(input.SEALANT_HOST_VM_DATA_HOST_PATH === undefined
+            ? ["SEALANT_HOST_VM_DATA_HOST_PATH"]
+            : []),
+          ...(input.SEALANT_MAC_VMD_PORT === undefined ? ["SEALANT_MAC_VMD_PORT"] : []),
+          ...(input.SEALANT_MAC_VMD_TOKEN_FILE === undefined ? ["SEALANT_MAC_VMD_TOKEN_FILE"] : []),
+          ...(input.SEALANT_MAC_VMD_TOKEN_HOST_PATH === undefined
+            ? ["SEALANT_MAC_VMD_TOKEN_HOST_PATH"]
+            : []),
+        ]
+      : [];
+  return [
+    ...(missing.length === 0
+      ? []
+      : [
+          issueAt(
+            "SEALANT_HOST_VM_IMAGE_DIR",
+            `Host VM workspaces boot only behind their own egress proxy, which needs ${missing.join(", ")}.`,
+          ),
+        ]),
+    ...(missingMac.length === 0
+      ? []
+      : [
+          issueAt(
+            "SEALANT_HOST_VM_BACKEND",
+            `SEALANT_HOST_VM_BACKEND=mac-vmd requires ${missingMac.join(", ")}.`,
+          ),
+        ]),
+  ];
 };
 
 /** The egress variables that mean nothing without per-workspace egress networks. */
@@ -899,59 +1115,93 @@ const DOCKER_EGRESS_DEPENDENTS = [
 ] as const;
 
 /**
+ * Per-workspace egress replaces the shared network, and its guard's settings mean nothing without
+ * it: a value set alone would look like a protection that is not there.
+ */
+const dockerEgressIssues = (
+  input: Readonly<
+    Partial<
+      Record<
+        | (typeof DOCKER_EGRESS_DEPENDENTS)[number]
+        | "SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS"
+        | "SEALANT_DOCKER_WORKSPACE_NETWORK",
+        string
+      >
+    >
+  >,
+): ReadonlyArray<EnvIssue> => {
+  if (input.SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS === undefined) {
+    return DOCKER_EGRESS_DEPENDENTS.filter((key) => input[key] !== undefined).map((key) =>
+      issueAt(
+        key,
+        `${key} applies only with SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS, which puts each Docker workspace on its own network behind the private-range guard.`,
+      ),
+    );
+  }
+  return input.SEALANT_DOCKER_WORKSPACE_NETWORK === undefined
+    ? []
+    : [
+        issueAt(
+          "SEALANT_DOCKER_WORKSPACE_NETWORK",
+          "SEALANT_DOCKER_WORKSPACE_NETWORK and SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS cannot both be set: a workspace on its own egress network never joins a shared one.",
+        ),
+      ];
+};
+
+/**
  * Kubernetes runtime (worker only). Grammar only — semantic validation (mapping overlap, staging
  * root membership, quantities) lives in `@sealant/workspaces`'s `kubernetesRuntimeConfigFromEnv`.
  * All optional: a Docker worker sets none of these.
  */
-export const kubernetesRuntimeEnvSchema = z.object({
-  SEALANT_K8S_NAMESPACE: z.string().trim().min(1).optional(),
-  SEALANT_K8S_WORKSPACE_SERVICE_ACCOUNT: z.string().trim().min(1).optional(),
+const kubernetesRuntimeEnvFields = {
+  SEALANT_K8S_NAMESPACE: optionalText,
+  SEALANT_K8S_WORKSPACE_SERVICE_ACCOUNT: optionalText,
   /** Comma-separated ServiceAccount names blueprints may request (each an operator trust grant). */
-  SEALANT_K8S_ALLOWED_WORKSPACE_SERVICE_ACCOUNTS: z.string().trim().min(1).optional(),
+  SEALANT_K8S_ALLOWED_WORKSPACE_SERVICE_ACCOUNTS: optionalText,
   /** JSON array of `{ "logicalRoot": "/var/lib/mend/store", "claimName": "mend-store" }`. */
-  SEALANT_K8S_VOLUME_MAPPINGS: z.string().trim().min(1).optional(),
-  SEALANT_K8S_CONTROL_PORT: z.coerce.number().int().min(1).max(65535).optional(),
-  SEALANT_K8S_IMAGE_PULL_SECRET: z.string().trim().min(1).optional(),
-  SEALANT_K8S_WORKSPACE_PRIORITY_CLASS: z.string().trim().min(1).optional(),
-  SEALANT_K8S_HOT_POOL_PRIORITY_CLASS: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DEFAULT_CPU_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DEFAULT_MEMORY_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DEFAULT_CPU_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DEFAULT_MEMORY_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_CERT_ISSUER_NAME: z.string().trim().min(1).optional(),
-  SEALANT_K8S_CERT_ISSUER_KIND: z.enum(["Issuer", "ClusterIssuer"]).optional(),
-  SEALANT_K8S_GVISOR_RUNTIME_CLASS: z.string().trim().min(1).optional(),
-  SEALANT_K8S_STAGING_LOGICAL_ROOT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_STAGING_MOUNT_PATH: z.string().trim().min(1).optional(),
-  SEALANT_K8S_READINESS_TIMEOUT_MS: z.coerce.number().int().min(1000).optional(),
+  SEALANT_K8S_VOLUME_MAPPINGS: optionalText,
+  SEALANT_K8S_CONTROL_PORT: Schema.optionalKey(Port),
+  SEALANT_K8S_IMAGE_PULL_SECRET: optionalText,
+  SEALANT_K8S_WORKSPACE_PRIORITY_CLASS: optionalText,
+  SEALANT_K8S_HOT_POOL_PRIORITY_CLASS: optionalText,
+  SEALANT_K8S_DEFAULT_CPU_REQUEST: optionalText,
+  SEALANT_K8S_DEFAULT_MEMORY_REQUEST: optionalText,
+  SEALANT_K8S_DEFAULT_CPU_LIMIT: optionalText,
+  SEALANT_K8S_DEFAULT_MEMORY_LIMIT: optionalText,
+  SEALANT_K8S_CERT_ISSUER_NAME: optionalText,
+  SEALANT_K8S_CERT_ISSUER_KIND: Schema.optionalKey(Schema.Literals(["Issuer", "ClusterIssuer"])),
+  SEALANT_K8S_GVISOR_RUNTIME_CLASS: optionalText,
+  SEALANT_K8S_STAGING_LOGICAL_ROOT: optionalText,
+  SEALANT_K8S_STAGING_MOUNT_PATH: optionalText,
+  SEALANT_K8S_READINESS_TIMEOUT_MS: Schema.optionalKey(Int(1000)),
   /** Workspace Pod `terminationGracePeriodSeconds` (sealantd's SIGTERM capture flush); default 120. */
-  SEALANT_K8S_TERMINATION_GRACE_SECONDS: z.coerce.number().int().min(1).optional(),
-  SEALANT_K8S_CAPTURE_TERMINATION_GRACE_SECONDS: z.coerce.number().int().min(1).optional(),
-  SEALANT_K8S_TOPOLOGY_SPREAD: z.stringbool().or(z.boolean()).optional(),
+  SEALANT_K8S_TERMINATION_GRACE_SECONDS: Schema.optionalKey(Int(1)),
+  SEALANT_K8S_CAPTURE_TERMINATION_GRACE_SECONDS: Schema.optionalKey(Int(1)),
+  SEALANT_K8S_TOPOLOGY_SPREAD: Schema.optionalKey(Switch),
   /** JSON object of node labels workspace Pods must match. */
-  SEALANT_K8S_WORKSPACE_NODE_SELECTOR: z.string().trim().min(1).optional(),
+  SEALANT_K8S_WORKSPACE_NODE_SELECTOR: optionalText,
   /** Development/test only: kubeconfig path instead of in-cluster configuration. */
-  SEALANT_K8S_KUBECONFIG: z.string().trim().min(1).optional(),
+  SEALANT_K8S_KUBECONFIG: optionalText,
   // BuildKit Job image builder (defaults derive from the runtime namespace / registry settings).
-  SEALANT_K8S_BUILD_NAMESPACE: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_SERVICE_ACCOUNT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILDKIT_IMAGE: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_CPU_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_MEMORY_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_CPU_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_MEMORY_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_BUILD_TIMEOUT_MS: z.coerce.number().int().min(60_000).optional(),
-  SEALANT_K8S_BUILD_TTL_SECONDS: z.coerce.number().int().min(0).optional(),
-  SEALANT_K8S_REGISTRY_INSECURE: z.stringbool().or(z.boolean()).optional(),
+  SEALANT_K8S_BUILD_NAMESPACE: optionalText,
+  SEALANT_K8S_BUILD_SERVICE_ACCOUNT: optionalText,
+  SEALANT_K8S_BUILDKIT_IMAGE: optionalText,
+  SEALANT_K8S_BUILD_CPU_REQUEST: optionalText,
+  SEALANT_K8S_BUILD_MEMORY_REQUEST: optionalText,
+  SEALANT_K8S_BUILD_CPU_LIMIT: optionalText,
+  SEALANT_K8S_BUILD_MEMORY_LIMIT: optionalText,
+  SEALANT_K8S_BUILD_TIMEOUT_MS: Schema.optionalKey(Int(60_000)),
+  SEALANT_K8S_BUILD_TTL_SECONDS: Schema.optionalKey(Int(0)),
+  SEALANT_K8S_REGISTRY_INSECURE: Schema.optionalKey(Switch),
   // Workspace-scoped Docker: a rootless dind sidecar in a user-namespaced Pod. The opt-in itself
-  // (`SEALANT_K8S_DOCKER_ENABLED`) lives in `defaultRuntimeAdapterEnvSchema`, shared with the API.
-  SEALANT_K8S_DOCKER_IMAGE: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DOCKER_GRAPH_SIZE: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DOCKER_CPU_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DOCKER_MEMORY_REQUEST: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DOCKER_CPU_LIMIT: z.string().trim().min(1).optional(),
-  SEALANT_K8S_DOCKER_MEMORY_LIMIT: z.string().trim().min(1).optional(),
-});
+  // (`SEALANT_K8S_DOCKER_ENABLED`) lives in `defaultRuntimeAdapterEnvFields`, shared with the API.
+  SEALANT_K8S_DOCKER_IMAGE: optionalText,
+  SEALANT_K8S_DOCKER_GRAPH_SIZE: optionalText,
+  SEALANT_K8S_DOCKER_CPU_REQUEST: optionalText,
+  SEALANT_K8S_DOCKER_MEMORY_REQUEST: optionalText,
+  SEALANT_K8S_DOCKER_CPU_LIMIT: optionalText,
+  SEALANT_K8S_DOCKER_MEMORY_LIMIT: optionalText,
+};
 
 /**
  * Cloudflare runtime configuration surface (worker-only). The bridge Worker owns the sandboxes;
@@ -959,387 +1209,409 @@ export const kubernetesRuntimeEnvSchema = z.object({
  * `@sealant/workspaces`'s `cloudflareRuntimeConfigFromEnv`. All optional: only a deployment that
  * registers the cloudflare adapter sets these.
  */
-export const cloudflareRuntimeEnvSchema = z.object({
+const cloudflareRuntimeEnvFields = {
   /** Base URL of the bridge Worker (https://…); the adapter appends /v1/… routes. */
-  SEALANT_CF_BRIDGE_URL: z.string().trim().min(1).optional(),
+  SEALANT_CF_BRIDGE_URL: optionalText,
   /** Bearer token authenticating THIS control plane to the bridge Worker. */
-  SEALANT_CF_BRIDGE_TOKEN: z.string().trim().min(1).optional(),
-});
+  SEALANT_CF_BRIDGE_TOKEN: optionalText,
+};
 
-export const workerServerEnvSchema = databaseEnvSchema
-  .merge(jobQueueEnvSchema)
-  .merge(registryConnectionEnvSchema)
-  .merge(registryCredentialsEnvSchema)
-  .merge(githubApiEnvSchema)
-  .merge(githubAppEnvSchema)
-  .merge(credentialsEnvSchema)
-  .merge(workerRuntimeEnvSchema)
-  .merge(defaultRuntimeAdapterEnvSchema)
-  .merge(controlClientTlsEnvSchema)
-  .merge(kubernetesRuntimeEnvSchema)
-  .merge(cloudflareRuntimeEnvSchema)
-  .merge(microvmRuntimeEnvSchema)
-  .merge(workspaceImagePlatformEnvSchema)
-  .merge(resourceInstancesEnvSchema)
-  .merge(boatProviderEnvSchema)
-  .extend({
-    /**
-     * Where this worker keeps Boat's image-build journals. Set, this worker launches Boat
-     * workspaces, the way SEALANT_MICROVM_BUILD_ROLE_ARN makes it serve MicroVM ones: in the
-     * install's own Boat account (the env key, where it has one) and in every Boat account the
-     * install stores. It must outlive the worker. The resource gateway is not required: see
-     * SEALANT_BOAT_GATEWAY_HOST_ID.
-     */
-    SEALANT_BOAT_STATE_DIRECTORY: z
-      .string()
-      .startsWith("/")
-      .refine((value) => !value.includes("\0") && !value.endsWith("/"))
-      .optional(),
-    /**
-     * The `sealant-owner` of the saved images built in the install's own Boat account. Optional:
-     * without it sealant makes one once and keeps it in its database. An install that set it keeps
-     * it.
-     */
-    SEALANT_BOAT_BUILDER_OWNER: z.uuid().optional(),
-    /**
-     * The resource gateway: this stable id of the Docker host its containers run on, with
-     * SEALANT_BOAT_GATEWAY_RELAY_HOST and SEALANT_BOAT_GATEWAY_IMAGE. All three, or none. With
-     * them a Boat workspace reaches its project's resources (`@db`) through a gateway on this
-     * worker's Docker host, which must then be the deployment's default runtime. With none, Boat
-     * needs no Docker host: the worker serves workspaces created with `runtime.resources: "none"`
-     * and refuses any other Boat workspace before it is built (`gateway-unavailable`).
-     */
-    SEALANT_BOAT_GATEWAY_HOST_ID: z.uuid().optional(),
-    /**
-     * Where this worker reaches the gateways' published WireGuard ports (the Docker host's address
-     * as the worker sees it: `127.0.0.1` on the host itself). The worker carries every tunnel over
-     * the agent's HTTPS WebSocket and relays it here, so no Boat VM dials the gateway's host and
-     * that host needs no inbound port. (`SEALANT_BOAT_GATEWAY_ENDPOINT`, the address VMs dialled
-     * over UDP, is retired: a deployment that still sets it starts, and it is not read.)
-     */
-    SEALANT_BOAT_GATEWAY_RELAY_HOST: z
-      .ipv4()
-      .refine((value) => value !== "0.0.0.0", {
-        message:
+const boatWorkerEnvFields = {
+  /**
+   * Where this worker keeps Boat's image-build journals. Set, this worker launches Boat
+   * workspaces, the way SEALANT_MICROVM_BUILD_ROLE_ARN makes it serve MicroVM ones: in the
+   * install's own Boat account (the env key, where it has one) and in every Boat account the
+   * install stores. It must outlive the worker. The resource gateway is not required: see
+   * SEALANT_BOAT_GATEWAY_HOST_ID.
+   */
+  SEALANT_BOAT_STATE_DIRECTORY: Schema.optionalKey(AbsoluteFilePath),
+  /**
+   * The `sealant-owner` of the saved images built in the install's own Boat account. Optional:
+   * without it sealant makes one once and keeps it in its database. An install that set it keeps
+   * it.
+   */
+  SEALANT_BOAT_BUILDER_OWNER: Schema.optionalKey(Uuid),
+  /**
+   * The resource gateway: this stable id of the Docker host its containers run on, with
+   * SEALANT_BOAT_GATEWAY_RELAY_HOST and SEALANT_BOAT_GATEWAY_IMAGE. All three, or none. With
+   * them a Boat workspace reaches its project's resources (`@db`) through a gateway on this
+   * worker's Docker host, which must then be the deployment's default runtime. With none, Boat
+   * needs no Docker host: the worker serves workspaces created with `runtime.resources: "none"`
+   * and refuses any other Boat workspace before it is built (`gateway-unavailable`).
+   */
+  SEALANT_BOAT_GATEWAY_HOST_ID: Schema.optionalKey(Uuid),
+  /**
+   * Where this worker reaches the gateways' published WireGuard ports (the Docker host's address
+   * as the worker sees it: `127.0.0.1` on the host itself). The worker carries every tunnel over
+   * the agent's HTTPS WebSocket and relays it here, so no Boat VM dials the gateway's host and
+   * that host needs no inbound port. (`SEALANT_BOAT_GATEWAY_ENDPOINT`, the address VMs dialled
+   * over UDP, is retired: a deployment that still sets it starts, and it is not read.)
+   */
+  SEALANT_BOAT_GATEWAY_RELAY_HOST: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(IPV4),
+      Schema.makeFilter(
+        (value) =>
+          value !== "0.0.0.0" ||
           "SEALANT_BOAT_GATEWAY_RELAY_HOST must be the one address the worker reaches the gateways at, not 0.0.0.0: the gateway port is published on it.",
-      })
-      .optional(),
-    SEALANT_BOAT_GATEWAY_IMAGE: z
-      .string()
-      .regex(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/)
-      .optional(),
-    /**
-     * Boat image retention: whether this worker removes, per Boat account, the saved images
-     * (snapshots) it built that no workspace can use any more. Only a worker that launches Boat
-     * workspaces (SEALANT_BOAT_STATE_DIRECTORY) removes any. `false` keeps every image.
-     */
-    SEALANT_BOAT_IMAGE_GC_ENABLED: z
-      .union([z.boolean(), z.enum(["true", "false"]).transform((value) => value === "true")])
-      .default(true),
-    /** How often the Boat image retention pass runs; the first runs a minute after start. */
-    SEALANT_BOAT_IMAGE_GC_INTERVAL_MS: z.coerce.number().int().min(60_000).default(3_600_000),
-    /**
-     * How long a stopped or failed Boat workspace keeps the image it would start again from. Within
-     * it, the image its latest launch's spec plans to (with this sealant) is never removed.
-     */
-    SEALANT_BOAT_IMAGE_RESUME_DAYS: z.coerce.number().min(1).default(14),
-    /**
-     * An image no run has used for less than this (it became ready, or a run started on it or
-     * ended on it, more recently) is kept whatever else holds, so a rolled-back sealant finds its
-     * own.
-     */
-    SEALANT_BOAT_IMAGE_MIN_AGE_HOURS: z.coerce.number().min(1).default(24),
-  });
+      ),
+    ),
+  ),
+  SEALANT_BOAT_GATEWAY_IMAGE: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/)),
+  ),
+  /**
+   * Boat image retention: whether this worker removes, per Boat account, the saved images
+   * (snapshots) it built that no workspace can use any more. Only a worker that launches Boat
+   * workspaces (SEALANT_BOAT_STATE_DIRECTORY) removes any. `false` keeps every image.
+   */
+  SEALANT_BOAT_IMAGE_GC_ENABLED: withDefault(StrictBoolean, "true"),
+  /** How often the Boat image retention pass runs; the first runs a minute after start. */
+  SEALANT_BOAT_IMAGE_GC_INTERVAL_MS: withDefault(Int(60_000), "3600000"),
+  /**
+   * How long a stopped or failed Boat workspace keeps the image it would start again from. Within
+   * it, the image its latest launch's spec plans to (with this sealant) is never removed.
+   */
+  SEALANT_BOAT_IMAGE_RESUME_DAYS: withDefault(Finite(1), "14"),
+  /**
+   * An image no run has used for less than this (it became ready, or a run started on it or
+   * ended on it, more recently) is kept whatever else holds, so a rolled-back sealant finds its
+   * own.
+   */
+  SEALANT_BOAT_IMAGE_MIN_AGE_HOURS: withDefault(Finite(1), "24"),
+};
 
-export const workerEnvSchema = workerServerEnvSchema.superRefine((input, ctx) => {
-  addBoatProviderIssues(input, ctx);
-  addHostVmIssues(input, ctx);
-  // Per-workspace egress replaces the shared network, and its guard's settings mean nothing
-  // without it: a value set alone would look like a protection that is not there.
-  if (input.SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS === undefined) {
-    for (const key of DOCKER_EGRESS_DEPENDENTS) {
-      if (input[key] !== undefined)
-        ctx.addIssue({
-          code: "custom",
-          path: [key],
-          message: `${key} applies only with SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS, which puts each Docker workspace on its own network behind the private-range guard.`,
-        });
-    }
-  } else if (input.SEALANT_DOCKER_WORKSPACE_NETWORK !== undefined) {
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_DOCKER_WORKSPACE_NETWORK"],
-      message:
-        "SEALANT_DOCKER_WORKSPACE_NETWORK and SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS cannot both be set: a workspace on its own egress network never joins a shared one.",
-    });
-  }
-  // The resource gateway is optional, and all or nothing: its host, its image and where the worker
-  // relays every tunnel to it. With it, Boat workspaces reach project resources and the gateways
-  // run on this worker's Docker host. Without it, Boat needs no Docker host: the worker serves only
-  // workspaces created never to be linked to resources (`runtime.resources: "none"`).
-  const gatewayKeys = [
-    "SEALANT_BOAT_GATEWAY_HOST_ID",
-    "SEALANT_BOAT_GATEWAY_RELAY_HOST",
-    "SEALANT_BOAT_GATEWAY_IMAGE",
-  ] as const;
-  const missingGatewayKeys = gatewayKeys.filter((key) => input[key] === undefined);
-  if (missingGatewayKeys.length < gatewayKeys.length) {
-    for (const key of missingGatewayKeys)
-      ctx.addIssue({
-        code: "custom",
-        path: [key],
-        message: `Boat resource reconciliation requires ${key}${
-          key === "SEALANT_BOAT_GATEWAY_RELAY_HOST"
-            ? " (the address this worker reaches the gateways at, where it relays every tunnel it carries over HTTPS)"
-            : ""
-        }: the complete gateway configuration is ${gatewayKeys.join(", ")}, and ${missingGatewayKeys.join(", ")} ${
-          missingGatewayKeys.length === 1 ? "is" : "are"
-        } not set. Set all three, or none of them to run Boat without a resource gateway.`,
-      });
-    if (input.SEALANT_CREDENTIALS_KEY === undefined)
-      ctx.addIssue({
-        code: "custom",
-        path: ["SEALANT_CREDENTIALS_KEY"],
-        message:
-          "Boat resource reconciliation requires SEALANT_CREDENTIALS_KEY: each gateway's keys are sealed with it.",
-      });
-    if (!input.DOCKER_RUNTIME_ENABLED || input.DEFAULT_RUNTIME_ADAPTER !== "docker")
-      ctx.addIssue({
-        code: "custom",
-        message: "Boat resource reconciliation requires the Docker resource host.",
-      });
-  }
-  // The state directory is this worker launching Boat workspaces, with a resource gateway or
-  // without one, and with the install's own key or only stored accounts' keys.
-  if (
-    input.SEALANT_BOAT_STATE_DIRECTORY !== undefined &&
+const BOAT_GATEWAY_KEYS = [
+  "SEALANT_BOAT_GATEWAY_HOST_ID",
+  "SEALANT_BOAT_GATEWAY_RELAY_HOST",
+  "SEALANT_BOAT_GATEWAY_IMAGE",
+] as const;
+
+/**
+ * The resource gateway is optional, and all or nothing: its host, its image and where the worker
+ * relays every tunnel to it. With it, Boat workspaces reach project resources and the gateways run
+ * on this worker's Docker host. Without it, Boat needs no Docker host: the worker serves only
+ * workspaces created never to be linked to resources (`runtime.resources: "none"`). The state
+ * directory is this worker launching Boat workspaces, with a resource gateway or without one, and
+ * with the install's own key or only stored accounts' keys.
+ */
+const boatWorkerIssues = (
+  input: Readonly<Partial<Record<(typeof BOAT_GATEWAY_KEYS)[number], string>>> & {
+    readonly SEALANT_CREDENTIALS_KEY?: string;
+    readonly SEALANT_BOAT_STATE_DIRECTORY?: string;
+    readonly SEALANT_BOAT_BUILDER_OWNER?: string;
+    readonly DOCKER_RUNTIME_ENABLED: boolean;
+    readonly DEFAULT_RUNTIME_ADAPTER: string;
+  },
+): ReadonlyArray<EnvIssue> => {
+  const missingGatewayKeys = BOAT_GATEWAY_KEYS.filter((key) => input[key] === undefined);
+  const gatewayIssues: ReadonlyArray<EnvIssue> =
+    missingGatewayKeys.length === BOAT_GATEWAY_KEYS.length
+      ? []
+      : [
+          ...missingGatewayKeys.map((key) =>
+            issueAt(
+              key,
+              `Boat resource reconciliation requires ${key}${
+                key === "SEALANT_BOAT_GATEWAY_RELAY_HOST"
+                  ? " (the address this worker reaches the gateways at, where it relays every tunnel it carries over HTTPS)"
+                  : ""
+              }: the complete gateway configuration is ${BOAT_GATEWAY_KEYS.join(", ")}, and ${missingGatewayKeys.join(", ")} ${
+                missingGatewayKeys.length === 1 ? "is" : "are"
+              } not set. Set all three, or none of them to run Boat without a resource gateway.`,
+            ),
+          ),
+          ...(input.SEALANT_CREDENTIALS_KEY === undefined
+            ? [
+                issueAt(
+                  "SEALANT_CREDENTIALS_KEY",
+                  "Boat resource reconciliation requires SEALANT_CREDENTIALS_KEY: each gateway's keys are sealed with it.",
+                ),
+              ]
+            : []),
+          ...(!input.DOCKER_RUNTIME_ENABLED || input.DEFAULT_RUNTIME_ADAPTER !== "docker"
+            ? ["Boat resource reconciliation requires the Docker resource host."]
+            : []),
+        ];
+  return [
+    ...gatewayIssues,
+    ...(input.SEALANT_BOAT_STATE_DIRECTORY !== undefined &&
     input.SEALANT_CREDENTIALS_KEY === undefined
-  )
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_CREDENTIALS_KEY"],
-      message:
-        "Boat workspaces require SEALANT_CREDENTIALS_KEY: stored Boat keys and every run's bearer are sealed with it.",
-    });
-  if (
-    input.SEALANT_BOAT_BUILDER_OWNER !== undefined &&
+      ? [
+          issueAt(
+            "SEALANT_CREDENTIALS_KEY",
+            "Boat workspaces require SEALANT_CREDENTIALS_KEY: stored Boat keys and every run's bearer are sealed with it.",
+          ),
+        ]
+      : []),
+    ...(input.SEALANT_BOAT_BUILDER_OWNER !== undefined &&
     input.SEALANT_BOAT_STATE_DIRECTORY === undefined
-  )
-    ctx.addIssue({
-      code: "custom",
-      path: ["SEALANT_BOAT_STATE_DIRECTORY"],
-      message:
-        "Boat workspaces require SEALANT_BOAT_STATE_DIRECTORY, where the image-build journals live: SEALANT_BOAT_BUILDER_OWNER is set and this worker would build Boat images without it.",
-    });
-  addControlClientTlsIssue(input, ctx);
-  addRetiredMicrovmImageIssues(input, ctx);
-  if (
-    input.DEFAULT_RUNTIME_ADAPTER === "microvm" &&
-    input.SEALANT_MICROVM_BUILD_ROLE_ARN === undefined
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      message:
-        "DEFAULT_RUNTIME_ADAPTER=microvm requires SEALANT_MICROVM_BUILD_ROLE_ARN (and the rest of the SEALANT_MICROVM_* contract).",
-      path: ["SEALANT_MICROVM_BUILD_ROLE_ARN"],
-    });
-  }
-  if (
-    (input.DEFAULT_RUNTIME_ADAPTER === "k8s" || input.DEFAULT_RUNTIME_ADAPTER === "k3s") &&
-    input.SEALANT_K8S_NAMESPACE === undefined
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      message: `DEFAULT_RUNTIME_ADAPTER=${input.DEFAULT_RUNTIME_ADAPTER} requires SEALANT_K8S_NAMESPACE (and the rest of the SEALANT_K8S_* contract).`,
-      path: ["SEALANT_K8S_NAMESPACE"],
-    });
-  }
-  if (
-    input.SEALANT_K8S_NAMESPACE !== undefined &&
-    input.SEALANT_CONTROL_CLIENT_CERT_PATH === undefined
-  ) {
-    ctx.addIssue({
-      code: "custom",
-      message:
-        "A Kubernetes worker needs client TLS material (SEALANT_CONTROL_CLIENT_CERT_PATH / _KEY_PATH / SEALANT_CONTROL_CA_PATH) to reach sealantd.",
-      path: ["SEALANT_CONTROL_CLIENT_CERT_PATH"],
-    });
-  }
-  addRegistryCredentialsIssue(input.REGISTRY_USERNAME, input.REGISTRY_PASSWORD, ctx);
-  addRegistryConnectionIssue(input.REGISTRY_BASE_URL, input.REGISTRY_PUSH_REGISTRY, ctx);
-  addCredentialsKeyIssue(input.SEALANT_CREDENTIALS_KEY, ctx);
-  addGitHubAppCredentialsIssue(
-    input.GITHUB_APP_ID,
-    input.GITHUB_APP_PRIVATE_KEY,
-    input.GITHUB_APP_PRIVATE_KEY_PATH,
-    ctx,
-  );
+      ? [
+          issueAt(
+            "SEALANT_BOAT_STATE_DIRECTORY",
+            "Boat workspaces require SEALANT_BOAT_STATE_DIRECTORY, where the image-build journals live: SEALANT_BOAT_BUILDER_OWNER is set and this worker would build Boat images without it.",
+          ),
+        ]
+      : []),
+  ];
+};
+
+/** The default runtime's own contract, and the client TLS a Kubernetes worker needs. */
+const workerRuntimeContractIssues = (input: {
+  readonly DEFAULT_RUNTIME_ADAPTER: string;
+  readonly SEALANT_MICROVM_BUILD_ROLE_ARN?: string;
+  readonly SEALANT_K8S_NAMESPACE?: string;
+  readonly SEALANT_CONTROL_CLIENT_CERT_PATH?: string;
+}): ReadonlyArray<EnvIssue> => [
+  ...(input.DEFAULT_RUNTIME_ADAPTER === "microvm" &&
+  input.SEALANT_MICROVM_BUILD_ROLE_ARN === undefined
+    ? [
+        issueAt(
+          "SEALANT_MICROVM_BUILD_ROLE_ARN",
+          "DEFAULT_RUNTIME_ADAPTER=microvm requires SEALANT_MICROVM_BUILD_ROLE_ARN (and the rest of the SEALANT_MICROVM_* contract).",
+        ),
+      ]
+    : []),
+  ...((input.DEFAULT_RUNTIME_ADAPTER === "k8s" || input.DEFAULT_RUNTIME_ADAPTER === "k3s") &&
+  input.SEALANT_K8S_NAMESPACE === undefined
+    ? [
+        issueAt(
+          "SEALANT_K8S_NAMESPACE",
+          `DEFAULT_RUNTIME_ADAPTER=${input.DEFAULT_RUNTIME_ADAPTER} requires SEALANT_K8S_NAMESPACE (and the rest of the SEALANT_K8S_* contract).`,
+        ),
+      ]
+    : []),
+  ...(input.SEALANT_K8S_NAMESPACE !== undefined &&
+  input.SEALANT_CONTROL_CLIENT_CERT_PATH === undefined
+    ? [
+        issueAt(
+          "SEALANT_CONTROL_CLIENT_CERT_PATH",
+          "A Kubernetes worker needs client TLS material (SEALANT_CONTROL_CLIENT_CERT_PATH / _KEY_PATH / SEALANT_CONTROL_CA_PATH) to reach sealantd.",
+        ),
+      ]
+    : []),
+];
+
+/**
+ * A silent stretch shorter than the stall bound is a build that is still alive: the bound must fall
+ * inside the build's overall bound, or the build is stopped as too long before it could ever be
+ * found stalled.
+ */
+const imageBuildBoundIssues = (input: {
+  readonly WORKSPACE_IMAGE_BUILD_STALL_MS: number;
+  readonly WORKSPACE_IMAGE_BUILD_MAX_MS: number;
+}): ReadonlyArray<EnvIssue> =>
+  input.WORKSPACE_IMAGE_BUILD_STALL_MS >= input.WORKSPACE_IMAGE_BUILD_MAX_MS
+    ? [
+        issueAt(
+          "WORKSPACE_IMAGE_BUILD_STALL_MS",
+          `WORKSPACE_IMAGE_BUILD_STALL_MS (${String(input.WORKSPACE_IMAGE_BUILD_STALL_MS)}) must be shorter than WORKSPACE_IMAGE_BUILD_MAX_MS (${String(input.WORKSPACE_IMAGE_BUILD_MAX_MS)}).`,
+        ),
+      ]
+    : [];
+
+const workerEnvFields = Schema.Struct({
+  ...databaseEnvFields,
+  ...jobQueueEnvFields,
+  ...registryConnectionEnvFields,
+  ...registryCredentialsEnvFields,
+  ...githubApiEnvFields,
+  ...githubAppEnvFields,
+  ...credentialsEnvFields,
+  ...bakedImagesEnvFields,
+  ...workerRuntimeEnvFields,
+  ...defaultRuntimeAdapterEnvFields,
+  ...controlClientTlsEnvFields,
+  ...kubernetesRuntimeEnvFields,
+  ...cloudflareRuntimeEnvFields,
+  ...microvmRuntimeEnvFields,
+  ...workspaceImagePlatformEnvFields,
+  ...resourceInstancesEnvFields,
+  ...boatProviderEnvFields,
+  ...boatWorkerEnvFields,
 });
 
-export type WorkerEnv = z.infer<typeof workerEnvSchema>;
+export const workerEnvSchema = workerEnvFields.check(
+  crossFieldRules<typeof workerEnvFields.Type>(
+    boatProviderIssues,
+    hostVmIssues,
+    dockerEgressIssues,
+    boatWorkerIssues,
+    controlClientTlsIssues,
+    retiredMicrovmImageIssues,
+    workerRuntimeContractIssues,
+    registryCredentialsIssues,
+    registryConnectionIssues,
+    credentialsKeyIssues,
+    gitHubAppCredentialsIssues,
+    imageBuildBoundIssues,
+  ),
+);
 
-const resolveWorkerGitHubPrivateKey = (input: WorkerEnv): WorkerEnv => {
-  if (input.GITHUB_APP_PRIVATE_KEY_PATH === undefined) {
-    return input;
-  }
+/** The worker's settings. `GITHUB_APP_PRIVATE_KEY` holds the key file's contents when a path is set. */
+export type WorkerEnv = typeof workerEnvSchema.Type;
 
-  const privateKeyPath = expandEnvironmentPath(input.GITHUB_APP_PRIVATE_KEY_PATH);
-  const privateKey = readFileSync(privateKeyPath, "utf8");
+/** The worker's settings from the current `ConfigProvider`, with the GitHub App key file read. */
+export const workerEnvConfig: Config.Config<WorkerEnv> = settingsConfig(workerEnvSchema).pipe(
+  Config.mapEffect(withGitHubPrivateKey),
+);
 
-  return {
-    ...input,
-    GITHUB_APP_PRIVATE_KEY: privateKey,
-    GITHUB_APP_PRIVATE_KEY_PATH: privateKeyPath,
-  };
-};
+/** The worker's settings from a record, validated only: no file is read. Throws a `SchemaError`. */
+export const parseWorkerEnv: (input: EnvRecord) => WorkerEnv = settingsFromRecord(workerEnvSchema);
 
-export const parseWorkerEnv = (input: NodeJS.ProcessEnv): WorkerEnv => {
-  const runtimeEnv = createEnv({
-    server: workerServerEnvSchema.shape,
-    runtimeEnv: applyRenamedEnvAliases(input),
-    emptyStringAsUndefined: true,
-  });
+// -----------------------------------------------------------------------------
+// The SSH gateway
+// -----------------------------------------------------------------------------
 
-  return resolveWorkerGitHubPrivateKey(workerEnvSchema.parse(runtimeEnv));
-};
-
-export const sshGatewayCoreEnvSchema = z.object({
+const sshGatewayCoreEnvFields = {
   // Loopback by default: the gateway runs with host networking in compose, so binding wider than
   // 127.0.0.1 exposes it publicly — that must be an explicit opt-in, not a default.
-  SSH_GATEWAY_HOST: z.string().trim().min(1).default("127.0.0.1"),
-  SSH_GATEWAY_PORT: z.coerce.number().int().min(1).max(65535).default(2222),
-  SSH_GATEWAY_BANNER: z
-    .string()
-    .default(
-      "Welcome to Sealant Workspace Gateway. This session is routed through Sealant infrastructure.",
-    ),
+  SSH_GATEWAY_HOST: withDefault(Text, "127.0.0.1"),
+  SSH_GATEWAY_PORT: withDefault(Port, "2222"),
+  SSH_GATEWAY_BANNER: withDefault(
+    Schema.String,
+    "Welcome to Sealant Workspace Gateway. This session is routed through Sealant infrastructure.",
+  ),
   // Defaults match the containerized layout (compose mounts a `gateway-keys` volume at /keys);
   // host runs override both paths explicitly.
-  SSH_GATEWAY_HOST_KEY_PATH: z.string().trim().min(1).default("/keys/ssh_gateway_host_key"),
+  SSH_GATEWAY_HOST_KEY_PATH: withDefault(Text, "/keys/ssh_gateway_host_key"),
   // Opt-in first-boot provisioning: generate an ed25519 host key at SSH_GATEWAY_HOST_KEY_PATH when
   // the file is missing instead of refusing to start. An existing key is never overwritten, so the
   // gateway's host identity is stable once created.
-  SSH_GATEWAY_HOST_KEY_AUTOGENERATE: z.stringbool().default(false),
-  SSH_GATEWAY_ALLOWED_KEYS_FILE: z.string().trim().min(1).default("/keys/gateway_allowed_keys"),
-  SSH_GATEWAY_WORKSPACE_USERNAME_PREFIX: z.string().trim().min(1).default("ws"),
+  SSH_GATEWAY_HOST_KEY_AUTOGENERATE: withDefault(Switch, "false"),
+  SSH_GATEWAY_ALLOWED_KEYS_FILE: withDefault(Text, "/keys/gateway_allowed_keys"),
+  SSH_GATEWAY_WORKSPACE_USERNAME_PREFIX: withDefault(Text, "ws"),
   // Limits before login, as sshd's (LoginGraceTime, MaxAuthTries, MaxStartups,
   // PerSourceMaxStartups, and a key lookup budget per source address in the role of
   // PerSourcePenalties). The port may be published to the internet, and every key the gateway does
   // not know costs a lookup in the API's budget.
-  SSH_GATEWAY_LOGIN_GRACE_SECONDS: z.coerce.number().int().min(1).default(60),
-  SSH_GATEWAY_MAX_AUTH_TRIES: z.coerce.number().int().min(1).default(6),
-  SSH_GATEWAY_MAX_STARTUPS: z.coerce.number().int().min(1).default(100),
-  SSH_GATEWAY_PER_SOURCE_MAX_STARTUPS: z.coerce.number().int().min(1).default(10),
+  SSH_GATEWAY_LOGIN_GRACE_SECONDS: withDefault(Int(1), "60"),
+  SSH_GATEWAY_MAX_AUTH_TRIES: withDefault(Int(1), "6"),
+  SSH_GATEWAY_MAX_STARTUPS: withDefault(Int(1), "100"),
+  SSH_GATEWAY_PER_SOURCE_MAX_STARTUPS: withDefault(Int(1), "10"),
   // 0 turns the per-source budget off.
-  SSH_GATEWAY_PER_SOURCE_KEY_LOOKUPS_PER_MINUTE: z.coerce.number().int().min(0).default(60),
+  SSH_GATEWAY_PER_SOURCE_KEY_LOOKUPS_PER_MINUTE: withDefault(Int(0), "60"),
   // How often a logged-in connection is asked about again; one whose key was removed is ended. 0
   // turns it off (a removed key then ends a connection at its next channel).
-  SSH_GATEWAY_KEY_RECHECK_SECONDS: z.coerce.number().int().min(0).default(60),
-  CORE_API_BASE_URL: z.string().url().default("http://127.0.0.1:4000"),
+  SSH_GATEWAY_KEY_RECHECK_SECONDS: withDefault(Int(0), "60"),
+  CORE_API_BASE_URL: withDefault(Url, "http://127.0.0.1:4000"),
+};
+
+/** What the gateway's first-boot host key provisioning reads, before the key file must exist. */
+export const sshGatewayHostKeyEnvSchema = Schema.Struct({
+  SSH_GATEWAY_HOST_KEY_PATH: sshGatewayCoreEnvFields.SSH_GATEWAY_HOST_KEY_PATH,
+  SSH_GATEWAY_HOST_KEY_AUTOGENERATE: sshGatewayCoreEnvFields.SSH_GATEWAY_HOST_KEY_AUTOGENERATE,
 });
 
-export const sshGatewayServerEnvSchema = runtimeEnvSchema
-  .pick({
-    NODE_ENV: true,
-  })
-  .merge(
-    workspaceSshGatewayEnvSchema
-      .pick({
-        WORKSPACE_SSH_GATEWAY_TOKEN: true,
-      })
-      .extend({
-        WORKSPACE_SSH_GATEWAY_TOKEN: z.string().trim().min(1),
-      }),
-  )
-  .merge(sshGatewayCoreEnvSchema)
-  .merge(controlClientTlsEnvSchema)
-  .merge(microvmRuntimeEnvSchema);
+export type SshGatewayHostKeyEnv = typeof sshGatewayHostKeyEnvSchema.Type;
 
-export const sshGatewayEnvSchema = sshGatewayServerEnvSchema.superRefine((input, ctx) => {
-  addControlClientTlsIssue(input, ctx);
+export const sshGatewayHostKeyEnvConfig: Config.Config<SshGatewayHostKeyEnv> = settingsConfig(
+  sshGatewayHostKeyEnvSchema,
+);
+
+export const parseSshGatewayHostKeyEnv: (input: EnvRecord) => SshGatewayHostKeyEnv =
+  settingsFromRecord(sshGatewayHostKeyEnvSchema);
+
+const sshGatewayEnvFields = Schema.Struct({
+  ...runtimeEnvFields,
+  WORKSPACE_SSH_GATEWAY_TOKEN: Text,
+  ...sshGatewayCoreEnvFields,
+  ...controlClientTlsEnvFields,
+  ...microvmRuntimeEnvFields,
 });
 
-export type SshGatewayEnv = z.infer<typeof sshGatewayEnvSchema>;
+export const sshGatewayEnvSchema = sshGatewayEnvFields.check(
+  crossFieldRules<typeof sshGatewayEnvFields.Type>(controlClientTlsIssues),
+);
+
+export type SshGatewayEnv = typeof sshGatewayEnvSchema.Type;
 export type HydratedSshGatewayEnv = SshGatewayEnv & {
   readonly SSH_GATEWAY_HOST_KEY: string;
   readonly SSH_GATEWAY_ALLOWED_KEYS: string;
 };
 
-const readOptionalKeyFile = (filePath: string): string => {
-  // The static allowlist is optional now that the gateway can resolve keys from the API: a missing
-  // file means "no file-based keys", not a broken deployment. Other read errors still throw.
-  try {
-    return readFileSync(filePath, "utf8");
-  } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
-      return "";
-    }
-
-    throw error;
-  }
-};
-
-const hydrateSshGatewayFileContents = (input: SshGatewayEnv): HydratedSshGatewayEnv => {
+/**
+ * The gateway's settings with its key files read: the host key, which must exist, and the static
+ * allowlist, which may not. The static allowlist is optional now that the gateway resolves keys
+ * from the API: a missing file means "no file-based keys", not a broken deployment.
+ */
+const hydrateSshGatewayFileContents = (
+  input: SshGatewayEnv,
+): Effect.Effect<HydratedSshGatewayEnv, Config.ConfigError> => {
   const hostKeyPath = expandEnvironmentPath(input.SSH_GATEWAY_HOST_KEY_PATH);
   const allowedKeysPath = expandEnvironmentPath(input.SSH_GATEWAY_ALLOWED_KEYS_FILE);
-
-  return {
-    ...input,
-    SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
-    SSH_GATEWAY_ALLOWED_KEYS_FILE: allowedKeysPath,
+  return Effect.gen(function* () {
     // The host key stays strictly required — the server cannot start without it.
-    SSH_GATEWAY_HOST_KEY: readFileSync(hostKeyPath, "utf8"),
-    SSH_GATEWAY_ALLOWED_KEYS: readOptionalKeyFile(allowedKeysPath),
-  };
-};
-
-export const parseSshGatewayEnv = (input: NodeJS.ProcessEnv): HydratedSshGatewayEnv => {
-  // createEnv already validates against the full schema shape (there are no cross-field
-  // refinements here) — re-parsing its output would double-apply transforms like z.stringbool().
-  const runtimeEnv = createEnv({
-    server: sshGatewayServerEnvSchema.shape,
-    runtimeEnv: applyRenamedEnvAliases(input),
-    emptyStringAsUndefined: true,
+    const hostKey = yield* Effect.try({
+      try: () => readFileSync(hostKeyPath, "utf8"),
+      catch: (cause) => unreadableFile("SSH_GATEWAY_HOST_KEY_PATH", hostKeyPath, cause),
+    });
+    const allowedKeys = yield* Effect.try({
+      try: () => {
+        try {
+          return readFileSync(allowedKeysPath, "utf8");
+        } catch (error) {
+          if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+          throw error;
+        }
+      },
+      catch: (cause) => unreadableFile("SSH_GATEWAY_ALLOWED_KEYS_FILE", allowedKeysPath, cause),
+    });
+    return {
+      ...input,
+      SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
+      SSH_GATEWAY_ALLOWED_KEYS_FILE: allowedKeysPath,
+      SSH_GATEWAY_HOST_KEY: hostKey,
+      SSH_GATEWAY_ALLOWED_KEYS: allowedKeys,
+    };
   });
-
-  return hydrateSshGatewayFileContents(runtimeEnv);
 };
 
-const parseCsv = (value: string): Array<string> => {
-  return value
+/** The gateway's settings from the current `ConfigProvider`, with its key files read. */
+export const sshGatewayEnvConfig: Config.Config<HydratedSshGatewayEnv> = settingsConfig(
+  sshGatewayEnvSchema,
+).pipe(Config.mapEffect(hydrateSshGatewayFileContents));
+
+// -----------------------------------------------------------------------------
+// The web app's auth
+// -----------------------------------------------------------------------------
+
+const parseCsv = (value: string): Array<string> =>
+  value
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
-};
 
-export const authEnvSchema = runtimeEnvSchema.merge(
-  z.object({
-    BETTER_AUTH_APP_NAME: z.string().trim().min(1).default("Sealant"),
-    BETTER_AUTH_SECRET: z.string().trim().min(32).optional(),
-    BETTER_AUTH_URL: z.string().url().optional(),
-    BETTER_AUTH_TRUSTED_ORIGINS: z
-      .string()
-      .default("")
-      .transform((value) => parseCsv(value)),
-  }),
-);
+export const authEnvSchema = Schema.Struct({
+  ...runtimeEnvFields,
+  BETTER_AUTH_APP_NAME: withDefault(Text, "Sealant"),
+  BETTER_AUTH_SECRET: Schema.optionalKey(Schema.Trim.check(Schema.isMinLength(32))),
+  BETTER_AUTH_URL: Schema.optionalKey(Url),
+  BETTER_AUTH_TRUSTED_ORIGINS: withDefault(
+    Schema.String.pipe(
+      Schema.decodeTo(Schema.Array(Schema.String), {
+        decode: SchemaGetter.transform(parseCsv),
+        encode: SchemaGetter.transform((origins: ReadonlyArray<string>) => origins.join(",")),
+      }),
+    ),
+    "",
+  ),
+});
 
-export type AuthEnv = z.infer<typeof authEnvSchema>;
+export type AuthEnv = typeof authEnvSchema.Type;
 
-export const parseAuthEnv = (input: Record<string, string | undefined>): AuthEnv => {
-  const env = authEnvSchema.parse(input);
+const decodeAuthEnv = settingsFromRecord(authEnvSchema);
 
-  if (env.BETTER_AUTH_URL !== undefined) {
-    return env;
-  }
-
-  if (env.NODE_ENV === "production") {
-    return env;
-  }
-
+/**
+ * The web app's auth settings from a record (the web app is no Effect program: it passes its own
+ * environment). Outside production, an unset `BETTER_AUTH_URL` is this host on `PORT`.
+ */
+export const parseAuthEnv = (input: EnvRecord): AuthEnv => {
+  const env = decodeAuthEnv(input);
+  if (env.BETTER_AUTH_URL !== undefined || env.NODE_ENV === "production") return env;
   return {
     ...env,
     BETTER_AUTH_URL:
-      input.PORT === undefined ? "http://localhost:3000" : `http://localhost:${input.PORT}`,
+      input["PORT"] === undefined ? "http://localhost:3000" : `http://localhost:${input["PORT"]}`,
   };
 };

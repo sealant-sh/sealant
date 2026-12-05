@@ -77,7 +77,6 @@ afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const SERVICE_KEY = `slt_exec_overlap_${randomUUID()}`;
-process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const TARGET: SealantTarget = { kind: "docker-exec", containerId: "c1", socketPath: "/s" };
 /** What the changes reading prints: a diff, the separator, a name-status list. */
@@ -317,6 +316,7 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
     const api = await gateControlPlane(
       controlPlaneRoutes({
         handlers: Layer.mergeAll(handlers, RunsHandlersLive),
+        env: { SEALANT_SERVICE_KEYS: SERVICE_KEY },
         provides: Layer.mergeAll(
           dbLayer,
           RunRepoLive.pipe(Layer.provide(dbLayer)),

@@ -2,55 +2,91 @@ import {
   bundledRelease,
   describeSetting,
   makeProcessErrors,
-  observabilitySettingFromEnv,
+  observabilitySettingConfig,
 } from "@sealant/observability";
+import { sshGatewayEnvConfig, sshGatewayHostKeyEnvConfig } from "@sealant/validators/env";
 import { targetDerivationOptionsFromEnv } from "@sealant/workspaces";
+import { Cause, Effect, Exit, Schema } from "effect";
 
 import { parseAuthorizedKeys } from "./authorized-keys.js";
 import { startSshGatewayServer } from "./gateway-server.js";
+import { ensureSshGatewayHostKey } from "./host-key.js";
 import { createPrincipalResolver } from "./principal-resolver.js";
-import { env } from "./runtime-env.js";
 
 // Entry point responsibilities:
 // 1) Load/validate configuration and key material.
 // 2) Start SSH gateway listener.
 // 3) Handle process shutdown cleanly.
 
-// Load the static gateway allowlist once at startup (no hot-reload; deterministic per process
-// start). This is the operator break-glass path — user keys resolve dynamically via the API, so
-// an empty (or missing) file is a valid configuration now.
-const allowedClientKeys = parseAuthorizedKeys(env.SSH_GATEWAY_ALLOWED_KEYS);
+/** EX_CONFIG from sysexits(3): the process was started with configuration it refuses. */
+const EX_CONFIG = 78;
 
-if (allowedClientKeys.length === 0) {
-  console.warn("[ssh-gateway] static allowlist is empty; relying on API key lookup only.");
-}
+/** The gateway's first-boot host key could not be written. */
+class HostKeyProvisionError extends Schema.TaggedError<HostKeyProvisionError>()(
+  "HostKeyProvisionError",
+  { message: Schema.String },
+) {}
 
-// DB-registered keys (ssh_keys table) resolve per connection through the API — a newly added key
-// works immediately, no gateway restart.
-const lookupPrincipal = createPrincipalResolver({
-  apiBaseUrl: env.CORE_API_BASE_URL,
-  gatewayToken: env.WORKSPACE_SSH_GATEWAY_TOKEN,
-});
-
-console.log("[ssh-gateway] starting", {
-  host: env.SSH_GATEWAY_HOST,
-  port: env.SSH_GATEWAY_PORT,
-  coreApiBaseUrl: env.CORE_API_BASE_URL,
-  usernamePrefix: env.SSH_GATEWAY_WORKSPACE_USERNAME_PREFIX,
-  allowedClientKeys: allowedClientKeys.length,
-});
-
-const main = async () => {
-  // Errors at the gateway's boundaries go to Sentry when SENTRY_DSN is set, redacted.
-  const observability = makeProcessErrors(
-    observabilitySettingFromEnv(process.env, {
+/**
+ * The gateway's settings, read through `Config` from the environment when the process starts,
+ * never at import. Opt-in first-boot host key generation runs first: reading the settings reads
+ * the key file and refuses to start without it.
+ */
+const loadSettings = Effect.gen(function* () {
+  const hostKey = yield* sshGatewayHostKeyEnvConfig;
+  yield* Effect.try({
+    try: () => ensureSshGatewayHostKey(hostKey),
+    catch: (cause) =>
+      new HostKeyProvisionError({
+        message: `the host key could not be provisioned: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
+  });
+  return {
+    env: yield* sshGatewayEnvConfig,
+    observability: yield* observabilitySettingConfig({
       serviceName: "sealant-ssh-gateway",
       buildRelease: bundledRelease(),
     }),
-  );
+  };
+});
+
+const main = async () => {
+  const loaded = await Effect.runPromiseExit(loadSettings);
+  if (Exit.isFailure(loaded)) {
+    console.error(`[ssh-gateway] refused to start: ${Cause.pretty(loaded.cause)}`);
+    process.exit(EX_CONFIG);
+  }
+  const { env } = loaded.value;
+
+  // Load the static gateway allowlist once at startup (no hot-reload; deterministic per process
+  // start). This is the operator break-glass path — user keys resolve dynamically via the API, so
+  // an empty (or missing) file is a valid configuration now.
+  const allowedClientKeys = parseAuthorizedKeys(env.SSH_GATEWAY_ALLOWED_KEYS);
+
+  if (allowedClientKeys.length === 0) {
+    console.warn("[ssh-gateway] static allowlist is empty; relying on API key lookup only.");
+  }
+
+  // DB-registered keys (ssh_keys table) resolve per connection through the API — a newly added
+  // key works immediately, no gateway restart.
+  const lookupPrincipal = createPrincipalResolver({
+    apiBaseUrl: env.CORE_API_BASE_URL,
+    gatewayToken: env.WORKSPACE_SSH_GATEWAY_TOKEN,
+  });
+
+  console.log("[ssh-gateway] starting", {
+    host: env.SSH_GATEWAY_HOST,
+    port: env.SSH_GATEWAY_PORT,
+    coreApiBaseUrl: env.CORE_API_BASE_URL,
+    usernamePrefix: env.SSH_GATEWAY_WORKSPACE_USERNAME_PREFIX,
+    allowedClientKeys: allowedClientKeys.length,
+  });
+
+  // Errors at the gateway's boundaries go to Sentry when SENTRY_DSN is set, redacted.
+  const observability = makeProcessErrors(loaded.value.observability);
   console.log(`[ssh-gateway] ${describeSetting(observability.setting)}`);
 
-  // Start the SSH server with fully-resolved config values from env.ts.
+  // Start the SSH server with the fully-resolved settings.
   const runtime = await startSshGatewayServer({
     host: env.SSH_GATEWAY_HOST,
     port: env.SSH_GATEWAY_PORT,

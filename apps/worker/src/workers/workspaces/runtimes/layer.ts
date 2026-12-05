@@ -9,8 +9,10 @@ import {
 import { logFailure } from "@sealant/observability";
 import { createGitHubSourceIntegration } from "@sealant/source-integrations";
 import {
+  bakedImagesFromEnv,
   CloudflareRuntimeAdapter,
   cloudflareRuntimeConfigFromEnv,
+  createHostDirectoryLaunchMaterialStager,
   createDefaultEventStreamOpener,
   createDockerCommandRunner,
   createDockerPipeRunner,
@@ -23,6 +25,7 @@ import {
   daemonSentryConfigFromEnv,
   databaseHostVmDiskRecords,
   DockerRuntimeAdapter,
+  dotfilesStagingRoot,
   formatMemoryBytes,
   hostVmDirectoryFor,
   HostVmRuntimeAdapter,
@@ -88,7 +91,9 @@ export const make: Effect.Effect<
   const controlChannel = liveControlChannel(run);
 
   // Where workspace daemons report (`SEALANTD_SENTRY_DSN`); unset, they export nothing.
-  const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
+  const daemonTelemetry = daemonSentryConfigFromEnv(env);
+  // The images every workspace image copies sealant's binaries from: the pins, or the operator's.
+  const images = bakedImagesFromEnv(env);
   yield* Effect.logInfo(
     daemonTelemetry === undefined
       ? "workspace daemon telemetry: off (no SEALANTD_SENTRY_DSN)"
@@ -131,6 +136,7 @@ export const make: Effect.Effect<
             }),
             imageBuilder: new MicrovmWorkspaceImageBuilder({
               api: imageApi,
+              images,
               artifacts: createS3MicrovmArtifactStore({
                 region: microvmConfig.region,
                 bucket: microvmConfig.build.artifactBucket,
@@ -176,9 +182,13 @@ export const make: Effect.Effect<
           };
           return [new K8sRuntimeAdapter(shared), new K3sRuntimeAdapter(shared)];
         })();
+  // Boot material is staged where the runtime reads it: a Kubernetes Secret, or a host directory
+  // under the control-socket directory the Docker daemon's host shares with this worker.
   const launchMaterialStager =
     kubernetesConfig === undefined
-      ? undefined
+      ? createHostDirectoryLaunchMaterialStager(
+          dotfilesStagingRoot(env.WORKSPACE_CONTROL_SOCKET_HOST_DIR),
+        )
       : createKubernetesLaunchMaterialStager(kubernetesConfig);
   // Kubernetes workers build images with a rootless BuildKit Job that pushes to the registry — no
   // Docker socket. Docker workers keep `docker build/save` + `docker load/tag/push`.
@@ -188,6 +198,7 @@ export const make: Effect.Effect<
       ? undefined
       : new KubernetesWorkspaceImageBuilder({
           config: kubernetesBuildConfig,
+          images,
           // What the workspace Pods run on (kubernetesImagePlatform), in the same node pool.
           platform:
             kubernetesConfig?.imagePlatform ??
@@ -464,6 +475,7 @@ export const make: Effect.Effect<
         createDockerWorkspaceImageBuilder({
           registryClient,
           platform,
+          images,
           stallTimeoutMs: env.WORKSPACE_IMAGE_BUILD_STALL_MS,
           ...(env.WORKSPACE_IMAGE_BUILD_CACHE_DIR === undefined
             ? {}

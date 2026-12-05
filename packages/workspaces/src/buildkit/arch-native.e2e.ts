@@ -17,7 +17,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { HARNESS_VERSIONS } from "../harness/integrations.js";
 import { ARCHLINUXARM_MIRRORLIST } from "./archlinuxarm.js";
-import { compileWorkspaceBuildSpec, type BuildkitCommandRunner } from "./buildkit-builder.js";
+import {
+  bakedImagesFromEnv,
+  compileWorkspaceBuildSpec,
+  type BuildkitCommandRunner,
+} from "./buildkit-builder.js";
 import { knownWorkspacePackageIds } from "./package-catalog.js";
 import { dockerDaemonImagePlatform } from "./platform.js";
 
@@ -136,6 +140,7 @@ describe("an Arch workspace image on the Docker daemon's architecture", () => {
   beforeAll(async () => {
     platform = await dockerDaemonImagePlatform(docker);
     const result = await compileWorkspaceBuildSpec({
+      images: bakedImagesFromEnv(process.env),
       blueprint,
       platform,
       options: { commandRunner: docker, emitTarball: false },

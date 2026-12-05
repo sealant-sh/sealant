@@ -27,11 +27,12 @@ import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { Effect, Exit, Layer, Schema } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+import type { ApiEnv } from "../../config/service.js";
+
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
 afterAll(() => databases.close());
-
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 /** Fixture keys only: the fake Boat accepts the account key; the install key is another. */
@@ -97,6 +98,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
       | BoatInstallRepo
       | BoatKeyProofRepo
       | CredentialCipher
+      | ApiEnv
       | SealantDB
     >,
   ) =>
@@ -113,6 +115,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
           ).pipe(
             Layer.provideMerge(Layer.succeed(SealantDB, db)),
             Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
+            Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
           ),
         ),
         Effect.provideService(availability.BoatConfigured, true),
@@ -139,6 +142,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
       | BoatInstallRepo
       | BoatKeyProofRepo
       | CredentialCipher
+      | ApiEnv
       | SealantDB
     >,
   ) => run(Effect.flip(effect));

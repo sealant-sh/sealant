@@ -9,7 +9,7 @@ import { parseGitHubInstallationRepositoryAuthRef } from "@sealant/source-integr
 import type { NewWorkspace } from "@sealant/validators";
 import { Effect } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 import { gitHubWebHostOf, urlIsInstallationRepository } from "./credential-destinations.js";
 
@@ -38,6 +38,7 @@ export const validateClientSuppliedAuthRefs = (input: {
   readonly spec: NewWorkspace;
 }) => {
   return Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const refs: Array<{
       readonly label: string;
       readonly authRef: string;

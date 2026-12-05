@@ -87,21 +87,21 @@ export interface LaunchMaterialStager {
 /**
  * Where staged dotfiles archive dirs must live. `docker run -v` resolves paths on the DAEMON'S
  * host filesystem: a worker running inside the self-host compose stack must write through the
- * control-socket directory — the one path the stack bind-mounts at the SAME location on both
- * sides — or the workspace receives an empty mount and boot aborts. A host-run worker (dev,
- * tests) stages in the system tmpdir as before.
+ * control-socket directory (`WORKSPACE_CONTROL_SOCKET_HOST_DIR`) — the one path the stack
+ * bind-mounts at the SAME location on both sides — or the workspace receives an empty mount and
+ * boot aborts. A host-run worker (dev, tests) stages in the system tmpdir as before.
  */
-export const dotfilesStagingRoot = (): string => {
-  const shared = process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"];
-  return shared === undefined || shared === "" ? tmpdir() : join(shared, "_dotfiles");
-};
+export const dotfilesStagingRoot = (controlSocketHostDir: string | undefined): string =>
+  controlSocketHostDir === undefined || controlSocketHostDir === ""
+    ? tmpdir()
+    : join(controlSocketHostDir, "_dotfiles");
 
-const dotfilesStagingDir = (runId: string | null): string =>
-  join(dotfilesStagingRoot(), `sealant-dotfiles-${runId ?? "unkeyed"}`);
+const dotfilesStagingDir = (root: string, runId: string | null): string =>
+  join(root, `sealant-dotfiles-${runId ?? "unkeyed"}`);
 
 /** Where the transient secret env file is staged; same daemon-host constraint as dotfiles. */
-const secretEnvStagingDir = (runId: string | null): string =>
-  join(dotfilesStagingRoot(), `sealant-secret-env-${runId ?? "unkeyed"}`);
+const secretEnvStagingDir = (root: string, runId: string | null): string =>
+  join(root, `sealant-secret-env-${runId ?? "unkeyed"}`);
 
 /**
  * Stage the spec's dotfiles archives into a host directory the adapter bind-mounts read-only:
@@ -112,6 +112,7 @@ const secretEnvStagingDir = (runId: string | null): string =>
  * again from that. Returns undefined when there is nothing to stage.
  */
 const stageDotfilesArchives = async (
+  root: string,
   spec: NewWorkspace,
   runId: string | null,
 ): Promise<string | undefined> => {
@@ -120,7 +121,7 @@ const stageDotfilesArchives = async (
   }
   const archives = spec.runtime.dotfilesArchives;
 
-  const directory = dotfilesStagingDir(runId);
+  const directory = dotfilesStagingDir(root, runId);
   await rm(directory, { recursive: true, force: true });
   await mkdir(directory, { recursive: true });
 
@@ -138,10 +139,11 @@ const stageDotfilesArchives = async (
  * launch overwrites its own staging. The caller removes it the moment the workspace is ready.
  */
 const stageSecretEnv = async (
+  root: string,
   secretEnv: Readonly<Record<string, string>>,
   runId: string | null,
 ): Promise<string> => {
-  const directory = secretEnvStagingDir(runId);
+  const directory = secretEnvStagingDir(root, runId);
   await rm(directory, { recursive: true, force: true });
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const file = join(directory, "env.json");
@@ -150,33 +152,40 @@ const stageSecretEnv = async (
   return directory;
 };
 
-/** Best-effort removal of the staged secret env; safe to call when nothing was staged. */
-export const removeStagedSecretEnv = (runId: string | null): Promise<void> =>
-  rm(secretEnvStagingDir(runId), { recursive: true, force: true });
+/** Best-effort removal of the staged secret env dir under `root`; safe when nothing was staged. */
+export const removeStagedSecretEnv = (root: string, runId: string | null): Promise<void> =>
+  rm(secretEnvStagingDir(root, runId), { recursive: true, force: true });
 
-/** Best-effort removal of the staged dotfiles dir; safe to call when nothing was staged. */
-export const removeStagedDotfilesArchives = (runId: string | null): Promise<void> =>
-  rm(dotfilesStagingDir(runId), { recursive: true, force: true });
+/** Best-effort removal of the staged dotfiles dir under `root`; safe when nothing was staged. */
+export const removeStagedDotfilesArchives = (root: string, runId: string | null): Promise<void> =>
+  rm(dotfilesStagingDir(root, runId), { recursive: true, force: true });
 
-/** The Docker/self-host stager: host directories the adapter bind-mounts. */
-export const hostDirectoryLaunchMaterialStager: LaunchMaterialStager = {
+/**
+ * The Docker/self-host stager: host directories under `root` ({@link dotfilesStagingRoot}) the
+ * adapter bind-mounts.
+ */
+export const createHostDirectoryLaunchMaterialStager = (root: string): LaunchMaterialStager => ({
   stage: async (input) => {
-    const dotfilesArchiveDir = await stageDotfilesArchives(input.spec, input.runId);
+    const dotfilesArchiveDir = await stageDotfilesArchives(root, input.spec, input.runId);
     const secretEnvDir =
       input.secretEnv === undefined
         ? undefined
-        : await stageSecretEnv(input.secretEnv, input.runId);
+        : await stageSecretEnv(root, input.secretEnv, input.runId);
     return {
       ...(dotfilesArchiveDir === undefined ? {} : { dotfilesArchiveDir }),
       ...(secretEnvDir === undefined ? {} : { secretEnvDir }),
     };
   },
-  removeSecretEnv: removeStagedSecretEnv,
+  removeSecretEnv: (runId) => removeStagedSecretEnv(root, runId),
   restageSecretEnv: async (runId, secretEnv) => {
-    await stageSecretEnv(secretEnv, runId);
+    await stageSecretEnv(root, secretEnv, runId);
   },
   removeAll: async (runId) => {
-    await removeStagedDotfilesArchives(runId);
-    await removeStagedSecretEnv(runId);
+    await removeStagedDotfilesArchives(root, runId);
+    await removeStagedSecretEnv(root, runId);
   },
-};
+});
+
+/** The stager under the system tmpdir, for a host-run worker and the paths given no stager. */
+export const hostDirectoryLaunchMaterialStager: LaunchMaterialStager =
+  createHostDirectoryLaunchMaterialStager(tmpdir());

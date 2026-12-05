@@ -1,4 +1,5 @@
 export * from "./buildkit/index.js";
+export * from "./child-process-env.js";
 export type { EffectRunner } from "./effect-runner.js";
 export * from "./harness/integrations.js";
 export * from "./images/index.js";

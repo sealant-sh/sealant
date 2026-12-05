@@ -27,6 +27,7 @@ import { planImageCoordinates } from "../images/plan-coordinates.js";
 import { LocalDockerImageStore } from "../registry/local-docker.js";
 import type { ImageBuildProgress } from "./build-progress.js";
 import {
+  bakedImagesFromEnv,
   COMMAND_IDLE_TIMEOUT_CODE,
   compileWorkspaceBuildSpec,
   planWorkspaceImageBuild,
@@ -56,6 +57,7 @@ describe("the image-build phase on a real Docker Engine", () => {
   it("reports the build's steps, then reuses the kept image without a build", async () => {
     const seen: ImageBuildProgress[] = [];
     const result = await compileWorkspaceBuildSpec({
+      images: bakedImagesFromEnv(process.env),
       platform: processImagePlatform(),
       blueprint,
       options: {
@@ -74,7 +76,11 @@ describe("the image-build phase on a real Docker Engine", () => {
     expect(last?.stallTimeoutMs).toBe(10 * 60_000);
 
     // The worker publishes the build under its plan coordinates in the Engine.
-    const planned = planWorkspaceImageBuild({ platform: processImagePlatform(), blueprint });
+    const planned = planWorkspaceImageBuild({
+      images: bakedImagesFromEnv(process.env),
+      platform: processImagePlatform(),
+      blueprint,
+    });
     expect(result.metadata?.planHash).toBe(planned.planHash);
     const store = new LocalDockerImageStore();
     const coordinates = planImageCoordinates(planned);
@@ -85,6 +91,7 @@ describe("the image-build phase on a real Docker Engine", () => {
 
     // A fresh database has no record of that publish; the Engine still has the image.
     const builder = createDockerWorkspaceImageBuilder({
+      images: bakedImagesFromEnv(process.env),
       platform: processImagePlatform(),
       registryClient: store,
     });

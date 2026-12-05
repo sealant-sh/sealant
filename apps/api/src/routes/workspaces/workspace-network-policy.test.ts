@@ -5,8 +5,8 @@
  * revocation is stored before any proxy hears of it and answers what became of it there; the read
  * returns what is stored. The egress store is in memory with the live repository's watermark and
  * confirmation rules, the cipher is the real one, and the proxy's admin API is a real HTTP server
- * on a Unix socket. SEALANT_CREDENTIALS_KEY is set before the dynamic imports because
- * runtime-env parses process.env at module load.
+ * on a Unix socket. The API's settings set SEALANT_CREDENTIALS_KEY through a test
+ * `ConfigProvider` (`testApiEnv`).
  */
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -80,7 +80,7 @@ import { openBrokeredValues } from "@sealant/workspaces";
 import { Effect, Layer, Redacted, Result } from "effect";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 9).toString("base64");
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 
 let workspaces: typeof import("./workspaces.module.js");
 let routes: typeof import("./workspace-network-policy.js");
@@ -340,6 +340,7 @@ const launchedLayer = (
       : {}),
   });
   return Layer.mergeAll(
+    testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
     Layer.succeed(
       WorkspaceRepo,
       fakeService<WorkspaceRepoService>({
@@ -1028,7 +1029,15 @@ describe("createWorkspace · network policy and brokered secrets", () => {
     Effect.runPromise(
       workspaces
         .createWorkspace({ payload: body, headers: {} })
-        .pipe(Effect.result, Effect.provide(createLayer(egress, state))),
+        .pipe(
+          Effect.result,
+          Effect.provide(
+            Layer.merge(
+              createLayer(egress, state),
+              testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+            ),
+          ),
+        ),
     );
 
   it("stores the policy with the values sealed, never in the spec, before the launch is published", async () => {

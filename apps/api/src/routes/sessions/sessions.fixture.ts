@@ -1,7 +1,7 @@
 /**
  * The session handlers against a recording daemon and in-memory rows: what the daemon was asked
- * (opens, closes, signals) and how the session and its run were settled. A service key is
- * configured before the handlers load, because runtime-env parses process.env at module load.
+ * (opens, closes, signals) and how the session and its run were settled. The API's settings name
+ * one service key, given through a test `ConfigProvider` (`testApiServices`).
  */
 import {
   ControlPlaneEventBusLayer,
@@ -39,7 +39,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect, Layer, Stream } from "effect";
 
-process.env["SEALANT_SERVICE_KEYS"] = "svc-test";
+import { testApiServices } from "../../config/api-env.fixture.js";
 
 const sessionsModule = await import("./sessions.module.js");
 
@@ -299,6 +299,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
     Layer.succeed(AccessTokenRepo, fakeService({})),
     ControlPlaneEventBusLayer.layerMemory,
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
+    testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
   );
   return { layer, recorded };
 };

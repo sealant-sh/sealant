@@ -15,6 +15,7 @@ import { runtimeAdapterIds, runtimeSupport } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
 import { listWorkspaceRuntimes, runtimeInstall } from "../../services/runtime-support.js";
 import { serveControlPlane } from "../control-plane.fixture.js";
@@ -34,7 +35,7 @@ describe("GET /v1/workspaces/runtimes", () => {
   });
 
   it("answers with what the wire schema carries, for every runtime", async () => {
-    const install = await Effect.runPromise(runtimeInstall);
+    const install = await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv())));
     const every = {
       default: "docker",
       runtimes: runtimeAdapterIds.map((id) => runtimeSupport(id, install)),
@@ -44,6 +45,7 @@ describe("GET /v1/workspaces/runtimes", () => {
       listWorkspaceRuntimes.pipe(
         Effect.provide(
           Layer.mergeAll(
+            testApiEnv(),
             Layer.mock(BoatAccountRepo, {}),
             Layer.mock(BoatAccountRemovalRepo, {}),
             Layer.mock(BoatWalletRepo, {}),

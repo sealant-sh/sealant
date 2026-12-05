@@ -6,7 +6,12 @@
  * reports to us. The OTLP endpoint is derived from the DSN (Sentry's OTLP ingestion for the DSN's
  * project); `OTEL_EXPORTER_OTLP_ENDPOINT` and `OTEL_EXPORTER_OTLP_HEADERS` replace it for a local
  * collector.
+ *
+ * An Effect process reads the setting through `Config` ({@link observabilitySettingConfig}), so a
+ * test gives its own `ConfigProvider`; {@link observabilitySettingFromEnv} is the same reading over
+ * a record.
  */
+import { Config, Option } from "effect";
 
 /** What every exporter in one process shares. */
 export interface ObservabilityConfig {
@@ -150,9 +155,43 @@ export const observabilitySettingFromEnv = (
   };
 };
 
+/** The variables {@link observabilitySettingFromEnv} reads. */
+const OBSERVABILITY_VARIABLES = [
+  "SENTRY_DSN",
+  "SENTRY_TRACES_SAMPLE_RATE",
+  "SENTRY_ENVIRONMENT",
+  "SENTRY_RELEASE",
+  "OTEL_EXPORTER_OTLP_ENDPOINT",
+  "OTEL_EXPORTER_OTLP_HEADERS",
+] as const;
+
+/**
+ * The setting the current `ConfigProvider` describes. A setting that cannot be used is the
+ * `invalid` setting, not a failure: telemetry never stops a process from starting.
+ */
+export const observabilitySettingConfig = (
+  options: ObservabilitySettingOptions,
+): Config.Config<ObservabilitySetting> =>
+  Config.all(
+    Object.fromEntries(
+      OBSERVABILITY_VARIABLES.map((name) => [name, Config.option(Config.String(name))]),
+    ),
+  ).pipe(
+    Config.map((values) =>
+      observabilitySettingFromEnv(
+        Object.fromEntries(
+          Object.entries(values).map(([name, value]) => [name, Option.getOrUndefined(value)]),
+        ),
+        options,
+      ),
+    ),
+  );
+
 /**
  * The release esbuild wrote into this bundle (`tooling/scripts/bundle-app.mjs` replaces the
- * expression with the build's `SENTRY_RELEASE`), or `undefined` when running from source.
+ * expression with the build's `SENTRY_RELEASE`), or `undefined` when running from source. A build
+ * constant, not a setting: the bundler replaces the whole expression, so it stays a `process.env`
+ * read and is never read through `Config`.
  */
 export const bundledRelease = (): string | undefined =>
   // Dot access, not brackets: esbuild's `define` matches this exact expression.

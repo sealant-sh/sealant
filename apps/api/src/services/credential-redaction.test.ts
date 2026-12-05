@@ -9,8 +9,7 @@ import { NodeHttpServer } from "@effect/platform-node";
  * and cause, and an error reporter recording every cause, all beneath `CredentialRedactionLive`.
  * Each has a control without the redaction, showing the credential does reach them there. The
  * credentials are configured as a service key and as the SSH gateway's token, so every request
- * authenticates; they are set before the dynamic imports because runtime-env parses process.env at
- * module load.
+ * authenticates; they are the API's settings, given through a test `ConfigProvider`.
  */
 import { ControlPlaneAPI, type ResolveSshPrincipalRequest } from "@sealant/api-contracts";
 import {
@@ -57,13 +56,14 @@ import {
 import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { testApiEnv, testApiServices } from "../config/api-env.fixture.js";
 import { RequestRefusalLive } from "../routes/request-refusal.js";
 
 const MARKER = "slt_review347-query-credential-marker";
 const GATEWAY_MARKER = "review347-gateway-credential-marker";
 
-process.env["SEALANT_SERVICE_KEYS"] = MARKER;
-process.env["WORKSPACE_SSH_GATEWAY_TOKEN"] = GATEWAY_MARKER;
+/** The API's settings: the markers as a service key and as the SSH gateway's token. */
+const SETTINGS = { SEALANT_SERVICE_KEYS: MARKER, WORKSPACE_SSH_GATEWAY_TOKEN: GATEWAY_MARKER };
 
 let requestBudget: typeof import("../routes/request-budget.js");
 let principals: typeof import("./service-principals.js");
@@ -75,6 +75,7 @@ const OWNER = "usr_1";
 
 /** A running session on a ready executor: the attach route reaches its socket upgrade. */
 const present = Layer.mergeAll(
+  testApiServices(SETTINGS),
   Layer.succeed(
     WorkspaceSessionRepo,
     fakeService({
@@ -303,6 +304,7 @@ const sshApi = () =>
     ),
     Layer.provide(RequestRefusalLive),
     Layer.provide(requestBudget.RequestBudgetLive),
+    HttpRouter.provideRequest(testApiEnv(SETTINGS)),
     Layer.provide(HttpServer.layerServices),
   );
 

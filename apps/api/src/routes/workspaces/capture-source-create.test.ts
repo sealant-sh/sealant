@@ -78,6 +78,7 @@ import { Effect, Layer, Result } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
 import {
   PackageStandardizerService,
@@ -441,6 +442,7 @@ const makeRecordingLayer = (
   };
 
   return Layer.mergeAll(
+    testApiEnv(),
     Layer.mergeAll(
       Layer.mock(ConnectedAccountRepo, {}),
       Layer.mock(ConnectedAccountSyncRepo, {}),
@@ -1490,6 +1492,7 @@ const readRuntimes = (configured: boolean, resourceGateway = true) =>
     listWorkspaceRuntimes.pipe(
       Effect.provide(
         Layer.mergeAll(
+          testApiEnv(),
           Layer.mock(BoatAccountRepo, {}),
           Layer.mock(BoatAccountRemovalRepo, {}),
           Layer.mock(BoatWalletRepo, {}),
@@ -1625,7 +1628,10 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
   for (const runtime of runtimeAdapterIds)
     for (const ask of ASKS)
       it(`${runtime}: refuses ${ask.name} with the report's sentence where it reports it unsupported`, async () => {
-        const support = runtimeSupport(runtime, await Effect.runPromise(runtimeInstall));
+        const support = runtimeSupport(
+          runtime,
+          await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv()))),
+        );
         const item = ask.item(support);
         const { state, result } = await createOn(runtime, ask.spec(runtime));
         if (item.supported) {
@@ -1670,7 +1676,10 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
         Effect.provideService(BoatConfigured, true),
       ),
     );
-    const boat = runtimeSupport("boat", await Effect.runPromise(runtimeInstall));
+    const boat = runtimeSupport(
+      "boat",
+      await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv()))),
+    );
     expect(Result.isFailure(result) && result.failure).toMatchObject({
       code: "runtime-requirement-unsupported",
       message: boat.gitSource.supported ? "" : boat.gitSource.message,
@@ -1678,7 +1687,7 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
   });
 
   it("lists the default runtime, then Boat only where the create would launch it", async () => {
-    const install = await Effect.runPromise(runtimeInstall);
+    const install = await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv())));
     const withBoat = await readRuntimes(true);
     expect(withBoat.default).toBe("docker");
     expect(withBoat.runtimes).toEqual([

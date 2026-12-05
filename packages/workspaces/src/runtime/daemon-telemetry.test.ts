@@ -16,9 +16,10 @@ const DSN = "https://k3y@sentry.example.com/10";
 
 describe("daemonSentryConfigFromEnv", () => {
   it("is off without SEALANTD_SENTRY_DSN, even when the worker itself reports", () => {
-    expect(daemonSentryConfigFromEnv({ SENTRY_DSN: "https://a@sentry.example.com/2" })).toBe(
-      undefined,
-    );
+    const workerReports: Readonly<Record<string, string>> = {
+      SENTRY_DSN: "https://a@sentry.example.com/2",
+    };
+    expect(daemonSentryConfigFromEnv(workerReports)).toBe(undefined);
   });
 
   it("takes the daemon project, its host, and the worker's environment by default", () => {

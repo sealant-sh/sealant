@@ -2879,16 +2879,8 @@ describe("processWorkspaceBuildJobEffect", () => {
   it("stages under the control-socket shared dir inside the compose stack", () => {
     // `docker run -v` resolves on the daemon's host: only the control-socket dir is mounted at
     // the same path in the worker container and on the host, so staging must go through it.
-    const previous = process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"];
-    try {
-      process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"] = "/run/sealant/sockets";
-      expect(dotfilesStagingRoot()).toBe("/run/sealant/sockets/_dotfiles");
-      delete process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"];
-      expect(dotfilesStagingRoot()).toBe(tmpdir());
-    } finally {
-      if (previous === undefined) delete process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"];
-      else process.env["WORKSPACE_CONTROL_SOCKET_HOST_DIR"] = previous;
-    }
+    expect(dotfilesStagingRoot("/run/sealant/sockets")).toBe("/run/sealant/sockets/_dotfiles");
+    expect(dotfilesStagingRoot(undefined)).toBe(tmpdir());
   });
 
   it.effect("removes all staged launch material exactly once when launch fails", () => {

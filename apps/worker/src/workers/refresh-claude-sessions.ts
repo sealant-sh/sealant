@@ -30,6 +30,7 @@ import {
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
+  childProcessEnv,
   persistClaudeCredentialsIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
@@ -76,14 +77,11 @@ export const needsClaudeSessionRefresh = (
  * Anthropic identity may bill the exchange, and no ambient CLAUDE_CODE_OAUTH_TOKEN may shadow the
  * provisioned config dir (which would disable the CLI's file-based refresh).
  */
-const buildPingEnv = (configDir: string): Record<string, string | undefined> => {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of providerLoginEnvNames.claude) delete env[name];
-  delete env["ANTHROPIC_PROFILE"];
-  env["CLAUDE_CONFIG_DIR"] = configDir;
-  env["CLAUDE_AGENT_SDK_CLIENT_APP"] = "sealant-worker";
-  return env;
-};
+const buildPingEnv = (configDir: string): Record<string, string | undefined> =>
+  childProcessEnv({
+    remove: [...providerLoginEnvNames.claude, "ANTHROPIC_PROFILE"],
+    set: { CLAUDE_CONFIG_DIR: configDir, CLAUDE_AGENT_SDK_CLIENT_APP: "sealant-worker" },
+  });
 
 /**
  * One minimal official-CLI exchange against the provisioned config dir. The RESULT text is

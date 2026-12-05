@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { parseSshGatewayHostKeyEnv } from "@sealant/validators/env";
 import ssh2 from "ssh2";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -37,10 +38,12 @@ const findUnparseableSsh2Key = (): string => {
 };
 
 const autogenerate = (hostKeyPath: string): void =>
-  ensureSshGatewayHostKey({
-    SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
-    SSH_GATEWAY_HOST_KEY_AUTOGENERATE: "true",
-  });
+  ensureSshGatewayHostKey(
+    parseSshGatewayHostKeyEnv({
+      SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
+      SSH_GATEWAY_HOST_KEY_AUTOGENERATE: "true",
+    }),
+  );
 
 describe("generateEd25519KeyPair", () => {
   it("only returns keys ssh2 can parse", () => {
@@ -56,7 +59,7 @@ describe("ensureSshGatewayHostKey", () => {
     const dir = makeTempDir();
     const hostKeyPath = join(dir, "keys", "host_key");
 
-    ensureSshGatewayHostKey({ SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath });
+    ensureSshGatewayHostKey(parseSshGatewayHostKeyEnv({ SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath }));
 
     expect(existsSync(hostKeyPath)).toBe(false);
   });

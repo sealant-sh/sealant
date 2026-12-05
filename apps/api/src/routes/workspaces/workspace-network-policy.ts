@@ -37,7 +37,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import {
   loadRecordedSpec,
   requireOwnedWorkspace,
@@ -80,6 +80,7 @@ const liveProxyOf = (latestRunId: string | null) =>
  */
 const workspaceRuntimeOf = (workspaceId: string, latestRunId: string | null) =>
   Effect.gen(function* () {
+    const env = yield* ApiEnv;
     const spec: NewWorkspace | undefined =
       latestRunId === null
         ? undefined

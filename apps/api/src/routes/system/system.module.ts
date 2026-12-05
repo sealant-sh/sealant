@@ -8,6 +8,7 @@ import { UserRepo } from "@sealant/db";
 import { Effect } from "effect";
 
 import packageJson from "../../../package.json" with { type: "json" };
+import { ApiEnv } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
 import { internalErrors } from "../internal-error.js";
 
@@ -70,7 +71,7 @@ export const getSetupState = () => {
       userRepo.hasAnySignInAccounts(),
       "Failed to read whether this deployment is set up.",
     );
-    const sshGateway = resolveWorkspaceSshGatewayConfig();
+    const sshGateway = resolveWorkspaceSshGatewayConfig(yield* ApiEnv);
 
     return {
       needsSetup: !hasAccounts,

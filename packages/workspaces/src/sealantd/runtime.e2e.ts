@@ -22,7 +22,7 @@ import {
 import { SealantRuntime, SealantRuntimeControlLive, type SealantTarget } from "./runtime.js";
 
 const imageAvailable = await isImagePresent();
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 describe.skipIf(!imageAvailable)(
   "SealantRuntime service over DockerExecTransport (real image)",

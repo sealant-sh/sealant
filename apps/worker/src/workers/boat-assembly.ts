@@ -139,7 +139,7 @@ const WorkerInputs: Layer.Layer<BoatAssemblyInputs, never, WorkerSettings | Reso
     Effect.gen(function* () {
       const env = yield* WorkerSettings;
       const docker = Option.getOrUndefined(yield* ResourceHost);
-      const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
+      const daemonTelemetry = daemonSentryConfigFromEnv(env);
       return {
         env,
         docker,
