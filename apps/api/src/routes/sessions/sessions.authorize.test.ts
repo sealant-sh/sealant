@@ -1,3 +1,4 @@
+import { describe, expect, it } from "@effect/vitest";
 import {
   NOT_A_PERSON,
   RequestRefusedError,
@@ -6,7 +7,6 @@ import {
 } from "@sealant/api-contracts";
 import { AccessTokenRepo } from "@sealant/db";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { testApiServices } from "../../config/api-env.fixture.js";
 import { authorize } from "./sessions.module.js";
@@ -18,13 +18,13 @@ import { authorize } from "./sessions.module.js";
  * any owner. Its settings name no service keys and no exception, so it is not open.
  */
 describe("session authorize without a credential", () => {
-  it("refuses instead of trusting the asserted owner", async () => {
-    let lookups = 0;
-    const touched = Effect.sync(() => {
-      lookups += 1;
-    }).pipe(Effect.andThen(Effect.die("the refusal must come before any token lookup")));
-    const outcome = await Effect.runPromise(
-      authorize({
+  it.effect("refuses instead of trusting the asserted owner", () =>
+    Effect.gen(function* () {
+      let lookups = 0;
+      const touched = Effect.sync(() => {
+        lookups += 1;
+      }).pipe(Effect.andThen(Effect.die("the refusal must come before any token lookup")));
+      const outcome = yield* authorize({
         headers: {},
         requiredScope: "session:read",
         assertedOwnerUserId: "usr_victim",
@@ -38,11 +38,11 @@ describe("session authorize without a credential", () => {
           revokeToken: () => touched,
         }),
         Effect.provide(testApiServices()),
-      ),
-    );
-    expect(lookups).toBe(0);
-    expect(outcome).toBeInstanceOf(SessionUnauthorizedError);
-  });
+      );
+      expect(lookups).toBe(0);
+      expect(outcome).toBeInstanceOf(SessionUnauthorizedError);
+    }),
+  );
 });
 
 /**
@@ -51,30 +51,34 @@ describe("session authorize without a credential", () => {
  * the bearer, so a domain never opens a session or a forward.
  */
 describe("session authorize for a resource domain", () => {
-  it("refuses a domain as the asserted owner before any token lookup, never quoting it", async () => {
-    const domain = `${RESOURCE_DOMAIN_ID_PREFIX}6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b`;
-    let lookups = 0;
-    const touched = Effect.sync(() => {
-      lookups += 1;
-    }).pipe(Effect.andThen(Effect.die("the refusal must come before any token lookup")));
-    const outcome = await Effect.runPromise(
-      authorize({
-        headers: { authorization: "Bearer a-user-access-token" },
-        requiredScope: "session:read",
-        assertedOwnerUserId: domain,
-      }).pipe(
-        Effect.flip,
-        Effect.provideService(AccessTokenRepo, {
-          createToken: () => touched,
-          getTokenByHash: () => touched,
-          getTokenById: () => touched,
-          listTokens: () => touched,
-          revokeToken: () => touched,
-        }),
-        Effect.provide(testApiServices()),
-      ),
-    );
-    expect(lookups).toBe(0);
-    expect(outcome).toEqual(new RequestRefusedError({ message: `ownerUserId ${NOT_A_PERSON}` }));
-  });
+  it.effect(
+    "refuses a domain as the asserted owner before any token lookup, never quoting it",
+    () =>
+      Effect.gen(function* () {
+        const domain = `${RESOURCE_DOMAIN_ID_PREFIX}6f1c2a7e-3b4d-4e5f-8a9b-0c1d2e3f4a5b`;
+        let lookups = 0;
+        const touched = Effect.sync(() => {
+          lookups += 1;
+        }).pipe(Effect.andThen(Effect.die("the refusal must come before any token lookup")));
+        const outcome = yield* authorize({
+          headers: { authorization: "Bearer a-user-access-token" },
+          requiredScope: "session:read",
+          assertedOwnerUserId: domain,
+        }).pipe(
+          Effect.flip,
+          Effect.provideService(AccessTokenRepo, {
+            createToken: () => touched,
+            getTokenByHash: () => touched,
+            getTokenById: () => touched,
+            listTokens: () => touched,
+            revokeToken: () => touched,
+          }),
+          Effect.provide(testApiServices()),
+        );
+        expect(lookups).toBe(0);
+        expect(outcome).toEqual(
+          new RequestRefusedError({ message: `ownerUserId ${NOT_A_PERSON}` }),
+        );
+      }),
+  );
 });

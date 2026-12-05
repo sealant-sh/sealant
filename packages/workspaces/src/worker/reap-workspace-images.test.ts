@@ -1,3 +1,4 @@
+import { describe, expect, expectTypeOf, it } from "@effect/vitest";
 import {
   type DB,
   type PublishedWorkspaceImage,
@@ -12,7 +13,8 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
-import { describe, expect, expectTypeOf, it, vi } from "vitest";
+// vi.mock is hoisted only when vi comes from vitest itself.
+import { vi } from "vitest";
 
 import type { RegistryClient } from "../registry/client.js";
 import {
@@ -143,17 +145,15 @@ const store = (
 
 /** One pass over the repositories `vi.mock` above stands in for, as the worker's graph provides them. */
 const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
-  Effect.runPromise(
-    reapWorkspaceImagesEffect(options).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          WorkspaceRepoLayer.layer,
-          WorkspaceRuntimeInstanceRepoLayer.layer,
-          WorkspaceBuildJobRepoLayer.layer,
-        ).pipe(
-          // The mocked repositories read nothing of it.
-          Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
-        ),
+  reapWorkspaceImagesEffect(options).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        WorkspaceRepoLayer.layer,
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceBuildJobRepoLayer.layer,
+      ).pipe(
+        // The mocked repositories read nothing of it.
+        Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),
       ),
     ),
   );
@@ -171,94 +171,108 @@ describe("reapWorkspaceImages", () => {
   const now = hoursAgo(0).getTime();
   const noAgeFloor = { now, minAgeMs: 0 };
 
-  it("keeps live-run and retained-plan images and deletes the rest once each", async () => {
-    const { deleteImage, registryClient } = store(() => "deleted");
+  it.effect("keeps live-run and retained-plan images and deletes the rest once each", () =>
+    Effect.gen(function* () {
+      const { deleteImage, registryClient } = store(() => "deleted");
 
-    const summary = await reapWorkspaceImages({
-      registryClient,
-      retainedPlans: 3,
-      ...noAgeFloor,
-    });
+      const summary = yield* reapWorkspaceImages({
+        registryClient,
+        retainedPlans: 3,
+        ...noAgeFloor,
+      });
 
-    expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
-      { repository: "sealant-workspace-arch", digest: "sha256:a1" },
-      { repository: "wt-old/name", digest: "sha256:e1" },
-    ]);
-    // a2 (live + plan A), b1, c1 (retained plans), d1 (running instance).
-    expect(summary).toEqual({
-      kept: 4,
-      deleted: 2,
-      inUse: 0,
-      missing: 0,
-      failed: 0,
-      deferred: 0,
-    });
-  });
+      expect(deleteImage.mock.calls.map(([input]) => input)).toEqual([
+        { repository: "sealant-workspace-arch", digest: "sha256:a1" },
+        { repository: "wt-old/name", digest: "sha256:e1" },
+      ]);
+      // a2 (live + plan A), b1, c1 (retained plans), d1 (running instance).
+      expect(summary).toEqual({
+        kept: 4,
+        deleted: 2,
+        inUse: 0,
+        missing: 0,
+        failed: 0,
+        deferred: 0,
+      });
+    }),
+  );
 
-  it("honours the retained-plan count", async () => {
-    const { deleteImage, registryClient } = store(() => "deleted");
+  it.effect("honours the retained-plan count", () =>
+    Effect.gen(function* () {
+      const { deleteImage, registryClient } = store(() => "deleted");
 
-    await reapWorkspaceImages({
-      registryClient,
-      retainedPlans: 1,
-      ...noAgeFloor,
-    });
+      yield* reapWorkspaceImages({
+        registryClient,
+        retainedPlans: 1,
+        ...noAgeFloor,
+      });
 
-    expect(deleteImage.mock.calls.map(([input]) => input.digest)).toEqual([
-      "sha256:b1",
-      "sha256:c1",
-      "sha256:a1",
-      "sha256:e1",
-    ]);
-  });
+      expect(deleteImage.mock.calls.map(([input]) => input.digest)).toEqual([
+        "sha256:b1",
+        "sha256:c1",
+        "sha256:a1",
+        "sha256:e1",
+      ]);
+    }),
+  );
 
-  it("counts in-use and missing outcomes, survives a store failure, and defers beyond the per-tick cap", async () => {
-    const deleteImage = vi.fn(async (input: { digest: string }) => {
-      if (input.digest === "sha256:b1") return "in-use" as const;
-      if (input.digest === "sha256:c1") return "missing" as const;
-      if (input.digest === "sha256:a1") throw new Error("daemon hiccup");
-      return "deleted" as const;
-    });
-    const registryClient = fakeService<RegistryClient>({ deleteImage });
+  it.effect(
+    "counts in-use and missing outcomes, survives a store failure, and defers beyond the per-tick cap",
+    () =>
+      Effect.gen(function* () {
+        const deleteImage = vi.fn(async (input: { digest: string }) => {
+          if (input.digest === "sha256:b1") return "in-use" as const;
+          if (input.digest === "sha256:c1") return "missing" as const;
+          if (input.digest === "sha256:a1") throw new Error("daemon hiccup");
+          return "deleted" as const;
+        });
+        const registryClient = fakeService<RegistryClient>({ deleteImage });
 
-    const summary = await reapWorkspaceImages({
-      registryClient,
-      retainedPlans: 0,
-      maxDeletesPerTick: 3,
-      ...noAgeFloor,
-    });
+        const summary = yield* reapWorkspaceImages({
+          registryClient,
+          retainedPlans: 0,
+          maxDeletesPerTick: 3,
+          ...noAgeFloor,
+        });
 
-    expect(deleteImage).toHaveBeenCalledTimes(3);
-    expect(summary).toEqual({
-      kept: 2,
-      deleted: 0,
-      inUse: 1,
-      missing: 1,
-      failed: 1,
-      deferred: 1,
-    });
-  });
+        expect(deleteImage).toHaveBeenCalledTimes(3);
+        expect(summary).toEqual({
+          kept: 2,
+          deleted: 0,
+          inUse: 1,
+          missing: 1,
+          failed: 1,
+          deferred: 1,
+        });
+      }),
+  );
 
-  it("never deletes an image published within the minimum age, whatever the plan count", async () => {
-    const { deleteImage, registryClient } = store(() => "deleted");
+  it.effect(
+    "never deletes an image published within the minimum age, whatever the plan count",
+    () =>
+      Effect.gen(function* () {
+        const { deleteImage, registryClient } = store(() => "deleted");
 
-    // Floor at 4.5 h: a1 (4 h) and everything newer survive; d1 (5 h) and e1 (6 h) go.
-    await reapWorkspaceImages({
-      registryClient,
-      retainedPlans: 0,
-      now,
-      minAgeMs: 4.5 * 60 * 60 * 1000,
-    });
+        // Floor at 4.5 h: a1 (4 h) and everything newer survive; d1 (5 h) and e1 (6 h) go.
+        yield* reapWorkspaceImages({
+          registryClient,
+          retainedPlans: 0,
+          now,
+          minAgeMs: 4.5 * 60 * 60 * 1000,
+        });
 
-    expect(deleteImage.mock.calls.map(([input]) => input.digest)).toEqual(["sha256:e1"]);
-  });
+        expect(deleteImage.mock.calls.map(([input]) => input.digest)).toEqual(["sha256:e1"]);
+      }),
+  );
 
-  it("keeps everything from the last week by default", async () => {
-    const { deleteImage, registryClient } = store(() => "deleted");
+  it.effect("keeps everything from the last week by default", () =>
+    Effect.gen(function* () {
+      const { deleteImage, registryClient } = store(() => "deleted");
 
-    const summary = await reapWorkspaceImages({ registryClient, now });
+      const summary = yield* reapWorkspaceImages({ registryClient, now });
 
-    expect(deleteImage).not.toHaveBeenCalled();
-    expect(summary.deleted).toBe(0);
-  });
+      expect(deleteImage).not.toHaveBeenCalled();
+      expect(summary.deleted).toBe(0);
+    }),
+  );
 });

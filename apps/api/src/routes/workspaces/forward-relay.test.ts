@@ -1,8 +1,8 @@
 import { EventEmitter } from "node:events";
 
+import { describe, expect, it } from "@effect/vitest";
 import type { SealantForwardChannel } from "@sealant/workspaces";
 import { Effect, Predicate } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { relayBoundedForward } from "./forward-relay.js";
 
@@ -51,37 +51,43 @@ const acceptingChannel = (): SealantForwardChannel => {
   };
 };
 
-const relay = async (socket: BackedUpSocket) => {
-  void Effect.runPromise(
-    Effect.scoped(relayBoundedForward(socket, { kind: "port" }, acceptingChannel())),
-  );
-  await new Promise((resolve) => setTimeout(resolve, 0));
-};
+const relay = (socket: BackedUpSocket) =>
+  Effect.gen(function* () {
+    // The relay runs beside the test until the test's scope ends.
+    yield* Effect.forkScoped(
+      Effect.scoped(relayBoundedForward(socket, { kind: "port" }, acceptingChannel())),
+    );
+    yield* Effect.yieldNow;
+  });
 
 describe("the forward relay's acknowledgements", () => {
-  it("grants a client no more upload while its socket is backed up", async () => {
-    const socket = new BackedUpSocket();
-    await relay(socket);
-    socket.bufferedAmount = 1024 * 1024;
+  it.effect("grants a client no more upload while its socket is backed up", () =>
+    Effect.gen(function* () {
+      const socket = new BackedUpSocket();
+      yield* relay(socket);
+      socket.bufferedAmount = 1024 * 1024;
 
-    socket.upload(32);
-    expect(socket.progress()).toEqual([{ t: "progress", bytes: "0", frames: "0" }]);
+      socket.upload(32);
+      expect(socket.progress()).toEqual([{ t: "progress", bytes: "0", frames: "0" }]);
 
-    socket.upload(1);
-    expect(socket.texts.at(-1)).toEqual({ t: "reset", reason: "window-exceeded" });
-  });
+      socket.upload(1);
+      expect(socket.texts.at(-1)).toEqual({ t: "reset", reason: "window-exceeded" });
+    }),
+  );
 
-  it("sends the latest progress, once, when its socket drains", async () => {
-    const socket = new BackedUpSocket();
-    await relay(socket);
-    socket.bufferedAmount = 1024 * 1024;
-    socket.upload(20);
+  it.effect("sends the latest progress, once, when its socket drains", () =>
+    Effect.gen(function* () {
+      const socket = new BackedUpSocket();
+      yield* relay(socket);
+      socket.bufferedAmount = 1024 * 1024;
+      socket.upload(20);
 
-    socket.drain();
+      socket.drain();
 
-    expect(socket.progress()).toEqual([
-      { t: "progress", bytes: "0", frames: "0" },
-      { t: "progress", bytes: "20", frames: "20" },
-    ]);
-  });
+      expect(socket.progress()).toEqual([
+        { t: "progress", bytes: "0", frames: "0" },
+        { t: "progress", bytes: "20", frames: "20" },
+      ]);
+    }),
+  );
 });

@@ -1,8 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit } from "effect";
-import { describe, expect, it } from "vitest";
 
 import * as SealantApiClientLayer from "./effect/api-client/layer.js";
 import { getWorkspaceOp, resolveInternalConfig } from "./effect/index.js";
@@ -191,6 +191,12 @@ const caught = async (effect: Promise<unknown>): Promise<unknown> => {
   }
   throw new Error("expected rejection");
 };
+
+/** `serve` for an Effect test: the control plane closes when the test's scope does. */
+const serving = Effect.acquireRelease(
+  Effect.promise(() => serve()),
+  (s) => Effect.promise(() => s.close()),
+);
 
 describe("public SDK request budget failures over HTTP", () => {
   it("session send preserves typed 429 metadata, sets interactive priority and does not retry", async () => {
@@ -411,36 +417,32 @@ describe("public SDK dispatch-time request priority", () => {
     },
   );
 
-  it("evaluates an Effect client's provider when an already-created operation runs", async () => {
-    const s = await serve();
-    let priority: RequestPriority = "normal";
-    let calls = 0;
-    const config = resolveInternalConfig({
-      baseUrl: s.baseUrl,
-      requestPriority: () => {
-        calls++;
-        return priority;
-      },
-    });
-    const layer = SealantApiClientLayer.layerFromInternalConfig(config);
-    const operation = getWorkspaceOp("ws_1");
-    try {
-      await Effect.runPromise(
-        Effect.gen(function* () {
-          expect(calls).toBe(0);
-          yield* operation;
-          priority = "interactive";
-          yield* operation;
-          priority = "normal";
-          yield* operation;
-        }).pipe(Effect.provide(layer)),
-      );
+  it.live("evaluates an Effect client's provider when an already-created operation runs", () =>
+    Effect.gen(function* () {
+      const s = yield* serving;
+      let priority: RequestPriority = "normal";
+      let calls = 0;
+      const config = resolveInternalConfig({
+        baseUrl: s.baseUrl,
+        requestPriority: () => {
+          calls++;
+          return priority;
+        },
+      });
+      const layer = SealantApiClientLayer.layerFromInternalConfig(config);
+      const operation = getWorkspaceOp("ws_1");
+      yield* Effect.gen(function* () {
+        expect(calls).toBe(0);
+        yield* operation;
+        priority = "interactive";
+        yield* operation;
+        priority = "normal";
+        yield* operation;
+      }).pipe(Effect.provide(layer));
       expect(calls).toBe(3);
       expect(s.received.map((r) => r.priority)).toEqual(["normal", "interactive", "normal"]);
-    } finally {
-      await s.close();
-    }
-  });
+    }),
+  );
 
   it("resolves SSE priority at iteration and again for every later stream", async () => {
     let priority: RequestPriority = "normal";
@@ -560,24 +562,22 @@ describe("public SDK dispatch-time request priority", () => {
     }
   });
 
-  it("keeps provider exceptions as defects for Effect-native callers", async () => {
-    const s = await serve();
-    const failure = new Error("priority provider failed");
-    const layer = SealantApiClientLayer.layerFromInternalConfig(
-      resolveInternalConfig({
-        baseUrl: s.baseUrl,
-        requestPriority: () => {
-          throw failure;
-        },
-      }),
-    );
-    try {
-      const exit = await Effect.runPromiseExit(getWorkspaceOp("ws_1").pipe(Effect.provide(layer)));
+  it.live("keeps provider exceptions as defects for Effect-native callers", () =>
+    Effect.gen(function* () {
+      const s = yield* serving;
+      const failure = new Error("priority provider failed");
+      const layer = SealantApiClientLayer.layerFromInternalConfig(
+        resolveInternalConfig({
+          baseUrl: s.baseUrl,
+          requestPriority: () => {
+            throw failure;
+          },
+        }),
+      );
+      const exit = yield* Effect.exit(getWorkspaceOp("ws_1").pipe(Effect.provide(layer)));
       expect(Exit.isFailure(exit)).toBe(true);
       if (Exit.isFailure(exit)) expect(Cause.squash(exit.cause)).toBe(failure);
       expect(s.received).toEqual([]);
-    } finally {
-      await s.close();
-    }
-  });
+    }),
+  );
 });

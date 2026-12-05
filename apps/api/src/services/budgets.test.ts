@@ -1,3 +1,4 @@
+import { describe, expect, it } from "@effect/vitest";
 import {
   RunRepo,
   WorkspaceRepo,
@@ -7,7 +8,6 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, workspaceRow } from "@sealant/db/testing/rows";
 import { Effect, Layer, Result } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../config/api-env.fixture.js";
 import type { ApiEnv } from "../config/service.js";
@@ -172,37 +172,44 @@ const counted = (live: number, active: number) =>
   );
 const outcome = <A, E>(
   effect: Effect.Effect<A, E, WorkspaceRepo | RunRepo | ApiEnv>,
-  layer = counted(0, 0),
-) =>
-  Effect.runPromise(effect.pipe(Effect.provide(Layer.merge(layer, testApiEnv())), Effect.result));
+  serviceLayer = counted(0, 0),
+) => effect.pipe(Effect.provide(Layer.merge(serviceLayer, testApiEnv())), Effect.result);
 
 describe("per-owner budgets as handlers apply them", () => {
-  it("an owner at the workspace ceiling is refused a new one with a 429 error", async () => {
-    expect(
-      Result.isSuccess(await outcome(requireLiveWorkspaceRoom("usr_a", { limits }), counted(1, 0))),
-    ).toBe(true);
-    const refused = await outcome(requireLiveWorkspaceRoom("usr_a", { limits }), counted(2, 0));
-    expect(Result.isFailure(refused)).toBe(true);
-    expect(String(refused)).toMatch(/BudgetExceededError/);
-    expect(String(refused)).toMatch(/2 live workspaces for this owner/);
-  });
+  it.effect("an owner at the workspace ceiling is refused a new one with a 429 error", () =>
+    Effect.gen(function* () {
+      expect(
+        Result.isSuccess(
+          yield* outcome(requireLiveWorkspaceRoom("usr_a", { limits }), counted(1, 0)),
+        ),
+      ).toBe(true);
+      const refused = yield* outcome(requireLiveWorkspaceRoom("usr_a", { limits }), counted(2, 0));
+      expect(Result.isFailure(refused)).toBe(true);
+      expect(String(refused)).toMatch(/BudgetExceededError/);
+      expect(String(refused)).toMatch(/2 live workspaces for this owner/);
+    }),
+  );
 
-  it("an owner at the run ceiling is refused a new run", async () => {
-    expect(
-      Result.isSuccess(await outcome(requireActiveRunRoom("usr_a", { limits }), counted(0, 1))),
-    ).toBe(true);
-    expect(
-      Result.isFailure(await outcome(requireActiveRunRoom("usr_a", { limits }), counted(0, 5))),
-    ).toBe(true);
-  });
+  it.effect("an owner at the run ceiling is refused a new run", () =>
+    Effect.gen(function* () {
+      expect(
+        Result.isSuccess(yield* outcome(requireActiveRunRoom("usr_a", { limits }), counted(0, 1))),
+      ).toBe(true);
+      expect(
+        Result.isFailure(yield* outcome(requireActiveRunRoom("usr_a", { limits }), counted(0, 5))),
+      ).toBe(true);
+    }),
+  );
 
-  it("launches are counted per owner", async () => {
-    const window = makeRateWindow();
-    const launch = (owner: string, now: number) =>
-      outcome(spendOwnerLaunch(owner, { limits, window, now }));
-    expect(Result.isSuccess(await launch("usr_a", 0))).toBe(true);
-    expect(Result.isSuccess(await launch("usr_a", 1))).toBe(true);
-    expect(Result.isFailure(await launch("usr_a", 2))).toBe(true);
-    expect(Result.isSuccess(await launch("usr_b", 2))).toBe(true);
-  });
+  it.effect("launches are counted per owner", () =>
+    Effect.gen(function* () {
+      const window = makeRateWindow();
+      const launch = (owner: string, now: number) =>
+        outcome(spendOwnerLaunch(owner, { limits, window, now }));
+      expect(Result.isSuccess(yield* launch("usr_a", 0))).toBe(true);
+      expect(Result.isSuccess(yield* launch("usr_a", 1))).toBe(true);
+      expect(Result.isFailure(yield* launch("usr_a", 2))).toBe(true);
+      expect(Result.isSuccess(yield* launch("usr_b", 2))).toBe(true);
+    }),
+  );
 });

@@ -1,3 +1,4 @@
+import { describe, expect, it } from "@effect/vitest";
 import {
   WorkspacesGroup,
   flushWorkspaceCaptureRequestSchema,
@@ -39,7 +40,6 @@ import {
   type SealantSession,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result, Schema, Stream } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { flushWorkspaceCapture, replanWorkspaceCapture } from "./workspaces.module.js";
@@ -117,7 +117,7 @@ const flushHarness = (
       return Effect.succeed(REPLANNED);
     },
   });
-  const layer = Layer.mergeAll(
+  const serviceLayer = Layer.mergeAll(
     Layer.succeed(
       WorkspaceRepo,
       fakeService<WorkspaceRepoService>({
@@ -205,20 +205,16 @@ const flushHarness = (
     ),
   );
   const flush = (payload: Omit<FlushWorkspaceCaptureRequest, "ownerUserId">) =>
-    Effect.runPromise(
-      flushWorkspaceCapture({
+    flushWorkspaceCapture({
+      workspaceId: "ws_1",
+      payload: { ownerUserId: "usr_owner", ...payload },
+    }).pipe(Effect.provide(Layer.merge(serviceLayer, testApiEnv())));
+  const replan = (payload: Omit<ReplanWorkspaceCaptureRequest, "ownerUserId">) =>
+    Effect.result(
+      replanWorkspaceCapture({
         workspaceId: "ws_1",
         payload: { ownerUserId: "usr_owner", ...payload },
-      }).pipe(Effect.provide(Layer.merge(layer, testApiEnv()))),
-    );
-  const replan = (payload: Omit<ReplanWorkspaceCaptureRequest, "ownerUserId">) =>
-    Effect.runPromise(
-      Effect.result(
-        replanWorkspaceCapture({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: "usr_owner", ...payload },
-        }).pipe(Effect.provide(Layer.merge(layer, testApiEnv()))),
-      ),
+      }).pipe(Effect.provide(Layer.merge(serviceLayer, testApiEnv()))),
     );
   return { flush, replan, flushRequests, calls, recorded, fences };
 };
@@ -346,26 +342,28 @@ describe("workspace capture routes", () => {
     expect("bulkBuilding" in pinned).toBe(false);
   });
 
-  it("flush answers the daemon's snap failure to the caller", async () => {
-    const failing: CaptureFlushReport = {
-      ...REPORT,
-      complete: false,
-      incompleteReason: "snapshot-failed",
-      snaps: [
-        { class: "small", snapsFailed: 3, lastSnapError: "File name too long (os error 36)" },
-      ],
-      lastSnapError: "File name too long (os error 36)",
-      snapsFailed: 3,
-    };
-    const h = flushHarness(failing);
-    expect(await h.flush({ kind: "final" })).toEqual(failing);
-    // Recorded against the run's executor before it is returned (review 5 #3), the fence opened
-    // before the request resolved by the record (review 6 #5).
-    expect(h.recorded).toEqual([{ runId: "run_1", status: { ...failing } }]);
-    expect(h.fences).toHaveLength(2);
-    expect(h.fences[0]?.startsWith("open ")).toBe(true);
-    expect(h.fences[1]).toBe(h.fences[0]?.replace("open ", "record "));
-  });
+  it.effect("flush answers the daemon's snap failure to the caller", () =>
+    Effect.gen(function* () {
+      const failing: CaptureFlushReport = {
+        ...REPORT,
+        complete: false,
+        incompleteReason: "snapshot-failed",
+        snaps: [
+          { class: "small", snapsFailed: 3, lastSnapError: "File name too long (os error 36)" },
+        ],
+        lastSnapError: "File name too long (os error 36)",
+        snapsFailed: 3,
+      };
+      const h = flushHarness(failing);
+      expect(yield* h.flush({ kind: "final" })).toEqual(failing);
+      // Recorded against the run's executor before it is returned (review 5 #3), the fence opened
+      // before the request resolved by the record (review 6 #5).
+      expect(h.recorded).toEqual([{ runId: "run_1", status: { ...failing } }]);
+      expect(h.fences).toHaveLength(2);
+      expect(h.fences[0]?.startsWith("open ")).toBe(true);
+      expect(h.fences[1]).toBe(h.fences[0]?.replace("open ", "record "));
+    }),
+  );
 
   it("reject a snaps entry of an unknown class or without its failed count", () => {
     const decode = Schema.decodeUnknownSync(workspaceCaptureStatusSchema);
@@ -411,28 +409,38 @@ describe("workspace capture flush request", () => {
     }
   });
 
-  it("forwards kind, deadline and grace to the daemon, and asks for suspend by default", async () => {
-    const h = flushHarness();
-    expect(await h.flush({ kind: "final", deadlineMs: 55_000, graceMs: 30_000 })).toEqual(REPORT);
-    await h.flush({ kind: "final" });
-    await h.flush({});
-    await h.flush({ deadlineMs: 10_000 });
-    expect(h.flushRequests).toEqual([
-      { kind: "final", deadlineMs: 55_000, graceMs: 30_000 },
-      { kind: "final" },
-      { kind: "suspend" },
-      { kind: "suspend", deadlineMs: 10_000 },
-    ]);
-  });
+  it.effect(
+    "forwards kind, deadline and grace to the daemon, and asks for suspend by default",
+    () =>
+      Effect.gen(function* () {
+        const h = flushHarness();
+        expect(yield* h.flush({ kind: "final", deadlineMs: 55_000, graceMs: 30_000 })).toEqual(
+          REPORT,
+        );
+        yield* h.flush({ kind: "final" });
+        yield* h.flush({});
+        yield* h.flush({ deadlineMs: 10_000 });
+        expect(h.flushRequests).toEqual([
+          { kind: "final", deadlineMs: 55_000, graceMs: 30_000 },
+          { kind: "final" },
+          { kind: "suspend" },
+          { kind: "suspend", deadlineMs: 10_000 },
+        ]);
+      }),
+  );
 
-  it("answers a FINAL whose connection closed under it with the status read again (e2e 6)", async () => {
-    // e2e 6: the FINAL's sweep killed the `docker exec … socat` bridge that carried it, and every
-    // stop answered `refused: connection closed`. The daemon had concluded; its status says so.
-    const saved: CaptureFlushReport = { ...REPORT, complete: true };
-    const h = flushHarness(saved, { firstFlushClosed: true });
-    expect(await h.flush({ kind: "final" })).toEqual(saved);
-    expect(h.calls).toEqual(["flush", "status"]);
-  });
+  it.effect(
+    "answers a FINAL whose connection closed under it with the status read again (e2e 6)",
+    () =>
+      Effect.gen(function* () {
+        // e2e 6: the FINAL's sweep killed the `docker exec … socat` bridge that carried it, and every
+        // stop answered `refused: connection closed`. The daemon had concluded; its status says so.
+        const saved: CaptureFlushReport = { ...REPORT, complete: true };
+        const h = flushHarness(saved, { firstFlushClosed: true });
+        expect(yield* h.flush({ kind: "final" })).toEqual(saved);
+        expect(h.calls).toEqual(["flush", "status"]);
+      }),
+  );
 });
 
 describe("a standby's claim names the owner map it needs (sealant#333 review P2-2)", () => {
@@ -445,63 +453,79 @@ describe("a standby's claim names the owner map it needs (sealant#333 review P2-
     ],
   };
 
-  it("names a claimed standby's control scope, recorded or read off its pre-upgrade endpoint", async () => {
-    const recorded = await flushHarness(REPORT, {
-      runtime: { controlScope: "mend-exec-1" },
-    }).replan({});
-    expect(recorded).toMatchObject({ success: { controlScope: "mend-exec-1" } });
-    // A standby launched before `control_scope` was recorded: its endpoint names the directory.
-    const upgraded = await flushHarness(REPORT, {
-      runtime: {
-        endpoint: "unix:///run/sealant/sockets/sealant-run-1/control.sock",
-        controlScope: null,
-      },
-    }).replan({});
-    expect(upgraded).toMatchObject({ success: { ...REPLANNED, controlScope: "sealant-run-1" } });
-    // No control directory at all (docker-exec reach): no scope to name.
-    const none = await flushHarness(REPORT, {
-      runtime: { endpoint: "docker-exec://container_1/run/sealant/control.sock" },
-    }).replan({});
-    expect(Result.isSuccess(none) && "controlScope" in none.success).toBe(false);
-  });
-
-  it("re-plans when the executor was launched with that map, in any order of people", async () => {
-    const h = flushHarness(REPORT, { ownerMap });
-    const answer = await h.replan({
-      expectedOwnerMap: { ...ownerMap, people: ownerMap.people.toReversed() },
-    });
-    expect(Result.isSuccess(answer)).toBe(true);
-    // The claim is on record before it is sent: one whose outcome is lost still counts.
-    expect(h.calls).toEqual(["claim", "replan"]);
-  });
-
-  it("refuses another map, and none where one was expected, before the daemon is reached", async () => {
-    for (const [launched, expected] of [
-      [ownerMap, { ...ownerMap, people: ownerMap.people.slice(0, 1) }],
-      [ownerMap, { ...ownerMap, worktreeUid: 40031 }],
-      [undefined, ownerMap],
-      [ownerMap, null],
-    ] as const) {
-      const h = flushHarness(REPORT, { ownerMap: launched });
-      const answer = await h.replan({ expectedOwnerMap: expected });
-      expect(Result.isFailure(answer)).toBe(true);
-      if (Result.isFailure(answer)) {
-        expect(answer.failure).toMatchObject({
-          _tag: "WorkspaceConflictError",
-          code: "owner-map-mismatch",
+  it.effect(
+    "names a claimed standby's control scope, recorded or read off its pre-upgrade endpoint",
+    () =>
+      Effect.gen(function* () {
+        const recorded = yield* flushHarness(REPORT, {
+          runtime: { controlScope: "mend-exec-1" },
+        }).replan({});
+        expect(recorded).toMatchObject({ success: { controlScope: "mend-exec-1" } });
+        // A standby launched before `control_scope` was recorded: its endpoint names the directory.
+        const upgraded = yield* flushHarness(REPORT, {
+          runtime: {
+            endpoint: "unix:///run/sealant/sockets/sealant-run-1/control.sock",
+            controlScope: null,
+          },
+        }).replan({});
+        expect(upgraded).toMatchObject({
+          success: { ...REPLANNED, controlScope: "sealant-run-1" },
         });
-      }
-      expect(h.calls).toEqual([]);
-    }
-  });
+        // No control directory at all (docker-exec reach): no scope to name.
+        const none = yield* flushHarness(REPORT, {
+          runtime: { endpoint: "docker-exec://container_1/run/sealant/control.sock" },
+        }).replan({});
+        expect(Result.isSuccess(none) && "controlScope" in none.success).toBe(false);
+      }),
+  );
 
-  it("re-plans a standby launched with none when none is expected, and compares nothing unasked", async () => {
-    const none = flushHarness(REPORT);
-    expect(Result.isSuccess(await none.replan({ expectedOwnerMap: null }))).toBe(true);
-    const unasked = flushHarness(REPORT, { ownerMap });
-    expect(Result.isSuccess(await unasked.replan({}))).toBe(true);
-    expect([...none.calls, ...unasked.calls]).toEqual(["claim", "replan", "claim", "replan"]);
-  });
+  it.effect("re-plans when the executor was launched with that map, in any order of people", () =>
+    Effect.gen(function* () {
+      const h = flushHarness(REPORT, { ownerMap });
+      const answer = yield* h.replan({
+        expectedOwnerMap: { ...ownerMap, people: ownerMap.people.toReversed() },
+      });
+      expect(Result.isSuccess(answer)).toBe(true);
+      // The claim is on record before it is sent: one whose outcome is lost still counts.
+      expect(h.calls).toEqual(["claim", "replan"]);
+    }),
+  );
+
+  it.effect(
+    "refuses another map, and none where one was expected, before the daemon is reached",
+    () =>
+      Effect.gen(function* () {
+        for (const [launched, expected] of [
+          [ownerMap, { ...ownerMap, people: ownerMap.people.slice(0, 1) }],
+          [ownerMap, { ...ownerMap, worktreeUid: 40031 }],
+          [undefined, ownerMap],
+          [ownerMap, null],
+        ] as const) {
+          const h = flushHarness(REPORT, { ownerMap: launched });
+          const answer = yield* h.replan({ expectedOwnerMap: expected });
+          expect(Result.isFailure(answer)).toBe(true);
+          if (Result.isFailure(answer)) {
+            expect(answer.failure).toMatchObject({
+              _tag: "WorkspaceConflictError",
+              code: "owner-map-mismatch",
+            });
+          }
+          expect(h.calls).toEqual([]);
+        }
+      }),
+  );
+
+  it.effect(
+    "re-plans a standby launched with none when none is expected, and compares nothing unasked",
+    () =>
+      Effect.gen(function* () {
+        const none = flushHarness(REPORT);
+        expect(Result.isSuccess(yield* none.replan({ expectedOwnerMap: null }))).toBe(true);
+        const unasked = flushHarness(REPORT, { ownerMap });
+        expect(Result.isSuccess(yield* unasked.replan({}))).toBe(true);
+        expect([...none.calls, ...unasked.calls]).toEqual(["claim", "replan", "claim", "replan"]);
+      }),
+  );
 
   it("answers whether the executor booted under an owner map in its capture status", () => {
     const decode = Schema.decodeUnknownSync(workspaceCaptureStatusSchema);

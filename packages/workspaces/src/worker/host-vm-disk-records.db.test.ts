@@ -8,9 +8,10 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { describe, expect, layer } from "@effect/vitest";
 import {
-  type DB,
   SealantDB,
+  type DB,
   user,
   workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
@@ -22,10 +23,9 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  SealantDBLayer,
 } from "@sealant/db";
-import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { databaseHostVmDiskRecords } from "./host-vm-disk-records.js";
 
@@ -45,129 +45,150 @@ const RuntimeInstances: Effect.Effect<
   };
 });
 
-/** Every database handle this file opens, closed once its tests are done. */
-const databases = makeSealantDBs();
-afterAll(() => databases.close());
-
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const DIGEST = `sha256:${"cd".repeat(32)}`;
+/**
+ * The adapter's owner's runner: the run's rows over this test's database. The adapter takes a
+ * Promise runner, so its effects run on their own.
+ */
+const records = (db: DB) =>
+  databaseHostVmDiskRecords((effect, options) =>
+    Effect.runPromise(
+      Effect.provide(
+        effect,
+        Layer.mergeAll(
+          WorkspaceRuntimeInstanceRepoLayer.layer,
+          WorkspaceRuntimeRemainsRepoLayer.layer,
+        ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+      ),
+      options,
+    ),
+  );
 
 describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", () => {
-  let db: DB;
   const userId = `user_host_vm_${randomUUID()}`;
 
   const repo = <A, E>(f: (repo: RuntimeInstances) => Effect.Effect<A, E>) =>
-    Effect.runPromise(
-      Effect.flatMap(RuntimeInstances, f).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            WorkspaceRuntimeInstanceRepoLayer.layer,
-            WorkspaceRuntimeLaunchRepoLayer.layer,
-            WorkspaceRuntimeRemainsRepoLayer.layer,
-          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+    Effect.flatMap(RuntimeInstances, f).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          WorkspaceRuntimeInstanceRepoLayer.layer,
+          WorkspaceRuntimeLaunchRepoLayer.layer,
+          WorkspaceRuntimeRemainsRepoLayer.layer,
         ),
       ),
     );
 
   /** A run whose launch has written its `pending` row, as the worker does before `launch`. */
-  const pendingRun = async (): Promise<string> => {
-    const runId = `run_host_vm_${randomUUID()}`;
-    await Effect.runPromise(
-      db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId }),
-    );
-    await repo((instances) =>
-      instances.upsertRuntimeInstance({ runId, status: "pending", sourceKind: "capture" }),
-    );
-    return runId;
-  };
-
-  /** The adapter's owner's runner: the run's rows over this test's database. */
-  const records = () =>
-    databaseHostVmDiskRecords((effect, options) =>
-      Effect.runPromise(
-        Effect.provide(
-          effect,
-          Layer.mergeAll(
-            WorkspaceRuntimeInstanceRepoLayer.layer,
-            WorkspaceRuntimeRemainsRepoLayer.layer,
-          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
-        ),
-        options,
-      ),
-    );
-
-  beforeAll(async () => {
-    db = await databases.open(DATABASE_URL ?? "");
-    await Effect.runPromise(
-      db.insert(user).values({ id: userId, name: "host-vm", email: `${userId}@example.test` }),
-    );
-  });
-
-  it("keeps a run's disks on its row for its recovery, until and after its removal", async () => {
-    const runId = await pendingRun();
-    const store = records();
-    const dataDiskPath = `/var/lib/mend/vm-data/sealant-vm-${runId}/data.img`;
-    expect(await store.load(runId)).toBeUndefined();
-
-    await store.record({
-      runId,
-      dataDiskPath,
-      baseImageDigest: DIGEST,
-      runnerEgress: { mode: "restricted", allowTcpPorts: [5432] },
+  const pendingRun = () =>
+    Effect.gen(function* () {
+      const db = yield* SealantDB;
+      const runId = `run_host_vm_${randomUUID()}`;
+      yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
+      yield* repo((instances) =>
+        instances.upsertRuntimeInstance({ runId, status: "pending", sourceKind: "capture" }),
+      );
+      return runId;
     });
-    expect(await store.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
-    // The runner's firewall, for a policy applied while it runs.
-    expect(
-      (await repo((instances) => instances.getRuntimeInstanceByRunId(runId)))?.hostVmRunnerEgress,
-    ).toEqual({ mode: "restricted", allowTcpPorts: [5432] });
+  const Fixture = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const db = yield* SealantDB;
+      yield* db
+        .insert(user)
+        .values({ id: userId, name: "host-vm", email: `${userId}@example.test` });
+    }),
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
 
-    const mine = () =>
-      repo((instances) => instances.listHostVmBaseImages()).then((rows) =>
-        rows.filter((row) => row.runId === runId),
-      );
-    expect(await mine()).toEqual([
-      { runId, dataDiskPath, baseImageDigest: DIGEST, removed: false },
-    ]);
+  layer(Fixture, { excludeTestServices: true })((it) => {
+    it.effect("keeps a run's disks on its row for its recovery, until and after its removal", () =>
+      Effect.gen(function* () {
+        const runId = yield* pendingRun();
+        const store = records(yield* SealantDB);
+        const dataDiskPath = `/var/lib/mend/vm-data/sealant-vm-${runId}/data.img`;
+        expect(yield* Effect.promise(() => store.load(runId))).toBeUndefined();
 
-    // The launch's later writes never clear them, and a confirmed removal is what GC reads.
-    await repo((instances) =>
-      instances.upsertRuntimeInstance({
-        runId,
-        status: "ready",
-        adapter: "host-vm",
-        resourceId: `sealant-vm-${runId}`,
-        reference: `sealant-vm-${runId}`,
+        yield* Effect.promise(() =>
+          store.record({
+            runId,
+            dataDiskPath,
+            baseImageDigest: DIGEST,
+            runnerEgress: { mode: "restricted", allowTcpPorts: [5432] },
+          }),
+        );
+        expect(yield* Effect.promise(() => store.load(runId))).toEqual({
+          dataDiskPath,
+          baseImageDigest: DIGEST,
+        });
+        // The runner's firewall, for a policy applied while it runs.
+        expect(
+          (yield* repo((instances) => instances.getRuntimeInstanceByRunId(runId)))
+            ?.hostVmRunnerEgress,
+        ).toEqual({ mode: "restricted", allowTcpPorts: [5432] });
+
+        const mine = () =>
+          repo((instances) => instances.listHostVmBaseImages()).pipe(
+            Effect.map((rows) => rows.filter((row) => row.runId === runId)),
+          );
+        expect(yield* mine()).toEqual([
+          { runId, dataDiskPath, baseImageDigest: DIGEST, removed: false },
+        ]);
+
+        // The launch's later writes never clear them, and a confirmed removal is what GC reads.
+        yield* repo((instances) =>
+          instances.upsertRuntimeInstance({
+            runId,
+            status: "ready",
+            adapter: "host-vm",
+            resourceId: `sealant-vm-${runId}`,
+            reference: `sealant-vm-${runId}`,
+          }),
+        );
+        yield* repo((instances) =>
+          instances.markRemoved({ runId, resourceId: `sealant-vm-${runId}` }),
+        );
+        expect(yield* Effect.promise(() => store.load(runId))).toEqual({
+          dataDiskPath,
+          baseImageDigest: DIGEST,
+        });
+        expect(yield* mine()).toEqual([
+          { runId, dataDiskPath, baseImageDigest: DIGEST, removed: true },
+        ]);
       }),
     );
-    await repo((instances) => instances.markRemoved({ runId, resourceId: `sealant-vm-${runId}` }));
-    expect(await store.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
-    expect(await mine()).toEqual([{ runId, dataDiskPath, baseImageDigest: DIGEST, removed: true }]);
-  });
 
-  it("keeps the first instant a claim was asked for, through every later write", async () => {
-    const runId = await pendingRun();
-    const claimedAt = () =>
-      repo((instances) => instances.getRuntimeInstanceByRunId(runId)).then(
-        (row) => row?.captureClaimedAt ?? null,
-      );
-    expect(await claimedAt()).toBeNull();
-    await repo((instances) => instances.markCaptureClaimed({ runId }));
-    const first = await claimedAt();
-    expect(first).toBeInstanceOf(Date);
-    await repo((instances) => instances.markCaptureClaimed({ runId }));
-    await repo((instances) =>
-      instances.upsertRuntimeInstance({ runId, status: "ready", adapter: "host-vm" }),
-    );
-    expect(await claimedAt()).toEqual(first);
-  });
-
-  it("refuses to record disks for a run with no launch row", async () => {
-    await expect(
-      records().record({
-        runId: `run_missing_${randomUUID()}`,
-        dataDiskPath: "/x/data.img",
-        baseImageDigest: DIGEST,
+    it.effect("keeps the first instant a claim was asked for, through every later write", () =>
+      Effect.gen(function* () {
+        const runId = yield* pendingRun();
+        const claimedAt = () =>
+          repo((instances) => instances.getRuntimeInstanceByRunId(runId)).pipe(
+            Effect.map((row) => row?.captureClaimedAt ?? null),
+          );
+        expect(yield* claimedAt()).toBeNull();
+        yield* repo((instances) => instances.markCaptureClaimed({ runId }));
+        const first = yield* claimedAt();
+        expect(first).toBeInstanceOf(Date);
+        yield* repo((instances) => instances.markCaptureClaimed({ runId }));
+        yield* repo((instances) =>
+          instances.upsertRuntimeInstance({ runId, status: "ready", adapter: "host-vm" }),
+        );
+        expect(yield* claimedAt()).toEqual(first);
       }),
-    ).rejects.toThrow(/No runtime instance exists/);
+    );
+
+    it.effect("refuses to record disks for a run with no launch row", () =>
+      Effect.gen(function* () {
+        const store = records(yield* SealantDB);
+        // The adapter's own Promise API: its rejection is what the adapter sees.
+        yield* Effect.promise(() =>
+          expect(
+            store.record({
+              runId: `run_missing_${randomUUID()}`,
+              dataDiskPath: "/x/data.img",
+              baseImageDigest: DIGEST,
+            }),
+          ).rejects.toThrow(/No runtime instance exists/),
+        );
+      }),
+    );
   });
 });

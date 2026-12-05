@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, type Scope } from "effect";
 import { Client } from "pg";
 
 import type { DB } from "../client/service.js";
@@ -59,6 +59,15 @@ export const openWorkspaceJobTestDatabase = async (
   }
   return { url: isolated.href, drop, [Symbol.asyncDispose]: drop };
 };
+
+/** {@link openWorkspaceJobTestDatabase} for as long as the calling scope: its URL. */
+export const workspaceJobTestDatabase = (
+  databaseUrl: string,
+): Effect.Effect<string, never, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.promise(() => openWorkspaceJobTestDatabase(databaseUrl)),
+    (database) => Effect.promise(() => database.drop()),
+  ).pipe(Effect.map((database) => database.url));
 
 /** {@link openWorkspaceJobTestDatabase} for the length of `run`. */
 export const withWorkspaceJobTestDatabase = async <A>(

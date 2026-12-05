@@ -7,8 +7,8 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { describe, expect, vi, layer } from "@effect/vitest";
 import {
-  type DB,
   SealantDB,
   user,
   workspaceAttempts,
@@ -21,19 +21,14 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
   WorkspaceAttemptRepoLayer,
   WorkspaceRepoLayer,
+  SealantDBLayer,
 } from "@sealant/db";
-import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
-
-/** Every database handle this file opens, closed once its tests are done. */
-const databases = makeSealantDBs();
-afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -68,161 +63,166 @@ const stager = () => {
   };
   return { staging, removeAll };
 };
+const repos = () =>
+  Layer.mergeAll(
+    WorkspaceRuntimeInstanceRepoLayer.layer,
+    WorkspaceRuntimeLaunchRepoLayer.layer,
+    WorkspaceRuntimeRemainsRepoLayer.layer,
+    WorkspaceAttemptRepoLayer.layer,
+    WorkspaceRepoLayer.layer,
+    ConnectedAccountRepoLayer.layer,
+    ConnectedAccountSyncRepoLayer.layer,
+    ConnectedAccountBindingRepoLayer.layer,
+  ).pipe(Layer.merge(fakeCaptureDaemon(["unreachable"]).layer));
 
 describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)", () => {
-  let db: DB;
   const userId = `user_stop_launch_${randomUUID()}`;
-
-  const repos = () =>
-    Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLayer.layer,
-      WorkspaceRuntimeLaunchRepoLayer.layer,
-      WorkspaceRuntimeRemainsRepoLayer.layer,
-      WorkspaceAttemptRepoLayer.layer,
-      WorkspaceRepoLayer.layer,
-      ConnectedAccountRepoLayer.layer,
-      ConnectedAccountSyncRepoLayer.layer,
-      ConnectedAccountBindingRepoLayer.layer,
-    ).pipe(
-      Layer.provide(Layer.succeed(SealantDB, db)),
-      // No runtime here has a daemon to reach: the stop's pre-removal sync-back finds none.
-      Layer.merge(fakeCaptureDaemon(["unreachable"]).layer),
-    );
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof repos>>>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(repos())));
+    effect.pipe(Effect.provide(repos()));
   const instances = <A, E>(
     use: (
       repo: typeof WorkspaceRuntimeInstanceRepo.Service,
     ) => Effect.Effect<A, E, Layer.Success<ReturnType<typeof repos>>>,
   ) => run(Effect.flatMap(WorkspaceRuntimeInstanceRepo, use));
+  const Fixture = Layer.effectDiscard(
+    Effect.gen(function* () {
+      const db = yield* SealantDB;
+      yield* db.insert(user).values({ id: userId, name: "stop", email: `${userId}@example.test` });
+    }),
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
 
-  beforeAll(async () => {
-    db = await databases.open(DATABASE_URL ?? "");
-    await Effect.runPromise(
-      db.insert(user).values({ id: userId, name: "stop", email: `${userId}@example.test` }),
-    );
-  });
-
-  it("leaves the executor to the launch, which records it with the stop request, and the stop it hands over removes it", async () => {
-    const runId = `run_stop_launch_${randomUUID()}`;
-    const resourceId = `container-${runId}`;
-    await Effect.runPromise(
-      db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId }),
-    );
-    const { adapter, stop } = runtime();
-    const { staging, removeAll } = stager();
-    const stopRun = () =>
-      run(
-        processWorkspaceStopEffect({
-          runId,
-          stopReason: "user",
-          runtimeAdapters: [adapter],
-          launchMaterialStager: staging,
-        }),
-      );
-
-    // The launch's first row, written before it asks the runtime for an executor.
-    await instances((repo) =>
-      repo.upsertRuntimeInstance({
-        runId,
-        status: "pending",
-        adapter: "docker",
-        sourceKind: "git",
-        launchOwner: "worker-a",
-        launchLeaseMs: 60_000,
-      }),
-    );
-
-    // The person stops the workspace now: nothing of the launch is recorded stopped or removed.
-    expect(await stopRun()).toBe("busy");
-    expect(stop).not.toHaveBeenCalled();
-    expect(removeAll).not.toHaveBeenCalled();
-    expect(await instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
-      status: "pending",
-      stopReason: "user",
-      launchOwner: "worker-a",
-      resourceId: null,
-    });
-
-    // The runtime made the executor, and the launch records it (`onStarted`): the write lands,
-    // and the row it reads back carries the stop request it hands over.
-    const recorded = await instances((repo) =>
-      repo.upsertRuntimeInstance({
-        runId,
-        status: "pending",
-        fenceLaunchOwner: "worker-a",
-        launchLeaseMs: 60_000,
-        adapter: "docker",
-        resourceId,
-        reference: `sealant-${runId}`,
-        sourceKind: "git",
-      }),
-    );
-    expect(recorded).toMatchObject({ resourceId, stopReason: "user" });
-
-    // The stop it hands over removes the executor and records the run stopped.
-    expect(await stopRun()).toBe("stopped");
-    expect(stop).toHaveBeenCalledWith(expect.objectContaining({ resourceId }), expect.anything());
-    expect(await instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
-      status: "stopped",
-      stopReason: "user",
-      resourceId,
-    });
-  });
-
-  it("stops an executor the launch recorded between the stop's two reads itself", async () => {
-    const runId = `run_stop_launch_${randomUUID()}`;
-    const resourceId = `container-${runId}`;
-    await Effect.runPromise(
-      db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId }),
-    );
-    await instances((repo) =>
-      repo.upsertRuntimeInstance({
-        runId,
-        status: "pending",
-        adapter: "docker",
-        sourceKind: "git",
-        launchOwner: "worker-a",
-        launchLeaseMs: 60_000,
-      }),
-    );
-    const { adapter, stop } = runtime();
-
-    // The launch records its executor while the stop records its request: the stop's first read
-    // found none, its second finds it.
-    const outcome = await run(
-      Effect.gen(function* () {
-        const repo = yield* WorkspaceRuntimeInstanceRepo;
-        const raced: typeof WorkspaceRuntimeInstanceRepo.Service = {
-          ...repo,
-          markStopRequested: (input) =>
-            repo
-              .upsertRuntimeInstance({
+  layer(Fixture, { excludeTestServices: true })((it) => {
+    it.effect(
+      "leaves the executor to the launch, which records it with the stop request, and the stop it hands over removes it",
+      () =>
+        Effect.gen(function* () {
+          const db = yield* SealantDB;
+          const runId = `run_stop_launch_${randomUUID()}`;
+          const resourceId = `container-${runId}`;
+          yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
+          const { adapter, stop } = runtime();
+          const { staging, removeAll } = stager();
+          const stopRun = () =>
+            run(
+              processWorkspaceStopEffect({
                 runId,
-                status: "pending",
-                fenceLaunchOwner: "worker-a",
-                launchLeaseMs: 60_000,
-                adapter: "docker",
-                resourceId,
-                reference: `sealant-${runId}`,
-                sourceKind: "git",
-              })
-              .pipe(Effect.andThen(repo.markStopRequested(input))),
-        };
-        return yield* processWorkspaceStopEffect({
-          runId,
-          stopReason: "user",
-          runtimeAdapters: [adapter],
-          launchMaterialStager: stager().staging,
-        }).pipe(Effect.provideService(WorkspaceRuntimeInstanceRepo, raced));
-      }),
+                stopReason: "user",
+                runtimeAdapters: [adapter],
+                launchMaterialStager: staging,
+              }),
+            );
+
+          // The launch's first row, written before it asks the runtime for an executor.
+          yield* instances((repo) =>
+            repo.upsertRuntimeInstance({
+              runId,
+              status: "pending",
+              adapter: "docker",
+              sourceKind: "git",
+              launchOwner: "worker-a",
+              launchLeaseMs: 60_000,
+            }),
+          );
+
+          // The person stops the workspace now: nothing of the launch is recorded stopped or removed.
+          expect(yield* stopRun()).toBe("busy");
+          expect(stop).not.toHaveBeenCalled();
+          expect(removeAll).not.toHaveBeenCalled();
+          expect(yield* instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
+            status: "pending",
+            stopReason: "user",
+            launchOwner: "worker-a",
+            resourceId: null,
+          });
+
+          // The runtime made the executor, and the launch records it (`onStarted`): the write lands,
+          // and the row it reads back carries the stop request it hands over.
+          const recorded = yield* instances((repo) =>
+            repo.upsertRuntimeInstance({
+              runId,
+              status: "pending",
+              fenceLaunchOwner: "worker-a",
+              launchLeaseMs: 60_000,
+              adapter: "docker",
+              resourceId,
+              reference: `sealant-${runId}`,
+              sourceKind: "git",
+            }),
+          );
+          expect(recorded).toMatchObject({ resourceId, stopReason: "user" });
+
+          // The stop it hands over removes the executor and records the run stopped.
+          expect(yield* stopRun()).toBe("stopped");
+          expect(stop).toHaveBeenCalledWith(
+            expect.objectContaining({ resourceId }),
+            expect.anything(),
+          );
+          expect(yield* instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
+            status: "stopped",
+            stopReason: "user",
+            resourceId,
+          });
+        }),
     );
 
-    expect(outcome).toBe("stopped");
-    expect(stop).toHaveBeenCalledWith(expect.objectContaining({ resourceId }), expect.anything());
-    expect(await instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
-      status: "stopped",
-      resourceId,
-    });
+    it.effect("stops an executor the launch recorded between the stop's two reads itself", () =>
+      Effect.gen(function* () {
+        const db = yield* SealantDB;
+        const runId = `run_stop_launch_${randomUUID()}`;
+        const resourceId = `container-${runId}`;
+        yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
+        yield* instances((repo) =>
+          repo.upsertRuntimeInstance({
+            runId,
+            status: "pending",
+            adapter: "docker",
+            sourceKind: "git",
+            launchOwner: "worker-a",
+            launchLeaseMs: 60_000,
+          }),
+        );
+        const { adapter, stop } = runtime();
+
+        // The launch records its executor while the stop records its request: the stop's first read
+        // found none, its second finds it.
+        const outcome = yield* run(
+          Effect.gen(function* () {
+            const repo = yield* WorkspaceRuntimeInstanceRepo;
+            const raced: typeof WorkspaceRuntimeInstanceRepo.Service = {
+              ...repo,
+              markStopRequested: (input) =>
+                repo
+                  .upsertRuntimeInstance({
+                    runId,
+                    status: "pending",
+                    fenceLaunchOwner: "worker-a",
+                    launchLeaseMs: 60_000,
+                    adapter: "docker",
+                    resourceId,
+                    reference: `sealant-${runId}`,
+                    sourceKind: "git",
+                  })
+                  .pipe(Effect.andThen(repo.markStopRequested(input))),
+            };
+            return yield* processWorkspaceStopEffect({
+              runId,
+              stopReason: "user",
+              runtimeAdapters: [adapter],
+              launchMaterialStager: stager().staging,
+            }).pipe(Effect.provideService(WorkspaceRuntimeInstanceRepo, raced));
+          }),
+        );
+
+        expect(outcome).toBe("stopped");
+        expect(stop).toHaveBeenCalledWith(
+          expect.objectContaining({ resourceId }),
+          expect.anything(),
+        );
+        expect(yield* instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
+          status: "stopped",
+          resourceId,
+        });
+      }),
+    );
   });
 });

@@ -23,6 +23,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "@effect/vitest";
 import { CLAUDE_KEY_DIR } from "@sealant/db";
 import {
   create,
@@ -31,7 +32,6 @@ import {
   ProcessExitedSchema,
 } from "@sealant/runtime-protocol";
 import { Effect, Exit, Stream } from "effect";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { SealantControlError, type SealantExecOptions } from "../sealantd/runtime/service.js";
 import {
@@ -1319,98 +1319,108 @@ forEachShell("a login is never in any process's argv or environment", () => {
     });
   }
 
-  it("hands the script to the exec as its only argument and every payload to its stdin", async () => {
-    const execs: SealantExecOptions[] = [];
-    const written: string[] = [];
-    const session: HomeScriptSession = {
-      exec: (options) =>
-        Effect.sync(() => {
-          execs.push(options);
-          return create(ExecAcceptedSchema, { processId: "proc_1" });
-        }),
-      writeStdin: (_processId, data) =>
-        Effect.sync(() => {
-          written.push(Buffer.from(data).toString("utf8"));
-        }),
-      closeStdin: () => Effect.void,
-      events: Stream.make(
-        create(EventEnvelopeSchema, {
-          processId: "proc_1",
-          payload: { case: "processExited", value: create(ProcessExitedSchema, { exitCode: 0 }) },
-        }),
-      ),
-    };
-    const script = buildHomeCredentialScript({
-      home: "/home/m1",
-      fence: { kind: "take", generation: GEN_A },
-      token: "1",
-      writes: LOGINS.map(({ provider }) => provider),
-      removes: [],
-    });
-    const stdin = homeScriptStdin(LOGINS.map(({ content }) => content));
-    const exit = await Effect.runPromise(runHomeScriptInSession(session, script, stdin));
-    expect(exit.exitCode).toBe(0);
-    // A plain process (no session): sealantd neither records nor publishes its stdin.
-    expect(execs).toEqual([{ executable: "sh", args: ["-c", script], stdin: true }]);
-    for (const needle of NEEDLES) {
-      expect(JSON.stringify(execs), needle).not.toContain(needle);
-    }
-    expect(written.join("")).toBe(stdin);
-  });
+  it.live("hands the script to the exec as its only argument and every payload to its stdin", () =>
+    Effect.gen(function* () {
+      const execs: SealantExecOptions[] = [];
+      const written: string[] = [];
+      const session: HomeScriptSession = {
+        exec: (options) =>
+          Effect.sync(() => {
+            execs.push(options);
+            return create(ExecAcceptedSchema, { processId: "proc_1" });
+          }),
+        writeStdin: (_processId, data) =>
+          Effect.sync(() => {
+            written.push(Buffer.from(data).toString("utf8"));
+          }),
+        closeStdin: () => Effect.void,
+        events: Stream.make(
+          create(EventEnvelopeSchema, {
+            processId: "proc_1",
+            payload: { case: "processExited", value: create(ProcessExitedSchema, { exitCode: 0 }) },
+          }),
+        ),
+      };
+      const script = buildHomeCredentialScript({
+        home: "/home/m1",
+        fence: { kind: "take", generation: GEN_A },
+        token: "1",
+        writes: LOGINS.map(({ provider }) => provider),
+        removes: [],
+      });
+      const stdin = homeScriptStdin(LOGINS.map(({ content }) => content));
+      const exit = yield* runHomeScriptInSession(session, script, stdin);
+      expect(exit.exitCode).toBe(0);
+      // A plain process (no session): sealantd neither records nor publishes its stdin.
+      expect(execs).toEqual([{ executable: "sh", args: ["-c", script], stdin: true }]);
+      for (const needle of NEEDLES) {
+        expect(JSON.stringify(execs), needle).not.toContain(needle);
+      }
+      expect(written.join("")).toBe(stdin);
+    }),
+  );
 
   for (const [name, refuses] of [
     ["the write", "write"],
     ["the close", "close"],
   ] as const) {
-    it(`answers with the script's exit code when the daemon refuses ${name} for a process that already exited`, async () => {
-      // VM 131 runs 8 to 10: the launch failed as `closeStdin`, daemon code 9 (process not found),
-      // and the script's own exit code never reached the caller.
-      const gone = new SealantControlError({
-        operation: refuses === "write" ? "writeStdin" : "closeStdin",
-        code: 9,
-        message: "process not found: proc_1",
-      });
-      const session: HomeScriptSession = {
-        exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
-        writeStdin: () => (refuses === "write" ? Effect.fail(gone) : Effect.void),
-        closeStdin: () => (refuses === "close" ? Effect.fail(gone) : Effect.void),
-        events: Stream.make(
-          create(EventEnvelopeSchema, {
-            processId: "proc_1",
-            payload: {
-              case: "processExited",
-              value: create(ProcessExitedSchema, { exitCode: HOME_SCRIPT_EXIT.missing }),
-            },
-          }),
-        ),
-      };
-      const exit = await Effect.runPromise(runHomeScriptInSession(session, "exit 74", "payload"));
-      expect(exit.exitCode).toBe(HOME_SCRIPT_EXIT.missing);
-    });
+    it.live(
+      `answers with the script's exit code when the daemon refuses ${name} for a process that already exited`,
+      () =>
+        Effect.gen(function* () {
+          // VM 131 runs 8 to 10: the launch failed as `closeStdin`, daemon code 9 (process not found),
+          // and the script's own exit code never reached the caller.
+          const gone = new SealantControlError({
+            operation: refuses === "write" ? "writeStdin" : "closeStdin",
+            code: 9,
+            message: "process not found: proc_1",
+          });
+          const session: HomeScriptSession = {
+            exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
+            writeStdin: () => (refuses === "write" ? Effect.fail(gone) : Effect.void),
+            closeStdin: () => (refuses === "close" ? Effect.fail(gone) : Effect.void),
+            events: Stream.make(
+              create(EventEnvelopeSchema, {
+                processId: "proc_1",
+                payload: {
+                  case: "processExited",
+                  value: create(ProcessExitedSchema, { exitCode: HOME_SCRIPT_EXIT.missing }),
+                },
+              }),
+            ),
+          };
+          const exit = yield* runHomeScriptInSession(session, "exit 74", "payload");
+          expect(exit.exitCode).toBe(HOME_SCRIPT_EXIT.missing);
+        }),
+    );
   }
 
-  it("fails on any other refusal of the write, and does not wait for an exit that may never come", async () => {
-    // The script is still alive and waiting on stdin: closing it would hand it an empty payload,
-    // and waiting for its exit would hang the launch.
-    const refused = new SealantControlError({
-      operation: "writeStdin",
-      code: 16,
-      message: "queue full",
-    });
-    let closed = false;
-    const session: HomeScriptSession = {
-      exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
-      writeStdin: () => Effect.fail(refused),
-      closeStdin: () =>
-        Effect.sync(() => {
-          closed = true;
-        }),
-      events: Stream.never,
-    };
-    const exit = await Effect.runPromiseExit(runHomeScriptInSession(session, "cat", "payload"));
-    expect(Exit.isFailure(exit)).toBe(true);
-    expect(closed).toBe(false);
-  });
+  it.live(
+    "fails on any other refusal of the write, and does not wait for an exit that may never come",
+    () =>
+      Effect.gen(function* () {
+        // The script is still alive and waiting on stdin: closing it would hand it an empty payload,
+        // and waiting for its exit would hang the launch.
+        const refused = new SealantControlError({
+          operation: "writeStdin",
+          code: 16,
+          message: "queue full",
+        });
+        let closed = false;
+        const session: HomeScriptSession = {
+          exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
+          writeStdin: () => Effect.fail(refused),
+          closeStdin: () =>
+            Effect.sync(() => {
+              closed = true;
+            }),
+          events: Stream.never,
+        };
+        const exit = yield* Effect.exit(runHomeScriptInSession(session, "cat", "payload"));
+        expect(Exit.isFailure(exit)).toBe(true);
+        expect(closed).toBe(false);
+      }),
+  );
 });
 
 const keyFile = (home: string, id: string) => join(home, CLAUDE_KEY_DIR, id);

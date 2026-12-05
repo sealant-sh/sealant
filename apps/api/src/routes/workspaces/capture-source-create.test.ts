@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   WorkspaceRuntimeEnvReferencesUnsupportedError,
   WorkspaceRuntimeRequirementUnsupportedError,
@@ -75,7 +76,6 @@ import {
   type PackageStandardizer,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
@@ -531,10 +531,10 @@ const makeRecordingLayer = (
 };
 
 describe("createWorkspace capture harness home", () => {
-  it("persists the harness root while sealing tokens outside both blueprint copies", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("persists the harness root while sealing tokens outside both blueprint copies", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const response = yield* createWorkspace({
           payload: capturePayload("/workspace/harness-home"),
           headers: {},
@@ -556,17 +556,17 @@ describe("createWorkspace capture harness home", () => {
           SEALANT_CAPTURE_TOKEN: "channel_secret",
         });
         expect(state.publishedJobId).toBeDefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 
-  it.each([
+  it.effect.each([
     ["/workspace/repo/harness-home", "overlaps the working directory"],
     ["/run/sealant/harness-home", "overlaps the daemon control dir"],
-  ])("rejects unsafe harness root %s before persistence", async (harnessHome, message) => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  ] as const)("rejects unsafe harness root %s before persistence", ([harnessHome, message]) =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const result = yield* Effect.result(
           createWorkspace({ payload: capturePayload(harnessHome), headers: {} }),
         );
@@ -577,16 +577,16 @@ describe("createWorkspace capture harness home", () => {
         expect(state.snapshot).toBeUndefined();
         expect(state.job).toBeUndefined();
         expect(state.sealedPlaintext).toBeUndefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 
-  it.each(["/workspace/./repo", "/workspace/repo/", "/workspace/tmp/../repo"])(
+  it.effect.each(["/workspace/./repo", "/workspace/repo/", "/workspace/tmp/../repo"])(
     "rejects a harness root inside aliased working directory %s",
-    async (workingDirectory) => {
-      const state: RecordingState = {};
-      await Effect.runPromise(
-        Effect.gen(function* () {
+    (workingDirectory) =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        yield* Effect.gen(function* () {
           const result = yield* Effect.result(
             createWorkspace({
               payload: capturePayload("/workspace/repo/state", [], workingDirectory),
@@ -599,15 +599,14 @@ describe("createWorkspace capture harness home", () => {
           }
           expect(state.snapshot).toBeUndefined();
           expect(state.job).toBeUndefined();
-        }).pipe(Effect.provide(makeRecordingLayer(state))),
-      );
-    },
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+      }),
   );
 
-  it("rejects overlap with an extra mount target before checking host allowlists", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("rejects overlap with an extra mount target before checking host allowlists", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const result = yield* Effect.result(
           createWorkspace({
             payload: capturePayload("/workspace/harness-home", [
@@ -621,14 +620,14 @@ describe("createWorkspace capture harness home", () => {
           expect(result.failure.message).toContain("overlaps an extra mount target");
         }
         expect(state.job).toBeUndefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 
-  it("rejects overlap with a bindable mount's hidden target before persistence", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("rejects overlap with a bindable mount's hidden target before persistence", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const result = yield* Effect.result(
           createWorkspace({
             payload: capturePayload("/workspace/.roots/workspace__cache", [
@@ -650,9 +649,9 @@ describe("createWorkspace capture harness home", () => {
         expect(state.snapshot).toBeUndefined();
         expect(state.job).toBeUndefined();
         expect(state.sealedPlaintext).toBeUndefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 });
 
 describe("createWorkspace package ids", () => {
@@ -687,12 +686,12 @@ describe("createWorkspace package ids", () => {
 
   // Alpha, 2026-09-25: the create path rewrote `python` to `python3` and `github-cli` to `gh`, and
   // the image planner, which knows catalog ids only, refused both on nix, Fedora and Ubuntu.
-  it.each(["nix", "fedora", "ubuntu", "arch"] as const)(
+  it.effect.each(["nix", "fedora", "ubuntu", "arch"] as const)(
     "keeps catalog ids in the stored spec on %s, and the stored spec plans",
-    async (family) => {
-      const state: RecordingState = {};
-      await Effect.runPromise(
-        Effect.gen(function* () {
+    (family) =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        yield* Effect.gen(function* () {
           yield* createWorkspace({
             payload: payloadWithPackages(family, ["python", "github-cli"]),
             headers: {},
@@ -708,15 +707,14 @@ describe("createWorkspace package ids", () => {
             blueprint: state.job,
           });
           expect(containerfile).toMatch(family === "arch" ? /\bgithub-cli\b/ : /\bgh\b/);
-        }).pipe(Effect.provide(makeRecordingLayer(state, standardizer))),
-      );
-    },
+        }).pipe(Effect.provide(makeRecordingLayer(state, standardizer)));
+      }),
   );
 
-  it("refuses an id the catalog does not know, naming it, before anything is stored", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("refuses an id the catalog does not know, naming it, before anything is stored", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const result = yield* Effect.result(
           createWorkspace({ payload: payloadWithPackages("nix", ["python3"]), headers: {} }),
         );
@@ -725,14 +723,14 @@ describe("createWorkspace package ids", () => {
           expect(result.failure.message).toContain("Unknown workspace package 'python3'");
         }
         expect(state.job).toBeUndefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 
-  it("refuses an id the family installs but cannot run, with the catalog's reason", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("refuses an id the family installs but cannot run, with the catalog's reason", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* Effect.gen(function* () {
         const result = yield* Effect.result(
           createWorkspace({ payload: payloadWithPackages("fedora", ["ffmpeg"]), headers: {} }),
         );
@@ -744,29 +742,32 @@ describe("createWorkspace package ids", () => {
         }
         expect(state.snapshot).toBeUndefined();
         expect(state.job).toBeUndefined();
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+    }),
+  );
 
-  it("accepts Ubuntu chromium and plans its pinned release on amd64", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      createWorkspace({ payload: payloadWithPackages("ubuntu", ["chromium"]), headers: {} }).pipe(
-        Effect.provide(makeRecordingLayer(state)),
-      ),
-    );
-    expect(state.snapshot?.tooling.packages).toEqual([{ id: "chromium" }]);
-    expect(state.job?.tooling.packages).toEqual([{ id: "chromium" }]);
-    if (state.job === undefined) throw new Error("no job was queued");
-    const { containerfile } = planWorkspaceImageBuild({
-      platform: "linux/amd64",
-      blueprint: state.job,
-    });
-    expect(containerfile).toContain(
-      "chromium-browser-snapshots/Linux_x64/1735811/chrome-linux.zip",
-    );
-    expect(containerfile).toContain("ln -sf /opt/chromium-1735811/chrome /usr/local/bin/chromium");
-  });
+  it.effect("accepts Ubuntu chromium and plans its pinned release on amd64", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      yield* createWorkspace({
+        payload: payloadWithPackages("ubuntu", ["chromium"]),
+        headers: {},
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(state.snapshot?.tooling.packages).toEqual([{ id: "chromium" }]);
+      expect(state.job?.tooling.packages).toEqual([{ id: "chromium" }]);
+      if (state.job === undefined) throw new Error("no job was queued");
+      const { containerfile } = planWorkspaceImageBuild({
+        platform: "linux/amd64",
+        blueprint: state.job,
+      });
+      expect(containerfile).toContain(
+        "chromium-browser-snapshots/Linux_x64/1735811/chrome-linux.zip",
+      );
+      expect(containerfile).toContain(
+        "ln -sf /opt/chromium-1735811/chrome /usr/local/bin/chromium",
+      );
+    }),
+  );
 });
 
 describe("createWorkspace · idempotency key", () => {
@@ -822,100 +823,106 @@ describe("createWorkspace · idempotency key", () => {
     updatedAt: now,
   });
 
-  it("stores the key on the new workspace and answers with the run it started", async () => {
-    const state: RecordingState = {};
-    const response = await Effect.runPromise(
-      createWorkspace({
+  it.effect("stores the key on the new workspace and answers with the run it started", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      const response = yield* createWorkspace({
         payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(state.createdKeys).toEqual(["mend-exec-7"]);
-    expect(response.runId).toBeTypeOf("string");
-    expect(response.replayed).toBeUndefined();
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(state.createdKeys).toEqual(["mend-exec-7"]);
+      expect(response.runId).toBeTypeOf("string");
+      expect(response.replayed).toBeUndefined();
+    }),
+  );
 
-  it("returns the workspace an earlier create with the same key made, with its executor, and creates nothing", async () => {
-    const state: RecordingState = {
-      existingByKey: existing(),
-      runtime: runtime(),
-      existingJobStatus: "succeeded",
-    };
-    const response = await Effect.runPromise(
-      createWorkspace({
-        payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
-        headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(response).toMatchObject({
-      workspaceId: "ws_first",
-      replayed: true,
-      runId: "run_first",
-      runtime: { adapter: "docker", resourceId: "container-first", runId: "run_first" },
-    });
-    expect(state.createdKeys).toBeUndefined();
-    expect(state.publishedJobId).toBeUndefined();
-    expect(state.sealedPlaintext).toBeUndefined();
-  });
+  it.effect(
+    "returns the workspace an earlier create with the same key made, with its executor, and creates nothing",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {
+          existingByKey: existing(),
+          runtime: runtime(),
+          existingJobStatus: "succeeded",
+        };
+        const response = yield* createWorkspace({
+          payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
+          headers: {},
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+        expect(response).toMatchObject({
+          workspaceId: "ws_first",
+          replayed: true,
+          runId: "run_first",
+          runtime: { adapter: "docker", resourceId: "container-first", runId: "run_first" },
+        });
+        expect(state.createdKeys).toBeUndefined();
+        expect(state.publishedJobId).toBeUndefined();
+        expect(state.sealedPlaintext).toBeUndefined();
+      }),
+  );
 
-  it("replays before changed membership and unsupported current Boat settings without writes", async () => {
-    const state: RecordingState = {
-      existingByKey: existing(),
-      existingJobStatus: "queued",
-      scopeAllowed: false,
-    };
-    const response = await Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...capturePayload("/workspace/harness-home"),
-          idempotencyKey: "mend-exec-7",
-          imageScopeId: "rdm:00000000-0000-4000-8000-000000000001",
-          spec: {
-            harness: { id: "opencode" },
-            target: { os: { family: "arch" }, runtime: { family: "boat", mode: "require" } },
+  it.effect(
+    "replays before changed membership and unsupported current Boat settings without writes",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {
+          existingByKey: existing(),
+          existingJobStatus: "queued",
+          scopeAllowed: false,
+        };
+        const response = yield* createWorkspace({
+          payload: {
+            ...capturePayload("/workspace/harness-home"),
+            idempotencyKey: "mend-exec-7",
+            imageScopeId: "rdm:00000000-0000-4000-8000-000000000001",
+            spec: {
+              harness: { id: "opencode" },
+              target: { os: { family: "arch" }, runtime: { family: "boat", mode: "require" } },
+            },
           },
-        },
-        headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(response.replayed).toBe(true);
-    expect(state.scopeChecks).toBeUndefined();
-    expect(state.reservations?.size).toBe(0);
-    expect(state.createdKeys).toBeUndefined();
-    expect(state.attempts).toBeUndefined();
-    expect(state.job).toBeUndefined();
-    expect(state.publishedJobId).toBeUndefined();
-  });
+          headers: {},
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+        expect(response.replayed).toBe(true);
+        expect(state.scopeChecks).toBeUndefined();
+        expect(state.reservations?.size).toBe(0);
+        expect(state.createdKeys).toBeUndefined();
+        expect(state.attempts).toBeUndefined();
+        expect(state.job).toBeUndefined();
+        expect(state.publishedJobId).toBeUndefined();
+      }),
+  );
 
-  it("never returns another owner's workspace for the same key", async () => {
-    const state: RecordingState = {
-      existingByKey: { ...existing(), ownerUserId: "someone_else" },
-    };
-    const response = await Effect.runPromise(
-      createWorkspace({
+  it.effect("never returns another owner's workspace for the same key", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {
+        existingByKey: { ...existing(), ownerUserId: "someone_else" },
+      };
+      const response = yield* createWorkspace({
         payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(response.workspaceId).not.toBe("ws_first");
-    expect(state.createdKeys).toEqual(["mend-exec-7"]);
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(response.workspaceId).not.toBe("ws_first");
+      expect(state.createdKeys).toEqual(["mend-exec-7"]);
+    }),
+  );
 
-  it("answers a create that lost the race on the owner/key index with the winner's workspace", async () => {
-    const state: RecordingState = {
-      existingByKey: existing(),
-      raceOnCreate: true,
-      existingJobStatus: "succeeded",
-    };
-    const response = await Effect.runPromise(
-      createWorkspace({
-        payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
-        headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(response).toMatchObject({ workspaceId: "ws_first", replayed: true });
-    expect(state.publishedJobId).toBeUndefined();
-  });
+  it.effect(
+    "answers a create that lost the race on the owner/key index with the winner's workspace",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {
+          existingByKey: existing(),
+          raceOnCreate: true,
+          existingJobStatus: "succeeded",
+        };
+        const response = yield* createWorkspace({
+          payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "mend-exec-7" },
+          headers: {},
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+        expect(response).toMatchObject({ workspaceId: "ws_first", replayed: true });
+        expect(state.publishedJobId).toBeUndefined();
+      }),
+  );
 });
 
 describe("createWorkspace · a create that never finished (review 3 #19)", () => {
@@ -938,189 +945,187 @@ describe("createWorkspace · a create that never finished (review 3 #19)", () =>
     sshUser: null,
   });
 
-  it("finishes a half-made workspace its repeat finds instead of replaying it forever", async () => {
-    // Review 3 #19: the workspace row committed alone (the attempt, link, snapshot and job were
-    // separate writes); every repeat answered `replayed` with no run and no job, so the workspace
-    // could never launch.
-    const state: RecordingState = { existingByKey: partial() };
-    const answer = await Effect.runPromise(
-      createWorkspace({
+  it.effect("finishes a half-made workspace its repeat finds instead of replaying it forever", () =>
+    Effect.gen(function* () {
+      // Review 3 #19: the workspace row committed alone (the attempt, link, snapshot and job were
+      // separate writes); every repeat answered `replayed` with no run and no job, so the workspace
+      // could never launch.
+      const state: RecordingState = { existingByKey: partial() };
+      const answer = yield* createWorkspace({
         payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "key_partial" },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(answer.workspaceId).toBe("ws_partial");
-    expect(answer.replayed).toBeUndefined();
-    expect(answer.runId).toBeTypeOf("string");
-    expect(state.createdKeys).toBeUndefined(); // the existing workspace, not a second one
-    expect(state.job).toBeDefined();
-    expect(state.publishedJobId).toBeTypeOf("string");
-    expect(state.statuses).toEqual([{ id: "ws_partial", status: "queued" }]);
-    expect(state.reservations?.get("usr_capture/key_partial")).toMatchObject({
-      state: "created",
-      workspaceId: "ws_partial",
-    });
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(answer.workspaceId).toBe("ws_partial");
+      expect(answer.replayed).toBeUndefined();
+      expect(answer.runId).toBeTypeOf("string");
+      expect(state.createdKeys).toBeUndefined(); // the existing workspace, not a second one
+      expect(state.job).toBeDefined();
+      expect(state.publishedJobId).toBeTypeOf("string");
+      expect(state.statuses).toEqual([{ id: "ws_partial", status: "queued" }]);
+      expect(state.reservations?.get("usr_capture/key_partial")).toMatchObject({
+        state: "created",
+        workspaceId: "ws_partial",
+      });
+    }),
+  );
 
-  it("replays a committed queued create without publishing or writing", async () => {
-    // The process died between the commit and the queue publish: only a repeat moves it.
-    const state: RecordingState = {
-      existingByKey: { ...partial(), latestRunId: "run_first" },
-      existingJobStatus: "queued",
-    };
-    const answer = await Effect.runPromise(
-      createWorkspace({
+  it.effect("replays a committed queued create without publishing or writing", () =>
+    Effect.gen(function* () {
+      // The process died between the commit and the queue publish: only a repeat moves it.
+      const state: RecordingState = {
+        existingByKey: { ...partial(), latestRunId: "run_first" },
+        existingJobStatus: "queued",
+      };
+      const answer = yield* createWorkspace({
         payload: { ...capturePayload("/workspace/harness-home"), idempotencyKey: "key_partial" },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(answer).toMatchObject({ workspaceId: "ws_partial", replayed: true });
-    expect(state.publishedJobId).toBeUndefined();
-    expect(state.job).toBeUndefined();
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(answer).toMatchObject({ workspaceId: "ws_partial", replayed: true });
+      expect(state.publishedJobId).toBeUndefined();
+      expect(state.job).toBeUndefined();
+    }),
+  );
 });
 
 describe("createWorkspace · cancelling a create by its key (review 3 #21)", () => {
   const payload = { ...capturePayload("/workspace/harness-home"), idempotencyKey: "key_lost" };
   const lookup = (state: RecordingState) =>
-    Effect.runPromise(
-      getWorkspaceCreate({ idempotencyKey: "key_lost", ownerUserId: "usr_capture" }).pipe(
-        Effect.provide(makeRecordingLayer(state)),
-      ),
+    getWorkspaceCreate({ idempotencyKey: "key_lost", ownerUserId: "usr_capture" }).pipe(
+      Effect.provide(makeRecordingLayer(state)),
     );
 
-  it("refuses a delayed original create once its key was cancelled", async () => {
-    // Review 3 #21: a negative lookup freed the caller to start another executor while the
-    // original request could still commit and launch one. A cancel is durable: it cannot.
-    const state: RecordingState = {};
-    expect(await lookup(state)).toEqual({ idempotencyKey: "key_lost", state: "none" });
-    expect(
-      await Effect.runPromise(
-        cancelWorkspaceCreate({
+  it.effect("refuses a delayed original create once its key was cancelled", () =>
+    Effect.gen(function* () {
+      // Review 3 #21: a negative lookup freed the caller to start another executor while the
+      // original request could still commit and launch one. A cancel is durable: it cannot.
+      const state: RecordingState = {};
+      expect(yield* lookup(state)).toEqual({ idempotencyKey: "key_lost", state: "none" });
+      expect(
+        yield* cancelWorkspaceCreate({
           idempotencyKey: "key_lost",
           payload: { ownerUserId: "usr_capture" },
         }).pipe(Effect.provide(makeRecordingLayer(state))),
-      ),
-    ).toEqual({ idempotencyKey: "key_lost", state: "cancelled" });
+      ).toEqual({ idempotencyKey: "key_lost", state: "cancelled" });
 
-    const delayed = await Effect.runPromise(
-      Effect.result(
+      const delayed = yield* Effect.result(
         createWorkspace({ payload, headers: {} }).pipe(Effect.provide(makeRecordingLayer(state))),
-      ),
-    );
-    expect(Result.isFailure(delayed)).toBe(true);
-    if (Result.isFailure(delayed)) {
-      expect(delayed.failure).toMatchObject({
-        _tag: "WorkspaceConflictError",
-        code: "create-cancelled",
-      });
-    }
-    expect(state.createdKeys).toBeUndefined();
-    expect(state.job).toBeUndefined();
-    expect(state.publishedJobId).toBeUndefined();
-    expect(await lookup(state)).toEqual({ idempotencyKey: "key_lost", state: "cancelled" });
-  });
+      );
+      expect(Result.isFailure(delayed)).toBe(true);
+      if (Result.isFailure(delayed)) {
+        expect(delayed.failure).toMatchObject({
+          _tag: "WorkspaceConflictError",
+          code: "create-cancelled",
+        });
+      }
+      expect(state.createdKeys).toBeUndefined();
+      expect(state.job).toBeUndefined();
+      expect(state.publishedJobId).toBeUndefined();
+      expect(yield* lookup(state)).toEqual({ idempotencyKey: "key_lost", state: "cancelled" });
+    }),
+  );
 
-  it("never commits a create whose key was cancelled while it was writing", async () => {
-    // The cancel lands between the create's reservation and its commit point: the commit is
-    // refused, so the transaction rolls back (proven against Postgres) and nothing is published.
-    const state: RecordingState = {
-      onInsertJob: () => {
-        const row = state.reservations?.get("usr_capture/key_lost");
-        if (row !== undefined) {
-          state.reservations?.set("usr_capture/key_lost", { ...row, state: "cancelled" });
-        }
-      },
-    };
-    const result = await Effect.runPromise(
-      Effect.result(
-        createWorkspace({ payload, headers: {} }).pipe(Effect.provide(makeRecordingLayer(state))),
-      ),
-    );
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(result.failure).toMatchObject({ code: "create-cancelled" });
-    }
-    expect(state.publishedJobId).toBeUndefined();
-  });
-
-  it("reads a create that reserved its key and never committed as pending", async () => {
-    const state: RecordingState = {};
-    state.reservations = new Map([
-      [
-        "usr_capture/key_lost",
-        {
-          ownerUserId: "usr_capture",
-          idempotencyKey: "key_lost",
-          state: "pending",
-          workspaceId: null,
-          launchId: "key_lost",
-          cancelledAt: null,
-          createdAt: now,
-          updatedAt: now,
+  it.effect("never commits a create whose key was cancelled while it was writing", () =>
+    Effect.gen(function* () {
+      // The cancel lands between the create's reservation and its commit point: the commit is
+      // refused, so the transaction rolls back (proven against Postgres) and nothing is published.
+      const state: RecordingState = {
+        onInsertJob: () => {
+          const row = state.reservations?.get("usr_capture/key_lost");
+          if (row !== undefined) {
+            state.reservations?.set("usr_capture/key_lost", { ...row, state: "cancelled" });
+          }
         },
-      ],
-    ]);
-    expect(await lookup(state)).toEqual({
-      idempotencyKey: "key_lost",
-      state: "pending",
-      launchId: "key_lost",
-    });
-  });
+      };
+      const result = yield* Effect.result(
+        createWorkspace({ payload, headers: {} }).pipe(Effect.provide(makeRecordingLayer(state))),
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toMatchObject({ code: "create-cancelled" });
+      }
+      expect(state.publishedJobId).toBeUndefined();
+    }),
+  );
+
+  it.effect("reads a create that reserved its key and never committed as pending", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      state.reservations = new Map([
+        [
+          "usr_capture/key_lost",
+          {
+            ownerUserId: "usr_capture",
+            idempotencyKey: "key_lost",
+            state: "pending",
+            workspaceId: null,
+            launchId: "key_lost",
+            cancelledAt: null,
+            createdAt: now,
+            updatedAt: now,
+          },
+        ],
+      ]);
+      expect(yield* lookup(state)).toEqual({
+        idempotencyKey: "key_lost",
+        state: "pending",
+        launchId: "key_lost",
+      });
+    }),
+  );
 });
 
 describe("createWorkspace · the launch identity (decision 5)", () => {
-  it("records the create's launch id on its attempt and answers with it", async () => {
-    const state: RecordingState = {};
-    const answer = await Effect.runPromise(
-      createWorkspace({
+  it.effect("records the create's launch id on its attempt and answers with it", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      const answer = yield* createWorkspace({
         payload: {
           ...capturePayload("/workspace/harness-home"),
           idempotencyKey: "launch_7",
           launchId: "launch_7",
         },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(answer.launchId).toBe("launch_7");
-    expect(state.attempts).toEqual([{ id: answer.runId, launchId: "launch_7" }]);
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(answer.launchId).toBe("launch_7");
+      expect(state.attempts).toEqual([{ id: answer.runId, launchId: "launch_7" }]);
+    }),
+  );
 });
 
 describe("createWorkspace · the executor's control scope (SLNT-1332)", () => {
-  it("records the scope the create names on its attempt and answers with it", async () => {
-    const state: RecordingState = {};
-    const answer = await Effect.runPromise(
-      createWorkspace({
+  it.effect("records the scope the create names on its attempt and answers with it", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = {};
+      const answer = yield* createWorkspace({
         payload: { ...capturePayload("/workspace/harness-home"), controlScope: "mend-exec-1" },
         headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    expect(answer.controlScope).toBe("mend-exec-1");
-    expect(state.attempts).toEqual([
-      { id: answer.runId, launchId: undefined, controlScope: "mend-exec-1" },
-    ]);
-  });
+      }).pipe(Effect.provide(makeRecordingLayer(state)));
+      expect(answer.controlScope).toBe("mend-exec-1");
+      expect(state.attempts).toEqual([
+        { id: answer.runId, launchId: undefined, controlScope: "mend-exec-1" },
+      ]);
+    }),
+  );
 
-  it("refuses a scope another executor holds, and launches nothing", async () => {
-    const state: RecordingState = { takenControlScopes: new Set(["mend-exec-1"]) };
-    const result = await Effect.runPromise(
-      Effect.result(
+  it.effect("refuses a scope another executor holds, and launches nothing", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = { takenControlScopes: new Set(["mend-exec-1"]) };
+      const result = yield* Effect.result(
         createWorkspace({
           payload: { ...capturePayload("/workspace/harness-home"), controlScope: "mend-exec-1" },
           headers: {},
         }).pipe(Effect.provide(makeRecordingLayer(state))),
-      ),
-    );
-    expect(Result.isFailure(result)).toBe(true);
-    if (Result.isFailure(result)) {
-      expect(result.failure).toMatchObject({
-        _tag: "WorkspaceConflictError",
-        code: "control-scope-taken",
-      });
-    }
-    expect(state.publishedJobId).toBeUndefined();
-  });
+      );
+      expect(Result.isFailure(result)).toBe(true);
+      if (Result.isFailure(result)) {
+        expect(result.failure).toMatchObject({
+          _tag: "WorkspaceConflictError",
+          code: "control-scope-taken",
+        });
+      }
+      expect(state.publishedJobId).toBeUndefined();
+    }),
+  );
 });
 
 describe("createWorkspace · the workspace's SSH user (Mend ADR 0016)", () => {
@@ -1163,64 +1168,74 @@ describe("createWorkspace · the workspace's SSH user (Mend ADR 0016)", () => {
   };
 
   const run = (state: RecordingState, payload: CreateWorkspaceRequest) =>
-    Effect.runPromise(
-      createWorkspace({ payload, headers: {} }).pipe(
-        Effect.result,
-        Effect.provide(makeRecordingLayer(state)),
-      ),
+    createWorkspace({ payload, headers: {} }).pipe(
+      Effect.result,
+      Effect.provide(makeRecordingLayer(state)),
     );
 
-  it("runs the sessions as the owner's bound person when the create agrees with the binding", async () => {
-    const state: RecordingState = { binding: ALICE };
-    const result = await run(state, create({ path: ALICE.home, uid: ALICE.uid }));
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(state.createdSshUsers).toEqual(["40001"]);
-  });
+  it.effect(
+    "runs the sessions as the owner's bound person when the create agrees with the binding",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = { binding: ALICE };
+        const result = yield* run(state, create({ path: ALICE.home, uid: ALICE.uid }));
+        expect(Result.isSuccess(result)).toBe(true);
+        expect(state.createdSshUsers).toEqual(["40001"]);
+      }),
+  );
 
-  it("refuses Alice asking for Bob's home, or her own path with Bob's uid, naming no path", async () => {
-    for (const home of [
-      { path: BOB.home, uid: BOB.uid },
-      { path: ALICE.home, uid: BOB.uid },
-      { path: BOB.home, uid: ALICE.uid },
-    ]) {
+  it.effect(
+    "refuses Alice asking for Bob's home, or her own path with Bob's uid, naming no path",
+    () =>
+      Effect.gen(function* () {
+        for (const home of [
+          { path: BOB.home, uid: BOB.uid },
+          { path: ALICE.home, uid: BOB.uid },
+          { path: BOB.home, uid: ALICE.uid },
+        ]) {
+          const state: RecordingState = { binding: ALICE };
+          const result = yield* run(state, create(home));
+          const failure = Result.isFailure(result) ? result.failure : undefined;
+          expect(failure).toBeInstanceOf(WorkspaceSshOwnerRefusedError);
+          expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.code).toBe(
+            "ssh-owner-mismatch",
+          );
+          expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.message).not.toContain(
+            "/home/",
+          );
+          expect(state.createdSshUsers).toBeUndefined();
+        }
+      }),
+  );
+
+  it.effect("refuses a create with no owner map, and an owner bound to no person", () =>
+    Effect.gen(function* () {
+      const cases: ReadonlyArray<readonly [RecordingState, CreateWorkspaceRequest, string]> = [
+        [
+          { binding: ALICE },
+          create({ path: ALICE.home, uid: ALICE.uid }, false),
+          "ssh-owner-needs-owner-map",
+        ],
+        [{}, create({ path: ALICE.home, uid: ALICE.uid }), "ssh-owner-unbound"],
+      ];
+      for (const [state, payload, code] of cases) {
+        const result = yield* run(state, payload);
+        const failure = Result.isFailure(result) ? result.failure : undefined;
+        expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.code).toBe(code);
+        expect(state.createdSshUsers).toBeUndefined();
+      }
+    }),
+  );
+
+  it.effect("names nobody without sshAsOwner", () =>
+    Effect.gen(function* () {
       const state: RecordingState = { binding: ALICE };
-      const result = await run(state, create(home));
-      const failure = Result.isFailure(result) ? result.failure : undefined;
-      expect(failure).toBeInstanceOf(WorkspaceSshOwnerRefusedError);
-      expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.code).toBe(
-        "ssh-owner-mismatch",
-      );
-      expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.message).not.toContain(
-        "/home/",
-      );
-      expect(state.createdSshUsers).toBeUndefined();
-    }
-  });
-
-  it("refuses a create with no owner map, and an owner bound to no person", async () => {
-    const cases: ReadonlyArray<readonly [RecordingState, CreateWorkspaceRequest, string]> = [
-      [
-        { binding: ALICE },
-        create({ path: ALICE.home, uid: ALICE.uid }, false),
-        "ssh-owner-needs-owner-map",
-      ],
-      [{}, create({ path: ALICE.home, uid: ALICE.uid }), "ssh-owner-unbound"],
-    ];
-    for (const [state, payload, code] of cases) {
-      const result = await run(state, payload);
-      const failure = Result.isFailure(result) ? result.failure : undefined;
-      expect(failure instanceof WorkspaceSshOwnerRefusedError && failure.code).toBe(code);
-      expect(state.createdSshUsers).toBeUndefined();
-    }
-  });
-
-  it("names nobody without sshAsOwner", async () => {
-    const state: RecordingState = { binding: ALICE };
-    const { sshAsOwner: _ask, ...plain } = create({ path: ALICE.home, uid: ALICE.uid });
-    const result = await run(state, plain);
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(state.createdSshUsers).toEqual([undefined]);
-  });
+      const { sshAsOwner: _ask, ...plain } = create({ path: ALICE.home, uid: ALICE.uid });
+      const result = yield* run(state, plain);
+      expect(Result.isSuccess(result)).toBe(true);
+      expect(state.createdSshUsers).toEqual([undefined]);
+    }),
+  );
 });
 
 const nativeCreateRequest = (spec: Record<string, unknown>): CreateWorkspaceRequest => ({
@@ -1295,51 +1310,51 @@ describe("createWorkspace image scope and Boat refusals", () => {
     ["Ubuntu registration", nativeRequirements("ubuntu"), "unsupported-runtime"],
     ["Nix registration", nativeRequirements("nix"), "unsupported-runtime"],
   ] as const) {
-    it(`refuses ${name} before reserving or creating anything`, async () => {
-      const state: RecordingState = {};
-      const result = await Effect.runPromise(
-        Effect.result(createWorkspace({ payload: nativeCreateRequest(spec), headers: {} })).pipe(
+    it.effect(`refuses ${name} before reserving or creating anything`, () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        const result = yield* Effect.result(
+          createWorkspace({ payload: nativeCreateRequest(spec), headers: {} }),
+        ).pipe(
           Effect.provide(makeRecordingLayer(state)),
           Effect.provideService(BoatConfigured, false),
-        ),
-      );
-      expect(Result.isFailure(result)).toBe(true);
-      if (Result.isFailure(result)) expect(result.failure).toMatchObject({ code });
-      expect(state.reservations?.size).toBe(0);
-      expect(state.createdKeys).toBeUndefined();
-      expect(state.attempts).toBeUndefined();
-      expect(state.snapshot).toBeUndefined();
-      expect(state.job).toBeUndefined();
-      expect(state.publishedJobId).toBeUndefined();
-    });
+        );
+        expect(Result.isFailure(result)).toBe(true);
+        if (Result.isFailure(result)) expect(result.failure).toMatchObject({ code });
+        expect(state.reservations?.size).toBe(0);
+        expect(state.createdKeys).toBeUndefined();
+        expect(state.attempts).toBeUndefined();
+        expect(state.snapshot).toBeUndefined();
+        expect(state.job).toBeUndefined();
+        expect(state.publishedJobId).toBeUndefined();
+      }),
+    );
   }
-  it.skipIf(process.env.SEALANT_TEST_DATABASE_URL === undefined)(
+  it.effect.skipIf(process.env.SEALANT_TEST_DATABASE_URL === undefined)(
     "refuses missing, fenced, archived, unauthorized and revoked scopes through the real authorization repository",
-    async () => {
-      const db = await databases.open(process.env.SEALANT_TEST_DATABASE_URL ?? "");
-      const owner = `usr_stage2b_scope_${randomUUID()}`;
-      const other = `usr_stage2b_other_${randomUUID()}`;
-      await Effect.runPromise(
-        db.insert(user).values([
+    () =>
+      Effect.gen(function* () {
+        const db = yield* Effect.promise(() =>
+          databases.open(process.env.SEALANT_TEST_DATABASE_URL ?? ""),
+        );
+        const owner = `usr_stage2b_scope_${randomUUID()}`;
+        const other = `usr_stage2b_other_${randomUUID()}`;
+        yield* db.insert(user).values([
           { id: owner, name: "stage2b", email: `${owner}@example.invalid` },
           { id: other, name: "other", email: `${other}@example.invalid` },
-        ]),
-      );
-      const authorization = ResourceDomainRepoLayer.layer.pipe(
-        Layer.provide(Layer.succeed(SealantDB, db)),
-      );
-      for (const kind of ["missing", "fenced", "archived", "unauthorized", "revoked"] as const) {
-        const selectedDomainId = `rdm:${randomUUID()}`;
-        if (kind !== "missing")
-          await Effect.runPromise(
-            seedImageScope(db, selectedDomainId, kind === "unauthorized" ? other : owner),
-          );
-        if (kind === "fenced" || kind === "archived")
-          await Effect.runPromise(setImageScopeState(db, selectedDomainId, kind));
-        if (kind === "revoked") await Effect.runPromise(revokeImageScope(db, selectedDomainId));
-        const state: RecordingState = {};
-        const result = await Effect.runPromise(
-          Effect.result(
+        ]);
+        const authorization = ResourceDomainRepoLayer.layer.pipe(
+          Layer.provide(Layer.succeed(SealantDB, db)),
+        );
+        for (const kind of ["missing", "fenced", "archived", "unauthorized", "revoked"] as const) {
+          const selectedDomainId = `rdm:${randomUUID()}`;
+          if (kind !== "missing")
+            yield* seedImageScope(db, selectedDomainId, kind === "unauthorized" ? other : owner);
+          if (kind === "fenced" || kind === "archived")
+            yield* setImageScopeState(db, selectedDomainId, kind);
+          if (kind === "revoked") yield* revokeImageScope(db, selectedDomainId);
+          const state: RecordingState = {};
+          const result = yield* Effect.result(
             createWorkspace({
               payload: {
                 ...nativeCreateRequest({
@@ -1357,24 +1372,23 @@ describe("createWorkspace image scope and Boat refusals", () => {
               },
               headers: {},
             }),
-          ).pipe(Effect.provide(Layer.mergeAll(makeRecordingLayer(state), authorization))),
-        );
-        expect(Result.isFailure(result), kind).toBe(true);
-        if (Result.isFailure(result))
-          expect(result.failure, kind).toMatchObject({ _tag: "WorkspaceNotFoundError" });
-        expect(state.reservations?.size, kind).toBe(0);
-        expect(state.createdKeys, kind).toBeUndefined();
-        expect(state.attempts, kind).toBeUndefined();
-        expect(state.job, kind).toBeUndefined();
-        expect(state.publishedJobId, kind).toBeUndefined();
-      }
-    },
+          ).pipe(Effect.provide(Layer.mergeAll(makeRecordingLayer(state), authorization)));
+          expect(Result.isFailure(result), kind).toBe(true);
+          if (Result.isFailure(result))
+            expect(result.failure, kind).toMatchObject({ _tag: "WorkspaceNotFoundError" });
+          expect(state.reservations?.size, kind).toBe(0);
+          expect(state.createdKeys, kind).toBeUndefined();
+          expect(state.attempts, kind).toBeUndefined();
+          expect(state.job, kind).toBeUndefined();
+          expect(state.publishedJobId, kind).toBeUndefined();
+        }
+      }),
   );
-  it("stores an authorized image scope, and owner scope when omitted", async () => {
-    for (const imageScopeId of [domainId, undefined]) {
-      const state: RecordingState = { scopeAllowed: true };
-      await Effect.runPromise(
-        createWorkspace({
+  it.effect("stores an authorized image scope, and owner scope when omitted", () =>
+    Effect.gen(function* () {
+      for (const imageScopeId of [domainId, undefined]) {
+        const state: RecordingState = { scopeAllowed: true };
+        yield* createWorkspace({
           payload: {
             ...nativeCreateRequest({
               harness: { id: "opencode" },
@@ -1389,16 +1403,16 @@ describe("createWorkspace image scope and Boat refusals", () => {
             ...(imageScopeId === undefined ? {} : { imageScopeId }),
           },
           headers: {},
-        }).pipe(Effect.provide(makeRecordingLayer(state))),
-      );
-      expect(state.imageScope).toEqual(
-        imageScopeId === undefined
-          ? { kind: "owner", ownerUserId: "usr_capture" }
-          : { kind: "resource-domain", domainId },
-      );
-      expect(state.scopeChecks).toBe(imageScopeId === undefined ? undefined : 1);
-    }
-  });
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+        expect(state.imageScope).toEqual(
+          imageScopeId === undefined
+            ? { kind: "owner", ownerUserId: "usr_capture" }
+            : { kind: "resource-domain", domainId },
+        );
+        expect(state.scopeChecks).toBe(imageScopeId === undefined ? undefined : 1);
+      }
+    }),
+  );
 });
 
 describe("Boat runtime selection", () => {
@@ -1416,71 +1430,81 @@ describe("Boat runtime selection", () => {
   ) => {
     const state: RecordingState = {};
     const payload = capturePayload("/workspace/harness-home");
-    return Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...payload,
-          spec: {
-            ...z.record(z.string(), z.unknown()).parse(payload.spec),
-            ...(explicit === undefined
-              ? {}
-              : {
-                  target: {
-                    os: { family: "ubuntu" },
-                    runtime: { family: explicit, mode: "require" },
-                  },
-                }),
-          },
+    return createWorkspace({
+      payload: {
+        ...payload,
+        spec: {
+          ...z.record(z.string(), z.unknown()).parse(payload.spec),
+          ...(explicit === undefined
+            ? {}
+            : {
+                target: {
+                  os: { family: "ubuntu" },
+                  runtime: { family: explicit, mode: "require" },
+                },
+              }),
         },
-        headers: {},
-      }).pipe(
+      },
+      headers: {},
+    })
+      .pipe(
         Effect.result,
         Effect.provide(makeRecordingLayer(state)),
         Effect.provideService(CurrentPrincipal, principal),
         Effect.provideService(BoatConfigured, boatConfigured),
-      ),
-    ).then((result) => ({ state, result }));
+      )
+      .pipe(Effect.map((result) => ({ state, result })));
   };
-  it("queues Boat for every principal that may create workspaces where Boat is configured", async () => {
-    for (const principal of principals) {
-      const { state, result } = await create(principal, true, "boat");
-      expect(Result.isSuccess(result), principal.kind).toBe(true);
-      expect(state.job, principal.kind).toMatchObject({
-        target: { runtime: { family: "boat", mode: "require" } },
-      });
-      expect(state.imageScope, principal.kind).toEqual({
-        kind: "owner",
-        ownerUserId: "usr_capture",
-      });
-    }
-  });
-  it("never reroutes auto to Boat, whoever owns the workspace, and keeps explicit Docker", async () => {
-    for (const principal of principals) {
-      const { state, result } = await create(principal, true);
-      expect(Result.isSuccess(result), principal.kind).toBe(true);
-      expect(state.job, principal.kind).not.toMatchObject({
-        target: { runtime: { family: "boat" } },
-      });
-    }
-    const docker = await create({ kind: "service" }, true, "docker");
-    expect(Result.isSuccess(docker.result)).toBe(true);
-    expect(docker.state.job).toMatchObject({ target: { runtime: { family: "docker" } } });
-  });
-  it("refuses Boat where it is not configured as any unregistered runtime is refused", async () => {
-    for (const principal of principals) {
-      const denied = await create(principal, false, "boat");
-      expect(
-        Result.isFailure(denied.result) && denied.result.failure,
-        principal.kind,
-      ).toMatchObject({
-        _tag: "WorkspaceServiceUnavailableError",
-        code: "unsupported-runtime",
-        message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
-      });
-      expect(denied.state.job, principal.kind).toBeUndefined();
-      expect(denied.state.reservations?.size ?? 0, principal.kind).toBe(0);
-    }
-  });
+  it.effect(
+    "queues Boat for every principal that may create workspaces where Boat is configured",
+    () =>
+      Effect.gen(function* () {
+        for (const principal of principals) {
+          const { state, result } = yield* create(principal, true, "boat");
+          expect(Result.isSuccess(result), principal.kind).toBe(true);
+          expect(state.job, principal.kind).toMatchObject({
+            target: { runtime: { family: "boat", mode: "require" } },
+          });
+          expect(state.imageScope, principal.kind).toEqual({
+            kind: "owner",
+            ownerUserId: "usr_capture",
+          });
+        }
+      }),
+  );
+  it.effect(
+    "never reroutes auto to Boat, whoever owns the workspace, and keeps explicit Docker",
+    () =>
+      Effect.gen(function* () {
+        for (const principal of principals) {
+          const { state, result } = yield* create(principal, true);
+          expect(Result.isSuccess(result), principal.kind).toBe(true);
+          expect(state.job, principal.kind).not.toMatchObject({
+            target: { runtime: { family: "boat" } },
+          });
+        }
+        const docker = yield* create({ kind: "service" }, true, "docker");
+        expect(Result.isSuccess(docker.result)).toBe(true);
+        expect(docker.state.job).toMatchObject({ target: { runtime: { family: "docker" } } });
+      }),
+  );
+  it.effect("refuses Boat where it is not configured as any unregistered runtime is refused", () =>
+    Effect.gen(function* () {
+      for (const principal of principals) {
+        const denied = yield* create(principal, false, "boat");
+        expect(
+          Result.isFailure(denied.result) && denied.result.failure,
+          principal.kind,
+        ).toMatchObject({
+          _tag: "WorkspaceServiceUnavailableError",
+          code: "unsupported-runtime",
+          message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+        });
+        expect(denied.state.job, principal.kind).toBeUndefined();
+        expect(denied.state.reservations?.size ?? 0, principal.kind).toBe(0);
+      }
+    }),
+  );
 });
 
 /**
@@ -1488,31 +1512,29 @@ describe("Boat runtime selection", () => {
  * reported (by default one launching worker with the install's own key and the gateway).
  */
 const readRuntimes = (configured: boolean, resourceGateway = true) =>
-  Effect.runPromise(
-    listWorkspaceRuntimes.pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          testApiEnv(),
-          Layer.mock(BoatAccountRepo, {}),
-          Layer.mock(BoatAccountRemovalRepo, {}),
-          Layer.mock(BoatWalletRepo, {}),
-          Layer.mock(BoatObjectWalletRepo, {}),
-          Layer.mock(BoatInstallRepo, {
-            launchReports: () =>
-              Effect.succeed([
-                {
-                  worker: "worker-test",
-                  launches: true,
-                  defaultAccount: true,
-                  resourceGateway,
-                  observedAt: new Date(),
-                },
-              ]),
-          }),
-        ),
+  listWorkspaceRuntimes.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        testApiEnv(),
+        Layer.mock(BoatAccountRepo, {}),
+        Layer.mock(BoatAccountRemovalRepo, {}),
+        Layer.mock(BoatWalletRepo, {}),
+        Layer.mock(BoatObjectWalletRepo, {}),
+        Layer.mock(BoatInstallRepo, {
+          launchReports: () =>
+            Effect.succeed([
+              {
+                worker: "worker-test",
+                launches: true,
+                defaultAccount: true,
+                resourceGateway,
+                observedAt: new Date(),
+              },
+            ]),
+        }),
       ),
-      Effect.provideService(BoatConfigured, configured),
     ),
+    Effect.provideService(BoatConfigured, configured),
   );
 
 describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", () => {
@@ -1601,7 +1623,6 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
 
   const createOn = (runtime: RuntimeAdapterId, extra: Record<string, unknown>) => {
     const state: RecordingState = {};
-    // A capture token goes only with a capture source.
     const { captureToken, ...uncaptured } = capturePayload(harnessHome);
     const spec = z.record(z.string(), z.unknown()).parse(uncaptured.spec);
     const target = extra["target"] ?? { runtime: { family: runtime, mode: "require" } };
@@ -1609,142 +1630,158 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
       .object({ workspace: z.object({ kind: z.string() }) })
       .safeParse(extra["sources"]);
     const kind = sources.success ? sources.data.workspace.kind : "capture";
-    return Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...uncaptured,
-          ...(kind === "capture" ? { captureToken } : {}),
-          spec: { ...spec, ...extra, target },
-        },
-        headers: {},
-      }).pipe(
+    return createWorkspace({
+      payload: {
+        ...uncaptured,
+        ...(kind === "capture" ? { captureToken } : {}),
+        spec: { ...spec, ...extra, target },
+      },
+      headers: {},
+    })
+      .pipe(
         Effect.result,
         Effect.provide(makeRecordingLayer(state)),
         Effect.provideService(BoatConfigured, true),
-      ),
-    ).then((result) => ({ state, result }));
+      )
+      .pipe(Effect.map((result) => ({ state, result })));
   };
 
   for (const runtime of runtimeAdapterIds)
     for (const ask of ASKS)
-      it(`${runtime}: refuses ${ask.name} with the report's sentence where it reports it unsupported`, async () => {
-        const support = runtimeSupport(
-          runtime,
-          await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv()))),
-        );
-        const item = ask.item(support);
-        const { state, result } = await createOn(runtime, ask.spec(runtime));
-        if (item.supported) {
-          if (ask.accepts !== false) expect(Result.isSuccess(result)).toBe(true);
-          else
-            expect(Result.isFailure(result) && result.failure).not.toBeInstanceOf(
-              WorkspaceRuntimeRequirementUnsupportedError,
+      it.effect(
+        `${runtime}: refuses ${ask.name} with the report's sentence where it reports it unsupported`,
+        () =>
+          Effect.gen(function* () {
+            const support = runtimeSupport(
+              runtime,
+              yield* runtimeInstall.pipe(Effect.provide(testApiEnv())),
             );
-          return;
-        }
-        expect(Result.isFailure(result)).toBe(true);
-        const failure = Result.isFailure(result) ? result.failure : undefined;
-        const message = failure !== undefined && "message" in failure ? failure.message : "";
-        if (failure instanceof WorkspaceRuntimeEnvReferencesUnsupportedError)
-          expect(message.startsWith(`${item.message} This workspace names `)).toBe(true);
-        else expect(message).toBe(item.message);
-        expect(state.reservations?.size ?? 0).toBe(0);
-        expect(state.job).toBeUndefined();
+            const item = ask.item(support);
+            const { state, result } = yield* createOn(runtime, ask.spec(runtime));
+            if (item.supported) {
+              if (ask.accepts !== false) expect(Result.isSuccess(result)).toBe(true);
+              else
+                expect(Result.isFailure(result) && result.failure).not.toBeInstanceOf(
+                  WorkspaceRuntimeRequirementUnsupportedError,
+                );
+              return;
+            }
+            expect(Result.isFailure(result)).toBe(true);
+            const failure = Result.isFailure(result) ? result.failure : undefined;
+            const message = failure !== undefined && "message" in failure ? failure.message : "";
+            if (failure instanceof WorkspaceRuntimeEnvReferencesUnsupportedError)
+              expect(message.startsWith(`${item.message} This workspace names `)).toBe(true);
+            else expect(message).toBe(item.message);
+            expect(state.reservations?.size ?? 0).toBe(0);
+            expect(state.job).toBeUndefined();
+          }),
+      );
+
+  it.effect(
+    "refuses a GitHub source selection on Boat as the git source it becomes, before resolving it",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        const payload = capturePayload(harnessHome);
+        const result = yield* createWorkspace({
+          payload: {
+            ...payload,
+            sourceSelection: {
+              provider: "github",
+              installationId: "i",
+              installationRepositoryId: "r",
+            },
+            spec: {
+              ...z.record(z.string(), z.unknown()).parse(payload.spec),
+              target: { runtime: { family: "boat", mode: "require" } },
+            },
+          },
+          headers: {},
+        }).pipe(
+          Effect.result,
+          Effect.provide(makeRecordingLayer(state)),
+          Effect.provideService(BoatConfigured, true),
+        );
+        const boat = runtimeSupport(
+          "boat",
+          yield* runtimeInstall.pipe(Effect.provide(testApiEnv())),
+        );
+        expect(Result.isFailure(result) && result.failure).toMatchObject({
+          code: "runtime-requirement-unsupported",
+          message: boat.gitSource.supported ? "" : boat.gitSource.message,
+        });
+      }),
+  );
+
+  it.effect("lists the default runtime, then Boat only where the create would launch it", () =>
+    Effect.gen(function* () {
+      const install = yield* runtimeInstall.pipe(Effect.provide(testApiEnv()));
+      const withBoat = yield* readRuntimes(true);
+      expect(withBoat.default).toBe("docker");
+      expect(withBoat.runtimes).toEqual([
+        runtimeSupport("docker", install),
+        runtimeSupport("boat", install),
+      ]);
+      expect((yield* readRuntimes(false)).runtimes.map((each) => each.runtime)).toEqual(["docker"]);
+    }),
+  );
+
+  it.effect("says Boat reaches no resources where no launching worker has the gateway", () =>
+    Effect.gen(function* () {
+      const boat = (yield* readRuntimes(true, false)).runtimes.find(
+        (each) => each.runtime === "boat",
+      );
+      expect(boat?.resources).toEqual({
+        supported: false,
+        message: expect.stringContaining("its worker has no resource gateway"),
       });
-
-  it("refuses a GitHub source selection on Boat as the git source it becomes, before resolving it", async () => {
-    const state: RecordingState = {};
-    const payload = capturePayload(harnessHome);
-    const result = await Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...payload,
-          sourceSelection: {
-            provider: "github",
-            installationId: "i",
-            installationRepositoryId: "r",
-          },
-          spec: {
-            ...z.record(z.string(), z.unknown()).parse(payload.spec),
-            target: { runtime: { family: "boat", mode: "require" } },
-          },
-        },
-        headers: {},
-      }).pipe(
-        Effect.result,
-        Effect.provide(makeRecordingLayer(state)),
-        Effect.provideService(BoatConfigured, true),
-      ),
-    );
-    const boat = runtimeSupport(
-      "boat",
-      await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv()))),
-    );
-    expect(Result.isFailure(result) && result.failure).toMatchObject({
-      code: "runtime-requirement-unsupported",
-      message: boat.gitSource.supported ? "" : boat.gitSource.message,
-    });
-  });
-
-  it("lists the default runtime, then Boat only where the create would launch it", async () => {
-    const install = await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv())));
-    const withBoat = await readRuntimes(true);
-    expect(withBoat.default).toBe("docker");
-    expect(withBoat.runtimes).toEqual([
-      runtimeSupport("docker", install),
-      runtimeSupport("boat", install),
-    ]);
-    expect((await readRuntimes(false)).runtimes.map((each) => each.runtime)).toEqual(["docker"]);
-  });
-
-  it("says Boat reaches no resources where no launching worker has the gateway", async () => {
-    const boat = (await readRuntimes(true, false)).runtimes.find((each) => each.runtime === "boat");
-    expect(boat?.resources).toEqual({
-      supported: false,
-      message: expect.stringContaining("its worker has no resource gateway"),
-    });
-  });
+    }),
+  );
 });
 
 // The create payload takes a `credentials` key that the worker's blueprint schema refuses: the
 // module lowers it into `runtime.credentialRefs` and must drop it from what it stores, or every
 // build of such a workspace fails at `parseWorkspaceBlueprint` (hit on 0.7.0).
 describe("createWorkspace credentials key", () => {
-  it("stores a launch spec without the key, which the worker's blueprint schema accepts", async () => {
-    const state: RecordingState = {};
-    await Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...capturePayload("/workspace/harness-home"),
-          spec: { ...captureSpec("/workspace/harness-home"), credentials: {} },
-        },
-        headers: {},
-      }).pipe(Effect.provide(makeRecordingLayer(state))),
-    );
-    if (state.job === undefined) throw new Error("no job was queued");
-    expect(Object.hasOwn(state.job, "credentials")).toBe(false);
-    expect(Object.hasOwn(state.snapshot ?? {}, "credentials")).toBe(false);
-    expect(parseWorkspaceBlueprint(state.job).sources.workspace.kind).toBe("capture");
-  });
+  it.effect(
+    "stores a launch spec without the key, which the worker's blueprint schema accepts",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        yield* createWorkspace({
+          payload: {
+            ...capturePayload("/workspace/harness-home"),
+            spec: { ...captureSpec("/workspace/harness-home"), credentials: {} },
+          },
+          headers: {},
+        }).pipe(Effect.provide(makeRecordingLayer(state)));
+        if (state.job === undefined) throw new Error("no job was queued");
+        expect(Object.hasOwn(state.job, "credentials")).toBe(false);
+        expect(Object.hasOwn(state.snapshot ?? {}, "credentials")).toBe(false);
+        expect(parseWorkspaceBlueprint(state.job).sources.workspace.kind).toBe("capture");
+      }),
+  );
 
-  it("refuses a create with secrets to seal on an install without the key, storing nothing", async () => {
-    const state: RecordingState = {};
-    const result = await Effect.runPromise(
-      Effect.result(
-        createWorkspace({ payload: capturePayload("/workspace/harness-home"), headers: {} }),
-      ).pipe(
-        // The cipher the API holds without SEALANT_CREDENTIALS_KEY, over the recording one.
-        Effect.provide(CredentialCipherLayer.layerUnconfigured),
-        Effect.provide(makeRecordingLayer(state)),
-      ),
-    );
+  it.effect(
+    "refuses a create with secrets to seal on an install without the key, storing nothing",
+    () =>
+      Effect.gen(function* () {
+        const state: RecordingState = {};
+        const result = yield* Effect.result(
+          createWorkspace({ payload: capturePayload("/workspace/harness-home"), headers: {} }),
+        ).pipe(
+          // The cipher the API holds without SEALANT_CREDENTIALS_KEY, over the recording one.
+          Effect.provide(CredentialCipherLayer.layerUnconfigured),
+          Effect.provide(makeRecordingLayer(state)),
+        );
 
-    expect(Result.isFailure(result) && result.failure).toMatchObject({
-      _tag: "WorkspaceServiceUnavailableError",
-      message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
-    });
-    expect(state.job).toBeUndefined();
-    expect(state.snapshot).toBeUndefined();
-    expect(state.publishedJobId).toBeUndefined();
-  });
+        expect(Result.isFailure(result) && result.failure).toMatchObject({
+          _tag: "WorkspaceServiceUnavailableError",
+          message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+        });
+        expect(state.job).toBeUndefined();
+        expect(state.snapshot).toBeUndefined();
+        expect(state.publishedJobId).toBeUndefined();
+      }),
+  );
 });

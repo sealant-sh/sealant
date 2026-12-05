@@ -13,6 +13,7 @@
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
+import { describe, expect, layer } from "@effect/vitest";
 import { runs, workspaces, SealantDB, telemetryEvents, user, SealantDBLayer } from "@sealant/db";
 import { EventPriority, ExitReason, StreamKind } from "@sealant/runtime-client";
 import {
@@ -28,7 +29,6 @@ import {
 } from "@sealant/workspaces";
 import { count, eq, sql } from "drizzle-orm";
 import { Effect, Layer, Stream } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import * as ExecutionRunResolverLayer from "./attribution/layer.js";
@@ -342,177 +342,186 @@ describe.skipIf(DATABASE_URL === undefined)(
       yield* handle.delete(workspaces).where(eq(workspaces.id, foreignWorkspaceId));
       yield* handle.delete(user).where(eq(user.id, userId));
     });
-
-    beforeAll(async () => {
-      await Effect.runPromise(seed.pipe(Effect.provide(db)));
-    });
-
-    afterAll(async () => {
-      await Effect.runPromise(cleanup.pipe(Effect.provide(db)));
-    });
-
-    it("ingests, dedups, accounts for loss, reconstructs scrollback, and rebuilds projections", async () => {
-      const result = await Effect.runPromise(
+    const Fixture = Layer.effectDiscard(
+      Effect.acquireRelease(
         Effect.gen(function* () {
-          const ingester = yield* TelemetryIngester;
-          const query = yield* TelemetryQuery;
-          const projector = yield* TelemetryProjector;
-          const handle = yield* SealantDB;
+          yield* seed.pipe(Effect.provide(db));
+        }),
+        () =>
+          Effect.gen(function* () {
+            yield* cleanup.pipe(Effect.provide(db));
+          }).pipe(Effect.orDie),
+      ),
+    );
 
-          const countEvents = handle
-            .select({ value: count() })
-            .from(telemetryEvents)
-            .where(eq(telemetryEvents.runId, runId))
-            .pipe(Effect.map((rows) => rows[0]?.value ?? 0));
+    layer(Fixture, { excludeTestServices: true })((it) => {
+      it.effect(
+        "ingests, dedups, accounts for loss, reconstructs scrollback, and rebuilds projections",
+        () =>
+          Effect.gen(function* () {
+            const result = yield* Effect.gen(function* () {
+              const ingester = yield* TelemetryIngester;
+              const query = yield* TelemetryQuery;
+              const projector = yield* TelemetryProjector;
+              const handle = yield* SealantDB;
 
-          // First ingest.
-          yield* Effect.scoped(ingester.run(runId, TARGET));
-          const afterFirst = yield* countEvents;
+              const countEvents = handle
+                .select({ value: count() })
+                .from(telemetryEvents)
+                .where(eq(telemetryEvents.runId, runId))
+                .pipe(Effect.map((rows) => rows[0]?.value ?? 0));
 
-          // (a) Re-ingest is idempotent (dedup on (runtime_id, sequence)).
-          yield* Effect.scoped(ingester.run(runId, TARGET));
-          const afterSecond = yield* countEvents;
+              // First ingest.
+              yield* Effect.scoped(ingester.run(runId, TARGET));
+              const afterFirst = yield* countEvents;
 
-          // (b) Loss accounting.
-          const loss = yield* query.getLossReport(runId);
+              // (a) Re-ingest is idempotent (dedup on (runtime_id, sequence)).
+              yield* Effect.scoped(ingester.run(runId, TARGET));
+              const afterSecond = yield* countEvents;
 
-          // (c) Byte-exact scrollback.
-          const chunks = yield* Stream.runCollect(
-            query.reconstructScrollback(runId, PROC_ID, StreamKind.STDOUT, 1000n),
-          );
-          const scrollback = Buffer.concat(chunks.map((bytes) => Buffer.from(bytes))).toString(
-            "utf8",
-          );
+              // (b) Loss accounting.
+              const loss = yield* query.getLossReport(runId);
 
-          // (d) projection == rebuild.
-          const timelineBefore = yield* Stream.runCollect(query.getTimeline(runId));
-          yield* projector.rebuild(runId);
-          const timelineAfter = yield* Stream.runCollect(query.getTimeline(runId));
-          // (h) Pages: at most `limit` entries, lowest sequences first, the next page from after
-          // the last one read.
-          const firstPage = yield* Stream.runCollect(query.getTimeline(runId, { limit: 3 }));
-          const nextPage = yield* Stream.runCollect(
-            query.getTimeline(runId, {
-              fromSequence: (firstPage.at(-1)?.sequence ?? 0n) + 1n,
-              limit: 3,
-            }),
-          );
+              // (c) Byte-exact scrollback.
+              const chunks = yield* Stream.runCollect(
+                query.reconstructScrollback(runId, PROC_ID, StreamKind.STDOUT, 1000n),
+              );
+              const scrollback = Buffer.concat(chunks.map((bytes) => Buffer.from(bytes))).toString(
+                "utf8",
+              );
 
-          // (e) bigint fidelity.
-          const exitedEvent = yield* query.getEvent(runId, 4n);
+              // (d) projection == rebuild.
+              const timelineBefore = yield* Stream.runCollect(query.getTimeline(runId));
+              yield* projector.rebuild(runId);
+              const timelineAfter = yield* Stream.runCollect(query.getTimeline(runId));
+              // (h) Pages: at most `limit` entries, lowest sequences first, the next page from after
+              // the last one read.
+              const firstPage = yield* Stream.runCollect(query.getTimeline(runId, { limit: 3 }));
+              const nextPage = yield* Stream.runCollect(
+                query.getTimeline(runId, {
+                  fromSequence: (firstPage.at(-1)?.sequence ?? 0n) + 1n,
+                  limit: 3,
+                }),
+              );
 
-          // (g) The secret argument is in no row of any table, in any schema.
-          const tables = yield* handle.execute<{ schema: string; name: string }>(
-            sql`
+              // (e) bigint fidelity.
+              const exitedEvent = yield* query.getEvent(runId, 4n);
+
+              // (g) The secret argument is in no row of any table, in any schema.
+              const tables = yield* handle.execute<{ schema: string; name: string }>(
+                sql`
             SELECT table_schema AS schema, table_name AS name FROM information_schema.tables
             WHERE table_type = 'BASE TABLE'
               AND table_schema NOT IN ('pg_catalog', 'information_schema')`,
-            "objects",
-          );
-          const tablesHoldingSecret: string[] = [];
-          for (const table of tables) {
-            const found = yield* handle.execute<{ hit: boolean }>(
-              sql`SELECT EXISTS (SELECT 1 FROM ${sql.identifier(table.schema)}.${sql.identifier(table.name)} AS t WHERE t::text LIKE ${`%${SECRET_ARG}%`}) AS hit`,
-              "objects",
+                "objects",
+              );
+              const tablesHoldingSecret: string[] = [];
+              for (const table of tables) {
+                const found = yield* handle.execute<{ hit: boolean }>(
+                  sql`SELECT EXISTS (SELECT 1 FROM ${sql.identifier(table.schema)}.${sql.identifier(table.name)} AS t WHERE t::text LIKE ${`%${SECRET_ARG}%`}) AS hit`,
+                  "objects",
+                );
+                if (found[0]?.hit === true) {
+                  tablesHoldingSecret.push(`${table.schema}.${table.name}`);
+                }
+              }
+              const started = yield* query.getEvent(runId, 1n);
+
+              return {
+                afterFirst,
+                afterSecond,
+                loss,
+                scrollback,
+                timelineBefore,
+                timelineAfter,
+                firstPage,
+                nextPage,
+                tablesScanned: tables.length,
+                tablesHoldingSecret,
+                started: started.payload,
+                exitedSequence: exitedEvent.sequence,
+                exitedDuration: exitedEvent.payload.durationMicros,
+              };
+            }).pipe(Effect.provide(testLayer));
+
+            // (a) all 7 events persisted; re-ingest added nothing.
+            expect(result.afterFirst).toBe(7);
+            expect(result.afterSecond).toBe(7);
+
+            // (b) one explicit drop (count 2), one inferred gap (6..7), and an early close.
+            expect(result.loss.droppedEventCount).toBe(2n);
+            expect(result.loss.sequenceGapCount).toBe(1);
+            expect(result.loss.earlyClose).toBe(true); // (f)
+
+            // (c) "Hel" + "lo\n" reassembled by streamOffset.
+            expect(result.scrollback).toBe("Hello\n");
+
+            // (d) rebuild reproduces the timeline byte-identically.
+            expect(result.timelineAfter).toEqual(result.timelineBefore);
+            expect(result.timelineBefore).toHaveLength(7);
+
+            // (h) Two pages of three are the timeline's first six entries, in order.
+            expect(result.firstPage).toEqual(result.timelineBefore.slice(0, 3));
+            expect(result.nextPage).toEqual(result.timelineBefore.slice(3, 6));
+
+            // (g) The process's arguments are withheld everywhere: only their count and lengths stay.
+            expect(result.tablesScanned).toBeGreaterThan(10);
+            expect(result.tablesHoldingSecret).toEqual([]);
+            expect(result.started).toMatchObject({ executable: "/bin/sh", args: [], argCount: 2 });
+            expect(result.timelineBefore[0]?.summary).toBe(
+              "exec /bin/sh (2 arguments not recorded)",
             );
-            if (found[0]?.hit === true) {
-              tablesHoldingSecret.push(`${table.schema}.${table.name}`);
-            }
-          }
-          const started = yield* query.getEvent(runId, 1n);
 
-          return {
-            afterFirst,
-            afterSecond,
-            loss,
-            scrollback,
-            timelineBefore,
-            timelineAfter,
-            firstPage,
-            nextPage,
-            tablesScanned: tables.length,
-            tablesHoldingSecret,
-            started: started.payload,
-            exitedSequence: exitedEvent.sequence,
-            exitedDuration: exitedEvent.payload.durationMicros,
-          };
-        }).pipe(Effect.provide(testLayer)),
+            // (e) near-2^63 values are stored losslessly.
+            expect(result.exitedSequence).toBe(4n);
+            expect(result.exitedDuration).toBe(BIG_DURATION.toString());
+          }),
       );
 
-      // (a) all 7 events persisted; re-ingest added nothing.
-      expect(result.afterFirst).toBe(7);
-      expect(result.afterSecond).toBe(7);
-
-      // (b) one explicit drop (count 2), one inferred gap (6..7), and an early close.
-      expect(result.loss.droppedEventCount).toBe(2n);
-      expect(result.loss.sequenceGapCount).toBe(1);
-      expect(result.loss.earlyClose).toBe(true); // (f)
-
-      // (c) "Hel" + "lo\n" reassembled by streamOffset.
-      expect(result.scrollback).toBe("Hello\n");
-
-      // (d) rebuild reproduces the timeline byte-identically.
-      expect(result.timelineAfter).toEqual(result.timelineBefore);
-      expect(result.timelineBefore).toHaveLength(7);
-
-      // (h) Two pages of three are the timeline's first six entries, in order.
-      expect(result.firstPage).toEqual(result.timelineBefore.slice(0, 3));
-      expect(result.nextPage).toEqual(result.timelineBefore.slice(3, 6));
-
-      // (g) The process's arguments are withheld everywhere: only their count and lengths stay.
-      expect(result.tablesScanned).toBeGreaterThan(10);
-      expect(result.tablesHoldingSecret).toEqual([]);
-      expect(result.started).toMatchObject({ executable: "/bin/sh", args: [], argCount: 2 });
-      expect(result.timelineBefore[0]?.summary).toBe("exec /bin/sh (2 arguments not recorded)");
-
-      // (e) near-2^63 values are stored losslessly.
-      expect(result.exitedSequence).toBe(4n);
-      expect(result.exitedDuration).toBe(BIG_DURATION.toString());
-    });
-
-    it("attributes execution-tagged events to their run (same-workspace only)", async () => {
-      const attrLayer = buildTestLayer(db, makeStubRuntime(ATTR_EVENTS, ATTR_RUNTIME_ID));
-
-      const result = await Effect.runPromise(
+      it.effect("attributes execution-tagged events to their run (same-workspace only)", () =>
         Effect.gen(function* () {
-          const ingester = yield* TelemetryIngester;
-          const query = yield* TelemetryQuery;
-          const handle = yield* SealantDB;
+          const attrLayer = buildTestLayer(db, makeStubRuntime(ATTR_EVENTS, ATTR_RUNTIME_ID));
 
-          // The connection's default run is the launch run; tagged events must be re-attributed.
-          yield* Effect.scoped(ingester.run(attrLaunchRunId, TARGET));
+          const result = yield* Effect.gen(function* () {
+            const ingester = yield* TelemetryIngester;
+            const query = yield* TelemetryQuery;
+            const handle = yield* SealantDB;
 
-          const rows = yield* handle
-            .select({ eventId: telemetryEvents.eventId, runId: telemetryEvents.runId })
-            .from(telemetryEvents)
-            .where(eq(telemetryEvents.runtimeId, ATTR_RUNTIME_ID));
+            // The connection's default run is the launch run; tagged events must be re-attributed.
+            yield* Effect.scoped(ingester.run(attrLaunchRunId, TARGET));
 
-          // The scrollback projection must follow the attribution too.
-          const chunks = yield* Stream.runCollect(
-            query.reconstructScrollback(attrSshRunId, SSH_PROC_ID, StreamKind.STDOUT, 1000n),
-          );
-          const sshScrollback = Buffer.concat(chunks.map((bytes) => Buffer.from(bytes))).toString(
-            "utf8",
-          );
+            const rows = yield* handle
+              .select({ eventId: telemetryEvents.eventId, runId: telemetryEvents.runId })
+              .from(telemetryEvents)
+              .where(eq(telemetryEvents.runtimeId, ATTR_RUNTIME_ID));
 
-          return {
-            byEvent: new Map(rows.map((row) => [row.eventId, row.runId])),
-            sshScrollback,
-          };
-        }).pipe(Effect.provide(attrLayer)),
+            // The scrollback projection must follow the attribution too.
+            const chunks = yield* Stream.runCollect(
+              query.reconstructScrollback(attrSshRunId, SSH_PROC_ID, StreamKind.STDOUT, 1000n),
+            );
+            const sshScrollback = Buffer.concat(chunks.map((bytes) => Buffer.from(bytes))).toString(
+              "utf8",
+            );
+
+            return {
+              byEvent: new Map(rows.map((row) => [row.eventId, row.runId])),
+              sshScrollback,
+            };
+          }).pipe(Effect.provide(attrLayer));
+
+          // Tagged with the same-workspace ssh run -> attributed to it.
+          expect(result.byEvent.get("evt_attr_1")).toBe(attrSshRunId);
+          // Tagged with a foreign workspace's run -> refused, falls back to the default run.
+          expect(result.byEvent.get("evt_attr_2")).toBe(attrLaunchRunId);
+          // Untagged -> default run.
+          expect(result.byEvent.get("evt_attr_3")).toBe(attrLaunchRunId);
+          // An untagged file change stays unassigned: the default run's record does not hold it.
+          expect(result.byEvent.has("evt_attr_4")).toBe(false);
+          expect(result.byEvent.get("evt_attr_5")).toBe(attrSshRunId);
+          // The ssh run's record reads back its own bytes.
+          expect(result.sshScrollback).toBe("ssh\n");
+        }),
       );
-
-      // Tagged with the same-workspace ssh run -> attributed to it.
-      expect(result.byEvent.get("evt_attr_1")).toBe(attrSshRunId);
-      // Tagged with a foreign workspace's run -> refused, falls back to the default run.
-      expect(result.byEvent.get("evt_attr_2")).toBe(attrLaunchRunId);
-      // Untagged -> default run.
-      expect(result.byEvent.get("evt_attr_3")).toBe(attrLaunchRunId);
-      // An untagged file change stays unassigned: the default run's record does not hold it.
-      expect(result.byEvent.has("evt_attr_4")).toBe(false);
-      expect(result.byEvent.get("evt_attr_5")).toBe(attrSshRunId);
-      // The ssh run's record reads back its own bytes.
-      expect(result.sshScrollback).toBe("ssh\n");
     });
   },
 );

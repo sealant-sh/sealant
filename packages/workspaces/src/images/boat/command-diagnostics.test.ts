@@ -1,5 +1,5 @@
+import { describe, expect, it } from "@effect/vitest";
 import { Arbitrary, Effect, Schema } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { BoatApiError, boatProviderFailureSchema } from "../../runtime/boat/config.js";
 import { toWorkspaceBuildJobProcessingError } from "../../worker/errors.js";
@@ -66,9 +66,9 @@ describe("native command failure diagnostics", () => {
     expect(diagnostic.stderrTail).toContain("apt: useful failure");
   });
 
-  it("keeps bounded valid UTF-8 through journal reload and worker error translation", async () => {
-    const checked = await Effect.runPromise(
-      Arbitrary.checkEffect(Arbitrary.schema(Schema.String), (value) => {
+  it.effect("keeps bounded valid UTF-8 through journal reload and worker error translation", () =>
+    Effect.gen(function* () {
+      const checked = yield* Arbitrary.checkEffect(Arbitrary.schema(Schema.String), (value) => {
         const diagnostic = nativeCommandFailure("install-recipe", output(value.repeat(1000)), []);
         const roundTrip = nativeCommandFailureSchema.parse(JSON.parse(JSON.stringify(diagnostic)));
         for (const tail of [diagnostic.stdoutTail, diagnostic.stderrTail]) {
@@ -77,56 +77,59 @@ describe("native command failure diagnostics", () => {
         }
         expect(roundTrip).toEqual(diagnostic);
         return true;
-      }),
-    );
-    expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
-    const diagnostic = nativeCommandFailure("install-recipe", output("apt: package refused"), []);
-    const build = new NativeBuildError(
-      "native-guest-command-failed",
-      "/owned/build.json",
-      diagnostic,
-    );
-    const catalog = new NativeCatalogError(
-      "mechanism-failed",
-      "publication",
-      build.code,
-      build.commandFailure,
-    );
-    const worker = toWorkspaceBuildJobProcessingError(catalog);
-    expect(worker.message).toContain("apt: package refused");
-    expect(worker.message).toContain('"step":"install-recipe"');
-    expect(worker.cause).toBe(catalog);
-  });
+      });
+      expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
+      const diagnostic = nativeCommandFailure("install-recipe", output("apt: package refused"), []);
+      const build = new NativeBuildError(
+        "native-guest-command-failed",
+        "/owned/build.json",
+        diagnostic,
+      );
+      const catalog = new NativeCatalogError(
+        "mechanism-failed",
+        "publication",
+        build.code,
+        build.commandFailure,
+      );
+      const worker = toWorkspaceBuildJobProcessingError(catalog);
+      expect(worker.message).toContain("apt: package refused");
+      expect(worker.message).toContain('"step":"install-recipe"');
+      expect(worker.cause).toBe(catalog);
+    }),
+  );
 });
 
 describe("native provider failure diagnostics", () => {
-  it("keeps only approved cause classes through nested fetch errors and serialization", async () => {
-    const checked = await Effect.runPromise(
-      Arbitrary.checkEffect(Arbitrary.schema(Schema.String), (privateText) => {
-        const error = new BoatApiError("execute", 200, "transport_error", {
-          name: "TypeError",
-          message: privateText,
-          cause: { name: privateText, code: "UND_ERR_BODY_TIMEOUT", message: privateText },
-        });
-        expect(boatProviderFailureSchema.parse(JSON.parse(JSON.stringify(error)))).toEqual({
-          operation: "execute",
-          status: 200,
-          causeClass: "UND_ERR_BODY_TIMEOUT",
-          // Boat did not answer: the kind, with nothing of the exception's text.
-          boat: { kind: "no-answer", retryable: true, operation: "execute", status: 200 },
-        });
-        expect(error.message).toBe(
-          "Boat request failed during execute: transport_error (HTTP 200); cause UND_ERR_BODY_TIMEOUT; no-answer",
-        );
-        const unknown = new BoatApiError("execute", null, "transport_error", {
-          name: privateText,
-          code: privateText,
-        });
-        expect(boatProviderFailureSchema.safeParse(unknown).success).toBe(true);
-        expect(Object.hasOwn(unknown, "cause")).toBe(false);
-        return true;
-      }),
-    );
-    expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
-  });
+  it.effect("keeps only approved cause classes through nested fetch errors and serialization", () =>
+    Effect.gen(function* () {
+      const checked = yield* Arbitrary.checkEffect(
+        Arbitrary.schema(Schema.String),
+        (privateText) => {
+          const error = new BoatApiError("execute", 200, "transport_error", {
+            name: "TypeError",
+            message: privateText,
+            cause: { name: privateText, code: "UND_ERR_BODY_TIMEOUT", message: privateText },
+          });
+          expect(boatProviderFailureSchema.parse(JSON.parse(JSON.stringify(error)))).toEqual({
+            operation: "execute",
+            status: 200,
+            causeClass: "UND_ERR_BODY_TIMEOUT",
+            // Boat did not answer: the kind, with nothing of the exception's text.
+            boat: { kind: "no-answer", retryable: true, operation: "execute", status: 200 },
+          });
+          expect(error.message).toBe(
+            "Boat request failed during execute: transport_error (HTTP 200); cause UND_ERR_BODY_TIMEOUT; no-answer",
+          );
+          const unknown = new BoatApiError("execute", null, "transport_error", {
+            name: privateText,
+            code: privateText,
+          });
+          expect(boatProviderFailureSchema.safeParse(unknown).success).toBe(true);
+          expect(Object.hasOwn(unknown, "cause")).toBe(false);
+          return true;
+        },
+      );
+      expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
+    }),
+  );
 });

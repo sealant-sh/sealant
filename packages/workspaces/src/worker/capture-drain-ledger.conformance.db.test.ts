@@ -11,7 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { afterAll, describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, layer, type Vitest } from "@effect/vitest";
 import {
   type DB,
   SealantDB,
@@ -23,9 +23,8 @@ import {
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
-import { makeSealantDBs } from "@sealant/db/testing/handles";
+import { scopedSealantDB } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
-import { beforeAll } from "vitest";
 
 import { captureStatus, savedStatus } from "./capture-daemon.fixture.js";
 import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
@@ -37,10 +36,6 @@ import {
   type CaptureDrainObservation,
   type DeletionTicket,
 } from "./capture-drain.js";
-
-/** Every database handle this file opens, closed once its tests are done. */
-const databases = makeSealantDBs();
-afterAll(() => databases.close());
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -127,8 +122,12 @@ const reissued = (
     return settled.ticket;
   });
 
-const removalLedgerCases = (ledgersOf: () => Ledgers) => {
-  it.effect(
+/** Registers the cases with `test`: the module's own, or a layer block's. */
+const removalLedgerCases = (
+  test: Pick<Vitest.MethodsNonLive, "effect">,
+  ledgersOf: () => Ledgers,
+) => {
+  test.effect(
     "authorizes a removal only on the current evidence, with no observation in flight",
     () =>
       Effect.gen(function* () {
@@ -152,7 +151,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "admits no observation and no other deleter while a removal is held; a status recorded anyway voids it",
     () =>
       Effect.gen(function* () {
@@ -176,7 +175,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect("gives up a removal whose call was not made, so it can be decided again", () =>
+  test.effect("gives up a removal whose call was not made, so it can be decided again", () =>
     Effect.gen(function* () {
       const { newRun, a, b } = ledgersOf();
       const runId = yield* newRun();
@@ -189,7 +188,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
     }),
   );
 
-  it.effect(
+  test.effect(
     "keeps an issued removal exclusionary until it is recorded done, then admits nothing more",
     () =>
       Effect.gen(function* () {
@@ -218,7 +217,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect("settles nothing while no removal is issued, or while its issuer holds it", () =>
+  test.effect("settles nothing while no removal is issued, or while its issuer holds it", () =>
     Effect.gen(function* () {
       const { newRun, a, b } = ledgersOf();
       const runId = yield* newRun();
@@ -233,7 +232,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
     }),
   );
 
-  it.effect(
+  test.effect(
     "records an issued removal deleted, once, when its issuer's hold ended and the runtime no longer has the executor",
     () =>
       Effect.gen(function* () {
@@ -255,7 +254,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "hands an issued removal to a new holder when the runtime still has the executor and its evidence stands",
     () =>
       Effect.gen(function* () {
@@ -271,7 +270,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "keeps an issued removal outstanding after the evidence moved while its request may still act, and gives it up past the runtime's bound",
     () =>
       Effect.gen(function* () {
@@ -295,7 +294,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "issues a removal again on evidence that moved when the decision made on it now authorizes the same removal",
     () =>
       Effect.gen(function* () {
@@ -313,7 +312,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "keeps an issued removal outstanding when the decision that would authorize it again was made before the evidence last moved",
     () =>
       Effect.gen(function* () {
@@ -331,7 +330,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
       }),
   );
 
-  it.effect(
+  test.effect(
     "keeps the owner's discard on record when a drain that still holds the run saves its progress (SLNT-978)",
     () =>
       Effect.gen(function* () {
@@ -359,7 +358,7 @@ const removalLedgerCases = (ledgersOf: () => Ledgers) => {
 };
 
 describe("capture removal ledger (in memory)", () => {
-  removalLedgerCases(() => {
+  removalLedgerCases(it, () => {
     const store = new InMemoryCaptureDrainStore();
     return {
       newRun: () => Effect.sync(() => `run_conformance_${randomUUID()}`),
@@ -374,40 +373,44 @@ describe.skipIf(DATABASE_URL === undefined)("capture removal ledger (Postgres)",
   let dbA: DB;
   let dbB: DB;
   const userId = `user_conformance_${randomUUID()}`;
+  const Fixture = Layer.effectDiscard(
+    Effect.gen(function* () {
+      // Two workers: two handles, each with a pool of its own.
+      dbA = yield* scopedSealantDB(DATABASE_URL ?? "");
+      dbB = yield* scopedSealantDB(DATABASE_URL ?? "");
+      yield* dbA
+        .insert(user)
+        .values({ id: userId, name: "conformance", email: `${userId}@example.test` });
+    }),
+  );
 
-  beforeAll(async () => {
-    dbA = await databases.open(DATABASE_URL ?? "");
-    dbB = await databases.open(DATABASE_URL ?? "");
-    await Effect.runPromise(
-      dbA.insert(user).values({ id: userId, name: "conformance", email: `${userId}@example.test` }),
-    );
-  });
-
-  removalLedgerCases(() => ({
-    newRun: () =>
-      Effect.gen(function* () {
-        const runId = `run_conformance_${randomUUID()}`;
-        yield* dbA.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
-        return runId;
-      }).pipe(Effect.orDie),
-    a: captureDrainLedgerOn(dbA, { owner: "worker-a", leaseMs: 60_000 }),
-    b: captureDrainLedgerOn(dbB, { owner: "worker-b", leaseMs: 60_000 }),
-    label: (runId) =>
-      Effect.gen(function* () {
-        const row = yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);
-        return row?.state === null || row === undefined
-          ? undefined
-          : { state: row.state, detail: row.detail ?? undefined };
-      }).pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            WorkspaceCaptureDrainRepoLayer.layer,
-            WorkspaceCaptureObservationRepoLayer.layer,
-            WorkspaceCaptureDeletionRepoLayer.layer,
-            WorkspaceCaptureRecoveryRepoLayer.layer,
-          ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+  layer(Fixture, { excludeTestServices: true })((onDatabase) => {
+    removalLedgerCases(onDatabase, () => ({
+      newRun: () =>
+        Effect.gen(function* () {
+          const runId = `run_conformance_${randomUUID()}`;
+          yield* dbA.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
+          return runId;
+        }).pipe(Effect.orDie),
+      a: captureDrainLedgerOn(dbA, { owner: "worker-a", leaseMs: 60_000 }),
+      b: captureDrainLedgerOn(dbB, { owner: "worker-b", leaseMs: 60_000 }),
+      label: (runId) =>
+        Effect.gen(function* () {
+          const row = yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);
+          return row?.state === null || row === undefined
+            ? undefined
+            : { state: row.state, detail: row.detail ?? undefined };
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+          ),
+          Effect.orDie,
         ),
-        Effect.orDie,
-      ),
-  }));
+    }));
+  });
 });

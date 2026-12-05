@@ -1,7 +1,7 @@
 import http from "node:http";
 
+import { afterEach, describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
@@ -59,27 +59,23 @@ const frontend = async (refusal?: { readonly status: number; readonly body: stri
 };
 
 const probeFailure = (origin: string) =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const runtime = yield* SealantRuntime;
-      const transport = createBoatGuestTransport(
-        { get: unused, execute: unused, hostControl: unused },
-        runtime,
-        Effect.runPromise,
-      );
-      return yield* Effect.promise(() =>
-        transport
-          .probe({ origin, cookie: secret("local-cookie-only") }, secret("a".repeat(64)))
-          .then(
-            () => undefined,
-            (error: unknown) => error,
-          ),
-      );
-    }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
-  );
+  Effect.gen(function* () {
+    const runtime = yield* SealantRuntime;
+    const transport = createBoatGuestTransport(
+      { get: unused, execute: unused, hostControl: unused },
+      runtime,
+      Effect.runPromise,
+    );
+    return yield* Effect.promise(() =>
+      transport.probe({ origin, cookie: secret("local-cookie-only") }, secret("a".repeat(64))).then(
+        () => undefined,
+        (error: unknown) => error,
+      ),
+    );
+  }).pipe(Effect.provide(SealantRuntimeLayer.layer));
 
 describe("Boat control probe failure", () => {
-  it.each([
+  it.live.each([
     {
       name: "a refused upgrade's status and classified reason",
       refusal: { status: 503, body: JSON.stringify({ error: "control-unavailable" }) },
@@ -95,21 +91,23 @@ describe("Boat control probe failure", () => {
       refusal: undefined,
       control: { operation: "health" },
     },
-  ])("keeps $name in the readiness diagnostic", async ({ refusal, control }) => {
-    const failure = await probeFailure(await frontend(refusal));
-    expect(failure).toBeInstanceOf(BoatExecutionError);
-    const diagnostic = boatLaunchDiagnostic(failure, "readiness");
-    expect(diagnostic).toEqual({
-      step: "readiness",
-      errorClass: "TransportError",
-      code: "transport-unavailable",
-      control,
-    });
-    // The readiness boundary's message is what the runtime row keeps.
-    expect(new BoatReadinessError("unavailable", diagnostic).message).toContain(
-      JSON.stringify(control),
-    );
-  });
+  ])("keeps $name in the readiness diagnostic", ({ refusal, control }) =>
+    Effect.gen(function* () {
+      const failure = yield* probeFailure(yield* Effect.promise(() => frontend(refusal)));
+      expect(failure).toBeInstanceOf(BoatExecutionError);
+      const diagnostic = boatLaunchDiagnostic(failure, "readiness");
+      expect(diagnostic).toEqual({
+        step: "readiness",
+        errorClass: "TransportError",
+        code: "transport-unavailable",
+        control,
+      });
+      // The readiness boundary's message is what the runtime row keeps.
+      expect(new BoatReadinessError("unavailable", diagnostic).message).toContain(
+        JSON.stringify(control),
+      );
+    }),
+  );
 
   it("keeps the operation and code of a daemon's own refusal after readiness, never its message", () => {
     // VM 131 runs 8 and 9: sealantd refused the credential-file exec, and the launch said only

@@ -14,6 +14,7 @@
  * the sink alone. This one proves the whole path: both consumers, one copy of each event, the
  * run's exit observed.
  */
+import { describe, expect, layer } from "@effect/vitest";
 import { runs, SealantDB, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -33,7 +34,6 @@ import {
 } from "@sealant/telemetry/testing";
 import { SealantRuntime, type SealantSession, type SealantTarget } from "@sealant/workspaces";
 import { Deferred, Effect, Layer, Logger, PubSub, Stream } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 type EventEnvelope = Stream.Success<SealantSession["events"]>;
 
@@ -168,72 +168,81 @@ describe.skipIf(DATABASE_URL === undefined)(
       yield* handle.execute(`DELETE FROM "workspaces" WHERE "id" = '${workspaceId}'`); // cascades
       yield* handle.execute(`DELETE FROM "user" WHERE "id" = '${userId}'`);
     });
-
-    beforeAll(async () => {
-      await Effect.runPromise(
+    const Fixture = Layer.effectDiscard(
+      Effect.acquireRelease(
         Effect.gen(function* () {
-          yield* cleanup;
-          const handle = yield* SealantDB;
-          const now = new Date();
-          yield* handle.insert(user).values({
-            id: userId,
-            name: TAG,
-            email: `${userId}@example.test`,
-            createdAt: now,
-            updatedAt: now,
-          });
-          yield* handle
-            .insert(workspaces)
-            .values({ id: workspaceId, ownerUserId: userId, createdAt: now, updatedAt: now });
-          yield* handle.insert(runs).values(
-            [launchRunId, execRunId].map((id) => ({
-              id,
-              workspaceId,
-              ownerUserId: userId,
-              harnessId: "exec",
+          yield* Effect.gen(function* () {
+            yield* cleanup;
+            const handle = yield* SealantDB;
+            const now = new Date();
+            yield* handle.insert(user).values({
+              id: userId,
+              name: TAG,
+              email: `${userId}@example.test`,
               createdAt: now,
               updatedAt: now,
-            })),
-          );
-        }).pipe(Effect.provide(db)),
+            });
+            yield* handle
+              .insert(workspaces)
+              .values({ id: workspaceId, ownerUserId: userId, createdAt: now, updatedAt: now });
+            yield* handle.insert(runs).values(
+              [launchRunId, execRunId].map((id) => ({
+                id,
+                workspaceId,
+                ownerUserId: userId,
+                harnessId: "exec",
+                createdAt: now,
+                updatedAt: now,
+              })),
+            );
+          }).pipe(Effect.provide(db));
+        }),
+        () =>
+          Effect.gen(function* () {
+            yield* cleanup.pipe(Effect.provide(db));
+          }).pipe(Effect.orDie),
+      ),
+    );
+
+    layer(Fixture, { excludeTestServices: true })((it) => {
+      it.effect(
+        "records every event once and the run's exit, with no failed append",
+        () =>
+          Effect.gen(function* () {
+            const problems: string[] = [];
+            const recorder = Logger.make(({ message, logLevel }) => {
+              if (logLevel === "Error" || logLevel === "Warn") {
+                problems.push(Array.isArray(message) ? message.map(String).join(" ") : "");
+              }
+            });
+
+            const runtimeId = `rt_${TAG}`;
+            const daemon = yield* daemonFor(runtimeId);
+            const outcome = yield* Effect.gen(function* () {
+              const ingester = yield* TelemetryIngester;
+              const [exitCode] = yield* Effect.all(
+                [
+                  captureRun(execRunId, TARGET, { executable: "sh", args: ["-c", "true"] }),
+                  Effect.scoped(ingester.run(launchRunId, TARGET)),
+                  daemon.publish,
+                ],
+                { concurrency: "unbounded" },
+              );
+              const handle = yield* SealantDB;
+              const [stored] = yield* handle.execute<{ n: number }>(
+                `SELECT count(*)::int AS n FROM "telemetry_events" WHERE "runtime_id" = '${runtimeId}' AND "run_id" = '${execRunId}'`,
+                "objects",
+              );
+              return { exitCode, stored: stored?.n ?? 0 };
+            }).pipe(
+              Effect.provide(layerFor(daemon.runtime)),
+              Effect.provide(Logger.layer([recorder])),
+            );
+            expect(outcome).toEqual({ exitCode: 0, stored: CHUNKS + 2 });
+            expect(problems).toEqual([]);
+          }),
+        60_000,
       );
     });
-
-    afterAll(async () => {
-      await Effect.runPromise(cleanup.pipe(Effect.provide(db)));
-    });
-
-    it("records every event once and the run's exit, with no failed append", async () => {
-      const problems: string[] = [];
-      const recorder = Logger.make(({ message, logLevel }) => {
-        if (logLevel === "Error" || logLevel === "Warn") {
-          problems.push(Array.isArray(message) ? message.map(String).join(" ") : "");
-        }
-      });
-
-      const runtimeId = `rt_${TAG}`;
-      const daemon = await Effect.runPromise(daemonFor(runtimeId));
-      const outcome = await Effect.runPromise(
-        Effect.gen(function* () {
-          const ingester = yield* TelemetryIngester;
-          const [exitCode] = yield* Effect.all(
-            [
-              captureRun(execRunId, TARGET, { executable: "sh", args: ["-c", "true"] }),
-              Effect.scoped(ingester.run(launchRunId, TARGET)),
-              daemon.publish,
-            ],
-            { concurrency: "unbounded" },
-          );
-          const handle = yield* SealantDB;
-          const [stored] = yield* handle.execute<{ n: number }>(
-            `SELECT count(*)::int AS n FROM "telemetry_events" WHERE "runtime_id" = '${runtimeId}' AND "run_id" = '${execRunId}'`,
-            "objects",
-          );
-          return { exitCode, stored: stored?.n ?? 0 };
-        }).pipe(Effect.provide(layerFor(daemon.runtime)), Effect.provide(Logger.layer([recorder]))),
-      );
-      expect(outcome).toEqual({ exitCode: 0, stored: CHUNKS + 2 });
-      expect(problems).toEqual([]);
-    }, 60_000);
   },
 );

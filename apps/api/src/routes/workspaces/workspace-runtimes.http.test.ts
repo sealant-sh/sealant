@@ -3,6 +3,7 @@
  * endpoint, never `getWorkspace` with `runtimes` as an id, and the table the API answers with is
  * the wire schema's.
  */
+import { afterAll, describe, expect, it } from "@effect/vitest";
 import { workspaceRuntimesResponseSchema } from "@sealant/api-contracts";
 import {
   BoatInstallRepo,
@@ -13,7 +14,6 @@ import {
 } from "@sealant/db";
 import { runtimeAdapterIds, runtimeSupport } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
@@ -34,15 +34,15 @@ describe("GET /v1/workspaces/runtimes", () => {
     expect(reached).toEqual(["listWorkspaceRuntimes", "getWorkspace"]);
   });
 
-  it("answers with what the wire schema carries, for every runtime", async () => {
-    const install = await Effect.runPromise(runtimeInstall.pipe(Effect.provide(testApiEnv())));
-    const every = {
-      default: "docker",
-      runtimes: runtimeAdapterIds.map((id) => runtimeSupport(id, install)),
-    };
-    expect(Schema.decodeUnknownSync(workspaceRuntimesResponseSchema)(every)).toEqual(every);
-    const answered = await Effect.runPromise(
-      listWorkspaceRuntimes.pipe(
+  it.live("answers with what the wire schema carries, for every runtime", () =>
+    Effect.gen(function* () {
+      const install = yield* runtimeInstall.pipe(Effect.provide(testApiEnv()));
+      const every = {
+        default: "docker",
+        runtimes: runtimeAdapterIds.map((id) => runtimeSupport(id, install)),
+      };
+      expect(Schema.decodeUnknownSync(workspaceRuntimesResponseSchema)(every)).toEqual(every);
+      const answered = yield* listWorkspaceRuntimes.pipe(
         Effect.provide(
           Layer.mergeAll(
             testApiEnv(),
@@ -65,8 +65,8 @@ describe("GET /v1/workspaces/runtimes", () => {
           ),
         ),
         Effect.provideService(BoatConfigured, true),
-      ),
-    );
-    expect(Schema.encodeSync(workspaceRuntimesResponseSchema)(answered)).toEqual(answered);
-  });
+      );
+      expect(Schema.encodeSync(workspaceRuntimesResponseSchema)(answered)).toEqual(answered);
+    }),
+  );
 });

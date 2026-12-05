@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
+import { afterAll, describe, expect, layer } from "@effect/vitest";
 import {
   type ConnectedAccountProvider,
   ConnectedAccountRepo,
@@ -15,11 +16,11 @@ import {
   ConnectedAccountBindingRepoLayer,
   ConnectedAccountSyncRepo,
   ConnectedAccountBindingRepo,
+  SealantDBLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveSelectedConnectedAccount } from "../routes/workspaces/connected-account-selection.js";
 import { lookupConnectedAccount } from "./connected-account-lookup.js";
@@ -60,6 +61,22 @@ const insertAccount = (
      archived_at)
    values ('${id}', '${owner}', '${provider}', '${name}', '${kind}', '${status}', 'sealed',
      'k-test', 'sha', '{}'::jsonb, now(), now(), ${status === "archived" ? "now()" : "null"})`;
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    ConnectedAccountRepo | ConnectedAccountSyncRepo | ConnectedAccountBindingRepo
+  >,
+) =>
+  effect.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ConnectedAccountRepoLayer.layer,
+        ConnectedAccountSyncRepoLayer.layer,
+        ConnectedAccountBindingRepoLayer.layer,
+      ),
+    ),
+  );
 
 describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Postgres)", () => {
   const databaseName = `sealant_pointer_${randomUUID().replaceAll("-", "")}`;
@@ -67,7 +84,6 @@ describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Post
   const fresh = new URL(admin);
   fresh.pathname = `/${databaseName}`;
   let adminDb: DB;
-  let db: DB;
   let before: Map<string, string | undefined>;
 
   const seeded = {
@@ -87,196 +103,204 @@ describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Post
     ["carol", "claude"],
     ["dave", "github"],
   ];
+  const Fixture = Layer.effectDiscard(
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        const db = yield* SealantDB;
+        adminDb = yield* Effect.promise(() => databases.open(admin.toString()));
+        yield* adminDb.execute(`CREATE DATABASE "${databaseName}"`);
 
-  beforeAll(async () => {
-    adminDb = await databases.open(admin.toString());
-    await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
+        const earlier = migrationsWhere((entry) => entry < POINTER_MIGRATION);
+        yield* Effect.promise(() =>
+          runMigrations({
+            databaseUrl: fresh.toString(),
+            migrationsFolder: earlier,
+            log: silent,
+          }),
+        );
+        rmSync(earlier, { recursive: true, force: true });
+        for (const id of ["alice", "bob", "carol", "dave"]) {
+          yield* db.insert(user).values({ id, name: id, email: `${id}@example.test` });
+        }
+        for (const statement of [
+          insertAccount(seeded.aliceClaude, "alice", "claude", "default", "active"),
+          insertAccount(seeded.aliceClaudeWork, "alice", "claude", "work", "active"),
+          insertAccount(seeded.aliceCodexInvalid, "alice", "codex", "default", "invalid"),
+          insertAccount(seeded.bobClaudeWork, "bob", "claude", "work", "active"),
+          insertAccount(seeded.carolArchived, "carol", "claude", "default", "archived"),
+          insertAccount(seeded.carolClaude, "carol", "claude", "default", "active"),
+          insertAccount(seeded.daveGithub, "dave", "github", "default", "active"),
+          insertAccount(seeded.daveCodex, "dave", "codex", "default", "archived", "auth-json"),
+        ]) {
+          yield* db.execute(statement);
+        }
 
-    const earlier = migrationsWhere((entry) => entry < POINTER_MIGRATION);
-    await runMigrations({ databaseUrl: fresh.toString(), migrationsFolder: earlier, log: silent });
-    rmSync(earlier, { recursive: true, force: true });
-
-    db = await databases.open(fresh.toString());
-    for (const id of ["alice", "bob", "carol", "dave"]) {
-      await Effect.runPromise(
-        db.insert(user).values({ id, name: id, email: `${id}@example.test` }),
-      );
-    }
-    for (const statement of [
-      insertAccount(seeded.aliceClaude, "alice", "claude", "default", "active"),
-      insertAccount(seeded.aliceClaudeWork, "alice", "claude", "work", "active"),
-      insertAccount(seeded.aliceCodexInvalid, "alice", "codex", "default", "invalid"),
-      insertAccount(seeded.bobClaudeWork, "bob", "claude", "work", "active"),
-      insertAccount(seeded.carolArchived, "carol", "claude", "default", "archived"),
-      insertAccount(seeded.carolClaude, "carol", "claude", "default", "active"),
-      insertAccount(seeded.daveGithub, "dave", "github", "default", "active"),
-      insertAccount(seeded.daveCodex, "dave", "codex", "default", "archived", "auth-json"),
-    ]) {
-      await Effect.runPromise(db.execute(statement));
-    }
-
-    before = new Map();
-    for (const [owner, provider] of selections) {
-      const rows = await Effect.runPromise(
-        db.execute<{ readonly id: string }>(
-          `select id from connected_accounts where owner_user_id = '${owner}'
+        before = new Map();
+        for (const [owner, provider] of selections) {
+          const rows = yield* db.execute<{ readonly id: string }>(
+            `select id from connected_accounts where owner_user_id = '${owner}'
              and provider = '${provider}' and name = 'default' and archived_at is null`,
-          "objects",
-        ),
-      );
-      before.set(`${owner} ${provider}`, rows[0]?.id);
-    }
+            "objects",
+          );
+          before.set(`${owner} ${provider}`, rows[0]?.id);
+        }
 
-    const throughPointer = migrationsWhere((entry) => entry <= POINTER_MIGRATION);
-    const { applied } = await runMigrations({
-      databaseUrl: fresh.toString(),
-      migrationsFolder: throughPointer,
-      log: silent,
-    });
-    rmSync(throughPointer, { recursive: true, force: true });
-    expect(applied).toEqual([POINTER_MIGRATION]);
-    // The rest, so the repository reads the schema it is written for.
-    await runMigrations({ databaseUrl: fresh.toString(), migrationsFolder, log: silent });
-  }, 120_000);
+        const throughPointer = migrationsWhere((entry) => entry <= POINTER_MIGRATION);
+        const { applied } = yield* Effect.promise(() =>
+          runMigrations({
+            databaseUrl: fresh.toString(),
+            migrationsFolder: throughPointer,
+            log: silent,
+          }),
+        );
+        rmSync(throughPointer, { recursive: true, force: true });
+        expect(applied).toEqual([POINTER_MIGRATION]);
+        // The rest, so the repository reads the schema it is written for.
+        yield* Effect.promise(() =>
+          runMigrations({ databaseUrl: fresh.toString(), migrationsFolder, log: silent }),
+        );
+      }),
+      () =>
+        Effect.gen(function* () {
+          if (adminDb !== undefined) {
+            yield* adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
+          }
+        }).pipe(Effect.orDie),
+    ),
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(fresh.toString())));
 
-  afterAll(async () => {
-    if (adminDb !== undefined) {
-      await Effect.runPromise(
-        adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`),
-      );
-    }
-  });
-
-  const run = <A, E>(
-    effect: Effect.Effect<
-      A,
-      E,
-      ConnectedAccountRepo | ConnectedAccountSyncRepo | ConnectedAccountBindingRepo
-    >,
-  ) =>
-    Effect.runPromise(
-      effect.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ConnectedAccountRepoLayer.layer,
-            ConnectedAccountSyncRepoLayer.layer,
-            ConnectedAccountBindingRepoLayer.layer,
-          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
-        ),
-      ),
-    );
-
-  it("answers `default` with the account the name lookup answered before", async () => {
-    expect(Object.fromEntries(before)).toEqual({
-      "alice claude": seeded.aliceClaude,
-      "alice codex": seeded.aliceCodexInvalid,
-      "bob claude": undefined,
-      "carol claude": seeded.carolClaude,
-      "dave github": seeded.daveGithub,
-    });
-    for (const [owner, provider] of selections) {
-      const lookup = await run(
-        lookupConnectedAccount({ ownerUserId: owner, provider, selection: "default" }),
-      );
-      const id = lookup.kind === "missing" ? undefined : lookup.account.id;
-      expect(id, `${owner} ${provider}`).toBe(before.get(`${owner} ${provider}`));
-    }
-  });
-
-  it("keeps an invalid default invalid, and a person without one without one", async () => {
-    const invalid = await run(
-      Effect.flip(
-        resolveSelectedConnectedAccount({
-          ownerUserId: "alice",
-          provider: "codex",
-          selection: "default",
-        }),
-      ),
-    );
-    expect(invalid).toMatchObject({ code: "connected-account-invalid", provider: "codex" });
-    const missing = await run(
-      Effect.flip(
-        resolveSelectedConnectedAccount({
-          ownerUserId: "bob",
-          provider: "claude",
-          selection: "default",
-        }),
-      ),
-    );
-    expect(missing).toMatchObject({ code: "connected-account-missing", provider: "claude" });
-    const named = await run(
-      resolveSelectedConnectedAccount({
-        ownerUserId: "bob",
-        provider: "claude",
-        selection: "work",
+  layer(Fixture, { excludeTestServices: true, timeout: 120_000 })((it) => {
+    it.effect("answers `default` with the account the name lookup answered before", () =>
+      Effect.gen(function* () {
+        expect(Object.fromEntries(before)).toEqual({
+          "alice claude": seeded.aliceClaude,
+          "alice codex": seeded.aliceCodexInvalid,
+          "bob claude": undefined,
+          "carol claude": seeded.carolClaude,
+          "dave github": seeded.daveGithub,
+        });
+        for (const [owner, provider] of selections) {
+          const lookup = yield* run(
+            lookupConnectedAccount({ ownerUserId: owner, provider, selection: "default" }),
+          );
+          const id = lookup.kind === "missing" ? undefined : lookup.account.id;
+          expect(id, `${owner} ${provider}`).toBe(before.get(`${owner} ${provider}`));
+        }
       }),
     );
-    expect(named.id).toBe(seeded.bobClaudeWork);
-  });
 
-  it("marks only the Codex auth.json rows stored before keys had a kind as unchecked", async () => {
-    const rows = await Effect.runPromise(
-      db.execute<{ readonly id: string }>(
-        "select id from connected_accounts where kind_unchecked order by id",
-        "objects",
-      ),
-    );
-    expect(rows).toEqual([{ id: seeded.daveCodex }]);
-  });
-
-  it("starts every account at credential revision 1", async () => {
-    const rows = await Effect.runPromise(
-      db.execute<{ readonly revision: number }>(
-        "select distinct credential_revision as revision from connected_accounts",
-        "objects",
-      ),
-    );
-    expect(rows).toEqual([{ revision: 1 }]);
-  });
-
-  it("at start, gives a default to the first accounts an older control plane connected, and to no one who disconnected theirs", async () => {
-    for (const id of ["erin", "frank", "gina", "hal"]) {
-      await Effect.runPromise(
-        db.insert(user).values({ id, name: id, email: `${id}@example.test` }),
-      );
-    }
-    for (const statement of [
-      insertAccount("cacc_erin_claude", "erin", "claude", "default", "active"),
-      insertAccount("cacc_frank_old", "frank", "claude", "default", "active"),
-      `insert into connected_account_defaults values ('frank', 'claude', 'cacc_frank_old', now())`,
-      `update connected_accounts set status = 'archived', archived_at = now() where id = 'cacc_frank_old'`,
-      insertAccount("cacc_frank_claude", "frank", "claude", "default", "active"),
-      insertAccount("cacc_gina_claude", "gina", "claude", "default", "active"),
-      insertAccount("cacc_gina_work", "gina", "claude", "work", "active"),
-      `insert into connected_account_defaults values ('gina', 'claude', 'cacc_gina_work', now())`,
-      insertAccount("cacc_hal_claude", "hal", "claude", "default", "active"),
-      insertAccount("cacc_hal_work", "hal", "claude", "work", "active"),
-      `insert into connected_account_defaults values ('hal', 'claude', 'cacc_hal_work', now())`,
-    ]) {
-      await Effect.runPromise(db.execute(statement));
-    }
-    const backfill = Effect.flatMap(ConnectedAccountRepo, (accounts) => accounts.backfillDefaults);
-    await run(
-      Effect.flatMap(ConnectedAccountRepo, (accounts) =>
-        accounts.archiveAndClearDefault({ id: "cacc_hal_work", ownerUserId: "hal" }),
-      ),
+    it.effect("keeps an invalid default invalid, and a person without one without one", () =>
+      Effect.gen(function* () {
+        const invalid = yield* run(
+          Effect.flip(
+            resolveSelectedConnectedAccount({
+              ownerUserId: "alice",
+              provider: "codex",
+              selection: "default",
+            }),
+          ),
+        );
+        expect(invalid).toMatchObject({ code: "connected-account-invalid", provider: "codex" });
+        const missing = yield* run(
+          Effect.flip(
+            resolveSelectedConnectedAccount({
+              ownerUserId: "bob",
+              provider: "claude",
+              selection: "default",
+            }),
+          ),
+        );
+        expect(missing).toMatchObject({ code: "connected-account-missing", provider: "claude" });
+        const named = yield* run(
+          resolveSelectedConnectedAccount({
+            ownerUserId: "bob",
+            provider: "claude",
+            selection: "work",
+          }),
+        );
+        expect(named.id).toBe(seeded.bobClaudeWork);
+      }),
     );
 
-    const written = await run(backfill);
-    expect(written, "erin's new default and frank's repaired one").toBe(2);
+    it.effect(
+      "marks only the Codex auth.json rows stored before keys had a kind as unchecked",
+      () =>
+        Effect.gen(function* () {
+          const db = yield* SealantDB;
+          const rows = yield* db.execute<{ readonly id: string }>(
+            "select id from connected_accounts where kind_unchecked order by id",
+            "objects",
+          );
+          expect(rows).toEqual([{ id: seeded.daveCodex }]);
+        }),
+    );
 
-    const chosen = async (owner: string) => {
-      const lookup = await run(
-        lookupConnectedAccount({ ownerUserId: owner, provider: "claude", selection: "default" }),
-      );
-      return lookup.kind === "missing" ? undefined : lookup.account.id;
-    };
-    expect(await chosen("erin")).toBe("cacc_erin_claude");
-    expect(await chosen("frank")).toBe("cacc_frank_claude");
-    expect(await chosen("gina"), "a chosen default stays").toBe("cacc_gina_work");
-    expect(await chosen("hal"), "a disconnected default stays disconnected").toBeUndefined();
-    expect(await chosen("alice")).toBe(seeded.aliceClaude);
+    it.effect("starts every account at credential revision 1", () =>
+      Effect.gen(function* () {
+        const db = yield* SealantDB;
+        const rows = yield* db.execute<{ readonly revision: number }>(
+          "select distinct credential_revision as revision from connected_accounts",
+          "objects",
+        );
+        expect(rows).toEqual([{ revision: 1 }]);
+      }),
+    );
 
-    expect(await run(backfill)).toBe(0);
+    it.effect(
+      "at start, gives a default to the first accounts an older control plane connected, and to no one who disconnected theirs",
+      () =>
+        Effect.gen(function* () {
+          const db = yield* SealantDB;
+          for (const id of ["erin", "frank", "gina", "hal"]) {
+            yield* db.insert(user).values({ id, name: id, email: `${id}@example.test` });
+          }
+          for (const statement of [
+            insertAccount("cacc_erin_claude", "erin", "claude", "default", "active"),
+            insertAccount("cacc_frank_old", "frank", "claude", "default", "active"),
+            `insert into connected_account_defaults values ('frank', 'claude', 'cacc_frank_old', now())`,
+            `update connected_accounts set status = 'archived', archived_at = now() where id = 'cacc_frank_old'`,
+            insertAccount("cacc_frank_claude", "frank", "claude", "default", "active"),
+            insertAccount("cacc_gina_claude", "gina", "claude", "default", "active"),
+            insertAccount("cacc_gina_work", "gina", "claude", "work", "active"),
+            `insert into connected_account_defaults values ('gina', 'claude', 'cacc_gina_work', now())`,
+            insertAccount("cacc_hal_claude", "hal", "claude", "default", "active"),
+            insertAccount("cacc_hal_work", "hal", "claude", "work", "active"),
+            `insert into connected_account_defaults values ('hal', 'claude', 'cacc_hal_work', now())`,
+          ]) {
+            yield* db.execute(statement);
+          }
+          const backfill = Effect.flatMap(
+            ConnectedAccountRepo,
+            (accounts) => accounts.backfillDefaults,
+          );
+          yield* run(
+            Effect.flatMap(ConnectedAccountRepo, (accounts) =>
+              accounts.archiveAndClearDefault({ id: "cacc_hal_work", ownerUserId: "hal" }),
+            ),
+          );
+
+          const written = yield* run(backfill);
+          expect(written, "erin's new default and frank's repaired one").toBe(2);
+
+          const chosen = (owner: string) =>
+            Effect.gen(function* () {
+              const lookup = yield* run(
+                lookupConnectedAccount({
+                  ownerUserId: owner,
+                  provider: "claude",
+                  selection: "default",
+                }),
+              );
+              return lookup.kind === "missing" ? undefined : lookup.account.id;
+            });
+          expect(yield* chosen("erin")).toBe("cacc_erin_claude");
+          expect(yield* chosen("frank")).toBe("cacc_frank_claude");
+          expect(yield* chosen("gina"), "a chosen default stays").toBe("cacc_gina_work");
+          expect(yield* chosen("hal"), "a disconnected default stays disconnected").toBeUndefined();
+          expect(yield* chosen("alice")).toBe(seeded.aliceClaude);
+
+          expect(yield* run(backfill)).toBe(0);
+        }),
+    );
   });
 });

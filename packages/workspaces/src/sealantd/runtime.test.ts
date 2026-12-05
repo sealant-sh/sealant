@@ -19,6 +19,7 @@ import { tmpdir } from "node:os";
 import type { Duplex } from "node:stream";
 import { fileURLToPath } from "node:url";
 
+import { afterEach, describe, expect, it } from "@effect/vitest";
 import { StreamKind, RuntimeState } from "@sealant/runtime-client";
 import {
   asEvent,
@@ -33,7 +34,6 @@ import {
   FrameDecoder,
 } from "@sealant/runtime-protocol";
 import { Cause, Effect, Exit, Layer, Option, Stream } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
 import * as SealantRuntimeLayer from "./runtime/layer.js";
@@ -208,37 +208,39 @@ const shown = (items: Iterable<SealantSessionOutput>) =>
   );
 
 describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free)", () => {
-  it("connect -> health round-trips a HEALTHY control channel", async () => {
-    const health = await Effect.runPromise(
-      Effect.scoped(
+  it.live("connect -> health round-trips a HEALTHY control channel", () =>
+    Effect.gen(function* () {
+      const health = yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const session = yield* runtime.connect(TARGET);
           return yield* session.health;
         }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
+      ).pipe(Effect.provide(TestLayer));
 
-    expect(health.state).toBe(RuntimeState.HEALTHY);
-    expect(health.runtimeId).toMatch(/^rt_/);
-  });
+      expect(health.state).toBe(RuntimeState.HEALTHY);
+      expect(health.runtimeId).toMatch(/^rt_/);
+    }),
+  );
 
-  it("openForward bridges bytes to a TCP listener and drains the tail on half-close", async () => {
-    // Echo server on an ephemeral port. The daemon runs locally in this
-    // suite, so its 127.0.0.1 is ours.
-    const server = createServer((socket) => {
-      socket.on("data", (data) => socket.write(data));
-      socket.on("end", () => socket.end());
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-    if (address === null || typeof address === "string")
-      throw new Error("the server is not on TCP");
-    const port = address.port;
+  it.live("openForward bridges bytes to a TCP listener and drains the tail on half-close", () =>
+    Effect.gen(function* () {
+      // Echo server on an ephemeral port. The daemon runs locally in this
+      // suite, so its 127.0.0.1 is ours.
+      const server = createServer((socket) => {
+        socket.on("data", (data) => socket.write(data));
+        socket.on("end", () => socket.end());
+      });
+      yield* Effect.promise(
+        () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+      );
+      const address = server.address();
+      if (address === null || typeof address === "string")
+        throw new Error("the server is not on TCP");
+      const port = address.port;
 
-    try {
-      const echoed = await Effect.runPromise(
-        Effect.scoped(
+      yield* Effect.gen(function* () {
+        const echoed = yield* Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* SealantRuntime;
             const session = yield* runtime.connect(TARGET);
@@ -254,13 +256,11 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
               return Buffer.concat(chunks).toString();
             });
           }),
-        ).pipe(Effect.provide(TestLayer)),
-      );
-      expect(echoed).toBe("ping");
+        ).pipe(Effect.provide(TestLayer));
+        expect(echoed).toBe("ping");
 
-      // The named-host form resolves inside the daemon's own namespace too.
-      const echoedNamed = await Effect.runPromise(
-        Effect.scoped(
+        // The named-host form resolves inside the daemon's own namespace too.
+        const echoedNamed = yield* Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* SealantRuntime;
             const session = yield* runtime.connect(TARGET);
@@ -275,201 +275,215 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
               return Buffer.concat(chunks).toString();
             });
           }),
+        ).pipe(Effect.provide(TestLayer));
+        expect(echoedNamed).toBe("named");
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            server.close();
+          }),
+        ),
+      );
+    }),
+  );
+
+  it.live("openForward to a port nobody listens on fails on the typed channel", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SealantRuntime;
+            const session = yield* runtime.connect(TARGET);
+            // Port 1 on loopback: reserved, never listening in this suite.
+            return yield* session.openForward(1);
+          }),
         ).pipe(Effect.provide(TestLayer)),
       );
-      expect(echoedNamed).toBe("named");
-    } finally {
-      server.close();
-    }
-  });
 
-  it("openForward to a port nobody listens on fails on the typed channel", async () => {
-    const exit = await Effect.runPromiseExit(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(TARGET);
-          // Port 1 on loopback: reserved, never listening in this suite.
-          return yield* session.openForward(1);
-        }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
-
-    expect(Exit.isFailure(exit)).toBe(true);
-    if (Exit.isFailure(exit)) {
-      const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-      expect(error).toBeInstanceOf(SealantControlError);
-      if (!(error instanceof SealantControlError))
-        throw new Error("expected a SealantControlError");
-      expect(error.operation).toBe("openForward");
-    }
-  });
-
-  it("connect -> exec -> events Stream yields processStarted + STDOUT + processExited(0)", async () => {
-    const result = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(TARGET);
-
-          const accepted = yield* session.exec({
-            executable: "/bin/sh",
-            args: ["-c", "echo hi"],
-            stdin: false,
-          });
-
-          // Drain the telemetry Stream until this process exits, collecting the triad we assert on.
-          const events = yield* session.events.pipe(
-            Stream.filter(
-              (event: EventEnvelope) =>
-                event.processId === undefined || event.processId === accepted.processId,
-            ),
-            Stream.takeUntil((event: EventEnvelope) => event.payload.case === "processExited"),
-            Stream.runCollect,
-          );
-
-          return { accepted, events };
-        }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
-
-    expect(result.accepted.processId).toMatch(/^proc_/);
-
-    let sawProcessStarted = false;
-    let stdout = "";
-    let exitCode: number | undefined;
-    for (const event of result.events) {
-      const payload = event.payload;
-      if (payload.case === "processStarted") {
-        sawProcessStarted = true;
-      } else if (
-        payload.case === "ioChunk" &&
-        payload.value.stream === StreamKind.STDOUT &&
-        payload.value.content !== undefined
-      ) {
-        stdout += Buffer.from(payload.value.content).toString("utf8");
-      } else if (payload.case === "processExited") {
-        exitCode = payload.value.exitCode;
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+        expect(error).toBeInstanceOf(SealantControlError);
+        if (!(error instanceof SealantControlError))
+          throw new Error("expected a SealantControlError");
+        expect(error.operation).toBe("openForward");
       }
-    }
+    }),
+  );
 
-    expect(sawProcessStarted).toBe(true);
-    expect(stdout).toBe("hi\n");
-    expect(exitCode).toBe(0);
-  });
+  it.live(
+    "connect -> exec -> events Stream yields processStarted + STDOUT + processExited(0)",
+    () =>
+      Effect.gen(function* () {
+        const result = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SealantRuntime;
+            const session = yield* runtime.connect(TARGET);
 
-  it("maps the SDK's SealantError onto the typed SealantControlError channel", async () => {
-    // A non-existent executable makes the daemon return a typed control error; the service must
-    // surface it as a tagged `SealantControlError` (with the daemon's numeric code), not a throw.
-    const exit = await Effect.runPromiseExit(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(TARGET);
-          return yield* session.exec({
-            executable: "/definitely/not/here",
-            args: [],
-            stdin: false,
-          });
-        }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
+            const accepted = yield* session.exec({
+              executable: "/bin/sh",
+              args: ["-c", "echo hi"],
+              stdin: false,
+            });
 
-    expect(Exit.isFailure(exit)).toBe(true);
-    if (Exit.isFailure(exit)) {
-      const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-      expect(error).toBeInstanceOf(SealantControlError);
-      if (!(error instanceof SealantControlError))
-        throw new Error("expected a SealantControlError");
-      expect(error.operation).toBe("exec");
-      expect(typeof error.code).toBe("number");
-    }
-  });
+            // Drain the telemetry Stream until this process exits, collecting the triad we assert on.
+            const events = yield* session.events.pipe(
+              Stream.filter(
+                (event: EventEnvelope) =>
+                  event.processId === undefined || event.processId === accepted.processId,
+              ),
+              Stream.takeUntil((event: EventEnvelope) => event.payload.case === "processExited"),
+              Stream.runCollect,
+            );
 
-  it.skipIf(!daemonSupportsCapture)(
+            return { accepted, events };
+          }),
+        ).pipe(Effect.provide(TestLayer));
+
+        expect(result.accepted.processId).toMatch(/^proc_/);
+
+        let sawProcessStarted = false;
+        let stdout = "";
+        let exitCode: number | undefined;
+        for (const event of result.events) {
+          const payload = event.payload;
+          if (payload.case === "processStarted") {
+            sawProcessStarted = true;
+          } else if (
+            payload.case === "ioChunk" &&
+            payload.value.stream === StreamKind.STDOUT &&
+            payload.value.content !== undefined
+          ) {
+            stdout += Buffer.from(payload.value.content).toString("utf8");
+          } else if (payload.case === "processExited") {
+            exitCode = payload.value.exitCode;
+          }
+        }
+
+        expect(sawProcessStarted).toBe(true);
+        expect(stdout).toBe("hi\n");
+        expect(exitCode).toBe(0);
+      }),
+  );
+
+  it.live("maps the SDK's SealantError onto the typed SealantControlError channel", () =>
+    Effect.gen(function* () {
+      // A non-existent executable makes the daemon return a typed control error; the service must
+      // surface it as a tagged `SealantControlError` (with the daemon's numeric code), not a throw.
+      const exit = yield* Effect.exit(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SealantRuntime;
+            const session = yield* runtime.connect(TARGET);
+            return yield* session.exec({
+              executable: "/definitely/not/here",
+              args: [],
+              stdin: false,
+            });
+          }),
+        ).pipe(Effect.provide(TestLayer)),
+      );
+
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+        expect(error).toBeInstanceOf(SealantControlError);
+        if (!(error instanceof SealantControlError))
+          throw new Error("expected a SealantControlError");
+        expect(error.operation).toBe("exec");
+        expect(typeof error.code).toBe("number");
+      }
+    }),
+  );
+
+  it.live.skipIf(!daemonSupportsCapture)(
     "captureFlush on a daemon without a capture store fails on the typed channel",
-    async () => {
-      // `capture.flush` (sealantd 0.14, ADR-0015) only answers on a capture-sourced boot; a bare
-      // daemon refuses it with a typed control error naming the missing store.
-      const exit = await Effect.runPromiseExit(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const runtime = yield* SealantRuntime;
-            const session = yield* runtime.connect(TARGET);
-            return yield* session.captureFlush();
-          }),
-        ).pipe(Effect.provide(TestLayer)),
-      );
+    () =>
+      Effect.gen(function* () {
+        // `capture.flush` (sealantd 0.14, ADR-0015) only answers on a capture-sourced boot; a bare
+        // daemon refuses it with a typed control error naming the missing store.
+        const exit = yield* Effect.exit(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runtime = yield* SealantRuntime;
+              const session = yield* runtime.connect(TARGET);
+              return yield* session.captureFlush();
+            }),
+          ).pipe(Effect.provide(TestLayer)),
+        );
 
-      expect(Exit.isFailure(exit)).toBe(true);
-      if (Exit.isFailure(exit)) {
-        const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-        expect(error).toBeInstanceOf(SealantControlError);
-        if (!(error instanceof SealantControlError))
-          throw new Error("expected a SealantControlError");
-        expect(error.operation).toBe("captureFlush");
-        expect(error.message).toMatch(/capture/i);
-      }
-    },
+        expect(Exit.isFailure(exit)).toBe(true);
+        if (Exit.isFailure(exit)) {
+          const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+          expect(error).toBeInstanceOf(SealantControlError);
+          if (!(error instanceof SealantControlError))
+            throw new Error("expected a SealantControlError");
+          expect(error.operation).toBe("captureFlush");
+          expect(error.message).toMatch(/capture/i);
+        }
+      }),
   );
 
-  it.skipIf(!daemonSupportsReplan)(
+  it.live.skipIf(!daemonSupportsReplan)(
     "captureReplan on a daemon without a capture store fails on the typed channel",
-    async () => {
-      // `capture.replan` (sealantd 0.15) re-fetches the plan over the session channel, which a
-      // bare daemon never opened; it refuses with a typed control error naming the missing store.
-      const exit = await Effect.runPromiseExit(
-        Effect.scoped(
+    () =>
+      Effect.gen(function* () {
+        // `capture.replan` (sealantd 0.15) re-fetches the plan over the session channel, which a
+        // bare daemon never opened; it refuses with a typed control error naming the missing store.
+        const exit = yield* Effect.exit(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const runtime = yield* SealantRuntime;
+              const session = yield* runtime.connect(TARGET);
+              return yield* session.captureReplan();
+            }),
+          ).pipe(Effect.provide(TestLayer)),
+        );
+
+        expect(Exit.isFailure(exit)).toBe(true);
+        if (Exit.isFailure(exit)) {
+          const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
+          expect(error).toBeInstanceOf(SealantControlError);
+          if (!(error instanceof SealantControlError))
+            throw new Error("expected a SealantControlError");
+          expect(error.operation).toBe("captureReplan");
+          expect(error.message).toMatch(/capture/i);
+        }
+      }),
+  );
+
+  it.live(
+    "follows a session's journal with the sequences sealantd stamped, from any cursor, to its exit",
+    () =>
+      Effect.gen(function* () {
+        const followed = yield* Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* SealantRuntime;
             const session = yield* runtime.connect(TARGET);
-            return yield* session.captureReplan();
+            const opened = yield* session.openSession({
+              shell: "/bin/sh",
+              args: ["-c", "printf one; sleep 0.2; printf two; sleep 0.2; printf three; exit 3"],
+              mode: "pipe",
+              cols: 80,
+              rows: 24,
+            });
+            const all = yield* Stream.runCollect(session.followSessionOutput(opened.sessionId, 0n));
+            const fromSecond = yield* Stream.runCollect(
+              session.followSessionOutput(opened.sessionId, 1n),
+            );
+            return { all, fromSecond };
           }),
-        ).pipe(Effect.provide(TestLayer)),
-      );
+        ).pipe(Effect.provide(TestLayer));
 
-      expect(Exit.isFailure(exit)).toBe(true);
-      if (Exit.isFailure(exit)) {
-        const error = Option.getOrUndefined(Cause.findErrorOption(exit.cause));
-        expect(error).toBeInstanceOf(SealantControlError);
-        if (!(error instanceof SealantControlError))
-          throw new Error("expected a SealantControlError");
-        expect(error.operation).toBe("captureReplan");
-        expect(error.message).toMatch(/capture/i);
-      }
-    },
+        expect(shown(followed.all)).toEqual(["0:one", "1:two", "2:three", "exited 3"]);
+        // Replay from a later cursor keeps the journal's own numbering, and nothing was rotated away.
+        expect(shown(followed.fromSecond)).toEqual(["1:two", "2:three", "exited 3"]);
+      }),
   );
 
-  it("follows a session's journal with the sequences sealantd stamped, from any cursor, to its exit", async () => {
-    const followed = await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(TARGET);
-          const opened = yield* session.openSession({
-            shell: "/bin/sh",
-            args: ["-c", "printf one; sleep 0.2; printf two; sleep 0.2; printf three; exit 3"],
-            mode: "pipe",
-            cols: 80,
-            rows: 24,
-          });
-          const all = yield* Stream.runCollect(session.followSessionOutput(opened.sessionId, 0n));
-          const fromSecond = yield* Stream.runCollect(
-            session.followSessionOutput(opened.sessionId, 1n),
-          );
-          return { all, fromSecond };
-        }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
-
-    expect(shown(followed.all)).toEqual(["0:one", "1:two", "2:three", "exited 3"]);
-    // Replay from a later cursor keeps the journal's own numbering, and nothing was rotated away.
-    expect(shown(followed.fromSecond)).toEqual(["1:two", "2:three", "exited 3"]);
-  });
-
-  it("names a session's journal tail as its window's next sequence, not a page's end", async () => {
-    const window = await Effect.runPromise(
-      Effect.scoped(
+  it.live("names a session's journal tail as its window's next sequence, not a page's end", () =>
+    Effect.gen(function* () {
+      const window = yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const session = yield* runtime.connect(TARGET);
@@ -484,16 +498,20 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
           yield* Stream.runDrain(session.followSessionOutput(opened.sessionId, 0n));
           return yield* session.sessionOutputWindow(opened.sessionId);
         }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
+      ).pipe(Effect.provide(TestLayer));
 
-    // Three records, 0 to 2: the next one the journal takes is 3, wherever a reader stands.
-    expect(window).toEqual({ firstAvailableSequence: 0n, nextSequence: 3n, exit: { exitCode: 3 } });
-  });
+      // Three records, 0 to 2: the next one the journal takes is 3, wherever a reader stands.
+      expect(window).toEqual({
+        firstAvailableSequence: 0n,
+        nextSequence: 3n,
+        exit: { exitCode: 3 },
+      });
+    }),
+  );
 
-  it("delivers SIGTERM to a session through its session id, and the session ends by it", async () => {
-    const ended = await Effect.runPromise(
-      Effect.scoped(
+  it.live("delivers SIGTERM to a session through its session id, and the session ends by it", () =>
+    Effect.gen(function* () {
+      const ended = yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const session = yield* runtime.connect(TARGET);
@@ -513,34 +531,34 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
           );
           return yield* Stream.runCollect(output);
         }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
+      ).pipe(Effect.provide(TestLayer));
 
-    // The leader died of SIGTERM (POSIX 15): no exit code.
-    expect(Array.from(ended).at(-1)).toEqual({ kind: "exited", signal: 15 });
-  });
+      // The leader died of SIGTERM (POSIX 15): no exit code.
+      expect(Array.from(ended).at(-1)).toEqual({ kind: "exited", signal: 15 });
+    }),
+  );
 
-  it("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", async () => {
-    // Spy transport: wraps the local-socket transport and records the Duplex it yielded so we can
-    // assert, AFTER the scope closes, that it was destroyed. `connect`'s acquireRelease closes the
-    // SealantClient and the transport's own finalizer then tears the socket down — i.e. the chain of
-    // finalizers ran. While the scope is OPEN the socket is live; once closed it must be destroyed.
-    let openedDuplex: Duplex | undefined;
-    const spyTransport: SealantTransportService = {
-      open: (target) =>
-        localSocketTransport.open(target).pipe(
-          Effect.map((duplex) => {
-            openedDuplex = duplex;
-            return duplex;
-          }),
-        ),
-    };
-    const spyLayer = SealantRuntimeLayer.layerNoDeps.pipe(
-      Layer.provide(Layer.succeed(SealantTransport, spyTransport)),
-    );
+  it.live("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", () =>
+    Effect.gen(function* () {
+      // Spy transport: wraps the local-socket transport and records the Duplex it yielded so we can
+      // assert, AFTER the scope closes, that it was destroyed. `connect`'s acquireRelease closes the
+      // SealantClient and the transport's own finalizer then tears the socket down — i.e. the chain of
+      // finalizers ran. While the scope is OPEN the socket is live; once closed it must be destroyed.
+      let openedDuplex: Duplex | undefined;
+      const spyTransport: SealantTransportService = {
+        open: (target) =>
+          localSocketTransport.open(target).pipe(
+            Effect.map((duplex) => {
+              openedDuplex = duplex;
+              return duplex;
+            }),
+          ),
+      };
+      const spyLayer = SealantRuntimeLayer.layerNoDeps.pipe(
+        Layer.provide(Layer.succeed(SealantTransport, spyTransport)),
+      );
 
-    await Effect.runPromise(
-      Effect.scoped(
+      yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const session = yield* runtime.connect(TARGET);
@@ -548,17 +566,17 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
           // Inside the scope the transport is live (not yet destroyed).
           expect(openedDuplex?.destroyed).toBe(false);
         }),
-      ).pipe(Effect.provide(spyLayer)),
-    );
+      ).pipe(Effect.provide(spyLayer));
 
-    // Scope has closed: the finalizer chain (client.close() + transport release) destroyed the Duplex.
-    expect(openedDuplex).toBeDefined();
-    expect(openedDuplex?.destroyed).toBe(true);
-  });
+      // Scope has closed: the finalizer chain (client.close() + transport release) destroyed the Duplex.
+      expect(openedDuplex).toBeDefined();
+      expect(openedDuplex?.destroyed).toBe(true);
+    }),
+  );
 
-  it("says a session's connection has gone once its daemon goes", async () => {
-    await Effect.runPromise(
-      Effect.scoped(
+  it.live("says a session's connection has gone once its daemon goes", () =>
+    Effect.gen(function* () {
+      yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const session = yield* runtime.connect(TARGET, { muteEvents: true });
@@ -566,44 +584,45 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
           for (const { child } of spawned) child.kill("SIGKILL");
           yield* session.closed.pipe(Effect.timeout("5 seconds"));
         }),
-      ).pipe(Effect.provide(TestLayer)),
-    );
-  });
+      ).pipe(Effect.provide(TestLayer));
+    }),
+  );
 
-  it("sends a connection opened muted no events, and the one that reads them every one", async () => {
-    const socketPath = await spawnDaemon();
-    /** Per connection, in the order opened: what sealantd sent it. */
-    const taps: Array<{ muteAcknowledged: boolean; eventsAfterMute: number; events: number }> = [];
-    const sharedDaemon: SealantTransportService = {
-      open: () =>
-        Effect.acquireRelease(
-          Effect.promise(async () => {
-            const socket = connect(socketPath);
-            await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
-            const tap = { muteAcknowledged: false, eventsAfterMute: 0, events: 0 };
-            taps.push(tap);
-            const decoder = new FrameDecoder();
-            socket.on("data", (chunk: Buffer) => {
-              for (const message of decoder.push(chunk)) {
-                if (asEvent(message) !== undefined) {
-                  tap.events += 1;
-                  if (tap.muteAcknowledged) tap.eventsAfterMute += 1;
+  it.live("sends a connection opened muted no events, and the one that reads them every one", () =>
+    Effect.gen(function* () {
+      const socketPath = yield* Effect.promise(() => spawnDaemon());
+      /** Per connection, in the order opened: what sealantd sent it. */
+      const taps: Array<{ muteAcknowledged: boolean; eventsAfterMute: number; events: number }> =
+        [];
+      const sharedDaemon: SealantTransportService = {
+        open: () =>
+          Effect.acquireRelease(
+            Effect.promise(async () => {
+              const socket = connect(socketPath);
+              await new Promise<void>((resolve) => socket.once("connect", () => resolve()));
+              const tap = { muteAcknowledged: false, eventsAfterMute: 0, events: 0 };
+              taps.push(tap);
+              const decoder = new FrameDecoder();
+              socket.on("data", (chunk: Buffer) => {
+                for (const message of decoder.push(chunk)) {
+                  if (asEvent(message) !== undefined) {
+                    tap.events += 1;
+                    if (tap.muteAcknowledged) tap.eventsAfterMute += 1;
+                  }
+                  // The only request answered `accepted` here is the mute.
+                  const outcome = asResponse(message)?.outcome?.outcome;
+                  if (outcome?.case === "ok" && outcome.value.result.case === "accepted") {
+                    tap.muteAcknowledged = true;
+                  }
                 }
-                // The only request answered `accepted` here is the mute.
-                const outcome = asResponse(message)?.outcome?.outcome;
-                if (outcome?.case === "ok" && outcome.value.result.case === "accepted") {
-                  tap.muteAcknowledged = true;
-                }
-              }
-            });
-            return socket;
-          }),
-          (socket) => Effect.sync(() => socket.destroy()),
-        ),
-    };
+              });
+              return socket;
+            }),
+            (socket) => Effect.sync(() => socket.destroy()),
+          ),
+      };
 
-    const events = await Effect.runPromise(
-      Effect.scoped(
+      const events = yield* Effect.scoped(
         Effect.gen(function* () {
           const runtime = yield* SealantRuntime;
           const muted = yield* runtime.connect(TARGET, { muteEvents: true });
@@ -629,68 +648,77 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
             Layer.provide(Layer.succeed(SealantTransport, sharedDaemon)),
           ),
         ),
-      ),
-    );
-
-    expect(Array.from(events, (event) => event.payload.case)).toContain("processExited");
-    expect(taps[1]?.events).toBeGreaterThan(0);
-    expect(taps[0]?.eventsAfterMute).toBe(0);
-  });
-
-  it("holds a forward's workspace side back while its reader waits, and delivers all 72 MiB", async () => {
-    const LARGE = 72 * 1024 * 1024;
-    const payload = randomBytes(LARGE);
-    let written = 0;
-    let wroteAll = false;
-    const source = createServer((socket) => {
-      socket.on("error", () => undefined);
-      const pump = () => {
-        while (written < payload.length) {
-          const chunk = payload.subarray(written, written + 256 * 1024);
-          written += chunk.length;
-          if (!socket.write(chunk)) {
-            socket.once("drain", pump);
-            return;
-          }
-        }
-        socket.end(() => (wroteAll = true));
-      };
-      pump();
-    });
-    await new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve));
-    const address = source.address();
-    if (address === null || typeof address === "string") throw new Error("no TCP port");
-
-    try {
-      const result = await Effect.runPromise(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const runtime = yield* SealantRuntime;
-            const session = yield* runtime.connect(TARGET, { muteEvents: true });
-            const forward = yield* session.openForward(address.port);
-            return yield* Effect.promise(async () => {
-              // The reader takes nothing for a while, as a WebSocket client that stopped reading.
-              await until(() => wroteAll).catch(() => undefined);
-              const writtenWhileWaiting = written;
-              const hash = createHash("sha256");
-              let received = 0;
-              for await (const chunk of forward.channel) {
-                received += chunk.byteLength;
-                hash.update(chunk);
-              }
-              return { writtenWhileWaiting, received, digest: hash.digest("hex") };
-            });
-          }),
-        ).pipe(Effect.provide(TestLayer)),
       );
 
-      expect(result.received).toBe(LARGE);
-      expect(result.digest).toBe(createHash("sha256").update(payload).digest("hex"));
-      expect(result.writtenWhileWaiting).toBeLessThan(LARGE / 2);
-    } finally {
-      source.close();
-    }
-  }, 60_000);
+      expect(Array.from(events, (event) => event.payload.case)).toContain("processExited");
+      expect(taps[1]?.events).toBeGreaterThan(0);
+      expect(taps[0]?.eventsAfterMute).toBe(0);
+    }),
+  );
+
+  it.live(
+    "holds a forward's workspace side back while its reader waits, and delivers all 72 MiB",
+    () =>
+      Effect.gen(function* () {
+        const LARGE = 72 * 1024 * 1024;
+        const payload = randomBytes(LARGE);
+        let written = 0;
+        let wroteAll = false;
+        const source = createServer((socket) => {
+          socket.on("error", () => undefined);
+          const pump = () => {
+            while (written < payload.length) {
+              const chunk = payload.subarray(written, written + 256 * 1024);
+              written += chunk.length;
+              if (!socket.write(chunk)) {
+                socket.once("drain", pump);
+                return;
+              }
+            }
+            socket.end(() => (wroteAll = true));
+          };
+          pump();
+        });
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => source.listen(0, "127.0.0.1", resolve)),
+        );
+        const address = source.address();
+        if (address === null || typeof address === "string") throw new Error("no TCP port");
+
+        yield* Effect.gen(function* () {
+          const result = yield* Effect.scoped(
+            Effect.gen(function* () {
+              const runtime = yield* SealantRuntime;
+              const session = yield* runtime.connect(TARGET, { muteEvents: true });
+              const forward = yield* session.openForward(address.port);
+              return yield* Effect.promise(async () => {
+                // The reader takes nothing for a while, as a WebSocket client that stopped reading.
+                await until(() => wroteAll).catch(() => undefined);
+                const writtenWhileWaiting = written;
+                const hash = createHash("sha256");
+                let received = 0;
+                for await (const chunk of forward.channel) {
+                  received += chunk.byteLength;
+                  hash.update(chunk);
+                }
+                return { writtenWhileWaiting, received, digest: hash.digest("hex") };
+              });
+            }),
+          ).pipe(Effect.provide(TestLayer));
+
+          expect(result.received).toBe(LARGE);
+          expect(result.digest).toBe(createHash("sha256").update(payload).digest("hex"));
+          expect(result.writtenWhileWaiting).toBeLessThan(LARGE / 2);
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              source.close();
+            }),
+          ),
+        );
+      }),
+    60_000,
+  );
 });
 
 describe("captureFlushReportFromWire", () => {

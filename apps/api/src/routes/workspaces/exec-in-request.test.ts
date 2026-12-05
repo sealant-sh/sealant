@@ -7,6 +7,7 @@
  * served through the contract's own two endpoints. The API's settings name a service key, through
  * a test `ConfigProvider` (`testApiEnv`).
  */
+import { afterEach, beforeAll, describe, expect, it, vi } from "@effect/vitest";
 import { WorkspacesGroup } from "@sealant/api-contracts";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
@@ -19,7 +20,6 @@ import {
 import { Deferred, Duration, Effect, Layer, Result } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiGroup } from "effect/http-api";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 
@@ -48,117 +48,137 @@ const world = (
       ...(options.answers === undefined ? {} : { answers: options.answers }),
     }),
   );
-  const layer = Layer.merge(services, testApiEnv(SETTINGS));
+  const serviceLayer = Layer.merge(services, testApiEnv(SETTINGS));
   const run = (
     args: readonly string[],
     bounds?: Bounds,
     settings: Readonly<Record<string, string>> = SETTINGS,
   ) =>
-    Effect.runPromise(
-      Effect.result(
-        workspacesModule
-          .execWorkspaceInRequest({
-            workspaceId: FAKE_WORKSPACE_ID,
-            payload: {
-              ownerUserId: OWNER,
-              commands: args.map((arg) => ({ executable: "check", args: [arg] })),
-            },
-            ...(bounds === undefined ? {} : { bounds }),
-          })
-          .pipe(Effect.provide(Layer.merge(services, testApiEnv(settings)))),
-      ),
+    Effect.result(
+      workspacesModule
+        .execWorkspaceInRequest({
+          workspaceId: FAKE_WORKSPACE_ID,
+          payload: {
+            ownerUserId: OWNER,
+            commands: args.map((arg) => ({ executable: "check", args: [arg] })),
+          },
+          ...(bounds === undefined ? {} : { bounds }),
+        })
+        .pipe(Effect.provide(Layer.merge(services, testApiEnv(settings)))),
     );
-  return { ...exec, layer, run };
+  return { ...exec, layer: serviceLayer, run };
 };
 
 describe("an exec run in its request", () => {
-  it("answers with the settled run, its commands run in order and nothing queued", async () => {
-    const w = world();
-    const answered = await w.run(["3", "0"]);
-    if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
-    expect(answered.success.run).toMatchObject({ status: "completed", exitCode: 0 });
-    const runId = answered.success.run.runId;
-    expect(
-      w.sent
-        .filter((exec) => exec.executionId === runId && !isChangesReading(exec))
-        .map((exec) => exec.args),
-    ).toEqual([["3"], ["0"]]);
-  });
+  it.effect("answers with the settled run, its commands run in order and nothing queued", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const answered = yield* w.run(["3", "0"]);
+      if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
+      expect(answered.success.run).toMatchObject({ status: "completed", exitCode: 0 });
+      const runId = answered.success.run.runId;
+      expect(
+        w.sent
+          .filter((exec) => exec.executionId === runId && !isChangesReading(exec))
+          .map((exec) => exec.args),
+      ).toEqual([["3"], ["0"]]);
+    }),
+  );
 
-  it("past its budget sends no further command, and answers with the failed run", async () => {
-    const w = world();
-    const answered = await w.run(["hang", "0"], { budget: "150 millis", syncBack: "50 millis" });
-    if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
-    const runId = answered.success.run.runId;
-    expect(answered.success.run).toMatchObject({
-      status: "failed",
-      errorMessage: `Run ${runId} ran past its budget: no further command was sent, and one already started may still be running.`,
-    });
-    expect(w.sent.map((exec) => exec.args)).toEqual([["hang"]]);
-  });
+  // Live: the budget runs out on the wall clock.
+  it.live("past its budget sends no further command, and answers with the failed run", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const answered = yield* w.run(["hang", "0"], { budget: "150 millis", syncBack: "50 millis" });
+      if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
+      const runId = answered.success.run.runId;
+      expect(answered.success.run).toMatchObject({
+        status: "failed",
+        errorMessage: `Run ${runId} ran past its budget: no further command was sent, and one already started may still be running.`,
+      });
+      expect(w.sent.map((exec) => exec.args)).toEqual([["hang"]]);
+    }),
+  );
 
-  it("whose checks do not answer in time is refused, naming no run, and nothing is created", async () => {
-    const w = world({ answers: false });
-    const answered = await w.run(["0"], { admission: "50 millis" });
-    if (!Result.isFailure(answered)) throw new Error("expected a refusal");
-    expect(answered.failure).toMatchObject({
-      _tag: "WorkspaceBadGatewayError",
-      message: `Workspace ${FAKE_WORKSPACE_ID} did not answer the exec's checks in time; nothing was started.`,
-    });
-    expect(w.steps).toEqual([]);
-  });
+  // Live: the checks' deadline passes on the wall clock.
+  it.live(
+    "whose checks do not answer in time is refused, naming no run, and nothing is created",
+    () =>
+      Effect.gen(function* () {
+        const w = world({ answers: false });
+        const answered = yield* w.run(["0"], { admission: "50 millis" });
+        if (!Result.isFailure(answered)) throw new Error("expected a refusal");
+        expect(answered.failure).toMatchObject({
+          _tag: "WorkspaceBadGatewayError",
+          message: `Workspace ${FAKE_WORKSPACE_ID} did not answer the exec's checks in time; nothing was started.`,
+        });
+        expect(w.steps).toEqual([]);
+      }),
+  );
 
-  it("without a ready executor is refused before any run exists", async () => {
-    const w = world({ ready: false });
-    const answered = await w.run(["0"]);
-    if (!Result.isFailure(answered)) throw new Error("expected a refusal");
-    expect(answered.failure).toMatchObject({
-      _tag: "WorkspaceConflictError",
-      code: "workspace-not-running",
-      message: `Workspace ${FAKE_WORKSPACE_ID} has no running executor to exec in.`,
-    });
-    expect(w.steps).toEqual([]);
-  });
+  it.effect("without a ready executor is refused before any run exists", () =>
+    Effect.gen(function* () {
+      const w = world({ ready: false });
+      const answered = yield* w.run(["0"]);
+      if (!Result.isFailure(answered)) throw new Error("expected a refusal");
+      expect(answered.failure).toMatchObject({
+        _tag: "WorkspaceConflictError",
+        code: "workspace-not-running",
+        message: `Workspace ${FAKE_WORKSPACE_ID} has no running executor to exec in.`,
+      });
+      expect(w.steps).toEqual([]);
+    }),
+  );
 
-  it("answers each failure of the record with what the caller may do", async () => {
-    const failureOf = async (options: FakeExecWorldOptions) => {
-      const w = world(options);
-      const answered = await w.run(["0"]);
-      if (!Result.isFailure(answered)) throw new Error("expected a failure");
-      return { failure: answered.failure, runId: w.row()?.id ?? "" };
-    };
-    const notCreated = await failureOf({ failCreate: true });
-    expect(notCreated.failure).toMatchObject({
-      _tag: "WorkspaceInternalServerError",
-      message: "The exec run could not be created; nothing ran, so it is safe to ask again.",
-    });
-    const unsettled = await failureOf({ failTerminalWrites: true });
-    expect(unsettled.failure).toMatchObject({
-      _tag: "WorkspaceInternalServerError",
-      message: `Exec run ${unsettled.runId}'s outcome could not be recorded, and its commands may have run; do not run them again.`,
-    });
-    const unreadable = await failureOf({ failRead: true });
-    expect(unreadable.failure).toMatchObject({
-      _tag: "WorkspaceInternalServerError",
-      message: `Exec run ${unreadable.runId} settled but could not be read back; its commands may have run, so read it at GET /v1/runs/${unreadable.runId} rather than running them again.`,
-    });
-  });
+  it.effect("answers each failure of the record with what the caller may do", () =>
+    Effect.gen(function* () {
+      const failureOf = (options: FakeExecWorldOptions) =>
+        Effect.gen(function* () {
+          const w = world(options);
+          const answered = yield* w.run(["0"]);
+          if (!Result.isFailure(answered)) throw new Error("expected a failure");
+          return { failure: answered.failure, runId: w.row()?.id ?? "" };
+        });
+      const notCreated = yield* failureOf({ failCreate: true });
+      expect(notCreated.failure).toMatchObject({
+        _tag: "WorkspaceInternalServerError",
+        message: "The exec run could not be created; nothing ran, so it is safe to ask again.",
+      });
+      const unsettled = yield* failureOf({ failTerminalWrites: true });
+      expect(unsettled.failure).toMatchObject({
+        _tag: "WorkspaceInternalServerError",
+        message: `Exec run ${unsettled.runId}'s outcome could not be recorded, and its commands may have run; do not run them again.`,
+      });
+      const unreadable = yield* failureOf({ failRead: true });
+      expect(unreadable.failure).toMatchObject({
+        _tag: "WorkspaceInternalServerError",
+        message: `Exec run ${unreadable.runId} settled but could not be read back; its commands may have run, so read it at GET /v1/runs/${unreadable.runId} rather than running them again.`,
+      });
+    }),
+  );
 });
 
 describe("the credential sync-back after an exec in its request", () => {
-  it("runs when the credentials key is configured", async () => {
-    const w = world();
-    const answered = await w.run(["0"], undefined, { ...SETTINGS, SEALANT_CREDENTIALS_KEY: KEY });
-    expect(Result.isSuccess(answered)).toBe(true);
-    expect(w.steps).toContain("sync-back");
-  });
+  it.effect("runs when the credentials key is configured", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const answered = yield* w.run(["0"], undefined, {
+        ...SETTINGS,
+        SEALANT_CREDENTIALS_KEY: KEY,
+      });
+      expect(Result.isSuccess(answered)).toBe(true);
+      expect(w.steps).toContain("sync-back");
+    }),
+  );
 
-  it("does not run without the key, though the API always has a cipher", async () => {
-    const w = world();
-    const answered = await w.run(["0"], undefined, SETTINGS);
-    expect(Result.isSuccess(answered)).toBe(true);
-    expect(w.steps).not.toContain("sync-back");
-  });
+  it.effect("does not run without the key, though the API always has a cipher", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const answered = yield* w.run(["0"], undefined, SETTINGS);
+      expect(Result.isSuccess(answered)).toBe(true);
+      expect(w.steps).not.toContain("sync-back");
+    }),
+  );
 });
 
 /** The contract's two exec-sync endpoints, served over `world`'s layer as the API serves them. */
@@ -272,26 +292,28 @@ describe("POST /v1/workspaces/:id/exec-sync", () => {
     expect(w.steps).toEqual([]);
   });
 
-  it("fails the run when its client goes away, and sends no further command", async () => {
-    const w = world();
-    const client = new AbortController();
-    const answered = served(w)(
-      "exec-sync",
-      { ownerUserId: OWNER, commands: commands(["hang", "0"]) },
-      client.signal,
-    ).catch(() => "abandoned");
-    await Effect.runPromise(Deferred.await(w.hanging));
-    client.abort();
-    await answered;
-    await vi.waitFor(() => expect(w.row()?.status).toBe("failed"));
-    const runId = w.row()?.id ?? "";
-    expect(w.row()?.errorMessage).toBe(
-      `Run ${runId} was interrupted before it completed: no further command was sent, and one already started may still be running.`,
-    );
-    expect(w.sent.filter((exec) => !isChangesReading(exec)).map((exec) => exec.args)).toEqual([
-      ["hang"],
-    ]);
-  });
+  it.effect("fails the run when its client goes away, and sends no further command", () =>
+    Effect.gen(function* () {
+      const w = world();
+      const client = new AbortController();
+      const answered = served(w)(
+        "exec-sync",
+        { ownerUserId: OWNER, commands: commands(["hang", "0"]) },
+        client.signal,
+      ).catch(() => "abandoned");
+      yield* Deferred.await(w.hanging);
+      client.abort();
+      yield* Effect.promise(() => answered);
+      yield* Effect.promise(() => vi.waitFor(() => expect(w.row()?.status).toBe("failed")));
+      const runId = w.row()?.id ?? "";
+      expect(w.row()?.errorMessage).toBe(
+        `Run ${runId} was interrupted before it completed: no further command was sent, and one already started may still be running.`,
+      );
+      expect(w.sent.filter((exec) => !isChangesReading(exec)).map((exec) => exec.args)).toEqual([
+        ["hang"],
+      ]);
+    }),
+  );
 
   it("answers 409 when no executor is ready, before any run exists", async () => {
     const w = world({ ready: false });

@@ -16,6 +16,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "@effect/vitest";
 import {
   InferenceBadRequestError,
   InferenceConflictError,
@@ -43,7 +44,6 @@ import {
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { parseAppEnv } from "@sealant/validators/env";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type {
@@ -210,7 +210,7 @@ const makeLayers = (input: {
   const accounts = input.accounts as unknown as ConnectedAccountRepoService &
     ConnectedAccountSyncRepoService &
     ConnectedAccountBindingRepoService;
-  const layer = Layer.mergeAll(
+  const serviceLayer = Layer.mergeAll(
     testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
     Layer.succeed(ConnectedAccountRepo, accounts),
     Layer.succeed(ConnectedAccountSyncRepo, accounts),
@@ -238,7 +238,7 @@ const makeLayers = (input: {
   );
 
   const engines = { claudeStart, codexStart };
-  return { layer, engines, recorded };
+  return { layer: serviceLayer, engines, recorded };
 };
 
 /** An engine stub that, like the live engine, holds each started exchange under its session. */
@@ -258,11 +258,6 @@ const stubEngine = (
   };
 };
 
-const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(effect);
-
-const runFlipped = async (effect: Effect.Effect<unknown, unknown>): Promise<unknown> =>
-  run(Effect.flip(effect));
-
 const newExchange = (overrides: Partial<InferenceRespondRequest>): InferenceRespondRequest => ({
   ownerUserId: "usr_1",
   prompt: "name this session",
@@ -277,234 +272,261 @@ const continuation = (ownerUserId: string): InferenceRespondRequest => ({
 });
 
 describe("inference.module provider routing", () => {
-  it("routes a codex account to the codex engine with model passthrough", async () => {
-    const accounts = accountsStub();
-    const { layer, engines } = makeLayers({ accounts });
+  it.effect("routes a codex account to the codex engine with model passthrough", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer, engines } = makeLayers({ accounts });
 
-    const response = await run(
-      respond(newExchange({ model: "lunna", system: "sys" })).pipe(Effect.provide(layer)),
-    );
+      const response = yield* respond(newExchange({ model: "lunna", system: "sys" })).pipe(
+        Effect.provide(serviceLayer),
+      );
 
-    expect(response.turn).toEqual(expect.objectContaining({ type: "text", text: "codex answer" }));
-    expect(engines.claudeStart).not.toHaveBeenCalled();
-    expect(engines.codexStart).toHaveBeenCalledOnce();
-    const startInput = engines.codexStart.mock.calls[0]?.[0];
-    if (startInput === undefined) throw new Error("the codex engine was not started");
-    expect(startInput.model).toBe("lunna");
-    expect(startInput.system).toBe("sys");
-    expect(startInput.prompt).toBe("name this session");
-    // Every token-like value from auth.json is stripped from what the engine reports.
-    expect(startInput.redact("at-codex rt-codex idt-codex")).toBe(
-      "[redacted] [redacted] [redacted]",
-    );
-    // The use was attributed exactly like workspace injection.
-    expect(accounts.updateSyncState).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "cacc_codex", lastUsedAt: expect.any(Date) }),
-    );
-  });
+      expect(response.turn).toEqual(
+        expect.objectContaining({ type: "text", text: "codex answer" }),
+      );
+      expect(engines.claudeStart).not.toHaveBeenCalled();
+      expect(engines.codexStart).toHaveBeenCalledOnce();
+      const startInput = engines.codexStart.mock.calls[0]?.[0];
+      if (startInput === undefined) throw new Error("the codex engine was not started");
+      expect(startInput.model).toBe("lunna");
+      expect(startInput.system).toBe("sys");
+      expect(startInput.prompt).toBe("name this session");
+      // Every token-like value from auth.json is stripped from what the engine reports.
+      expect(startInput.redact("at-codex rt-codex idt-codex")).toBe(
+        "[redacted] [redacted] [redacted]",
+      );
+      // The use was attributed exactly like workspace injection.
+      expect(accounts.updateSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "cacc_codex", lastUsedAt: expect.any(Date) }),
+      );
+    }),
+  );
 
-  it("still routes claude accounts to the claude engine", async () => {
-    const accounts = accountsStub();
-    const { layer, engines } = makeLayers({ accounts });
+  it.effect("still routes claude accounts to the claude engine", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer, engines } = makeLayers({ accounts });
 
-    const response = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(Effect.provide(layer)),
-    );
+      const response = yield* respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(
+        Effect.provide(serviceLayer),
+      );
 
-    expect(response.turn).toEqual(expect.objectContaining({ text: "claude answer" }));
-    expect(engines.codexStart).not.toHaveBeenCalled();
-  });
+      expect(response.turn).toEqual(expect.objectContaining({ text: "claude answer" }));
+      expect(engines.codexStart).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("rejects selecting both providers in one exchange", async () => {
-    const accounts = accountsStub();
-    const { layer } = makeLayers({ accounts });
+  it.effect("rejects selecting both providers in one exchange", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer } = makeLayers({ accounts });
 
-    const error = await runFlipped(
-      respond(newExchange({ credentials: { claude: "a", codex: "b" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
+      const error = yield* Effect.flip(
+        respond(newExchange({ credentials: { claude: "a", codex: "b" } })).pipe(
+          Effect.provide(serviceLayer),
+        ),
+      );
 
-    expect(error).toBeInstanceOf(InferenceBadRequestError);
-    expect(error).toEqual(
-      expect.objectContaining({ message: expect.stringContaining("not both") }),
-    );
-  });
+      expect(error).toBeInstanceOf(InferenceBadRequestError);
+      expect(error).toEqual(
+        expect.objectContaining({ message: expect.stringContaining("not both") }),
+      );
+    }),
+  );
 
-  it("rejects caller-defined tools on the codex arm (tool-less v1)", async () => {
-    const accounts = accountsStub();
-    const { layer, engines } = makeLayers({ accounts });
+  it.effect("rejects caller-defined tools on the codex arm (tool-less v1)", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer, engines } = makeLayers({ accounts });
 
-    const error = await runFlipped(
-      respond(newExchange({ tools: [{ name: "search", inputSchema: { type: "object" } }] })).pipe(
-        Effect.provide(layer),
-      ),
-    );
+      const error = yield* Effect.flip(
+        respond(newExchange({ tools: [{ name: "search", inputSchema: { type: "object" } }] })).pipe(
+          Effect.provide(serviceLayer),
+        ),
+      );
 
-    expect(error).toBeInstanceOf(InferenceBadRequestError);
-    expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("tools") }));
-    expect(engines.codexStart).not.toHaveBeenCalled();
-  });
+      expect(error).toBeInstanceOf(InferenceBadRequestError);
+      expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("tools") }));
+      expect(engines.codexStart).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("maps a codex auth failure to a 409 reconnect WITHOUT marking the account invalid", async () => {
-    const accounts = accountsStub();
-    const { layer } = makeLayers({
-      accounts,
-      codexStart: () => Promise.reject(new InferenceEngineError("auth-401", "401 Unauthorized")),
-    });
-
-    const error = await runFlipped(respond(newExchange({})).pipe(Effect.provide(layer)));
-
-    expect(error).toBeInstanceOf(InferenceConflictError);
-    expect(error).toEqual(
-      expect.objectContaining({ message: expect.stringContaining("reconnect") }),
-    );
-    // auth.json self-refreshes; marking invalid would block workspace launches needlessly.
-    expect(accounts.markInvalid).not.toHaveBeenCalled();
-  });
-
-  it("resolves an unknown explicit codex name to a uniform 404", async () => {
-    const accounts = accountsStub({ byName: {} });
-    const { layer } = makeLayers({ accounts });
-
-    const error = await runFlipped(
-      respond(newExchange({ credentials: { codex: "missing" } })).pipe(Effect.provide(layer)),
-    );
-
-    expect(error).toBeInstanceOf(InferenceNotFoundError);
-    expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("codex") }));
-  });
-
-  it("spends the chosen default for `default`, not the account named default", async () => {
-    const chosen = { ...codexAccount, name: "work" };
-    const named = account({ provider: "codex", id: "cacc_named_default" });
-    const accounts = accountsStub({
-      byName: { "codex:default": named },
-      defaults: { codex: chosen },
-    });
-    const { layer } = makeLayers({ accounts });
-
-    await run(
-      respond(newExchange({ credentials: { codex: "default" } })).pipe(Effect.provide(layer)),
-    );
-
-    expect(accounts.updateSyncState).toHaveBeenCalledWith(
-      expect.objectContaining({ id: "cacc_codex" }),
-    );
-    expect(accounts.updateSyncState).not.toHaveBeenCalledWith(
-      expect.objectContaining({ id: "cacc_named_default" }),
-    );
-  });
-
-  it("refuses `default` while none is chosen, though an account is named default", async () => {
-    const accounts = accountsStub({ byName: { "codex:default": codexAccount } });
-    const { layer } = makeLayers({ accounts });
-
-    const error = await runFlipped(
-      respond(newExchange({ credentials: { codex: "default" } })).pipe(Effect.provide(layer)),
-    );
-
-    expect(error).toBeInstanceOf(InferenceNotFoundError);
-  });
-
-  it("prefers the profile's claude binding and falls back to codex", async () => {
-    const withBoth = accountsStub({
-      bindings: [
-        { binding: { provider: "codex" }, account: codexAccount },
-        { binding: { provider: "claude" }, account: claudeAccount },
-      ],
-    });
-    const both = makeLayers({ accounts: withBoth });
-    await run(
-      respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
-        Effect.provide(both.layer),
-      ),
-    );
-    expect(both.engines.claudeStart).toHaveBeenCalledOnce();
-    expect(both.engines.codexStart).not.toHaveBeenCalled();
-
-    const codexOnly = accountsStub({
-      bindings: [{ binding: { provider: "codex" }, account: codexAccount }],
-    });
-    const fallback = makeLayers({ accounts: codexOnly });
-    await run(
-      respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
-        Effect.provide(fallback.layer),
-      ),
-    );
-    expect(fallback.engines.codexStart).toHaveBeenCalledOnce();
-  });
-
-  it("hands the CLI a copy that cannot refresh, and never writes a rotation back", async () => {
-    const accounts = accountsStub();
-    let seen: { refresh_token?: unknown } | undefined;
-    let home = "";
-    const { layer } = makeLayers({
-      accounts,
-      codexStart: async (startInput) => {
-        home = startInput.codexHome;
-        const written: unknown = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
-        const tokens = Predicate.isObject(written) ? written["tokens"] : undefined;
-        seen = Predicate.isObject(tokens) ? tokens : undefined;
-        // Even a CLI that rewrote the file (it cannot refresh a copy) is never read back.
-        writeFileSync(
-          join(home, "auth.json"),
-          JSON.stringify({ tokens: { access_token: "at-2", refresh_token: "rt-2" } }),
-        );
-        return doneTurn("ok");
-      },
-    });
-
-    await run(respond(newExchange({})).pipe(Effect.provide(layer)));
-
-    expect(seen?.refresh_token).toBe(CODEX_COPY_REFRESH_TOKEN);
-    expect(accounts.replacePayload).not.toHaveBeenCalled();
-    expect(existsSync(home)).toBe(false);
-  });
-
-  it("runs Codex on a key from Codex's own key file in its private home", async () => {
-    const accounts = accountsStub();
-    let seen: unknown;
-    let home = "";
-    const { layer } = makeLayers({
-      accounts,
-      codexStart: async (startInput) => {
-        home = startInput.codexHome;
-        seen = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
-        return doneTurn("ok");
-      },
-    });
-
-    await run(
-      respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
-
-    expect(seen).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: codexKey });
-    expect(existsSync(home)).toBe(false);
-  });
-
-  it("removes the private dir of a start interrupted before the engine answers", async () => {
-    const started: string[] = [];
-    const { layer } = makeLayers({ accounts: accountsStub() });
-    const stalled = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({
-          start: (start) =>
-            Effect.sync(() => started.push(start.auth.configDir)).pipe(
-              Effect.andThen(Effect.never),
-            ),
-          continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
-        }),
-      ),
-    );
-
-    await Effect.runPromise(
+  it.effect(
+    "maps a codex auth failure to a 409 reconnect WITHOUT marking the account invalid",
+    () =>
       Effect.gen(function* () {
+        const accounts = accountsStub();
+        const { layer: serviceLayer } = makeLayers({
+          accounts,
+          codexStart: () =>
+            Promise.reject(new InferenceEngineError("auth-401", "401 Unauthorized")),
+        });
+
+        const error = yield* Effect.flip(
+          respond(newExchange({})).pipe(Effect.provide(serviceLayer)),
+        );
+
+        expect(error).toBeInstanceOf(InferenceConflictError);
+        expect(error).toEqual(
+          expect.objectContaining({ message: expect.stringContaining("reconnect") }),
+        );
+        // auth.json self-refreshes; marking invalid would block workspace launches needlessly.
+        expect(accounts.markInvalid).not.toHaveBeenCalled();
+      }),
+  );
+
+  it.effect("resolves an unknown explicit codex name to a uniform 404", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub({ byName: {} });
+      const { layer: serviceLayer } = makeLayers({ accounts });
+
+      const error = yield* Effect.flip(
+        respond(newExchange({ credentials: { codex: "missing" } })).pipe(
+          Effect.provide(serviceLayer),
+        ),
+      );
+
+      expect(error).toBeInstanceOf(InferenceNotFoundError);
+      expect(error).toEqual(expect.objectContaining({ message: expect.stringContaining("codex") }));
+    }),
+  );
+
+  it.effect("spends the chosen default for `default`, not the account named default", () =>
+    Effect.gen(function* () {
+      const chosen = { ...codexAccount, name: "work" };
+      const named = account({ provider: "codex", id: "cacc_named_default" });
+      const accounts = accountsStub({
+        byName: { "codex:default": named },
+        defaults: { codex: chosen },
+      });
+      const { layer: serviceLayer } = makeLayers({ accounts });
+
+      yield* respond(newExchange({ credentials: { codex: "default" } })).pipe(
+        Effect.provide(serviceLayer),
+      );
+
+      expect(accounts.updateSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "cacc_codex" }),
+      );
+      expect(accounts.updateSyncState).not.toHaveBeenCalledWith(
+        expect.objectContaining({ id: "cacc_named_default" }),
+      );
+    }),
+  );
+
+  it.effect("refuses `default` while none is chosen, though an account is named default", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub({ byName: { "codex:default": codexAccount } });
+      const { layer: serviceLayer } = makeLayers({ accounts });
+
+      const error = yield* Effect.flip(
+        respond(newExchange({ credentials: { codex: "default" } })).pipe(
+          Effect.provide(serviceLayer),
+        ),
+      );
+
+      expect(error).toBeInstanceOf(InferenceNotFoundError);
+    }),
+  );
+
+  it.effect("prefers the profile's claude binding and falls back to codex", () =>
+    Effect.gen(function* () {
+      const withBoth = accountsStub({
+        bindings: [
+          { binding: { provider: "codex" }, account: codexAccount },
+          { binding: { provider: "claude" }, account: claudeAccount },
+        ],
+      });
+      const both = makeLayers({ accounts: withBoth });
+      yield* respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
+        Effect.provide(both.layer),
+      );
+      expect(both.engines.claudeStart).toHaveBeenCalledOnce();
+      expect(both.engines.codexStart).not.toHaveBeenCalled();
+
+      const codexOnly = accountsStub({
+        bindings: [{ binding: { provider: "codex" }, account: codexAccount }],
+      });
+      const fallback = makeLayers({ accounts: codexOnly });
+      yield* respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
+        Effect.provide(fallback.layer),
+      );
+      expect(fallback.engines.codexStart).toHaveBeenCalledOnce();
+    }),
+  );
+
+  it.effect("hands the CLI a copy that cannot refresh, and never writes a rotation back", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      let seen: { refresh_token?: unknown } | undefined;
+      let home = "";
+      const { layer: serviceLayer } = makeLayers({
+        accounts,
+        codexStart: async (startInput) => {
+          home = startInput.codexHome;
+          const written: unknown = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
+          const tokens = Predicate.isObject(written) ? written["tokens"] : undefined;
+          seen = Predicate.isObject(tokens) ? tokens : undefined;
+          // Even a CLI that rewrote the file (it cannot refresh a copy) is never read back.
+          writeFileSync(
+            join(home, "auth.json"),
+            JSON.stringify({ tokens: { access_token: "at-2", refresh_token: "rt-2" } }),
+          );
+          return doneTurn("ok");
+        },
+      });
+
+      yield* respond(newExchange({})).pipe(Effect.provide(serviceLayer));
+
+      expect(seen?.refresh_token).toBe(CODEX_COPY_REFRESH_TOKEN);
+      expect(accounts.replacePayload).not.toHaveBeenCalled();
+      expect(existsSync(home)).toBe(false);
+    }),
+  );
+
+  it.effect("runs Codex on a key from Codex's own key file in its private home", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      let seen: unknown;
+      let home = "";
+      const { layer: serviceLayer } = makeLayers({
+        accounts,
+        codexStart: async (startInput) => {
+          home = startInput.codexHome;
+          seen = JSON.parse(readFileSync(join(home, "auth.json"), "utf8"));
+          return doneTurn("ok");
+        },
+      });
+
+      yield* respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
+        Effect.provide(serviceLayer),
+      );
+
+      expect(seen).toEqual({ auth_mode: "apikey", OPENAI_API_KEY: codexKey });
+      expect(existsSync(home)).toBe(false);
+    }),
+  );
+
+  it.effect("removes the private dir of a start interrupted before the engine answers", () =>
+    Effect.gen(function* () {
+      const started: string[] = [];
+      const { layer: serviceLayer } = makeLayers({ accounts: accountsStub() });
+      const stalled = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        serviceLayer,
+        Layer.succeed(
+          InferenceEngine,
+          stubEngine({
+            start: (start) =>
+              Effect.sync(() => started.push(start.auth.configDir)).pipe(
+                Effect.andThen(Effect.never),
+              ),
+            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(
           respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
             Effect.provide(stalled),
@@ -512,93 +534,98 @@ describe("inference.module provider routing", () => {
         );
         while (started.length === 0) yield* Effect.yieldNow;
         yield* Fiber.interrupt(fiber);
-      }),
-    );
+      });
 
-    expect(started).toHaveLength(1);
-    expect(existsSync(started[0] ?? "")).toBe(false);
-  });
+      expect(started).toHaveLength(1);
+      expect(existsSync(started[0] ?? "")).toBe(false);
+    }),
+  );
 
-  it("runs Claude on a key from a private key file the engine reads, removed at the end", async () => {
-    let seen:
-      | { readonly dirMode: number; readonly fileMode: number; readonly key: string }
-      | undefined;
-    let configDir = "";
-    const { layer } = makeLayers({ accounts: accountsStub() });
-    const reading = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({
-          start: (start) =>
-            Effect.promise(async () => {
-              if (start.auth.kind !== "api-key") throw new Error("expected api-key auth");
-              configDir = start.auth.configDir;
-              seen = {
-                dirMode: statSync(start.auth.configDir).mode & 0o777,
-                fileMode: statSync(start.auth.keyPath).mode & 0o777,
-                key: readFileSync(start.auth.keyPath, "utf8"),
-              };
-              await start.onSessionEnd?.();
-              return doneTurn("claude answer");
+  it.effect(
+    "runs Claude on a key from a private key file the engine reads, removed at the end",
+    () =>
+      Effect.gen(function* () {
+        let seen:
+          | { readonly dirMode: number; readonly fileMode: number; readonly key: string }
+          | undefined;
+        let configDir = "";
+        const { layer: serviceLayer } = makeLayers({ accounts: accountsStub() });
+        const reading = Layer.mergeAll(
+          testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+          serviceLayer,
+          Layer.succeed(
+            InferenceEngine,
+            stubEngine({
+              start: (start) =>
+                Effect.promise(async () => {
+                  if (start.auth.kind !== "api-key") throw new Error("expected api-key auth");
+                  configDir = start.auth.configDir;
+                  seen = {
+                    dirMode: statSync(start.auth.configDir).mode & 0o777,
+                    fileMode: statSync(start.auth.keyPath).mode & 0o777,
+                    key: readFileSync(start.auth.keyPath, "utf8"),
+                  };
+                  await start.onSessionEnd?.();
+                  return doneTurn("claude answer");
+                }),
+              continueSession: () =>
+                Effect.fail(new InferenceEngineError("session-not-found", "none")),
             }),
-          continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "none")),
-        }),
-      ),
-    );
+          ),
+        );
 
-    const response = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
-        Effect.provide(reading),
-      ),
-    );
+        const response = yield* respond(
+          newExchange({ credentials: { claude: "cacc_claude_key" } }),
+        ).pipe(Effect.provide(reading));
 
-    expect(response.turn).toEqual(expect.objectContaining({ text: "claude answer" }));
-    expect(seen).toEqual({ dirMode: 0o700, fileMode: 0o600, key: claudeKey });
-    expect(existsSync(configDir)).toBe(false);
-  });
+        expect(response.turn).toEqual(expect.objectContaining({ text: "claude answer" }));
+        expect(seen).toEqual({ dirMode: 0o700, fileMode: 0o600, key: claudeKey });
+        expect(existsSync(configDir)).toBe(false);
+      }),
+  );
 
-  it("serves a parked exchange only to the owner who opened it", async () => {
-    const accounts = accountsStub();
-    const parked: InferenceEngineTurn = {
-      sessionId: "inf_parked",
-      turn: { type: "toolCalls", calls: [{ toolCallId: "call_1", name: "search", input: {} }] },
-    };
-    const continued = vi.fn(() => Effect.succeed(doneTurn("finished")));
-    const { layer } = makeLayers({ accounts });
-    const withParkedSession = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({ start: endingWith(parked), continueSession: continued }),
-      ),
-    );
-    await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(
+  it.effect("serves a parked exchange only to the owner who opened it", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const parked: InferenceEngineTurn = {
+        sessionId: "inf_parked",
+        turn: { type: "toolCalls", calls: [{ toolCallId: "call_1", name: "search", input: {} }] },
+      };
+      const continued = vi.fn(() => Effect.succeed(doneTurn("finished")));
+      const { layer: serviceLayer } = makeLayers({ accounts });
+      const withParkedSession = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        serviceLayer,
+        Layer.succeed(
+          InferenceEngine,
+          stubEngine({ start: endingWith(parked), continueSession: continued }),
+        ),
+      );
+      yield* respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(
         Effect.provide(withParkedSession),
-      ),
-    );
+      );
 
-    const foreign = await runFlipped(
-      respond(continuation("usr_other")).pipe(Effect.provide(withParkedSession)),
-    );
-    expect(foreign).toBeInstanceOf(InferenceNotFoundError);
-    // The engine was never asked: the refusal has no effect on the parked session.
-    expect(continued).not.toHaveBeenCalled();
+      const foreign = yield* Effect.flip(
+        respond(continuation("usr_other")).pipe(Effect.provide(withParkedSession)),
+      );
+      expect(foreign).toBeInstanceOf(InferenceNotFoundError);
+      // The engine was never asked: the refusal has no effect on the parked session.
+      expect(continued).not.toHaveBeenCalled();
 
-    await run(respond(continuation("usr_1")).pipe(Effect.provide(withParkedSession)));
-    expect(continued).toHaveBeenCalledTimes(1);
-  });
+      yield* respond(continuation("usr_1")).pipe(Effect.provide(withParkedSession));
+      expect(continued).toHaveBeenCalledTimes(1);
+    }),
+  );
 
-  it("records what an exchange spent against its owner", async () => {
-    const { layer, recorded } = makeLayers({ accounts: accountsStub() });
-    await run(respond(newExchange({})).pipe(Effect.provide(layer)));
-    expect(recorded).toEqual([
-      expect.objectContaining({ ownerUserId: "usr_1", inputTokens: 1, outputTokens: 1 }),
-    ]);
-  });
+  it.effect("records what an exchange spent against its owner", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer, recorded } = makeLayers({ accounts: accountsStub() });
+      yield* respond(newExchange({})).pipe(Effect.provide(serviceLayer));
+      expect(recorded).toEqual([
+        expect.objectContaining({ ownerUserId: "usr_1", inputTokens: 1, outputTokens: 1 }),
+      ]);
+    }),
+  );
 });
 
 const setupToken = "sk-ant-oat01-FAKEsetuptokenforthetests0000";
@@ -618,10 +645,10 @@ const parkingLayers = (
   accounts: ReturnType<typeof accountsStub>,
   continued: () => Effect.Effect<InferenceEngineTurn, InferenceEngineError>,
 ) => {
-  const { layer } = makeLayers({ accounts });
+  const { layer: serviceLayer } = makeLayers({ accounts });
   return Layer.mergeAll(
     testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-    layer,
+    serviceLayer,
     Layer.succeed(
       InferenceEngine,
       stubEngine({ start: endingWith(parkedTurn), continueSession: vi.fn(continued) }),
@@ -630,88 +657,92 @@ const parkingLayers = (
 };
 
 describe("inference.module receipts", () => {
-  it("answers with the receipt of the login it ran on", async () => {
-    const { layer } = makeLayers({ accounts: accountsStub() });
+  it.effect("answers with the receipt of the login it ran on", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer } = makeLayers({ accounts: accountsStub() });
 
-    const subscription = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(Effect.provide(layer)),
-    );
-    const key = await run(
-      respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
+      const subscription = yield* respond(
+        newExchange({ credentials: { claude: "cacc_claude" } }),
+      ).pipe(Effect.provide(serviceLayer));
+      const key = yield* respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
+        Effect.provide(serviceLayer),
+      );
 
-    expect(subscription.receipt).toEqual({
-      accountId: "cacc_claude",
-      revision: 1,
-      login: "subscription",
-    });
-    expect(key.receipt).toEqual({ accountId: "cacc_codex_key", revision: 1, login: "api-key" });
-  });
+      expect(subscription.receipt).toEqual({
+        accountId: "cacc_claude",
+        revision: 1,
+        login: "subscription",
+      });
+      expect(key.receipt).toEqual({ accountId: "cacc_codex_key", revision: 1, login: "api-key" });
+    }),
+  );
 
-  it("carries the receipt on a failure after the account was resolved", async () => {
-    const { layer } = makeLayers({
-      accounts: accountsStub(),
-      codexStart: () => Promise.reject(new InferenceEngineError("engine", "boom")),
-    });
+  it.effect("carries the receipt on a failure after the account was resolved", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer } = makeLayers({
+        accounts: accountsStub(),
+        codexStart: () => Promise.reject(new InferenceEngineError("engine", "boom")),
+      });
 
-    const error = await runFlipped(respond(newExchange({})).pipe(Effect.provide(layer)));
+      const error = yield* Effect.flip(respond(newExchange({})).pipe(Effect.provide(serviceLayer)));
 
-    expect(error).toMatchObject({
-      receipt: { accountId: "cacc_codex", revision: 1, login: "subscription" },
-    });
-  });
+      expect(error).toMatchObject({
+        receipt: { accountId: "cacc_codex", revision: 1, login: "subscription" },
+      });
+    }),
+  );
 
-  it("carries the receipt on every failure before the engine starts", async () => {
-    const unusableGrant = account({
-      provider: "claude",
-      id: "cacc_claude_unusable",
-      kind: "credentials-json",
-      encryptedPayload: `sealed:${JSON.stringify({ credentialsJson: "{}" })}`,
-    });
-    const malformed = account({ id: "cacc_codex_malformed", encryptedPayload: "sealed:{" });
-    const invalid = { ...claudeKeyAccount, status: "invalid" as const };
-    const accounts = accountsStub({
-      byName: {
-        "claude:unusable": unusableGrant,
-        "codex:malformed": malformed,
-        "claude:invalid": invalid,
-      },
-    });
-    const { layer } = makeLayers({ accounts });
-    const undecryptable = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(CredentialCipher, {
-        ...fakeCipher,
-        decrypt: () =>
-          Effect.fail(new CredentialCipherError({ operation: "decrypt", message: "bad key" })),
-      }),
-    );
-    const failure = (credentials: InferenceRespondRequest["credentials"]) =>
-      runFlipped(respond(newExchange({ credentials })).pipe(Effect.provide(layer)));
+  it.effect("carries the receipt on every failure before the engine starts", () =>
+    Effect.gen(function* () {
+      const unusableGrant = account({
+        provider: "claude",
+        id: "cacc_claude_unusable",
+        kind: "credentials-json",
+        encryptedPayload: `sealed:${JSON.stringify({ credentialsJson: "{}" })}`,
+      });
+      const malformed = account({ id: "cacc_codex_malformed", encryptedPayload: "sealed:{" });
+      const invalid = { ...claudeKeyAccount, status: "invalid" as const };
+      const accounts = accountsStub({
+        byName: {
+          "claude:unusable": unusableGrant,
+          "codex:malformed": malformed,
+          "claude:invalid": invalid,
+        },
+      });
+      const { layer: serviceLayer } = makeLayers({ accounts });
+      const undecryptable = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        serviceLayer,
+        Layer.succeed(CredentialCipher, {
+          ...fakeCipher,
+          decrypt: () =>
+            Effect.fail(new CredentialCipherError({ operation: "decrypt", message: "bad key" })),
+        }),
+      );
+      const failure = (credentials: InferenceRespondRequest["credentials"]) =>
+        Effect.flip(respond(newExchange({ credentials })).pipe(Effect.provide(serviceLayer)));
 
-    expect(await failure({ claude: "unusable" })).toMatchObject({
-      receipt: { accountId: "cacc_claude_unusable", revision: 1, login: "subscription" },
-    });
-    expect(await failure({ codex: "malformed" })).toMatchObject({
-      receipt: { accountId: "cacc_codex_malformed", revision: 1, login: "subscription" },
-    });
-    expect(await failure({ claude: "invalid" })).toMatchObject({
-      message: expect.stringContaining("reconnect it"),
-      receipt: { accountId: "cacc_claude_key", revision: 1, login: "api-key" },
-    });
-    expect(
-      await runFlipped(
-        respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
-          Effect.provide(undecryptable),
+      expect(yield* failure({ claude: "unusable" })).toMatchObject({
+        receipt: { accountId: "cacc_claude_unusable", revision: 1, login: "subscription" },
+      });
+      expect(yield* failure({ codex: "malformed" })).toMatchObject({
+        receipt: { accountId: "cacc_codex_malformed", revision: 1, login: "subscription" },
+      });
+      expect(yield* failure({ claude: "invalid" })).toMatchObject({
+        message: expect.stringContaining("reconnect it"),
+        receipt: { accountId: "cacc_claude_key", revision: 1, login: "api-key" },
+      });
+      expect(
+        yield* Effect.flip(
+          respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
+            Effect.provide(undecryptable),
+          ),
         ),
-      ),
-    ).toMatchObject({
-      receipt: { accountId: "cacc_codex_key", revision: 1, login: "api-key" },
-    });
-  });
+      ).toMatchObject({
+        receipt: { accountId: "cacc_codex_key", revision: 1, login: "api-key" },
+      });
+    }),
+  );
 
   it("carries the receipt on the 429 of an owner whose launches are spent, over the control plane", async () => {
     const owner = "usr_launches_spent";
@@ -726,13 +757,13 @@ describe("inference.module receipts", () => {
         }),
       })}`,
     });
-    const { layer } = makeLayers({
+    const { layer: serviceLayer } = makeLayers({
       accounts: accountsStub({ byName: { "codex:legacy": legacy } }),
     });
     const { handler, dispose } = serveControlPlane({
       groups: ["inference"],
       handlers: InferenceHandlers,
-      provides: layer,
+      provides: serviceLayer,
     });
     const send = async (allowedLogin: "subscription" | "any") => {
       const response = await handler(
@@ -767,48 +798,50 @@ describe("inference.module receipts", () => {
     }
   });
 
-  it("continues on the start's receipt after a reconnect, without resolving again", async () => {
-    let current = setupTokenAccount;
-    const accounts = accountsStub();
-    accounts.getById.mockImplementation(() => Effect.succeed(current));
-    const layer = parkingLayers(accounts, () => Effect.succeed(doneTurn("finished")));
+  it.effect("continues on the start's receipt after a reconnect, without resolving again", () =>
+    Effect.gen(function* () {
+      let current = setupTokenAccount;
+      const accounts = accountsStub();
+      accounts.getById.mockImplementation(() => Effect.succeed(current));
+      const serviceLayer = parkingLayers(accounts, () => Effect.succeed(doneTurn("finished")));
 
-    const started = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
-    current = { ...setupTokenAccount, credentialRevision: 2 };
-    const lookups = accounts.getById.mock.calls.length;
-    const continued = await run(respond(continuation("usr_1")).pipe(Effect.provide(layer)));
+      const started = yield* respond(
+        newExchange({ credentials: { claude: "cacc_claude_token" } }),
+      ).pipe(Effect.provide(serviceLayer));
+      current = { ...setupTokenAccount, credentialRevision: 2 };
+      const lookups = accounts.getById.mock.calls.length;
+      const continued = yield* respond(continuation("usr_1")).pipe(Effect.provide(serviceLayer));
 
-    expect(started.receipt).toEqual({
-      accountId: "cacc_claude_token",
-      revision: 1,
-      login: "subscription",
-    });
-    expect(continued.receipt).toEqual(started.receipt);
-    expect(accounts.getById.mock.calls.length).toBe(lookups);
-  });
+      expect(started.receipt).toEqual({
+        accountId: "cacc_claude_token",
+        revision: 1,
+        login: "subscription",
+      });
+      expect(continued.receipt).toEqual(started.receipt);
+      expect(accounts.getById.mock.calls.length).toBe(lookups);
+    }),
+  );
 
-  it("judges a continuation's auth failure by the start's receipt", async () => {
-    const accounts = accountsStub();
-    accounts.getById.mockImplementation(() => Effect.succeed(setupTokenAccount));
-    const layer = parkingLayers(accounts, () =>
-      Effect.fail(new InferenceEngineError("auth-401", "authentication_failed")),
-    );
+  it.effect("judges a continuation's auth failure by the start's receipt", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      accounts.getById.mockImplementation(() => Effect.succeed(setupTokenAccount));
+      const serviceLayer = parkingLayers(accounts, () =>
+        Effect.fail(new InferenceEngineError("auth-401", "authentication_failed")),
+      );
 
-    await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
-    const error = await runFlipped(respond(continuation("usr_1")).pipe(Effect.provide(layer)));
+      yield* respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
+        Effect.provide(serviceLayer),
+      );
+      const error = yield* Effect.flip(
+        respond(continuation("usr_1")).pipe(Effect.provide(serviceLayer)),
+      );
 
-    expect(error).toBeInstanceOf(InferenceConflictError);
-    expect(error).toMatchObject({ receipt: { accountId: "cacc_claude_token", revision: 1 } });
-    expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_token", revision: 1 });
-  });
+      expect(error).toBeInstanceOf(InferenceConflictError);
+      expect(error).toMatchObject({ receipt: { accountId: "cacc_claude_token", revision: 1 } });
+      expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_token", revision: 1 });
+    }),
+  );
 });
 
 const guardMarkInvalid = (
@@ -828,256 +861,278 @@ const guardMarkInvalid = (
 describe("inference.module redaction", () => {
   const leak = "token at-codex beside sk-proj-FAKEsomeoneelseskey00000000";
 
-  it("redacts the login's secrets and provider keys from an answer", async () => {
-    const { layer } = makeLayers({
-      accounts: accountsStub(),
-      codexStart: () =>
-        Promise.resolve({
-          sessionId: "inf_stub",
-          turn: { type: "done", text: leak, json: { nested: [leak] } },
-        }),
-    });
-
-    const response = await run(respond(newExchange({})).pipe(Effect.provide(layer)));
-
-    const text = JSON.stringify(response.turn);
-    expect(text).not.toContain("at-codex");
-    expect(text).not.toContain("sk-proj-FAKE");
-  });
-
-  it("redacts them from an engine's error", async () => {
-    const { layer } = makeLayers({
-      accounts: accountsStub(),
-      codexStart: () => Promise.reject(new InferenceEngineError("engine", leak)),
-    });
-
-    const error = await runFlipped(respond(newExchange({})).pipe(Effect.provide(layer)));
-
-    expect(error).toMatchObject({ message: expect.stringContaining("token [redacted] beside") });
-    expect(JSON.stringify(error)).not.toContain("sk-proj-FAKE");
-  });
-
-  it("redacts them from property names and tool names too", async () => {
-    const answered = makeLayers({
-      accounts: accountsStub(),
-      codexStart: () =>
-        Promise.resolve({
-          sessionId: "inf_stub",
-          turn: { type: "done", text: "ok", json: { "at-codex": [{ "at-codex": "at-codex" }] } },
-        }),
-    });
-    const parked = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      makeLayers({ accounts: accountsStub() }).layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({
-          start: endingWith({
-            sessionId: "inf_parked",
-            turn: {
-              type: "toolCalls",
-              calls: [{ toolCallId: "call_1", name: "at-claude", input: { "at-claude": 1 } }],
-            },
+  it.effect("redacts the login's secrets and provider keys from an answer", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer } = makeLayers({
+        accounts: accountsStub(),
+        codexStart: () =>
+          Promise.resolve({
+            sessionId: "inf_stub",
+            turn: { type: "done", text: leak, json: { nested: [leak] } },
           }),
-          continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
-        }),
-      ),
-    );
+      });
 
-    const done = await run(respond(newExchange({})).pipe(Effect.provide(answered.layer)));
-    const calls = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(Effect.provide(parked)),
-    );
+      const response = yield* respond(newExchange({})).pipe(Effect.provide(serviceLayer));
 
-    expect(JSON.stringify(done)).not.toContain("at-codex");
-    expect(JSON.stringify(calls)).not.toContain("at-claude");
-  });
+      const text = JSON.stringify(response.turn);
+      expect(text).not.toContain("at-codex");
+      expect(text).not.toContain("sk-proj-FAKE");
+    }),
+  );
 
-  it("redacts a key-shaped name or selection from every refusal", async () => {
-    const keyName = "sk-ant-api03-FAKEanaccountnamedafterakey000";
-    const named = { ...claudeKeyAccount, name: keyName };
-    const accounts = accountsStub({
-      byName: {
-        [`claude:${keyName}`]: named,
-        "claude:invalid": { ...named, status: "invalid" },
-      },
-    });
-    const { layer } = makeLayers({ accounts });
-    const refusal = (overrides: Partial<InferenceRespondRequest>) =>
-      runFlipped(respond(newExchange(overrides)).pipe(Effect.provide(layer)));
+  it.effect("redacts them from an engine's error", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer } = makeLayers({
+        accounts: accountsStub(),
+        codexStart: () => Promise.reject(new InferenceEngineError("engine", leak)),
+      });
 
-    const refusals = [
-      await refusal({ credentials: { claude: keyName }, allowedLogin: "subscription" }),
-      await refusal({ credentials: { claude: "invalid" } }),
-      await refusal({ credentials: { codex: "sk-proj-FAKEaselectionthatisakey000000" } }),
-    ];
+      const error = yield* Effect.flip(respond(newExchange({})).pipe(Effect.provide(serviceLayer)));
 
-    expect(refusals.map((error) => JSON.stringify(error))).toEqual([
-      expect.stringContaining("login-not-allowed"),
-      expect.stringContaining("reconnect it"),
-      expect.stringContaining("InferenceNotFoundError"),
-    ]);
-    for (const error of refusals) {
-      expect(JSON.stringify(error)).not.toMatch(/sk-(ant|proj)-/);
-    }
-  });
+      expect(error).toMatchObject({ message: expect.stringContaining("token [redacted] beside") });
+      expect(JSON.stringify(error)).not.toContain("sk-proj-FAKE");
+    }),
+  );
+
+  it.effect("redacts them from property names and tool names too", () =>
+    Effect.gen(function* () {
+      const answered = makeLayers({
+        accounts: accountsStub(),
+        codexStart: () =>
+          Promise.resolve({
+            sessionId: "inf_stub",
+            turn: { type: "done", text: "ok", json: { "at-codex": [{ "at-codex": "at-codex" }] } },
+          }),
+      });
+      const parked = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        makeLayers({ accounts: accountsStub() }).layer,
+        Layer.succeed(
+          InferenceEngine,
+          stubEngine({
+            start: endingWith({
+              sessionId: "inf_parked",
+              turn: {
+                type: "toolCalls",
+                calls: [{ toolCallId: "call_1", name: "at-claude", input: { "at-claude": 1 } }],
+              },
+            }),
+            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+          }),
+        ),
+      );
+
+      const done = yield* respond(newExchange({})).pipe(Effect.provide(answered.layer));
+      const calls = yield* respond(newExchange({ credentials: { claude: "cacc_claude" } })).pipe(
+        Effect.provide(parked),
+      );
+
+      expect(JSON.stringify(done)).not.toContain("at-codex");
+      expect(JSON.stringify(calls)).not.toContain("at-claude");
+    }),
+  );
+
+  it.effect("redacts a key-shaped name or selection from every refusal", () =>
+    Effect.gen(function* () {
+      const keyName = "sk-ant-api03-FAKEanaccountnamedafterakey000";
+      const named = { ...claudeKeyAccount, name: keyName };
+      const accounts = accountsStub({
+        byName: {
+          [`claude:${keyName}`]: named,
+          "claude:invalid": { ...named, status: "invalid" },
+        },
+      });
+      const { layer: serviceLayer } = makeLayers({ accounts });
+      const refusal = (overrides: Partial<InferenceRespondRequest>) =>
+        Effect.flip(respond(newExchange(overrides)).pipe(Effect.provide(serviceLayer)));
+
+      const refusals = [
+        yield* refusal({ credentials: { claude: keyName }, allowedLogin: "subscription" }),
+        yield* refusal({ credentials: { claude: "invalid" } }),
+        yield* refusal({ credentials: { codex: "sk-proj-FAKEaselectionthatisakey000000" } }),
+      ];
+
+      expect(refusals.map((error) => JSON.stringify(error))).toEqual([
+        expect.stringContaining("login-not-allowed"),
+        expect.stringContaining("reconnect it"),
+        expect.stringContaining("InferenceNotFoundError"),
+      ]);
+      for (const error of refusals) {
+        expect(JSON.stringify(error)).not.toMatch(/sk-(ant|proj)-/);
+      }
+    }),
+  );
 });
 
 describe("inference.module allowedLogin", () => {
-  it("runs a subscription when the request allows only a subscription", async () => {
-    const { layer, engines } = makeLayers({ accounts: accountsStub() });
+  it.effect("runs a subscription when the request allows only a subscription", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer, engines } = makeLayers({ accounts: accountsStub() });
 
-    const response = await run(
-      respond(newExchange({ allowedLogin: "subscription" })).pipe(Effect.provide(layer)),
-    );
+      const response = yield* respond(newExchange({ allowedLogin: "subscription" })).pipe(
+        Effect.provide(serviceLayer),
+      );
 
-    expect(response.receipt).toMatchObject({ login: "subscription" });
-    expect(engines.codexStart).toHaveBeenCalledOnce();
-  });
+      expect(response.receipt).toMatchObject({ login: "subscription" });
+      expect(engines.codexStart).toHaveBeenCalledOnce();
+    }),
+  );
 
-  it("checks the account the selection resolved to, not the name it was asked by", async () => {
-    const accounts = accountsStub({ defaults: { codex: codexKeyAccount } });
-    const { layer, engines } = makeLayers({ accounts });
+  it.effect("checks the account the selection resolved to, not the name it was asked by", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub({ defaults: { codex: codexKeyAccount } });
+      const { layer: serviceLayer, engines } = makeLayers({ accounts });
 
-    const error = await runFlipped(
-      respond(
-        newExchange({ credentials: { codex: "default" }, allowedLogin: "subscription" }),
-      ).pipe(Effect.provide(layer)),
-    );
+      const error = yield* Effect.flip(
+        respond(
+          newExchange({ credentials: { codex: "default" }, allowedLogin: "subscription" }),
+        ).pipe(Effect.provide(serviceLayer)),
+      );
 
-    expect(error).toMatchObject({
-      code: "login-not-allowed",
-      message:
-        'Connected codex account "default" holds an API key, and this request allows only a subscription. Nothing was sent to OpenAI.',
-    });
-    expect(engines.codexStart).not.toHaveBeenCalled();
-  });
+      expect(error).toMatchObject({
+        code: "login-not-allowed",
+        message:
+          'Connected codex account "default" holds an API key, and this request allows only a subscription. Nothing was sent to OpenAI.',
+      });
+      expect(engines.codexStart).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("spends no launch on a refusal, and one on an exchange it runs", async () => {
-    const take = vi.spyOn(ownerLaunchWindow, "take");
-    const { layer } = makeLayers({ accounts: accountsStub() });
-    await runFlipped(
-      respond(
-        newExchange({ credentials: { codex: "cacc_codex_key" }, allowedLogin: "subscription" }),
-      ).pipe(Effect.provide(layer)),
-    );
-    const refused = take.mock.calls.length;
-    await run(respond(newExchange({})).pipe(Effect.provide(layer)));
-    const ran = take.mock.calls.length - refused;
-    take.mockRestore();
+  it.effect("spends no launch on a refusal, and one on an exchange it runs", () =>
+    Effect.gen(function* () {
+      const take = vi.spyOn(ownerLaunchWindow, "take");
+      const { layer: serviceLayer } = makeLayers({ accounts: accountsStub() });
+      yield* Effect.flip(
+        respond(
+          newExchange({ credentials: { codex: "cacc_codex_key" }, allowedLogin: "subscription" }),
+        ).pipe(Effect.provide(serviceLayer)),
+      );
+      const refused = take.mock.calls.length;
+      yield* respond(newExchange({})).pipe(Effect.provide(serviceLayer));
+      const ran = take.mock.calls.length - refused;
+      take.mockRestore();
 
-    expect(refused).toBe(0);
-    expect(ran).toBe(1);
-  });
+      expect(refused).toBe(0);
+      expect(ran).toBe(1);
+    }),
+  );
 
-  it("refuses a Codex auth.json that Codex would spend a key from", async () => {
-    const ambiguous = account({
-      provider: "codex",
-      id: "cacc_codex_ambiguous",
-      encryptedPayload: `sealed:${JSON.stringify({
-        authJson: JSON.stringify({
-          OPENAI_API_KEY: "sk-proj-FAKEkeybesidearefreshtoken00000000",
-          tokens: { access_token: "at-codex", refresh_token: "rt-codex", id_token: "idt-codex" },
-        }),
-      })}`,
-    });
-    const { layer, engines } = makeLayers({
-      accounts: accountsStub({ defaults: { codex: ambiguous } }),
-    });
+  it.effect("refuses a Codex auth.json that Codex would spend a key from", () =>
+    Effect.gen(function* () {
+      const ambiguous = account({
+        provider: "codex",
+        id: "cacc_codex_ambiguous",
+        encryptedPayload: `sealed:${JSON.stringify({
+          authJson: JSON.stringify({
+            OPENAI_API_KEY: "sk-proj-FAKEkeybesidearefreshtoken00000000",
+            tokens: { access_token: "at-codex", refresh_token: "rt-codex", id_token: "idt-codex" },
+          }),
+        })}`,
+      });
+      const { layer: serviceLayer, engines } = makeLayers({
+        accounts: accountsStub({ defaults: { codex: ambiguous } }),
+      });
 
-    const error = await runFlipped(
-      respond(
-        newExchange({ credentials: { codex: "default" }, allowedLogin: "subscription" }),
-      ).pipe(Effect.provide(layer)),
-    );
+      const error = yield* Effect.flip(
+        respond(
+          newExchange({ credentials: { codex: "default" }, allowedLogin: "subscription" }),
+        ).pipe(Effect.provide(serviceLayer)),
+      );
 
-    expect(error).toMatchObject({
-      code: "login-not-allowed",
-      receipt: { accountId: "cacc_codex_ambiguous", login: "api-key" },
-    });
-    expect(engines.codexStart).not.toHaveBeenCalled();
-  });
+      expect(error).toMatchObject({
+        code: "login-not-allowed",
+        receipt: { accountId: "cacc_codex_ambiguous", login: "api-key" },
+      });
+      expect(engines.codexStart).not.toHaveBeenCalled();
+    }),
+  );
 });
 
 describe("inference.module 401 feedback", () => {
-  it("logs a key it could not mark, and answers that it is not marked", async () => {
-    const accounts = accountsStub();
-    accounts.markInvalid.mockImplementation(() => Effect.fail(new Error("database unavailable")));
-    const logged: string[] = [];
-    const { layer } = makeLayers({ accounts });
-    const refusing = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({
-          start: (start) =>
-            Effect.promise(async () => start.onSessionEnd?.()).pipe(
-              Effect.andThen(Effect.fail(new InferenceEngineError("auth-401", "401"))),
-            ),
-          continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
-        }),
-      ),
-      Logger.layer([
-        Logger.make((options) => {
-          logged.push(`${JSON.stringify(options.message)} ${Cause.pretty(options.cause)}`);
-        }),
-      ]),
-    );
-
-    const error = await runFlipped(
-      respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
-        Effect.provide(refusing),
-      ),
-    );
-
-    expect(error).toMatchObject({ message: expect.stringContaining("It is not marked invalid") });
-    expect(logged.join("\n")).toMatch(/cacc_claude_key[\s\S]*database unavailable/);
-  });
-
-  it("never marks a key on words that only look like a 401", async () => {
-    const accounts = accountsStub();
-    const { layer } = makeLayers({
-      accounts,
-      codexStart: () => Promise.reject(new InferenceEngineError("auth-words", "401 Unauthorized")),
-    });
-    const claudeLayer = Layer.mergeAll(
-      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-      layer,
-      Layer.succeed(
-        InferenceEngine,
-        stubEngine({
-          start: (start) =>
-            Effect.promise(async () => start.onSessionEnd?.()).pipe(
-              Effect.andThen(
-                Effect.fail(new InferenceEngineError("auth-words", "Invalid API key")),
+  it.effect("logs a key it could not mark, and answers that it is not marked", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      accounts.markInvalid.mockImplementation(() => Effect.fail(new Error("database unavailable")));
+      const logged: string[] = [];
+      const { layer: serviceLayer } = makeLayers({ accounts });
+      const refusing = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        serviceLayer,
+        Layer.succeed(
+          InferenceEngine,
+          stubEngine({
+            start: (start) =>
+              Effect.promise(async () => start.onSessionEnd?.()).pipe(
+                Effect.andThen(Effect.fail(new InferenceEngineError("auth-401", "401"))),
               ),
-            ),
-          continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "none")),
-        }),
-      ),
-    );
+            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+          }),
+        ),
+        Logger.layer([
+          Logger.make((options) => {
+            logged.push(`${JSON.stringify(options.message)} ${Cause.pretty(options.cause)}`);
+          }),
+        ]),
+      );
 
-    const codex = await runFlipped(
-      respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
-        Effect.provide(layer),
-      ),
-    );
-    const claude = await runFlipped(
-      respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
-        Effect.provide(claudeLayer),
-      ),
-    );
+      const error = yield* Effect.flip(
+        respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
+          Effect.provide(refusing),
+        ),
+      );
 
-    expect(accounts.markInvalid).not.toHaveBeenCalled();
-    expect(codex).not.toHaveProperty("code");
-    expect(claude).not.toHaveProperty("code");
-    expect(claude).toMatchObject({
-      message:
-        "Your Claude API key ····wxyz was not accepted by Anthropic. It is not marked invalid; if the key was revoked, connect a new one. (Invalid API key)",
-    });
-    expect(codex).toMatchObject({ message: expect.stringContaining("(401 Unauthorized)") });
-  });
+      expect(error).toMatchObject({ message: expect.stringContaining("It is not marked invalid") });
+      expect(logged.join("\n")).toMatch(/cacc_claude_key[\s\S]*database unavailable/);
+    }),
+  );
+
+  it.effect("never marks a key on words that only look like a 401", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer } = makeLayers({
+        accounts,
+        codexStart: () =>
+          Promise.reject(new InferenceEngineError("auth-words", "401 Unauthorized")),
+      });
+      const claudeLayer = Layer.mergeAll(
+        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+        serviceLayer,
+        Layer.succeed(
+          InferenceEngine,
+          stubEngine({
+            start: (start) =>
+              Effect.promise(async () => start.onSessionEnd?.()).pipe(
+                Effect.andThen(
+                  Effect.fail(new InferenceEngineError("auth-words", "Invalid API key")),
+                ),
+              ),
+            continueSession: () =>
+              Effect.fail(new InferenceEngineError("session-not-found", "none")),
+          }),
+        ),
+      );
+
+      const codex = yield* Effect.flip(
+        respond(newExchange({ credentials: { codex: "cacc_codex_key" } })).pipe(
+          Effect.provide(serviceLayer),
+        ),
+      );
+      const claude = yield* Effect.flip(
+        respond(newExchange({ credentials: { claude: "cacc_claude_key" } })).pipe(
+          Effect.provide(claudeLayer),
+        ),
+      );
+
+      expect(accounts.markInvalid).not.toHaveBeenCalled();
+      expect(codex).not.toHaveProperty("code");
+      expect(claude).not.toHaveProperty("code");
+      expect(claude).toMatchObject({
+        message:
+          "Your Claude API key ····wxyz was not accepted by Anthropic. It is not marked invalid; if the key was revoked, connect a new one. (Invalid API key)",
+      });
+      expect(codex).toMatchObject({ message: expect.stringContaining("(401 Unauthorized)") });
+    }),
+  );
 });
 
 describe("inference.module on a Claude key, against the real CLI", () => {
@@ -1120,208 +1175,251 @@ describe("inference.module on a Claude key, against the real CLI", () => {
     tools: [{ name: "search", inputSchema: { type: "object" } }],
   });
 
-  it("marks the key invalid on Anthropic's 401", async () => {
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => claudeKeyAccount);
-    fake.reply({ type: "status", status: 401, errorType: "authentication_error" });
+  it.effect(
+    "marks the key invalid on Anthropic's 401",
+    () =>
+      Effect.gen(function* () {
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => claudeKeyAccount);
+        fake.reply({ type: "status", status: 401, errorType: "authentication_error" });
 
-    const error = await runFlipped(
-      respond(keyExchange).pipe(Effect.provide(withRealEngine(accounts))),
-    );
+        const error = yield* Effect.flip(
+          respond(keyExchange).pipe(Effect.provide(withRealEngine(accounts))),
+        );
 
-    expect(new Set(fake.apiKeys)).toEqual(new Set([claudeKey]));
-    expect(error).toMatchObject({
-      code: "connected-account-refused",
-      message:
-        "Your Claude API key ····wxyz was refused by Anthropic. It is marked invalid; connect a new key.",
-      receipt: { accountId: "cacc_claude_key", revision: 1, login: "api-key" },
-    });
-    expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
-  }, 60_000);
-
-  it("never sends the host's own Claude login when a setup token is refused", async () => {
-    const hostToken = "sk-ant-oat01-FAKEtheapihostsownloginmustnotbeused000000host";
-    const home = mkdtempSync(join(tmpdir(), "inference-host-home-"));
-    mkdirSync(join(home, ".claude"), { mode: 0o700 });
-    writeFileSync(
-      join(home, ".claude", ".credentials.json"),
-      JSON.stringify({
-        claudeAiOauth: {
-          accessToken: hostToken,
-          refreshToken: "sk-ant-ort01-FAKEhostrefresh",
-          expiresAt: Date.now() + 365 * 24 * 3_600_000,
-          scopes: ["user:inference", "user:profile"],
-          subscriptionType: "max",
-        },
+        expect(new Set(fake.apiKeys)).toEqual(new Set([claudeKey]));
+        expect(error).toMatchObject({
+          code: "connected-account-refused",
+          message:
+            "Your Claude API key ····wxyz was refused by Anthropic. It is marked invalid; connect a new key.",
+          receipt: { accountId: "cacc_claude_key", revision: 1, login: "api-key" },
+        });
+        expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
       }),
-      { mode: 0o600 },
-    );
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => setupTokenAccount);
-    const previousHome = process.env["HOME"];
-    process.env["HOME"] = home;
-    fake.reply(
-      ...Array.from({ length: 20 }, () => ({
-        type: "status" as const,
-        status: 401,
-        errorType: "authentication_error",
-      })),
-    );
+    60_000,
+  );
 
-    try {
-      await runFlipped(
-        respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
+  it.effect(
+    "never sends the host's own Claude login when a setup token is refused",
+    () =>
+      Effect.gen(function* () {
+        const hostToken = "sk-ant-oat01-FAKEtheapihostsownloginmustnotbeused000000host";
+        const home = mkdtempSync(join(tmpdir(), "inference-host-home-"));
+        mkdirSync(join(home, ".claude"), { mode: 0o700 });
+        writeFileSync(
+          join(home, ".claude", ".credentials.json"),
+          JSON.stringify({
+            claudeAiOauth: {
+              accessToken: hostToken,
+              refreshToken: "sk-ant-ort01-FAKEhostrefresh",
+              expiresAt: Date.now() + 365 * 24 * 3_600_000,
+              scopes: ["user:inference", "user:profile"],
+              subscriptionType: "max",
+            },
+          }),
+          { mode: 0o600 },
+        );
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => setupTokenAccount);
+        const previousHome = process.env["HOME"];
+        process.env["HOME"] = home;
+        fake.reply(
+          ...Array.from({ length: 20 }, () => ({
+            type: "status" as const,
+            status: 401,
+            errorType: "authentication_error",
+          })),
+        );
+
+        yield* Effect.gen(function* () {
+          yield* Effect.flip(
+            respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
+              Effect.provide(withRealEngine(accounts)),
+            ),
+          );
+          yield* Effect.promise(() =>
+            expect
+              .poll(() => configDirs.filter((dir) => existsSync(dir)), { timeout: 10_000 })
+              .toEqual([]),
+          );
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              process.env["HOME"] = previousHome;
+              rmSync(home, { recursive: true, force: true });
+            }),
+          ),
+        );
+
+        expect(fake.authorizations).toContain(`Bearer ${setupToken}`);
+        const sent = [...fake.apiKeys, ...fake.authorizations].join("\n");
+        expect(sent).not.toContain(hostToken);
+      }),
+    60_000,
+  );
+
+  it.effect(
+    "marks nothing when a setup token's one 401 is followed by an answer",
+    () =>
+      Effect.gen(function* () {
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => setupTokenAccount);
+        fake.reply(
+          { type: "status", status: 401, errorType: "authentication_error" },
+          { type: "text", text: "answered after a retry" },
+        );
+
+        const response = yield* respond(
+          newExchange({ credentials: { claude: "cacc_claude_token" } }),
+        ).pipe(Effect.provide(withRealEngine(accounts)));
+
+        expect(response.turn).toMatchObject({ type: "text", text: "answered after a retry" });
+        expect(accounts.markInvalid).not.toHaveBeenCalled();
+      }),
+    60_000,
+  );
+
+  it.effect("refuses a key before any request when the request allows only a subscription", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+
+      const error = yield* Effect.flip(
+        respond({ ...keyExchange, allowedLogin: "subscription" }).pipe(
           Effect.provide(withRealEngine(accounts)),
         ),
       );
-      await expect
-        .poll(() => configDirs.filter((dir) => existsSync(dir)), { timeout: 10_000 })
-        .toEqual([]);
-    } finally {
-      process.env["HOME"] = previousHome;
-      rmSync(home, { recursive: true, force: true });
-    }
 
-    expect(fake.authorizations).toContain(`Bearer ${setupToken}`);
-    const sent = [...fake.apiKeys, ...fake.authorizations].join("\n");
-    expect(sent).not.toContain(hostToken);
-  }, 60_000);
+      expect(error).toBeInstanceOf(InferenceConflictError);
+      expect(error).toMatchObject({
+        code: "login-not-allowed",
+        receipt: { accountId: "cacc_claude_key", login: "api-key" },
+      });
+      expect(fake.apiKeys).toEqual([]);
+      expect(accounts.updateSyncState).not.toHaveBeenCalled();
+    }),
+  );
 
-  it("marks nothing when a setup token's one 401 is followed by an answer", async () => {
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => setupTokenAccount);
-    fake.reply(
-      { type: "status", status: 401, errorType: "authentication_error" },
-      { type: "text", text: "answered after a retry" },
-    );
+  it.effect(
+    "does not mark the key on a refusal whose words say 401 but whose status does not",
+    () =>
+      Effect.gen(function* () {
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => claudeKeyAccount);
+        fake.reply({
+          type: "status",
+          status: 400,
+          errorType: "invalid_request_error",
+          message: "401 Unauthorized: invalid x-api-key",
+        });
 
-    const response = await run(
-      respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
-        Effect.provide(withRealEngine(accounts)),
-      ),
-    );
+        const error = yield* Effect.flip(
+          respond(keyExchange).pipe(Effect.provide(withRealEngine(accounts))),
+        );
 
-    expect(response.turn).toMatchObject({ type: "text", text: "answered after a retry" });
-    expect(accounts.markInvalid).not.toHaveBeenCalled();
-  }, 60_000);
+        expect(error).toMatchObject({
+          message: expect.stringContaining(
+            "was not accepted by Anthropic. It is not marked invalid",
+          ),
+        });
+        expect(error).toMatchObject({ message: expect.stringMatching(/\(Invalid API key\b.*\)$/) });
+        expect(error).not.toHaveProperty("code");
+        expect(accounts.markInvalid).not.toHaveBeenCalled();
+      }),
+    60_000,
+  );
 
-  it("refuses a key before any request when the request allows only a subscription", async () => {
-    const accounts = accountsStub();
+  it.effect(
+    "marks the start's account on a 401 after a tool round",
+    () =>
+      Effect.gen(function* () {
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => claudeKeyAccount);
+        fake.reply(
+          { type: "toolUse", name: "mcp__caller__search", input: {} },
+          { type: "status", status: 401, errorType: "authentication_error" },
+        );
+        const serviceLayer = withRealEngine(accounts);
 
-    const error = await runFlipped(
-      respond({ ...keyExchange, allowedLogin: "subscription" }).pipe(
-        Effect.provide(withRealEngine(accounts)),
-      ),
-    );
+        const parked = yield* respond(keyExchange).pipe(Effect.provide(serviceLayer));
+        if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
+        const toolCallId = parked.turn.calls[0]?.toolCallId ?? "";
+        const error = yield* Effect.flip(
+          respond({
+            ownerUserId: "usr_1",
+            sessionId: parked.sessionId,
+            toolResults: [{ toolCallId, content: "found" }],
+          }).pipe(Effect.provide(serviceLayer)),
+        );
 
-    expect(error).toBeInstanceOf(InferenceConflictError);
-    expect(error).toMatchObject({
-      code: "login-not-allowed",
-      receipt: { accountId: "cacc_claude_key", login: "api-key" },
-    });
-    expect(fake.apiKeys).toEqual([]);
-    expect(accounts.updateSyncState).not.toHaveBeenCalled();
-  });
+        expect(error).toMatchObject({ code: "connected-account-refused" });
+        expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
+      }),
+    60_000,
+  );
 
-  it("does not mark the key on a refusal whose words say 401 but whose status does not", async () => {
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => claudeKeyAccount);
-    fake.reply({
-      type: "status",
-      status: 400,
-      errorType: "invalid_request_error",
-      message: "401 Unauthorized: invalid x-api-key",
-    });
+  it.effect(
+    "keeps the exchange through a batch with a bad id, so a corrected one finishes it",
+    () =>
+      Effect.gen(function* () {
+        const accounts = accountsStub();
+        fake.reply(
+          { type: "toolUse", name: "mcp__caller__search", input: {} },
+          { type: "text", text: "found it" },
+        );
+        const serviceLayer = withRealEngine(accounts);
 
-    const error = await runFlipped(
-      respond(keyExchange).pipe(Effect.provide(withRealEngine(accounts))),
-    );
+        const parked = yield* respond(keyExchange).pipe(Effect.provide(serviceLayer));
+        if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
+        const toolCallId = parked.turn.calls[0]?.toolCallId ?? "";
+        const results = (ids: readonly string[]) =>
+          respond({
+            ownerUserId: "usr_1",
+            sessionId: parked.sessionId,
+            toolResults: ids.map((id) => ({ toolCallId: id, content: "found" })),
+          }).pipe(Effect.provide(serviceLayer));
 
-    expect(error).toMatchObject({
-      message: expect.stringContaining("was not accepted by Anthropic. It is not marked invalid"),
-    });
-    expect(error).toMatchObject({ message: expect.stringMatching(/\(Invalid API key\b.*\)$/) });
-    expect(error).not.toHaveProperty("code");
-    expect(accounts.markInvalid).not.toHaveBeenCalled();
-  }, 60_000);
+        const refused = yield* Effect.flip(results([toolCallId, "tc_bogus"]));
+        const finished = yield* results([toolCallId]);
 
-  it("marks the start's account on a 401 after a tool round", async () => {
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => claudeKeyAccount);
-    fake.reply(
-      { type: "toolUse", name: "mcp__caller__search", input: {} },
-      { type: "status", status: 401, errorType: "authentication_error" },
-    );
-    const layer = withRealEngine(accounts);
+        expect(refused).toBeInstanceOf(InferenceBadRequestError);
+        expect(refused).toMatchObject({ receipt: { accountId: "cacc_claude_key" } });
+        expect(finished.turn).toMatchObject({ type: "text", text: "found it" });
+      }),
+    60_000,
+  );
 
-    const parked = await run(respond(keyExchange).pipe(Effect.provide(layer)));
-    if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
-    const toolCallId = parked.turn.calls[0]?.toolCallId ?? "";
-    const error = await runFlipped(
-      respond({
-        ownerUserId: "usr_1",
-        sessionId: parked.sessionId,
-        toolResults: [{ toolCallId, content: "found" }],
-      }).pipe(Effect.provide(layer)),
-    );
+  it.effect(
+    "answers superseded to a late 401 from a key replaced since the exchange started",
+    () =>
+      Effect.gen(function* () {
+        let current = claudeKeyAccount;
+        const accounts = accountsStub();
+        guardMarkInvalid(accounts, () => current);
+        fake.reply(
+          { type: "toolUse", name: "mcp__caller__search", input: {} },
+          { type: "status", status: 401, errorType: "authentication_error" },
+        );
+        const serviceLayer = withRealEngine(accounts);
 
-    expect(error).toMatchObject({ code: "connected-account-refused" });
-    expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
-  }, 60_000);
+        const parked = yield* respond(keyExchange).pipe(Effect.provide(serviceLayer));
+        if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
+        current = { ...claudeKeyAccount, credentialRevision: 2 };
+        const error = yield* Effect.flip(
+          respond({
+            ownerUserId: "usr_1",
+            sessionId: parked.sessionId,
+            toolResults: [{ toolCallId: parked.turn.calls[0]?.toolCallId ?? "", content: "found" }],
+          }).pipe(Effect.provide(serviceLayer)),
+        );
 
-  it("keeps the exchange through a batch with a bad id, so a corrected one finishes it", async () => {
-    const accounts = accountsStub();
-    fake.reply(
-      { type: "toolUse", name: "mcp__caller__search", input: {} },
-      { type: "text", text: "found it" },
-    );
-    const layer = withRealEngine(accounts);
-
-    const parked = await run(respond(keyExchange).pipe(Effect.provide(layer)));
-    if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
-    const toolCallId = parked.turn.calls[0]?.toolCallId ?? "";
-    const results = (ids: readonly string[]) =>
-      respond({
-        ownerUserId: "usr_1",
-        sessionId: parked.sessionId,
-        toolResults: ids.map((id) => ({ toolCallId: id, content: "found" })),
-      }).pipe(Effect.provide(layer));
-
-    const refused = await runFlipped(results([toolCallId, "tc_bogus"]));
-    const finished = await run(results([toolCallId]));
-
-    expect(refused).toBeInstanceOf(InferenceBadRequestError);
-    expect(refused).toMatchObject({ receipt: { accountId: "cacc_claude_key" } });
-    expect(finished.turn).toMatchObject({ type: "text", text: "found it" });
-  }, 60_000);
-
-  it("answers superseded to a late 401 from a key replaced since the exchange started", async () => {
-    let current = claudeKeyAccount;
-    const accounts = accountsStub();
-    guardMarkInvalid(accounts, () => current);
-    fake.reply(
-      { type: "toolUse", name: "mcp__caller__search", input: {} },
-      { type: "status", status: 401, errorType: "authentication_error" },
-    );
-    const layer = withRealEngine(accounts);
-
-    const parked = await run(respond(keyExchange).pipe(Effect.provide(layer)));
-    if (parked.turn.type !== "toolCalls") throw new Error("expected a tool round");
-    current = { ...claudeKeyAccount, credentialRevision: 2 };
-    const error = await runFlipped(
-      respond({
-        ownerUserId: "usr_1",
-        sessionId: parked.sessionId,
-        toolResults: [{ toolCallId: parked.turn.calls[0]?.toolCallId ?? "", content: "found" }],
-      }).pipe(Effect.provide(layer)),
-    );
-
-    expect(error).toMatchObject({
-      code: "connected-account-superseded",
-      receipt: { accountId: "cacc_claude_key", revision: 1 },
-    });
-    expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
-  }, 60_000);
+        expect(error).toMatchObject({
+          code: "connected-account-superseded",
+          receipt: { accountId: "cacc_claude_key", revision: 1 },
+        });
+        expect(accounts.markInvalid).toHaveBeenCalledWith({ id: "cacc_claude_key", revision: 1 });
+      }),
+    60_000,
+  );
 });
 
 describe("inference.module on a key with an endpoint, against the real CLIs", () => {
@@ -1338,118 +1436,164 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
   const gatewayAccounts = (gateway: ConnectedAccount) =>
     accountsStub({ byName: { [`${gateway.provider}:gateway`]: gateway } });
 
-  it("runs a Claude exchange on the endpoint, and names it when it refuses the key", async () => {
-    const anthropic = await startFakeAnthropic();
-    const gateway = await startFakeAnthropic({ path: "/anthropic" });
-    try {
-      const accounts = gatewayAccounts(onEndpoint("claude", gateway.baseUrl));
-      const layer = Layer.mergeAll(
-        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-        makeLayers({ accounts }).layer,
-        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
-      );
-      gateway.reply({ type: "text", text: "answered by the gateway" });
+  it.effect(
+    "runs a Claude exchange on the endpoint, and names it when it refuses the key",
+    () =>
+      Effect.gen(function* () {
+        const anthropic = yield* Effect.promise(() => startFakeAnthropic());
+        const gateway = yield* Effect.promise(() => startFakeAnthropic({ path: "/anthropic" }));
+        yield* Effect.gen(function* () {
+          const accounts = gatewayAccounts(onEndpoint("claude", gateway.baseUrl));
+          const serviceLayer = Layer.mergeAll(
+            testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+            makeLayers({ accounts }).layer,
+            claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
+          );
+          gateway.reply({ type: "text", text: "answered by the gateway" });
 
-      const answer = await run(
-        respond(newExchange({ credentials: { claude: "gateway" } })).pipe(Effect.provide(layer)),
-      );
-      expect(answer.turn).toMatchObject({ type: "text", text: "answered by the gateway" });
+          const answer = yield* respond(newExchange({ credentials: { claude: "gateway" } })).pipe(
+            Effect.provide(serviceLayer),
+          );
+          expect(answer.turn).toMatchObject({ type: "text", text: "answered by the gateway" });
 
-      gateway.reply({ type: "status", status: 401, errorType: "authentication_error" });
-      const refused = await runFlipped(
-        respond(newExchange({ credentials: { claude: "gateway" } })).pipe(Effect.provide(layer)),
-      );
-      expect(refused).toMatchObject({
-        message: expect.stringContaining(
-          `was refused by the endpoint at ${new URL(gateway.baseUrl).host}`,
-        ),
-      });
+          gateway.reply({ type: "status", status: 401, errorType: "authentication_error" });
+          const refused = yield* Effect.flip(
+            respond(newExchange({ credentials: { claude: "gateway" } })).pipe(
+              Effect.provide(serviceLayer),
+            ),
+          );
+          expect(refused).toMatchObject({
+            message: expect.stringContaining(
+              `was refused by the endpoint at ${new URL(gateway.baseUrl).host}`,
+            ),
+          });
 
-      expect(new Set(gateway.apiKeys)).toEqual(new Set([placeholder]));
-      expect(anthropic.apiKeys).toEqual([]);
-    } finally {
-      await gateway.close();
-      await anthropic.close();
-    }
-  }, 90_000);
+          expect(new Set(gateway.apiKeys)).toEqual(new Set([placeholder]));
+          expect(anthropic.apiKeys).toEqual([]);
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Effect.promise(() => gateway.close());
+              yield* Effect.promise(() => anthropic.close());
+            }),
+          ),
+        );
+      }),
+    90_000,
+  );
 
-  it("runs a Codex exchange on the endpoint with the key as its bearer token", async () => {
-    const gateway = await startFakeOpenAi({ path: "/v1", text: "answered by the gateway" });
-    try {
-      const accounts = gatewayAccounts(onEndpoint("codex", gateway.baseUrl));
-      const layer = Layer.mergeAll(
-        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-        makeLayers({ accounts }).layer,
-        codexEngineFor({ timeoutMs: 60_000 }),
-      );
+  it.effect(
+    "runs a Codex exchange on the endpoint with the key as its bearer token",
+    () =>
+      Effect.gen(function* () {
+        const gateway = yield* Effect.promise(() =>
+          startFakeOpenAi({ path: "/v1", text: "answered by the gateway" }),
+        );
+        yield* Effect.gen(function* () {
+          const accounts = gatewayAccounts(onEndpoint("codex", gateway.baseUrl));
+          const serviceLayer = Layer.mergeAll(
+            testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+            makeLayers({ accounts }).layer,
+            codexEngineFor({ timeoutMs: 60_000 }),
+          );
 
-      const answer = await run(
-        respond(newExchange({ credentials: { codex: "gateway" } })).pipe(Effect.provide(layer)),
-      );
+          const answer = yield* respond(newExchange({ credentials: { codex: "gateway" } })).pipe(
+            Effect.provide(serviceLayer),
+          );
 
-      expect(answer).toMatchObject({
-        turn: { type: "text", text: "answered by the gateway" },
-        receipt: { accountId: "cacc_codex_gateway", login: "api-key" },
-      });
-      expect(gateway.requests).toContain("POST /v1/responses");
-      expect(new Set(gateway.authorizations)).toEqual(new Set([`Bearer ${placeholder}`]));
-    } finally {
-      await gateway.close();
-    }
-  }, 90_000);
+          expect(answer).toMatchObject({
+            turn: { type: "text", text: "answered by the gateway" },
+            receipt: { accountId: "cacc_codex_gateway", login: "api-key" },
+          });
+          expect(gateway.requests).toContain("POST /v1/responses");
+          expect(new Set(gateway.authorizations)).toEqual(new Set([`Bearer ${placeholder}`]));
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Effect.promise(() => gateway.close());
+            }),
+          ),
+        );
+      }),
+    90_000,
+  );
 
   const privatePath = "/private-company/tenant-5678";
   const leaksOf = (baseUrl: string) => [baseUrl, privatePath, "private-company", "tenant-5678"];
 
-  it("a Claude endpoint's refusal never shows the endpoint's URL or its path", async () => {
-    const anthropic = await startFakeAnthropic();
-    const gateway = await startFakeAnthropic({ path: privatePath });
-    try {
-      const layer = Layer.mergeAll(
-        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-        makeLayers({ accounts: gatewayAccounts(onEndpoint("claude", gateway.baseUrl)) }).layer,
-        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
-      );
-      gateway.reply({
-        type: "status",
-        status: 403,
-        errorType: "permission_error",
-        message: `forbidden: ${gateway.baseUrl}/v1/messages is closed to this key`,
-      });
+  it.effect(
+    "a Claude endpoint's refusal never shows the endpoint's URL or its path",
+    () =>
+      Effect.gen(function* () {
+        const anthropic = yield* Effect.promise(() => startFakeAnthropic());
+        const gateway = yield* Effect.promise(() => startFakeAnthropic({ path: privatePath }));
+        yield* Effect.gen(function* () {
+          const serviceLayer = Layer.mergeAll(
+            testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+            makeLayers({ accounts: gatewayAccounts(onEndpoint("claude", gateway.baseUrl)) }).layer,
+            claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
+          );
+          gateway.reply({
+            type: "status",
+            status: 403,
+            errorType: "permission_error",
+            message: `forbidden: ${gateway.baseUrl}/v1/messages is closed to this key`,
+          });
 
-      const refused = await runFlipped(
-        respond(newExchange({ credentials: { claude: "gateway" } })).pipe(Effect.provide(layer)),
-      );
+          const refused = yield* Effect.flip(
+            respond(newExchange({ credentials: { claude: "gateway" } })).pipe(
+              Effect.provide(serviceLayer),
+            ),
+          );
 
-      expect(refused).toMatchObject({ message: expect.stringContaining("forbidden") });
-      const body = JSON.stringify(refused);
-      for (const leaked of leaksOf(gateway.baseUrl)) expect(body).not.toContain(leaked);
-      expect(new Set(gateway.apiKeys)).toEqual(new Set([placeholder]));
-    } finally {
-      await gateway.close();
-      await anthropic.close();
-    }
-  }, 90_000);
+          expect(refused).toMatchObject({ message: expect.stringContaining("forbidden") });
+          const body = JSON.stringify(refused);
+          for (const leaked of leaksOf(gateway.baseUrl)) expect(body).not.toContain(leaked);
+          expect(new Set(gateway.apiKeys)).toEqual(new Set([placeholder]));
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Effect.promise(() => gateway.close());
+              yield* Effect.promise(() => anthropic.close());
+            }),
+          ),
+        );
+      }),
+    90_000,
+  );
 
-  it("a Codex endpoint's refusal never shows the endpoint's URL or its path", async () => {
-    const gateway = await startFakeOpenAi({ path: `${privatePath}/v1`, refuseWith: 403 });
-    try {
-      const layer = Layer.mergeAll(
-        testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-        makeLayers({ accounts: gatewayAccounts(onEndpoint("codex", gateway.baseUrl)) }).layer,
-        codexEngineFor({ timeoutMs: 60_000 }),
-      );
+  it.effect(
+    "a Codex endpoint's refusal never shows the endpoint's URL or its path",
+    () =>
+      Effect.gen(function* () {
+        const gateway = yield* Effect.promise(() =>
+          startFakeOpenAi({ path: `${privatePath}/v1`, refuseWith: 403 }),
+        );
+        yield* Effect.gen(function* () {
+          const serviceLayer = Layer.mergeAll(
+            testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+            makeLayers({ accounts: gatewayAccounts(onEndpoint("codex", gateway.baseUrl)) }).layer,
+            codexEngineFor({ timeoutMs: 60_000 }),
+          );
 
-      const refused = await runFlipped(
-        respond(newExchange({ credentials: { codex: "gateway" } })).pipe(Effect.provide(layer)),
-      );
+          const refused = yield* Effect.flip(
+            respond(newExchange({ credentials: { codex: "gateway" } })).pipe(
+              Effect.provide(serviceLayer),
+            ),
+          );
 
-      expect(refused).toMatchObject({ message: expect.stringContaining("403") });
-      const body = JSON.stringify(refused);
-      for (const leaked of leaksOf(gateway.baseUrl)) expect(body).not.toContain(leaked);
-      expect(gateway.requests).toContain(`POST ${privatePath}/v1/responses`);
-    } finally {
-      await gateway.close();
-    }
-  }, 90_000);
+          expect(refused).toMatchObject({ message: expect.stringContaining("403") });
+          const body = JSON.stringify(refused);
+          for (const leaked of leaksOf(gateway.baseUrl)) expect(body).not.toContain(leaked);
+          expect(gateway.requests).toContain(`POST ${privatePath}/v1/responses`);
+        }).pipe(
+          Effect.ensuring(
+            Effect.gen(function* () {
+              yield* Effect.promise(() => gateway.close());
+            }),
+          ),
+        );
+      }),
+    90_000,
+  );
 });

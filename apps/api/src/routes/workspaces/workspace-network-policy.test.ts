@@ -13,6 +13,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { afterEach, beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   canonicalRevocationHost,
   WorkspaceBadRequestError,
@@ -78,7 +79,6 @@ import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import { newWorkspaceSchema, type RuntimeAdapterId } from "@sealant/validators";
 import { openBrokeredValues } from "@sealant/workspaces";
 import { Effect, Layer, Redacted, Result } from "effect";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 
@@ -395,298 +395,313 @@ const launchedLayer = (
 };
 
 describe("revokeWorkspaceAccess", () => {
-  it("stores the revocation and answers next-start when no proxy runs for the workspace", async () => {
-    const egress = memoryEgress();
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, secretIds: ["sec_vercel"] },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      revocationWatermark: 1,
-      enforcement: "next-start",
-    });
-    expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
-      ["secret", "sec_vercel"],
-    ]);
-  });
-
-  it("stores the revocation before the live proxy hears of it, and answers enforced once it confirms", async () => {
-    const egress = memoryEgress();
-    const admin = await startAdminSocket(egress, 3);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, hosts: ["api.vercel.com"] },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      revocationWatermark: 1,
-      enforcement: "enforced",
-      closed: 3,
-    });
-    expect(admin.calls).toEqual([
-      {
-        method: "POST",
-        url: "/v1/revoke",
-        body: {
-          revocationWatermark: 1,
-          revokeSecretIds: [],
-          revokeHosts: ["api.vercel.com"],
-          revokeAll: false,
-        },
-        storedRevocations: 1,
-      },
-    ]);
-    expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBe(1);
-  });
-
-  it("answers pending, with the revocation still stored, when the proxy's socket is gone", async () => {
-    const egress = memoryEgress();
-    const dir = await tempDir("sealant-proxy-gone-");
-    egress.proxies.set("run_1", proxyRow(join(dir, "proxy-admin.sock")));
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, secretIds: ["sec_vercel"] },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      revocationWatermark: 1,
-      enforcement: "pending",
-    });
-    expect(egress.revocations).toHaveLength(1);
-    expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBeNull();
-  });
-
-  it("does not push to the proxy of a run that is no longer up", async () => {
-    const egress = memoryEgress();
-    const admin = await startAdminSocket(egress, 0);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({ workspaceId: "ws_1", payload: { ownerUserId: OWNER, all: true } })
-        .pipe(Effect.provide(launchedLayer(egress, { status: "stopped" }))),
-    );
-    expect(response.enforcement).toBe("next-start");
-    expect(admin.calls).toEqual([]);
-  });
-
-  it("revokes all on a Docker workspace with Docker inside: its secrets and the `all` row, no derived host", async () => {
-    const egress = memoryEgress();
-    egress.policies.set("ws_1", {
-      workspaceId: "ws_1",
-      networkPolicy: standardPolicy("ph_1"),
-      brokeredSecrets: [vercelSecret()],
-      brokeredValuesSealed: null,
-      encryptionKeyId: null,
-      revocationWatermark: 0,
-      policyRevision: 1,
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-    });
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({ workspaceId: "ws_1", payload: { ownerUserId: OWNER, all: true } })
-        .pipe(Effect.provide(launchedLayer(egress, { dockerInside: true }))),
-    );
-    expect(response.revocationWatermark).toBe(1);
-    expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
-      ["secret", "sec_vercel"],
-      ["all", null],
-    ]);
-  });
-
-  it("revokes every grant the stored policy holds when it revokes all", async () => {
-    const egress = memoryEgress();
-    egress.policies.set("ws_1", {
-      workspaceId: "ws_1",
-      networkPolicy: standardPolicy("ph_1"),
-      brokeredSecrets: [vercelSecret()],
-      brokeredValuesSealed: null,
-      encryptionKeyId: null,
-      revocationWatermark: 0,
-      policyRevision: 0,
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-    });
-    await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({ workspaceId: "ws_1", payload: { ownerUserId: OWNER, all: true } })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
-      ["secret", "sec_vercel"],
-      ["host", "registry.npmjs.org"],
-      ["host", "api.vercel.com"],
-      ["all", null],
-    ]);
-  });
-
-  it("sends every stored tombstone, so a revocation an earlier push missed goes with the next", async () => {
-    const egress = memoryEgress();
-    // The first revocation's push is not confirmed: the proxy may not hold it.
-    const admin = await startAdminSocket(egress, 0, (_call, index) =>
-      index === 0 ? { status: 500, error: "close_unconfirmed" } : undefined,
-    );
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const revoke = (payload: { secretIds?: string[]; hosts?: string[] }) =>
-      Effect.runPromise(
-        routes
-          .revokeWorkspaceAccess({
-            workspaceId: "ws_1",
-            payload: { ownerUserId: OWNER, ...payload },
-          })
-          .pipe(Effect.provide(launchedLayer(egress))),
-      );
-    expect((await revoke({ secretIds: ["sec_vercel"] })).enforcement).toBe("pending");
-    expect(await revoke({ hosts: ["API.Vercel.com."] })).toEqual({
-      workspaceId: "ws_1",
-      revocationWatermark: 2,
-      enforcement: "enforced",
-      closed: 0,
-    });
-    expect(admin.calls[1]?.body).toEqual({
-      revocationWatermark: 2,
-      revokeSecretIds: ["sec_vercel"],
-      revokeHosts: ["api.vercel.com"],
-      revokeAll: false,
-    });
-    expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBe(2);
-  });
-
-  it("pushes the whole stored policy when the proxy holds a later watermark, and answers enforced once it takes it", async () => {
-    const egress = memoryEgress();
-    egress.policies.set("ws_1", {
-      workspaceId: "ws_1",
-      networkPolicy: standardPolicy("ph_1"),
-      brokeredSecrets: [],
-      brokeredValuesSealed: null,
-      encryptionKeyId: null,
-      revocationWatermark: 0,
-      policyRevision: 4,
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-    });
-    const admin = await startAdminSocket(egress, 2, (call) =>
-      call.url === "/v1/revoke" ? { status: 409, error: "watermark_rollback" } : undefined,
-    );
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const layer = launchedLayer(egress);
-    await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, secretIds: ["sec_old"] },
-        })
-        .pipe(Effect.provide(layer)),
-    );
-    const response = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, hosts: ["registry.npmjs.org"] },
-        })
-        .pipe(Effect.provide(layer)),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      revocationWatermark: 2,
-      enforcement: "enforced",
-      closed: 2,
-    });
-    const put = admin.calls.at(-1);
-    expect(put).toMatchObject({ method: "PUT", url: "/v1/policy" });
-    expect(put?.body).toMatchObject({
-      policyHash: "ph_1",
-      revocationWatermark: 2,
-      revokedSecretIds: ["sec_old"],
-      revokedHosts: ["registry.npmjs.org"],
-    });
-    expect(egress.proxies.get("run_1")).toMatchObject({
-      confirmedPolicyHash: "ph_1",
-      confirmedPolicyRevision: 4,
-      confirmedRevocationWatermark: 2,
-    });
-  });
-
-  it("refuses a host revocation on a runtime that runs no egress proxy, storing nothing", async () => {
-    for (const runtime of ["k8s", "boat"] as const) {
+  it.live("stores the revocation and answers next-start when no proxy runs for the workspace", () =>
+    Effect.gen(function* () {
       const egress = memoryEgress();
-      const result = await Effect.runPromise(
-        routes
+      const response = yield* routes
+        .revokeWorkspaceAccess({
+          workspaceId: "ws_1",
+          payload: { ownerUserId: OWNER, secretIds: ["sec_vercel"] },
+        })
+        .pipe(Effect.provide(launchedLayer(egress)));
+      expect(response).toEqual({
+        workspaceId: "ws_1",
+        revocationWatermark: 1,
+        enforcement: "next-start",
+      });
+      expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
+        ["secret", "sec_vercel"],
+      ]);
+    }),
+  );
+
+  it.live(
+    "stores the revocation before the live proxy hears of it, and answers enforced once it confirms",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const admin = yield* Effect.promise(() => startAdminSocket(egress, 3));
+        egress.proxies.set("run_1", proxyRow(admin.socketPath));
+        const response = yield* routes
           .revokeWorkspaceAccess({
             workspaceId: "ws_1",
             payload: { ownerUserId: OWNER, hosts: ["api.vercel.com"] },
           })
-          .pipe(Effect.result, Effect.provide(launchedLayer(egress, { runtime }))),
-      );
-      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-        WorkspaceRuntimeRequirementUnsupportedError,
-      );
-      expect(egress.revocations).toEqual([]);
-      expect(egress.policies.size).toBe(0);
-    }
-    // A secret revocation there is stored, and holds from the next start.
-    const egress = memoryEgress();
-    const allowed = await Effect.runPromise(
-      routes
+          .pipe(Effect.provide(launchedLayer(egress)));
+        expect(response).toEqual({
+          workspaceId: "ws_1",
+          revocationWatermark: 1,
+          enforcement: "enforced",
+          closed: 3,
+        });
+        expect(admin.calls).toEqual([
+          {
+            method: "POST",
+            url: "/v1/revoke",
+            body: {
+              revocationWatermark: 1,
+              revokeSecretIds: [],
+              revokeHosts: ["api.vercel.com"],
+              revokeAll: false,
+            },
+            storedRevocations: 1,
+          },
+        ]);
+        expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBe(1);
+      }),
+  );
+
+  it.live(
+    "answers pending, with the revocation still stored, when the proxy's socket is gone",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const dir = yield* Effect.promise(() => tempDir("sealant-proxy-gone-"));
+        egress.proxies.set("run_1", proxyRow(join(dir, "proxy-admin.sock")));
+        const response = yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, secretIds: ["sec_vercel"] },
+          })
+          .pipe(Effect.provide(launchedLayer(egress)));
+        expect(response).toEqual({
+          workspaceId: "ws_1",
+          revocationWatermark: 1,
+          enforcement: "pending",
+        });
+        expect(egress.revocations).toHaveLength(1);
+        expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBeNull();
+      }),
+  );
+
+  it.live("does not push to the proxy of a run that is no longer up", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const admin = yield* Effect.promise(() => startAdminSocket(egress, 0));
+      egress.proxies.set("run_1", proxyRow(admin.socketPath));
+      const response = yield* routes
+        .revokeWorkspaceAccess({ workspaceId: "ws_1", payload: { ownerUserId: OWNER, all: true } })
+        .pipe(Effect.provide(launchedLayer(egress, { status: "stopped" })));
+      expect(response.enforcement).toBe("next-start");
+      expect(admin.calls).toEqual([]);
+    }),
+  );
+
+  it.live(
+    "revokes all on a Docker workspace with Docker inside: its secrets and the `all` row, no derived host",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        egress.policies.set("ws_1", {
+          workspaceId: "ws_1",
+          networkPolicy: standardPolicy("ph_1"),
+          brokeredSecrets: [vercelSecret()],
+          brokeredValuesSealed: null,
+          encryptionKeyId: null,
+          revocationWatermark: 0,
+          policyRevision: 1,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+        const response = yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, all: true },
+          })
+          .pipe(Effect.provide(launchedLayer(egress, { dockerInside: true })));
+        expect(response.revocationWatermark).toBe(1);
+        expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
+          ["secret", "sec_vercel"],
+          ["all", null],
+        ]);
+      }),
+  );
+
+  it.live("revokes every grant the stored policy holds when it revokes all", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      egress.policies.set("ws_1", {
+        workspaceId: "ws_1",
+        networkPolicy: standardPolicy("ph_1"),
+        brokeredSecrets: [vercelSecret()],
+        brokeredValuesSealed: null,
+        encryptionKeyId: null,
+        revocationWatermark: 0,
+        policyRevision: 0,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      });
+      yield* routes
+        .revokeWorkspaceAccess({ workspaceId: "ws_1", payload: { ownerUserId: OWNER, all: true } })
+        .pipe(Effect.provide(launchedLayer(egress)));
+      expect(egress.revocations.map((row) => [row.kind, row.target])).toEqual([
+        ["secret", "sec_vercel"],
+        ["host", "registry.npmjs.org"],
+        ["host", "api.vercel.com"],
+        ["all", null],
+      ]);
+    }),
+  );
+
+  it.live(
+    "sends every stored tombstone, so a revocation an earlier push missed goes with the next",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        // The first revocation's push is not confirmed: the proxy may not hold it.
+        const admin = yield* Effect.promise(() =>
+          startAdminSocket(egress, 0, (_call, index) =>
+            index === 0 ? { status: 500, error: "close_unconfirmed" } : undefined,
+          ),
+        );
+        egress.proxies.set("run_1", proxyRow(admin.socketPath));
+        const revoke = (payload: { secretIds?: string[]; hosts?: string[] }) =>
+          routes
+            .revokeWorkspaceAccess({
+              workspaceId: "ws_1",
+              payload: { ownerUserId: OWNER, ...payload },
+            })
+            .pipe(Effect.provide(launchedLayer(egress)));
+        expect((yield* revoke({ secretIds: ["sec_vercel"] })).enforcement).toBe("pending");
+        expect(yield* revoke({ hosts: ["API.Vercel.com."] })).toEqual({
+          workspaceId: "ws_1",
+          revocationWatermark: 2,
+          enforcement: "enforced",
+          closed: 0,
+        });
+        expect(admin.calls[1]?.body).toEqual({
+          revocationWatermark: 2,
+          revokeSecretIds: ["sec_vercel"],
+          revokeHosts: ["api.vercel.com"],
+          revokeAll: false,
+        });
+        expect(egress.proxies.get("run_1")?.confirmedRevocationWatermark).toBe(2);
+      }),
+  );
+
+  it.live(
+    "pushes the whole stored policy when the proxy holds a later watermark, and answers enforced once it takes it",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        egress.policies.set("ws_1", {
+          workspaceId: "ws_1",
+          networkPolicy: standardPolicy("ph_1"),
+          brokeredSecrets: [],
+          brokeredValuesSealed: null,
+          encryptionKeyId: null,
+          revocationWatermark: 0,
+          policyRevision: 4,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+        const admin = yield* Effect.promise(() =>
+          startAdminSocket(egress, 2, (call) =>
+            call.url === "/v1/revoke" ? { status: 409, error: "watermark_rollback" } : undefined,
+          ),
+        );
+        egress.proxies.set("run_1", proxyRow(admin.socketPath));
+        const serviceLayer = launchedLayer(egress);
+        yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, secretIds: ["sec_old"] },
+          })
+          .pipe(Effect.provide(serviceLayer));
+        const response = yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, hosts: ["registry.npmjs.org"] },
+          })
+          .pipe(Effect.provide(serviceLayer));
+        expect(response).toEqual({
+          workspaceId: "ws_1",
+          revocationWatermark: 2,
+          enforcement: "enforced",
+          closed: 2,
+        });
+        const put = admin.calls.at(-1);
+        expect(put).toMatchObject({ method: "PUT", url: "/v1/policy" });
+        expect(put?.body).toMatchObject({
+          policyHash: "ph_1",
+          revocationWatermark: 2,
+          revokedSecretIds: ["sec_old"],
+          revokedHosts: ["registry.npmjs.org"],
+        });
+        expect(egress.proxies.get("run_1")).toMatchObject({
+          confirmedPolicyHash: "ph_1",
+          confirmedPolicyRevision: 4,
+          confirmedRevocationWatermark: 2,
+        });
+      }),
+  );
+
+  it.live("refuses a host revocation on a runtime that runs no egress proxy, storing nothing", () =>
+    Effect.gen(function* () {
+      for (const runtime of ["k8s", "boat"] as const) {
+        const egress = memoryEgress();
+        const result = yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, hosts: ["api.vercel.com"] },
+          })
+          .pipe(Effect.result, Effect.provide(launchedLayer(egress, { runtime })));
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        expect(egress.revocations).toEqual([]);
+        expect(egress.policies.size).toBe(0);
+      }
+      // A secret revocation there is stored, and holds from the next start.
+      const egress = memoryEgress();
+      const allowed = yield* routes
         .revokeWorkspaceAccess({
           workspaceId: "ws_1",
           payload: { ownerUserId: OWNER, secretIds: ["sec_vercel"] },
         })
-        .pipe(Effect.provide(launchedLayer(egress, { runtime: "k8s" }))),
-    );
-    expect(allowed.enforcement).toBe("next-start");
-  });
+        .pipe(Effect.provide(launchedLayer(egress, { runtime: "k8s" })));
+      expect(allowed.enforcement).toBe("next-start");
+    }),
+  );
 
-  it("refuses a host revocation on a Docker workspace with Docker inside, which reaches out past the proxy", async () => {
-    const egress = memoryEgress();
-    const result = await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
-          workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, hosts: ["api.vercel.com"] },
-        })
-        .pipe(Effect.result, Effect.provide(launchedLayer(egress, { dockerInside: true }))),
-    );
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    expect(egress.revocations).toEqual([]);
-  });
+  it.live(
+    "refuses a host revocation on a Docker workspace with Docker inside, which reaches out past the proxy",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const result = yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, hosts: ["api.vercel.com"] },
+          })
+          .pipe(Effect.result, Effect.provide(launchedLayer(egress, { dockerInside: true })));
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        expect(egress.revocations).toEqual([]);
+      }),
+  );
 
-  it("refuses another owner's workspace as not found, storing nothing", async () => {
-    const egress = memoryEgress();
-    const result = await Effect.runPromise(
-      routes
+  it.live("refuses another owner's workspace as not found, storing nothing", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const result = yield* routes
         .revokeWorkspaceAccess({
           workspaceId: "ws_1",
           payload: { ownerUserId: "usr_other", all: true },
         })
-        .pipe(Effect.result, Effect.provide(launchedLayer(egress))),
-    );
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceNotFoundError);
-    expect(egress.revocations).toEqual([]);
-  });
+        .pipe(Effect.result, Effect.provide(launchedLayer(egress)));
+      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceNotFoundError);
+      expect(egress.revocations).toEqual([]);
+    }),
+  );
 });
 
 describe("applyWorkspaceNetworkPolicy", () => {
-  it("refuses a brokered secret on a runtime that runs no egress proxy, storing nothing", async () => {
-    const egress = memoryEgress();
-    const result = await Effect.runPromise(
-      routes
+  it.live("refuses a brokered secret on a runtime that runs no egress proxy, storing nothing", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const result = yield* routes
         .applyWorkspaceNetworkPolicy({
           workspaceId: "ws_1",
           payload: {
@@ -696,162 +711,166 @@ describe("applyWorkspaceNetworkPolicy", () => {
             brokeredSecretValues: { vercel: SECRET_VALUE },
           },
         })
-        .pipe(Effect.result, Effect.provide(launchedLayer(egress, { runtime: "k8s" }))),
-    );
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    expect(egress.policies.size).toBe(0);
-  });
+        .pipe(Effect.result, Effect.provide(launchedLayer(egress, { runtime: "k8s" })));
+      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+        WorkspaceRuntimeRequirementUnsupportedError,
+      );
+      expect(egress.policies.size).toBe(0);
+    }),
+  );
 
-  it("stores the policy with its values sealed and answers next-start when no proxy runs", async () => {
-    const egress = memoryEgress();
-    const response = await Effect.runPromise(
-      routes
-        .applyWorkspaceNetworkPolicy({
+  it.live(
+    "stores the policy with its values sealed and answers next-start when no proxy runs",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const response = yield* routes
+          .applyWorkspaceNetworkPolicy({
+            workspaceId: "ws_1",
+            payload: {
+              ownerUserId: OWNER,
+              networkPolicy: standardPolicy("ph_2"),
+              brokeredSecrets: [vercelSecret()],
+              brokeredSecretValues: { vercel: SECRET_VALUE },
+            },
+          })
+          .pipe(Effect.provide(launchedLayer(egress)));
+        expect(response).toEqual({
           workspaceId: "ws_1",
-          payload: {
-            ownerUserId: OWNER,
-            networkPolicy: standardPolicy("ph_2"),
-            brokeredSecrets: [vercelSecret()],
-            brokeredSecretValues: { vercel: SECRET_VALUE },
-          },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      policyHash: "ph_2",
-      revocationWatermark: 0,
-      enforcement: "next-start",
-    });
-    const stored = egress.policies.get("ws_1");
-    expect(stored?.networkPolicy).toEqual(standardPolicy("ph_2"));
-    expect(stored?.brokeredValuesSealed).not.toContain("vercel-real-secret");
-    const opened = await Effect.runPromise(
-      openBrokeredValues(cipher, stored?.brokeredValuesSealed),
-    );
-    expect(Redacted.value(opened)).toEqual({ vercel: SECRET_VALUE });
-  });
+          policyHash: "ph_2",
+          revocationWatermark: 0,
+          enforcement: "next-start",
+        });
+        const stored = egress.policies.get("ws_1");
+        expect(stored?.networkPolicy).toEqual(standardPolicy("ph_2"));
+        expect(stored?.brokeredValuesSealed).not.toContain("vercel-real-secret");
+        const opened = yield* openBrokeredValues(cipher, stored?.brokeredValuesSealed);
+        expect(Redacted.value(opened)).toEqual({ vercel: SECRET_VALUE });
+      }),
+  );
 
-  it("pushes the stored policy, revocations included, to the live proxy and records what it confirmed", async () => {
-    const egress = memoryEgress();
-    // The workspace already holds the secret's placeholder: only the proxy's side changes.
-    egress.policies.set("ws_1", {
-      workspaceId: "ws_1",
-      networkPolicy: standardPolicy("ph_1"),
-      brokeredSecrets: [vercelSecret()],
-      brokeredValuesSealed: null,
-      encryptionKeyId: null,
-      revocationWatermark: 0,
-      policyRevision: 0,
-      createdAt: new Date(0),
-      updatedAt: new Date(0),
-    });
-    const admin = await startAdminSocket(egress, 1);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    await Effect.runPromise(
-      routes
-        .revokeWorkspaceAccess({
+  it.live(
+    "pushes the stored policy, revocations included, to the live proxy and records what it confirmed",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        // The workspace already holds the secret's placeholder: only the proxy's side changes.
+        egress.policies.set("ws_1", {
           workspaceId: "ws_1",
-          payload: { ownerUserId: OWNER, secretIds: ["sec_old"] },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    const response = await Effect.runPromise(
-      routes
-        .applyWorkspaceNetworkPolicy({
+          networkPolicy: standardPolicy("ph_1"),
+          brokeredSecrets: [vercelSecret()],
+          brokeredValuesSealed: null,
+          encryptionKeyId: null,
+          revocationWatermark: 0,
+          policyRevision: 0,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        });
+        const admin = yield* Effect.promise(() => startAdminSocket(egress, 1));
+        egress.proxies.set("run_1", proxyRow(admin.socketPath));
+        yield* routes
+          .revokeWorkspaceAccess({
+            workspaceId: "ws_1",
+            payload: { ownerUserId: OWNER, secretIds: ["sec_old"] },
+          })
+          .pipe(Effect.provide(launchedLayer(egress)));
+        const response = yield* routes
+          .applyWorkspaceNetworkPolicy({
+            workspaceId: "ws_1",
+            payload: {
+              ownerUserId: OWNER,
+              networkPolicy: standardPolicy("ph_3"),
+              brokeredSecrets: [vercelSecret()],
+              brokeredSecretValues: { vercel: SECRET_VALUE },
+            },
+          })
+          .pipe(Effect.provide(launchedLayer(egress)));
+        expect(response).toEqual({
           workspaceId: "ws_1",
-          payload: {
-            ownerUserId: OWNER,
-            networkPolicy: standardPolicy("ph_3"),
-            brokeredSecrets: [vercelSecret()],
-            brokeredSecretValues: { vercel: SECRET_VALUE },
-          },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(response).toEqual({
-      workspaceId: "ws_1",
-      policyHash: "ph_3",
-      revocationWatermark: 1,
-      enforcement: "enforced",
-      closed: 1,
-    });
-    const put = admin.calls.find((call) => call.method === "PUT");
-    expect(put?.url).toBe("/v1/policy");
-    expect(put?.body).toMatchObject({
-      policyHash: "ph_3",
-      revocationWatermark: 1,
-      revokedSecretIds: ["sec_old"],
-      brokeredSecrets: [{ secretId: "sec_vercel", value: SECRET_VALUE }],
-    });
-    expect(egress.proxies.get("run_1")).toMatchObject({
-      confirmedPolicyHash: "ph_3",
-      confirmedRevocationWatermark: 1,
-    });
-  });
+          policyHash: "ph_3",
+          revocationWatermark: 1,
+          enforcement: "enforced",
+          closed: 1,
+        });
+        const put = admin.calls.find((call) => call.method === "PUT");
+        expect(put?.url).toBe("/v1/policy");
+        expect(put?.body).toMatchObject({
+          policyHash: "ph_3",
+          revocationWatermark: 1,
+          revokedSecretIds: ["sec_old"],
+          brokeredSecrets: [{ secretId: "sec_vercel", value: SECRET_VALUE }],
+        });
+        expect(egress.proxies.get("run_1")).toMatchObject({
+          confirmedPolicyHash: "ph_3",
+          confirmedRevocationWatermark: 1,
+        });
+      }),
+  );
 });
 
 describe("applyWorkspaceNetworkPolicy · what a live proxy can take", () => {
   const apply = (egress: MemoryEgress, value: string) =>
-    Effect.runPromise(
-      routes
-        .applyWorkspaceNetworkPolicy({
+    routes
+      .applyWorkspaceNetworkPolicy({
+        workspaceId: "ws_1",
+        payload: {
+          ownerUserId: OWNER,
+          networkPolicy: standardPolicy("ph_5"),
+          brokeredSecrets: [vercelSecret()],
+          brokeredSecretValues: { vercel: value },
+        },
+      })
+      .pipe(Effect.provide(launchedLayer(egress)));
+
+  it.live(
+    "answers next-start for a brokered secret new to the workspace, though the proxy took it",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const admin = yield* Effect.promise(() => startAdminSocket(egress, 1));
+        egress.proxies.set("run_1", proxyRow(admin.socketPath));
+        expect(yield* apply(egress, SECRET_VALUE)).toEqual({
           workspaceId: "ws_1",
-          payload: {
-            ownerUserId: OWNER,
-            networkPolicy: standardPolicy("ph_5"),
-            brokeredSecrets: [vercelSecret()],
-            brokeredSecretValues: { vercel: value },
-          },
-        })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
+          policyHash: "ph_5",
+          revocationWatermark: 0,
+          enforcement: "next-start",
+        });
+        expect(admin.calls.map((call) => [call.method, call.url])).toEqual([["PUT", "/v1/policy"]]);
+        expect(egress.proxies.get("run_1")?.confirmedPolicyHash).toBe("ph_5");
+      }),
+  );
 
-  it("answers next-start for a brokered secret new to the workspace, though the proxy took it", async () => {
-    const egress = memoryEgress();
-    const admin = await startAdminSocket(egress, 1);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    expect(await apply(egress, SECRET_VALUE)).toEqual({
-      workspaceId: "ws_1",
-      policyHash: "ph_5",
-      revocationWatermark: 0,
-      enforcement: "next-start",
-    });
-    expect(admin.calls.map((call) => [call.method, call.url])).toEqual([["PUT", "/v1/policy"]]);
-    expect(egress.proxies.get("run_1")?.confirmedPolicyHash).toBe("ph_5");
-  });
-
-  it("enforces a rotated value at once, and records the revision the proxy confirmed", async () => {
-    const egress = memoryEgress();
-    // Applied while no proxy ran: the workspace boots with the secret's placeholder.
-    await apply(egress, SECRET_VALUE);
-    const admin = await startAdminSocket(egress, 1);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const rotated = await apply(egress, "Bearer vercel-rotated");
-    expect(rotated.enforcement).toBe("enforced");
-    expect(admin.calls[0]?.body).toMatchObject({
-      brokeredSecrets: [{ secretId: "sec_vercel", value: "Bearer vercel-rotated" }],
-    });
-    // Same policy hash as before: only the revision (first write 1, the rotation 2) tells the
-    // proxy has the new value.
-    expect(egress.policies.get("ws_1")?.policyRevision).toBe(2);
-    expect(egress.proxies.get("run_1")).toMatchObject({
-      confirmedPolicyHash: "ph_5",
-      confirmedPolicyRevision: 2,
-    });
-  });
+  it.live("enforces a rotated value at once, and records the revision the proxy confirmed", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      // Applied while no proxy ran: the workspace boots with the secret's placeholder.
+      yield* apply(egress, SECRET_VALUE);
+      const admin = yield* Effect.promise(() => startAdminSocket(egress, 1));
+      egress.proxies.set("run_1", proxyRow(admin.socketPath));
+      const rotated = yield* apply(egress, "Bearer vercel-rotated");
+      expect(rotated.enforcement).toBe("enforced");
+      expect(admin.calls[0]?.body).toMatchObject({
+        brokeredSecrets: [{ secretId: "sec_vercel", value: "Bearer vercel-rotated" }],
+      });
+      // Same policy hash as before: only the revision (first write 1, the rotation 2) tells the
+      // proxy has the new value.
+      expect(egress.policies.get("ws_1")?.policyRevision).toBe(2);
+      expect(egress.proxies.get("run_1")).toMatchObject({
+        confirmedPolicyHash: "ph_5",
+        confirmedPolicyRevision: 2,
+      });
+    }),
+  );
 });
 
 describe("getWorkspaceNetworkPolicy", () => {
-  it("returns the stored policy, every revocation and what the proxy last confirmed", async () => {
-    const egress = memoryEgress();
-    const admin = await startAdminSocket(egress, 0);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const layer = launchedLayer(egress);
-    await Effect.runPromise(
-      Effect.gen(function* () {
+  it.live("returns the stored policy, every revocation and what the proxy last confirmed", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const admin = yield* Effect.promise(() => startAdminSocket(egress, 0));
+      egress.proxies.set("run_1", proxyRow(admin.socketPath));
+      const serviceLayer = launchedLayer(egress);
+      yield* Effect.gen(function* () {
         yield* routes.applyWorkspaceNetworkPolicy({
           workspaceId: "ws_1",
           payload: { ownerUserId: OWNER, networkPolicy: standardPolicy("ph_4") },
@@ -860,45 +879,43 @@ describe("getWorkspaceNetworkPolicy", () => {
           workspaceId: "ws_1",
           payload: { ownerUserId: OWNER, hosts: ["registry.npmjs.org"], all: true },
         });
-      }).pipe(Effect.provide(layer)),
-    );
-    const read = await Effect.runPromise(
-      routes
+      }).pipe(Effect.provide(serviceLayer));
+      const read = yield* routes
         .getWorkspaceNetworkPolicy({ workspaceId: "ws_1", query: { ownerUserId: OWNER } })
-        .pipe(Effect.provide(layer)),
-    );
-    expect(read).toEqual({
-      workspaceId: "ws_1",
-      networkPolicy: standardPolicy("ph_4"),
-      brokeredSecrets: [],
-      revocationWatermark: 1,
-      revocations: [
-        {
-          revocationWatermark: 1,
-          kind: "host",
-          target: "registry.npmjs.org",
-          revokedAt: "2026-11-24T10:00:00.000Z",
-        },
-        { revocationWatermark: 1, kind: "all", revokedAt: "2026-11-24T10:00:00.000Z" },
-      ],
-      proxy: { runId: "run_1", confirmedPolicyHash: "ph_4", confirmedRevocationWatermark: 1 },
-    });
-  });
+        .pipe(Effect.provide(serviceLayer));
+      expect(read).toEqual({
+        workspaceId: "ws_1",
+        networkPolicy: standardPolicy("ph_4"),
+        brokeredSecrets: [],
+        revocationWatermark: 1,
+        revocations: [
+          {
+            revocationWatermark: 1,
+            kind: "host",
+            target: "registry.npmjs.org",
+            revokedAt: "2026-11-24T10:00:00.000Z",
+          },
+          { revocationWatermark: 1, kind: "all", revokedAt: "2026-11-24T10:00:00.000Z" },
+        ],
+        proxy: { runId: "run_1", confirmedPolicyHash: "ph_4", confirmedRevocationWatermark: 1 },
+      });
+    }),
+  );
 
-  it("reads a workspace created without a policy as no policy and no revocations", async () => {
-    const egress = memoryEgress();
-    const read = await Effect.runPromise(
-      routes
+  it.live("reads a workspace created without a policy as no policy and no revocations", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const read = yield* routes
         .getWorkspaceNetworkPolicy({ workspaceId: "ws_1", query: { ownerUserId: OWNER } })
-        .pipe(Effect.provide(launchedLayer(egress))),
-    );
-    expect(read).toEqual({
-      workspaceId: "ws_1",
-      brokeredSecrets: [],
-      revocationWatermark: 0,
-      revocations: [],
-    });
-  });
+        .pipe(Effect.provide(launchedLayer(egress)));
+      expect(read).toEqual({
+        workspaceId: "ws_1",
+        brokeredSecrets: [],
+        revocationWatermark: 0,
+        revocations: [],
+      });
+    }),
+  );
 });
 
 describe("createWorkspace · network policy and brokered secrets", () => {
@@ -1030,90 +1047,98 @@ describe("createWorkspace · network policy and brokered secrets", () => {
   });
 
   const create = (egress: MemoryEgress, state: CreateState, body: CreateWorkspaceRequest) =>
-    Effect.runPromise(
-      workspaces
-        .createWorkspace({ payload: body, headers: {} })
-        .pipe(
-          Effect.result,
-          Effect.provide(
-            Layer.merge(
-              createLayer(egress, state),
-              testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
-            ),
+    workspaces
+      .createWorkspace({ payload: body, headers: {} })
+      .pipe(
+        Effect.result,
+        Effect.provide(
+          Layer.merge(
+            createLayer(egress, state),
+            testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
           ),
         ),
-    );
+      );
 
-  it("stores the policy with the values sealed, never in the spec, before the launch is published", async () => {
-    const egress = memoryEgress();
-    const state: CreateState = {};
-    const result = await create(
-      egress,
-      state,
-      payload({ brokeredSecrets: [vercelSecret()], values: { vercel: SECRET_VALUE } }),
-    );
-    expect(Result.isSuccess(result)).toBe(true);
-    const workspaceId = Result.isSuccess(result) ? result.success.workspaceId : "";
-    const stored = egress.policies.get(workspaceId);
-    expect(stored?.networkPolicy).toEqual(standardPolicy("ph_create"));
-    expect(stored?.brokeredSecrets).toEqual([vercelSecret()]);
-    expect(stored?.brokeredValuesSealed).not.toContain("vercel-real-secret");
-    const opened = await Effect.runPromise(
-      openBrokeredValues(cipher, stored?.brokeredValuesSealed),
-    );
-    expect(Redacted.value(opened)).toEqual({ vercel: SECRET_VALUE });
-    expect(JSON.stringify(state.job)).not.toContain("vercel-real-secret");
-    expect(JSON.stringify(state.snapshot)).not.toContain("vercel-real-secret");
-    expect(state.published).toBeDefined();
-  });
-
-  it("refuses a brokered secret with no value, storing and publishing nothing", async () => {
-    const egress = memoryEgress();
-    const state: CreateState = {};
-    const result = await create(egress, state, payload({ brokeredSecrets: [vercelSecret()] }));
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceBadRequestError);
-    expect(egress.policies.size).toBe(0);
-    expect(state.published).toBeUndefined();
-  });
-
-  it("refuses a brokered secret whose variable secretEnv also sets", async () => {
-    const egress = memoryEgress();
-    const state: CreateState = {};
-    const result = await create(
-      egress,
-      state,
-      payload({
-        brokeredSecrets: [vercelSecret()],
-        values: { vercel: SECRET_VALUE },
-        secretEnv: { VERCEL_TOKEN: "plain" },
+  it.live(
+    "stores the policy with the values sealed, never in the spec, before the launch is published",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const state: CreateState = {};
+        const result = yield* create(
+          egress,
+          state,
+          payload({ brokeredSecrets: [vercelSecret()], values: { vercel: SECRET_VALUE } }),
+        );
+        expect(Result.isSuccess(result)).toBe(true);
+        const workspaceId = Result.isSuccess(result) ? result.success.workspaceId : "";
+        const stored = egress.policies.get(workspaceId);
+        expect(stored?.networkPolicy).toEqual(standardPolicy("ph_create"));
+        expect(stored?.brokeredSecrets).toEqual([vercelSecret()]);
+        expect(stored?.brokeredValuesSealed).not.toContain("vercel-real-secret");
+        const opened = yield* openBrokeredValues(cipher, stored?.brokeredValuesSealed);
+        expect(Redacted.value(opened)).toEqual({ vercel: SECRET_VALUE });
+        expect(JSON.stringify(state.job)).not.toContain("vercel-real-secret");
+        expect(JSON.stringify(state.snapshot)).not.toContain("vercel-real-secret");
+        expect(state.published).toBeDefined();
       }),
-    );
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceBadRequestError);
-    expect(egress.policies.size).toBe(0);
-    expect(state.published).toBeUndefined();
-  });
+  );
 
-  it("refuses a brokered secret on a runtime that runs no egress proxy, from the runtime table", async () => {
-    const egress = memoryEgress();
-    const refused = await create(
-      egress,
-      {},
-      payload({
-        runtime: "k8s",
-        brokeredSecrets: [vercelSecret()],
-        values: { vercel: SECRET_VALUE },
+  it.live("refuses a brokered secret with no value, storing and publishing nothing", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const state: CreateState = {};
+      const result = yield* create(egress, state, payload({ brokeredSecrets: [vercelSecret()] }));
+      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceBadRequestError);
+      expect(egress.policies.size).toBe(0);
+      expect(state.published).toBeUndefined();
+    }),
+  );
+
+  it.live("refuses a brokered secret whose variable secretEnv also sets", () =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const state: CreateState = {};
+      const result = yield* create(
+        egress,
+        state,
+        payload({
+          brokeredSecrets: [vercelSecret()],
+          values: { vercel: SECRET_VALUE },
+          secretEnv: { VERCEL_TOKEN: "plain" },
+        }),
+      );
+      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(WorkspaceBadRequestError);
+      expect(egress.policies.size).toBe(0);
+      expect(state.published).toBeUndefined();
+    }),
+  );
+
+  it.live(
+    "refuses a brokered secret on a runtime that runs no egress proxy, from the runtime table",
+    () =>
+      Effect.gen(function* () {
+        const egress = memoryEgress();
+        const refused = yield* create(
+          egress,
+          {},
+          payload({
+            runtime: "k8s",
+            brokeredSecrets: [vercelSecret()],
+            values: { vercel: SECRET_VALUE },
+          }),
+        );
+        expect(Result.isFailure(refused) && refused.failure).toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        // The same create without the secret is not refused for its runtime.
+        const unbrokered = yield* create(memoryEgress(), {}, payload({ runtime: "k8s" }));
+        expect(Result.isFailure(unbrokered) && unbrokered.failure).not.toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        expect(egress.policies.size).toBe(0);
       }),
-    );
-    expect(Result.isFailure(refused) && refused.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    // The same create without the secret is not refused for its runtime.
-    const unbrokered = await create(memoryEgress(), {}, payload({ runtime: "k8s" }));
-    expect(Result.isFailure(unbrokered) && unbrokered.failure).not.toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    expect(egress.policies.size).toBe(0);
-  });
+  );
 });
 
 /** A restricted policy that lets one host out on `ports`. */
@@ -1124,12 +1149,12 @@ const restrictedOn = (policyHash: string, ports: number[]): NetworkPolicy => ({
 });
 
 describe("applyWorkspaceNetworkPolicy · a running host VM's own firewall (review R2)", () => {
-  const apply = async (networkPolicy: NetworkPolicy) => {
-    const egress = memoryEgress();
-    const admin = await startAdminSocket(egress, 0);
-    egress.proxies.set("run_1", proxyRow(admin.socketPath));
-    const response = await Effect.runPromise(
-      routes
+  const apply = (networkPolicy: NetworkPolicy) =>
+    Effect.gen(function* () {
+      const egress = memoryEgress();
+      const admin = yield* Effect.promise(() => startAdminSocket(egress, 0));
+      egress.proxies.set("run_1", proxyRow(admin.socketPath));
+      const response = yield* routes
         .applyWorkspaceNetworkPolicy({
           workspaceId: "ws_1",
           payload: { ownerUserId: OWNER, networkPolicy },
@@ -1141,22 +1166,31 @@ describe("applyWorkspaceNetworkPolicy · a running host VM's own firewall (revie
               runnerEgress: { mode: "restricted", allowTcpPorts: [5432] },
             }),
           ),
-        ),
-    );
-    return { response, admin };
-  };
+        );
+      return { response, admin };
+    });
 
-  it("answers next-start for a port the runner drops, though the proxy took it", async () => {
-    const { response, admin } = await apply(restrictedOn("ph_22", [22]));
-    expect(response.enforcement).toBe("next-start");
-    expect(admin.calls.map((call) => [call.method, call.url])).toEqual([["PUT", "/v1/policy"]]);
-  });
+  it.live("answers next-start for a port the runner drops, though the proxy took it", () =>
+    Effect.gen(function* () {
+      const { response, admin } = yield* apply(restrictedOn("ph_22", [22]));
+      expect(response.enforcement).toBe("next-start");
+      expect(admin.calls.map((call) => [call.method, call.url])).toEqual([["PUT", "/v1/policy"]]);
+    }),
+  );
 
-  it("answers next-start for standard egress on a restricted runner", async () => {
-    expect((await apply(standardPolicy("ph_std"))).response.enforcement).toBe("next-start");
-  });
+  it.live("answers next-start for standard egress on a restricted runner", () =>
+    Effect.gen(function* () {
+      expect((yield* apply(standardPolicy("ph_std"))).response.enforcement).toBe("next-start");
+    }),
+  );
 
-  it("enforces a narrower policy at once: the proxy refuses what the runner still forwards", async () => {
-    expect((await apply(restrictedOn("ph_narrow", [5432]))).response.enforcement).toBe("enforced");
-  });
+  it.live(
+    "enforces a narrower policy at once: the proxy refuses what the runner still forwards",
+    () =>
+      Effect.gen(function* () {
+        expect((yield* apply(restrictedOn("ph_narrow", [5432]))).response.enforcement).toBe(
+          "enforced",
+        );
+      }),
+  );
 });

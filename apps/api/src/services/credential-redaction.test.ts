@@ -2,6 +2,7 @@ import { createServer, type Server } from "node:http";
 import { format, inspect, types } from "node:util";
 
 import { NodeHttpServer } from "@effect/platform-node";
+import { afterEach, beforeAll, describe, expect, it, vi } from "@effect/vitest";
 /**
  * No credential the API receives or sends reaches a span, a log line or an error report. Each case
  * is served as the API serves it (the router with its request tracer and request logger), with a
@@ -54,7 +55,6 @@ import {
   HttpServerResponse,
 } from "effect/http";
 import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { testApiEnv, testApiServices } from "../config/api-env.fixture.js";
 import { RequestRefusalLayer } from "../routes/request-refusal.js";
@@ -252,10 +252,10 @@ const observers = (redacted: boolean) => {
     Logger.layer([logger]),
     ErrorReporter.layer([reporter]),
   );
-  const layer = redacted
+  const serviceLayer = redacted
     ? redaction.CredentialRedactionLayer.pipe(Layer.provideMerge(recording))
     : recording;
-  return { layer, lines };
+  return { layer: serviceLayer, lines };
 };
 
 let disposers: Array<() => Promise<void>> = [];
@@ -365,49 +365,48 @@ describe("a credential in a request's URL", () => {
  * service-key gate, the process's own loggers (and every built-in format beside them) printing to
  * the console, all beneath `CredentialRedactionLayer`. What the console receives is the process log.
  */
-const serveOverTcp = async (
-  app: Layer.Layer<never, never, HttpRouter.HttpRouter>,
-  redacted: boolean,
-) => {
-  const { servicePrincipalMiddleware, makeServicePrincipals } =
-    await import("./service-principals.js");
-  const printed: string[] = [];
-  const print = (...args: unknown[]) => {
-    printed.push(format(...args));
-  };
-  const spies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((method) =>
-    vi.spyOn(console, method).mockImplementation(print),
-  );
-  const loggers = Logger.layer(
-    [Logger.consoleJson, Logger.consoleLogFmt, Logger.consolePretty({ colors: false })],
-    { mergeWithExisting: true },
-  );
-  let server: Server | undefined;
-  const layer = HttpRouter.serve(app, {
-    middleware: servicePrincipalMiddleware(makeServicePrincipals(MARKER), GATEWAY_MARKER),
-  }).pipe(
-    Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })),
-    Layer.provide(redacted ? redaction.CredentialRedactionLayer : Layer.empty),
-    Layer.provide(loggers),
-  );
-  const scope = Effect.runSync(Scope.make());
-  await Effect.runPromise(Layer.buildWithScope(layer, scope));
-  const address = server?.address();
-  if (typeof address !== "object" || address === null) throw new Error("expected a TCP address");
-  disposers.push(async () => {
-    await Effect.runPromise(Scope.close(scope, Exit.void));
-    for (const spy of spies) spy.mockRestore();
-  });
-  const send = async (path: string) => {
-    const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
-      headers: { authorization: `Bearer ${MARKER}` },
+const serveOverTcp = (app: Layer.Layer<never, never, HttpRouter.HttpRouter>, redacted: boolean) =>
+  Effect.gen(function* () {
+    const { servicePrincipalMiddleware, makeServicePrincipals } = yield* Effect.promise(
+      () => import("./service-principals.js"),
+    );
+    const printed: string[] = [];
+    const print = (...args: unknown[]) => {
+      printed.push(format(...args));
+    };
+    const spies = (["log", "info", "warn", "error", "debug", "trace"] as const).map((method) =>
+      vi.spyOn(console, method).mockImplementation(print),
+    );
+    const loggers = Logger.layer(
+      [Logger.consoleJson, Logger.consoleLogFmt, Logger.consolePretty({ colors: false })],
+      { mergeWithExisting: true },
+    );
+    let server: Server | undefined;
+    const serviceLayer = HttpRouter.serve(app, {
+      middleware: servicePrincipalMiddleware(makeServicePrincipals(MARKER), GATEWAY_MARKER),
+    }).pipe(
+      Layer.provideMerge(NodeHttpServer.layer(() => (server = createServer()), { port: 0 })),
+      Layer.provide(redacted ? redaction.CredentialRedactionLayer : Layer.empty),
+      Layer.provide(loggers),
+    );
+    const scope = Effect.runSync(Scope.make());
+    yield* Layer.buildWithScope(serviceLayer, scope);
+    const address = server?.address();
+    if (typeof address !== "object" || address === null) throw new Error("expected a TCP address");
+    disposers.push(async () => {
+      await Effect.runPromise(Scope.close(scope, Exit.void));
+      for (const spy of spies) spy.mockRestore();
     });
-    await response.text();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    return response.status;
-  };
-  return { send, printed };
-};
+    const send = async (path: string) => {
+      const response = await fetch(`http://127.0.0.1:${address.port}${path}`, {
+        headers: { authorization: `Bearer ${MARKER}` },
+      });
+      await response.text();
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return response.status;
+    };
+    return { send, printed };
+  });
 
 describe("what the API process prints", () => {
   const key = ["sk", "proj", `FAKE${"O".repeat(35)}O101`].join("-");
@@ -441,21 +440,26 @@ describe("what the API process prints", () => {
     ["/v1/probe", 200],
   ] as const;
 
-  it("carries no provider key from a request's path or an unnamed parameter, nor from a log's annotations or span", async () => {
-    const server = await serveOverTcp(app(), true);
-    for (const [path, status] of requests) expect(await server.send(path)).toBe(status);
-    const printed = server.printed.join("\n");
-    expect(printed).toContain("http.url");
-    expect(printed).not.toContain(key);
-    expect(printed).not.toContain(MARKER);
-    expect(printed).toContain("/v1/no-such/REDACTED");
-    expect(printed).toContain("probe REDACTED");
-    expect(printed).not.toContain("fake-plain-value");
+  it.live(
+    "carries no provider key from a request's path or an unnamed parameter, nor from a log's annotations or span",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* serveOverTcp(app(), true);
+        for (const [path, status] of requests)
+          expect(yield* Effect.promise(() => server.send(path))).toBe(status);
+        const printed = server.printed.join("\n");
+        expect(printed).toContain("http.url");
+        expect(printed).not.toContain(key);
+        expect(printed).not.toContain(MARKER);
+        expect(printed).toContain("/v1/no-such/REDACTED");
+        expect(printed).toContain("probe REDACTED");
+        expect(printed).not.toContain("fake-plain-value");
 
-    const control = await serveOverTcp(app(), false);
-    for (const [path] of requests) await control.send(path);
-    expect(control.printed.join("\n")).toContain(key);
-  });
+        const control = yield* serveOverTcp(app(), false);
+        for (const [path] of requests) yield* Effect.promise(() => control.send(path));
+        expect(control.printed.join("\n")).toContain(key);
+      }),
+  );
 
   it("gives no span a provider key in its name, links or attributes", async () => {
     const bearer = { headers: { authorization: `Bearer ${MARKER}` } };
@@ -949,37 +953,39 @@ describe("observe", () => {
       text.includes(SECRET),
     );
 
-  it("gives an HTTP error's request as plain, redacted data, never the live request", async () => {
-    const serverError = new HttpServerError.HttpServerError({
-      reason: new HttpServerError.RequestParseError({
-        request: HttpServerRequest.fromWeb(
-          new Request(`http://localhost/v1/sessions/s/attach?ownerUserId=u&token=${SECRET}`, {
-            headers: { authorization: `Bearer ${SECRET}`, "x-sealant-gateway-token": SECRET },
-          }),
-        ),
-        description: "not an upgradeable ServerRequest",
-      }),
-    });
-    expect(leaks(serverError)).toBe(true);
-    const copy = redaction.observe(serverError);
-    // Observers get the plain form: its name and tag, never the class with its live request.
-    expect(copy).toMatchObject({ name: "HttpServerError", _tag: "HttpServerError" });
-    expectPlainData(copy);
-    expect(leaks(copy)).toBe(false);
-    expect(safeJson(copy)).toContain("token=REDACTED");
+  it.live("gives an HTTP error's request as plain, redacted data, never the live request", () =>
+    Effect.gen(function* () {
+      const serverError = new HttpServerError.HttpServerError({
+        reason: new HttpServerError.RequestParseError({
+          request: HttpServerRequest.fromWeb(
+            new Request(`http://localhost/v1/sessions/s/attach?ownerUserId=u&token=${SECRET}`, {
+              headers: { authorization: `Bearer ${SECRET}`, "x-sealant-gateway-token": SECRET },
+            }),
+          ),
+          description: "not an upgradeable ServerRequest",
+        }),
+      });
+      expect(leaks(serverError)).toBe(true);
+      const copy = redaction.observe(serverError);
+      // Observers get the plain form: its name and tag, never the class with its live request.
+      expect(copy).toMatchObject({ name: "HttpServerError", _tag: "HttpServerError" });
+      expectPlainData(copy);
+      expect(leaks(copy)).toBe(false);
+      expect(safeJson(copy)).toContain("token=REDACTED");
 
-    const exit = await Effect.runPromiseExit(
-      HttpClient.get(`http://127.0.0.1:1/control?token=${SECRET}`).pipe(
-        Effect.provide(FetchHttpClient.layer),
-      ),
-    );
-    if (!Exit.isFailure(exit)) throw new Error("expected the request to fail");
-    const clientError = Cause.squash(exit.cause);
-    expect(leaks(clientError)).toBe(true);
-    expect(leaks(redaction.observe(clientError))).toBe(false);
-    // The effect's own error is untouched.
-    expect(leaks(clientError)).toBe(true);
-  });
+      const exit = yield* Effect.exit(
+        HttpClient.get(`http://127.0.0.1:1/control?token=${SECRET}`).pipe(
+          Effect.provide(FetchHttpClient.layer),
+        ),
+      );
+      if (!Exit.isFailure(exit)) throw new Error("expected the request to fail");
+      const clientError = Cause.squash(exit.cause);
+      expect(leaks(clientError)).toBe(true);
+      expect(leaks(redaction.observe(clientError))).toBe(false);
+      // The effect's own error is untouched.
+      expect(leaks(clientError)).toBe(true);
+    }),
+  );
 
   it("redacts a repeated reference each time, and what lies too deep as a placeholder", () => {
     const shared = { url: `https://example.com/x?token=${SECRET}` };
@@ -1103,71 +1109,79 @@ describe("redactCredentialsInText", () => {
 });
 
 describe("observeCause", () => {
-  it("keeps a reason's trace annotations", async () => {
-    const exit = await Effect.runPromiseExit(
-      Effect.fail(new Error(`GET https://example.com/x?token=${MARKER}`)).pipe(
-        Effect.withSpan("Review.probe"),
-      ),
-    );
-    if (!Exit.isFailure(exit)) throw new Error("expected a failure");
-    const redacted = redaction.observeCause(exit.cause);
-    expect(Cause.pretty(redacted)).not.toContain(MARKER);
-    expect(Cause.pretty(redacted)).toContain("Review.probe");
-    expect(redacted.reasons[0]?.annotations.size).toBe(exit.cause.reasons[0]?.annotations.size);
-  });
+  it.live("keeps a reason's trace annotations", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        Effect.fail(new Error(`GET https://example.com/x?token=${MARKER}`)).pipe(
+          Effect.withSpan("Review.probe"),
+        ),
+      );
+      if (!Exit.isFailure(exit)) throw new Error("expected a failure");
+      const redacted = redaction.observeCause(exit.cause);
+      expect(Cause.pretty(redacted)).not.toContain(MARKER);
+      expect(Cause.pretty(redacted)).toContain("Review.probe");
+      expect(redacted.reasons[0]?.annotations.size).toBe(exit.cause.reasons[0]?.annotations.size);
+    }),
+  );
 });
 
 describe("a reporter beneath the redaction", () => {
-  it("gets one report per report, however many sensitive failures it holds", async () => {
-    const run = async (redacted: boolean) => {
-      const reports: string[] = [];
-      const recorder = ErrorReporter.make(({ error }) => {
-        reports.push(error.message);
-      });
-      const reporters = redacted ? [redaction.redactingReporter(recorder)] : [recorder];
-      await Effect.runPromiseExit(
-        Effect.failCause(
-          Cause.combine(
-            Cause.fail(new Error(`first https://a.example/?token=${MARKER}`)),
-            Cause.fail(new Error(`second https://b.example/?token=${MARKER}`)),
-          ),
-        ).pipe(Effect.withErrorReporting, Effect.provide(ErrorReporter.layer(reporters))),
-      );
-      return reports;
-    };
-    const plain = await run(false);
-    const redacted = await run(true);
-    expect(plain).toHaveLength(2);
-    expect(redacted).toHaveLength(plain.length);
-    expect(redacted.join("\n")).not.toContain(MARKER);
-  });
+  it.live("gets one report per report, however many sensitive failures it holds", () =>
+    Effect.gen(function* () {
+      const run = (redacted: boolean) =>
+        Effect.gen(function* () {
+          const reports: string[] = [];
+          const recorder = ErrorReporter.make(({ error }) => {
+            reports.push(error.message);
+          });
+          const reporters = redacted ? [redaction.redactingReporter(recorder)] : [recorder];
+          yield* Effect.exit(
+            Effect.failCause(
+              Cause.combine(
+                Cause.fail(new Error(`first https://a.example/?token=${MARKER}`)),
+                Cause.fail(new Error(`second https://b.example/?token=${MARKER}`)),
+              ),
+            ).pipe(Effect.withErrorReporting, Effect.provide(ErrorReporter.layer(reporters))),
+          );
+          return reports;
+        });
+      const plain = yield* run(false);
+      const redacted = yield* run(true);
+      expect(plain).toHaveLength(2);
+      expect(redacted).toHaveLength(plain.length);
+      expect(redacted.join("\n")).not.toContain(MARKER);
+    }),
+  );
 
-  it("reads the log annotations and log spans of the fiber it is given observed", async () => {
-    const key = ["sk", "proj", `FAKE${"O".repeat(35)}O202`].join("-");
-    const run = async (redacted: boolean) => {
-      const reports: string[] = [];
-      const recorder = ErrorReporter.make(({ fiber }) => {
-        const annotations = fiber.getRef(References.CurrentLogAnnotations);
-        const spans = fiber.getRef(References.CurrentLogSpans);
-        reports.push(inspect({ annotations, spans }, { depth: 12 }));
-      });
-      const reporters = redacted ? [redaction.redactingReporter(recorder)] : [recorder];
-      await Effect.runPromiseExit(
-        Effect.fail(new Error("failed")).pipe(
-          Effect.withErrorReporting,
-          Effect.annotateLogs({ request: { path: `/v1/no-such/${key}` } }),
-          Effect.withLogSpan(`span ${key}`),
-          Effect.provide(ErrorReporter.layer(reporters)),
-        ),
-      );
-      return reports.join("\n");
-    };
-    expect(await run(false)).toContain(key);
-    const redacted = await run(true);
-    expect(redacted).toContain("/v1/no-such/REDACTED");
-    expect(redacted).toContain("span REDACTED");
-    expect(redacted).not.toContain(key);
-  });
+  it.live("reads the log annotations and log spans of the fiber it is given observed", () =>
+    Effect.gen(function* () {
+      const key = ["sk", "proj", `FAKE${"O".repeat(35)}O202`].join("-");
+      const run = (redacted: boolean) =>
+        Effect.gen(function* () {
+          const reports: string[] = [];
+          const recorder = ErrorReporter.make(({ fiber }) => {
+            const annotations = fiber.getRef(References.CurrentLogAnnotations);
+            const spans = fiber.getRef(References.CurrentLogSpans);
+            reports.push(inspect({ annotations, spans }, { depth: 12 }));
+          });
+          const reporters = redacted ? [redaction.redactingReporter(recorder)] : [recorder];
+          yield* Effect.exit(
+            Effect.fail(new Error("failed")).pipe(
+              Effect.withErrorReporting,
+              Effect.annotateLogs({ request: { path: `/v1/no-such/${key}` } }),
+              Effect.withLogSpan(`span ${key}`),
+              Effect.provide(ErrorReporter.layer(reporters)),
+            ),
+          );
+          return reports.join("\n");
+        });
+      expect(yield* run(false)).toContain(key);
+      const redacted = yield* run(true);
+      expect(redacted).toContain("/v1/no-such/REDACTED");
+      expect(redacted).toContain("span REDACTED");
+      expect(redacted).not.toContain(key);
+    }),
+  );
 });
 
 /** Whether `value` is plain data all the way down: primitives, plain arrays and plain objects. */
@@ -1266,27 +1280,29 @@ describe("what an observer receives", () => {
     expect(leaks(observed)).toBe(false);
   });
 
-  it("gets every reason's annotations observed, even when its failure held nothing", async () => {
-    const reason = Cause.makeFailReason(new Error("benign")).annotate(
-      Context.makeUnsafe(
-        new Map<string, unknown>([
-          ["url", `https://example.com/?token=${SECRET}`],
-          ["authorization", SECRET],
-        ]),
-      ),
-    );
-    const observed = redaction.observeCause(Cause.fromReasons([reason]));
-    const annotations = observed.reasons[0]?.annotations;
-    expect(annotations?.get("url")).toBe("https://example.com/?token=REDACTED");
-    expect(annotations?.get("authorization")).toBe("REDACTED");
+  it.live("gets every reason's annotations observed, even when its failure held nothing", () =>
+    Effect.gen(function* () {
+      const reason = Cause.makeFailReason(new Error("benign")).annotate(
+        Context.makeUnsafe(
+          new Map<string, unknown>([
+            ["url", `https://example.com/?token=${SECRET}`],
+            ["authorization", SECRET],
+          ]),
+        ),
+      );
+      const observed = redaction.observeCause(Cause.fromReasons([reason]));
+      const annotations = observed.reasons[0]?.annotations;
+      expect(annotations?.get("url")).toBe("https://example.com/?token=REDACTED");
+      expect(annotations?.get("authorization")).toBe("REDACTED");
 
-    // The logical trace still prints.
-    const exit = await Effect.runPromiseExit(
-      Effect.fail(new Error("plain")).pipe(Effect.withSpan("Review.probe")),
-    );
-    if (!Exit.isFailure(exit)) throw new Error("expected a failure");
-    expect(Cause.pretty(redaction.observeCause(exit.cause))).toContain("Review.probe");
-  });
+      // The logical trace still prints.
+      const exit = yield* Effect.exit(
+        Effect.fail(new Error("plain")).pipe(Effect.withSpan("Review.probe")),
+      );
+      if (!Exit.isFailure(exit)) throw new Error("expected a failure");
+      expect(Cause.pretty(redaction.observeCause(exit.cause))).toContain("Review.probe");
+    }),
+  );
 });
 
 describe("round 1 of the review of #351", () => {
@@ -1420,28 +1436,31 @@ describe("round 1 of the review of #351", () => {
     });
   });
 
-  it("F6: a main effect's failure reaches the runtime's own logger observed", async () => {
-    const run = async (observed: boolean) => {
-      const lines: string[] = [];
-      const capture = Logger.make((options) => {
-        lines.push(`${inspect(options.message, { depth: 12 })} ${structured(options.cause)}`);
-      });
-      const main = Effect.fail(new Error(`startup https://example.com/x?token=${SECRET}`));
-      // What NodeRuntime.runMain does with a failed main effect, outside every layer it provides.
-      await Effect.runPromiseExit(
-        (observed ? redaction.observedMain(main) : main).pipe(
-          Effect.tapCause((cause) => Effect.logError(cause)),
-          Effect.provide(Logger.layer([capture])),
-        ),
-      );
-      return lines.join("\n");
-    };
-    expect(await run(true)).not.toContain(SECRET);
-    expect(await run(false)).toContain(SECRET);
+  it.live("F6: a main effect's failure reaches the runtime's own logger observed", () =>
+    Effect.gen(function* () {
+      const run = (observed: boolean) =>
+        Effect.gen(function* () {
+          const lines: string[] = [];
+          const capture = Logger.make((options) => {
+            lines.push(`${inspect(options.message, { depth: 12 })} ${structured(options.cause)}`);
+          });
+          const main = Effect.fail(new Error(`startup https://example.com/x?token=${SECRET}`));
+          // What NodeRuntime.runMain does with a failed main effect, outside every layer it provides.
+          yield* Effect.exit(
+            (observed ? redaction.observedMain(main) : main).pipe(
+              Effect.tapCause((cause) => Effect.logError(cause)),
+              Effect.provide(Logger.layer([capture])),
+            ),
+          );
+          return lines.join("\n");
+        });
+      expect(yield* run(true)).not.toContain(SECRET);
+      expect(yield* run(false)).toContain(SECRET);
 
-    const interrupted = await Effect.runPromiseExit(redaction.observedMain(Effect.interrupt));
-    expect(Exit.isFailure(interrupted) && Cause.hasInterruptsOnly(interrupted.cause)).toBe(true);
-  });
+      const interrupted = yield* Effect.exit(redaction.observedMain(Effect.interrupt));
+      expect(Exit.isFailure(interrupted) && Cause.hasInterruptsOnly(interrupted.cause)).toBe(true);
+    }),
+  );
 
   it("F7: keeps a `__proto__` field a plain field, never the copy's prototype", () => {
     const input: unknown = JSON.parse(`{"__proto__": {"token": "${SECRET}"}, "ok": 1}`);
