@@ -5,6 +5,7 @@
  * `*.test.ts` unit suite.
  */
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
+import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -78,10 +79,11 @@ describe("sealantTargetForRuntimeInstance", () => {
   it("requires exact Boat run and sandbox identities and requests worker authority per connection", async () => {
     const calls: string[][] = [];
     const options = {
-      boatConnectMaterial: async (runId: string, sandboxId: string) => {
-        calls.push([runId, sandboxId]);
-        return { url: "wss://fresh.example/control", auth: { bearerToken: "current" } };
-      },
+      boatConnectMaterial: (runId: string, sandboxId: string) =>
+        Effect.sync(() => {
+          calls.push([runId, sandboxId]);
+          return { url: "wss://fresh.example/control", auth: { bearerToken: "current" } };
+        }),
     };
     const instance = runtimeInstance({
       adapter: "boat",
@@ -102,8 +104,10 @@ describe("sealantTargetForRuntimeInstance", () => {
     expect(target?.kind).toBe("websocket");
     expect(calls).toEqual([]);
     if (target?.kind !== "websocket") throw new Error("missing target");
-    expect(await target.prepare?.()).toMatchObject({ auth: { bearerToken: "current" } });
-    await target.prepare?.();
+    expect(
+      await (target.prepare === undefined ? undefined : Effect.runPromise(target.prepare)),
+    ).toMatchObject({ auth: { bearerToken: "current" } });
+    await (target.prepare === undefined ? undefined : Effect.runPromise(target.prepare));
     expect(calls).toEqual([
       [instance.runId, "bx_23456789"],
       [instance.runId, "bx_23456789"],
@@ -112,10 +116,11 @@ describe("sealantTargetForRuntimeInstance", () => {
 
   it("gives the worker's drains a Boat target for a run that recorded no endpoint, and nobody else one", async () => {
     const calls: string[][] = [];
-    const connect = async (runId: string, sandboxId: string) => {
-      calls.push([runId, sandboxId]);
-      return { url: "wss://fresh.example/control", auth: { bearerToken: "current" } };
-    };
+    const connect = (runId: string, sandboxId: string) =>
+      Effect.sync(() => {
+        calls.push([runId, sandboxId]);
+        return { url: "wss://fresh.example/control", auth: { bearerToken: "current" } };
+      });
     const unrecorded = runtimeInstance({
       adapter: "boat",
       resourceId: "bx_23456789",
@@ -131,7 +136,9 @@ describe("sealantTargetForRuntimeInstance", () => {
     // The row's URL is never dialled: the connect material names the real one, and the
     // placeholder cannot resolve.
     expect(new URL(target.url).hostname.endsWith(".invalid")).toBe(true);
-    expect(await target.prepare?.()).toMatchObject({ url: "wss://fresh.example/control" });
+    expect(
+      await (target.prepare === undefined ? undefined : Effect.runPromise(target.prepare)),
+    ).toMatchObject({ url: "wss://fresh.example/control" });
     expect(calls).toEqual([[unrecorded.runId, "bx_23456789"]]);
     // A recorded endpoint is kept, and one that is not `wss://` is still refused.
     expect(
@@ -322,7 +329,7 @@ describe("sealantTargetForRuntimeInstance (cloudflare)", () => {
   });
 });
 
-const microvmPrepare = () => Promise.resolve({ protocols: ["lambda-microvms"] });
+const microvmPrepare = Effect.succeed({ protocols: ["lambda-microvms"] });
 
 describe("sealantTargetForRuntimeInstance (microvm)", () => {
   const endpoint = "wss://abc123.lambda-microvm.eu-central-1.on.aws/sealant/control";

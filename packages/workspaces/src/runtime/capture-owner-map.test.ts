@@ -24,6 +24,7 @@ import { supportForKubernetes } from "./kubernetes/adapter.js";
 import { kubernetesRuntimeConfigSchema } from "./kubernetes/config.js";
 import { plainEnvEntries } from "./kubernetes/manifests.js";
 import { microvmBootEnv } from "./microvm/adapter.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import {
   parseRuntimeAdapterLaunchInput,
   type RuntimeAdapterLaunchInput,
@@ -84,11 +85,13 @@ const dockerArgs = async (launch: RuntimeAdapterLaunchInput): Promise<string[]> 
       ? { stdout: "container-id\n", stderr: "" }
       : { stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n', stderr: "" },
   );
-  const adapter = new DockerRuntimeAdapter({
-    commandRunner: runner,
-    containerNamePrefix: "sealant-test",
-    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-  });
+  const adapter = promisedAdapter(
+    new DockerRuntimeAdapter({
+      commandRunner: runner,
+      containerNamePrefix: "sealant-test",
+      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+    }),
+  );
   await adapter.launch({ ...launch, secretEnvDir: "/host/staging/secret-env" });
   const run = runner.mock.calls.find(([, args]) => args[0] === "run");
   return run?.[1] ?? [];

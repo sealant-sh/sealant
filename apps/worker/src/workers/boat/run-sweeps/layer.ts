@@ -13,42 +13,58 @@ export const make: Effect.Effect<BoatRunSweepsService, never, BoatAccounts | Boa
       reach:
         gateway === undefined
           ? undefined
-          : async () => {
-              const links = await Promise.all(
-                (await stacks.swept()).map((stack) => stack.reach?.() ?? Promise.resolve([])),
-              );
-              return links.flat();
-            },
+          : () =>
+              stacks.swept().pipe(
+                Effect.flatMap((swept) =>
+                  Effect.forEach(swept, (stack) => stack.reach?.() ?? Effect.succeed([]), {
+                    concurrency: "unbounded",
+                  }),
+                ),
+                Effect.map((links) => links.flat()),
+              ),
       reopenCarriers:
         gateway === undefined
           ? undefined
-          : async () => {
-              const reopened = await Promise.all(
-                (await stacks.swept()).map(
-                  (stack) => stack.reopenCarriers?.() ?? Promise.resolve({ runIds: [] }),
+          : () =>
+              stacks.swept().pipe(
+                Effect.flatMap((swept) =>
+                  Effect.forEach(
+                    swept,
+                    (stack) => stack.reopenCarriers?.() ?? Effect.succeed({ runIds: [] }),
+                    { concurrency: "unbounded" },
+                  ),
                 ),
-              );
-              return { runIds: reopened.flatMap((each) => each.runIds) };
-            },
+                Effect.map((reopened) => ({ runIds: reopened.flatMap((each) => each.runIds) })),
+              ),
       verifyBearers: allocationsOnly
         ? undefined
-        : async () => {
-            const results = await Promise.all(
-              (await stacks.swept()).map(
-                (stack) => stack.verifyBearers?.() ?? Promise.resolve({ checked: 0, unopened: [] }),
+        : () =>
+            stacks.swept().pipe(
+              Effect.flatMap((swept) =>
+                Effect.forEach(
+                  swept,
+                  (stack) =>
+                    stack.verifyBearers?.() ?? Effect.succeed({ checked: 0, unopened: [] }),
+                  { concurrency: "unbounded" },
+                ),
               ),
-            );
-            return {
-              checked: results.reduce((sum, each) => sum + each.checked, 0),
-              unopened: results.flatMap((each) => each.unopened),
-            };
-          },
+              Effect.map((results) => ({
+                checked: results.reduce((sum, each) => sum + each.checked, 0),
+                unopened: results.flatMap((each) => each.unopened),
+              })),
+            ),
       applyLink: allocationsOnly
         ? undefined
-        : async (runId: string) => {
-            const stack = await stacks.ofRun(runId);
-            return stack?.applyLink === undefined ? ("pending" as const) : stack.applyLink(runId);
-          },
+        : (runId: string) =>
+            stacks
+              .ofRun(runId)
+              .pipe(
+                Effect.flatMap((stack) =>
+                  stack?.applyLink === undefined
+                    ? Effect.succeed("pending" as const)
+                    : stack.applyLink(runId),
+                ),
+              ),
     };
   });
 

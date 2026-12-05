@@ -6,23 +6,27 @@
 import { WorkspaceRuntimeInstanceRepo, WorkspaceRuntimeRemainsRepo } from "@sealant/db";
 import { Effect } from "effect";
 
-import type { EffectRunner } from "../effect-runner.js";
-import type { HostVmDiskRecords } from "../runtime/host-vm-runtime-adapter.js";
+import {
+  HostVmDiskRecordError,
+  type HostVmDiskRecords,
+} from "../runtime/host-vm-runtime-adapter.js";
 
-/**
- * The records over the runtime rows. `run` runs each read and write on the adapter's owner's
- * repositories and observers.
- */
-export const databaseHostVmDiskRecords = (
-  run: EffectRunner<WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo>,
-): HostVmDiskRecords => ({
-  record: (input) =>
-    run(Effect.flatMap(WorkspaceRuntimeRemainsRepo, (repo) => repo.recordHostVmDisk(input))),
-  load: (runId) =>
-    run(
-      Effect.flatMap(WorkspaceRuntimeInstanceRepo, (repo) =>
-        repo.getRuntimeInstanceByRunId(runId),
-      ).pipe(
+const recordFailure = (cause: { readonly message: string }) =>
+  new HostVmDiskRecordError({ message: cause.message, cause });
+
+/** The records over the runtime rows, on the repositories of the adapter's owner. */
+export const databaseHostVmDiskRecords: Effect.Effect<
+  HostVmDiskRecords,
+  never,
+  WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo
+> = Effect.gen(function* () {
+  const instances = yield* WorkspaceRuntimeInstanceRepo;
+  const remains = yield* WorkspaceRuntimeRemainsRepo;
+  return {
+    record: (input) =>
+      remains.recordHostVmDisk(input).pipe(Effect.asVoid, Effect.mapError(recordFailure)),
+    load: (runId) =>
+      instances.getRuntimeInstanceByRunId(runId).pipe(
         Effect.map((row) =>
           row?.hostVmDataDiskPath == null || row.hostVmBaseImageDigest == null
             ? undefined
@@ -31,6 +35,7 @@ export const databaseHostVmDiskRecords = (
                 baseImageDigest: row.hostVmBaseImageDigest,
               },
         ),
+        Effect.mapError(recordFailure),
       ),
-    ),
+  };
 });

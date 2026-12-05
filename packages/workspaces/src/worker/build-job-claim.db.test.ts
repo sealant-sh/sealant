@@ -33,6 +33,7 @@ import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
 
+import { callHook, effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { processWorkspaceBuildJob } from "./build-job.fixture.js";
 
@@ -198,20 +199,22 @@ describe.skipIf(DATABASE_URL === undefined)(
           const adapter: RuntimeAdapter = {
             id: "docker",
             supports: () => ({ supported: true }),
-            launch: async (_input, hooks) => {
-              launches.push("launch");
-              const identity = {
-                adapter: "docker" as const,
-                resourceId: "winning-container",
-                reference: "winning-container",
-              };
-              await hooks?.onStarted?.(identity);
-              await hooks?.onReady?.(identity);
-              return { ...identity, status: "ready" };
-            },
-            stop: async () => {
-              throw new Error("nothing is stopped here");
-            },
+            ...effectCalls({
+              launch: async (_input, hooks) => {
+                launches.push("launch");
+                const identity = {
+                  adapter: "docker" as const,
+                  resourceId: "winning-container",
+                  reference: "winning-container",
+                };
+                await callHook(hooks?.onStarted, identity);
+                await callHook(hooks?.onReady, identity);
+                return { ...identity, status: "ready" };
+              },
+              stop: async () => {
+                throw new Error("nothing is stopped here");
+              },
+            }),
           };
           const common = {
             db,

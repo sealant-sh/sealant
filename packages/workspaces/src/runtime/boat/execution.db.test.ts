@@ -60,7 +60,7 @@ const cookie = (control: Redacted.Redacted<SealantTarget>) => {
   const connect = Redacted.value(control);
   if (connect.kind !== "websocket" || connect.prepare === undefined)
     throw new Error("not a Boat control target");
-  return connect.prepare().then((prepared) => prepared.headers?.["Cookie"]);
+  return Effect.runPromise(connect.prepare).then((prepared) => prepared.headers?.["Cookie"]);
 };
 const receipts = { resourceReceipt: "e".repeat(64), tunnelReceipt: "f".repeat(64) };
 /** The context each test runs in: a fresh migrated database, its Boat run seeded, a fake guest. */
@@ -463,14 +463,14 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         expect(boatExecutionRetryable(proxied)).toBe(true);
         guest.request = original;
         // The daemon's own health decides, as on a MicroVM: no capability list is asked of it.
-        expect(yield* Effect.promise(() => guest.probe())).toEqual({
+        expect(yield* guest.probe()).toEqual({
           runtimeId: "rt_fixture",
           healthy: true,
         });
         expect(yield* executor.launch.readiness(target)).toMatchObject({
           runtimeId: "rt_fixture",
         });
-        guest.probe = async () => ({ runtimeId: "rt_fixture", healthy: false });
+        guest.probe = () => Effect.succeed({ runtimeId: "rt_fixture", healthy: false });
         expect(yield* Effect.flip(executor.launch.readiness(target))).toMatchObject({
           message: expect.stringContaining("invalid-reply"),
         });

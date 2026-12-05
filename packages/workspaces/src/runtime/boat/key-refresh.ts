@@ -9,9 +9,8 @@ import type { BoatKeyReport } from "@sealant/api-contracts";
 import type { CredentialCipherService } from "@sealant/credentials";
 import { BoatAccountRepo, BoatInstallRepo, BoatWalletRepo } from "@sealant/db";
 import type { NativeReopenReason } from "@sealant/validators";
-import { Effect, Option } from "effect";
+import { Effect, Option, Schema } from "effect";
 
-import type { EffectRunner } from "../../effect-runner.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret, type BoatResult } from "./config.js";
 import { observeBoatKey, type BoatKeyCheckClient } from "./key-check.js";
@@ -58,15 +57,12 @@ export const boatReopenableReasons = (report: BoatKeyReport): readonly NativeReo
  * key rotation). Answers how many were reopened.
  */
 export const reopenBoatQuarantine = (
-  run: EffectRunner<BoatKeyRepos>,
   deploymentId: string,
   at: Date = new Date(),
   reasons?: readonly NativeReopenReason[],
 ) =>
-  run(
-    Effect.flatMap(BoatInstallRepo, (repo) =>
-      repo.reopenQuarantined({ deploymentId, at, ...(reasons === undefined ? {} : { reasons }) }),
-    ),
+  Effect.flatMap(BoatInstallRepo, (repo) =>
+    repo.reopenQuarantined({ deploymentId, at, ...(reasons === undefined ? {} : { reasons }) }),
   );
 
 /** The repositories a key's check and its report are read and stored through. */
@@ -76,8 +72,6 @@ export type BoatKeyRepos = BoatAccountRepo | BoatWalletRepo | BoatInstallRepo;
 const DEFAULT_ACCOUNT = "default";
 
 export interface BoatKeyRefreshOptions {
-  /** Runs the repositories' and the cipher's effects on the pass's owner's services. */
-  readonly run: EffectRunner<BoatKeyRepos>;
   readonly cipher: CredentialCipherService;
   /** The install's own key and the organization it names; absent: the install has none. */
   readonly defaultKey?: {
@@ -106,24 +100,27 @@ export interface BoatKeyRefreshOutcome {
   readonly outcome: "refreshed" | "kept" | "fresh" | "unavailable";
 }
 
+/** A key opened into its credential, with the organization it names. */
+export interface OpenedBoatKey {
+  readonly credential: BoatSecret;
+  readonly organization: string | undefined;
+}
+
 /** Opens a stored account's sealed key, with its organization; `undefined` when it does not open. */
-export const openStoredBoatKey = async (
-  options: { readonly run: EffectRunner<BoatKeyRepos>; readonly cipher: CredentialCipherService },
-  accountId: string,
-): Promise<
-  { readonly credential: BoatSecret; readonly organization: string | undefined } | undefined
-> => {
-  const sealed = await options.run(
-    Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)),
-  );
-  if (sealed === undefined) return undefined;
-  const opened = await options.run(options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option));
-  if (Option.isNone(opened)) return undefined;
-  const credential = BoatSecret.parse(opened.value);
-  return credential.ok
-    ? { credential: credential.value, organization: sealed.organization ?? undefined }
-    : undefined;
-};
+export const openStoredBoatKey = (cipher: CredentialCipherService, accountId: string) =>
+  Effect.gen(function* () {
+    const sealed = yield* Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId));
+    if (sealed === undefined) return undefined;
+    const opened = yield* cipher.decrypt(sealed.sealedKey).pipe(Effect.option);
+    if (Option.isNone(opened)) return undefined;
+    const credential = BoatSecret.parse(opened.value);
+    return credential.ok
+      ? ({
+          credential: credential.value,
+          organization: sealed.organization ?? undefined,
+        } satisfies OpenedBoatKey)
+      : undefined;
+  });
 
 const defaultClientFor: NonNullable<BoatKeyRefreshOptions["clientFor"]> = (credential, options) =>
   HttpBoatApi.create({
@@ -131,92 +128,112 @@ const defaultClientFor: NonNullable<BoatKeyRefreshOptions["clientFor"]> = (crede
     ...(options?.organization === undefined ? {} : { organization: options.organization }),
   });
 
+/** A key's check could not be made or stored; its pass answers `unavailable`. */
+class KeyUnavailable extends Schema.TaggedError<KeyUnavailable>()("KeyUnavailable", {
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
 /**
  * One pass over every key: each whose report is missing or older than `everyMs` is checked, one
  * after another. `force` checks the named accounts whatever their report's age (the worker checks
  * the install's own key when it starts). One key failing stops no other.
  */
-export const refreshBoatKeyReports = async (
+export const refreshBoatKeyReports = (
   options: BoatKeyRefreshOptions,
   pass: { readonly force?: readonly string[] } = {},
-): Promise<readonly BoatKeyRefreshOutcome[]> => {
-  const now = options.now ?? (() => new Date());
-  const everyMs = options.everyMs ?? BOAT_KEY_REFRESH_MS;
-  const clientFor = options.clientFor ?? defaultClientFor;
-  const run = options.run;
-  const [reports, accounts] = await Promise.all([
-    run(Effect.flatMap(BoatInstallRepo, (repo) => repo.reports())),
-    run(Effect.flatMap(BoatAccountRepo, (repo) => repo.list())),
-  ]);
-  const due = (account: string) => {
-    if (pass.force?.includes(account) === true) return true;
-    const last = reports.get(account);
-    return last === undefined || now().getTime() - last.observedAt.getTime() >= everyMs;
-  };
+) =>
+  Effect.gen(function* () {
+    const now = options.now ?? (() => new Date());
+    const everyMs = options.everyMs ?? BOAT_KEY_REFRESH_MS;
+    const clientFor = options.clientFor ?? defaultClientFor;
+    const [reports, accounts] = yield* Effect.all(
+      [
+        Effect.flatMap(BoatInstallRepo, (repo) => repo.reports()),
+        Effect.flatMap(BoatAccountRepo, (repo) => repo.list()),
+      ],
+      { concurrency: "unbounded" },
+    );
+    const due = (account: string) => {
+      if (pass.force?.includes(account) === true) return true;
+      const last = reports.get(account);
+      return last === undefined || now().getTime() - last.observedAt.getTime() >= everyMs;
+    };
 
-  const storedKey = (accountId: string) => openStoredBoatKey(options, accountId);
-
-  const refresh = async (
-    account: string,
-    deploymentId: string | undefined,
-    key: () => Promise<
-      { readonly credential: BoatSecret; readonly organization: string | undefined } | undefined
-    >,
-  ): Promise<BoatKeyRefreshOutcome> => {
-    if (!due(account)) return { account, outcome: "fresh" };
-    try {
-      const opened = await key();
-      if (opened === undefined) return { account, outcome: "unavailable" };
-      const client = clientFor(
-        opened.credential,
-        opened.organization === undefined ? undefined : { organization: opened.organization },
-      );
-      if (!client.ok) return { account, outcome: "unavailable" };
-      const observed = await observeBoatKey(client.value, {
-        organization: opened.organization ?? null,
-        previous: reports.get(account)?.report,
-        now,
-      });
-      if (observed.kind === "kept") return { account, outcome: "kept" };
-      const report = observed.report;
-      await run(
-        Effect.flatMap(BoatInstallRepo, (repo) =>
+    const refresh = <E, R>(
+      account: string,
+      deploymentId: string | undefined,
+      key: Effect.Effect<OpenedBoatKey | undefined, E, R>,
+    ) =>
+      Effect.gen(function* () {
+        if (!due(account)) return { account, outcome: "fresh" } as const;
+        const opened = yield* key.pipe(Effect.mapError((cause) => new KeyUnavailable({ cause })));
+        if (opened === undefined) return { account, outcome: "unavailable" } as const;
+        const client = clientFor(
+          opened.credential,
+          opened.organization === undefined ? undefined : { organization: opened.organization },
+        );
+        if (!client.ok) return { account, outcome: "unavailable" } as const;
+        const observed = yield* Effect.tryPromise({
+          try: () =>
+            observeBoatKey(client.value, {
+              organization: opened.organization ?? null,
+              previous: reports.get(account)?.report,
+              now,
+            }),
+          catch: (cause) => new KeyUnavailable({ cause }),
+        });
+        if (observed.kind === "kept") return { account, outcome: "kept" } as const;
+        const report = observed.report;
+        yield* Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.saveReport({ account, report, observedAt: new Date(report.observedAt) }),
+        ).pipe(Effect.mapError((cause) => new KeyUnavailable({ cause })));
+        // What the key is decides whether it is pinned (personal) or needs no pin (organization).
+        if (report.keyKind.observed) {
+          const kind = report.keyKind.kind;
+          yield* Effect.flatMap(BoatAccountRepo, (repo) => repo.setKeyKind(account, kind)).pipe(
+            Effect.mapError((cause) => new KeyUnavailable({ cause })),
+          );
+        }
+        const cleared = boatReopenableReasons(report);
+        if (deploymentId !== undefined && cleared.length > 0)
+          yield* reopenBoatQuarantine(deploymentId, now(), cleared).pipe(Effect.ignore);
+        return { account, outcome: "refreshed" } as const;
+      }).pipe(
+        Effect.catchTag("KeyUnavailable", () =>
+          Effect.succeed({ account, outcome: "unavailable" } as const),
         ),
       );
-      // What the key is decides whether it is pinned (personal) or needs no pin (organization).
-      if (report.keyKind.observed) {
-        const kind = report.keyKind.kind;
-        await run(Effect.flatMap(BoatAccountRepo, (repo) => repo.setKeyKind(account, kind)));
-      }
-      const cleared = boatReopenableReasons(report);
-      if (deploymentId !== undefined && cleared.length > 0)
-        await reopenBoatQuarantine(run, deploymentId, now(), cleared).catch(() => 0);
-      return { account, outcome: "refreshed" };
-    } catch {
-      return { account, outcome: "unavailable" };
-    }
-  };
 
-  const outcomes: BoatKeyRefreshOutcome[] = [];
-  const defaultKey = options.defaultKey;
-  if (defaultKey !== undefined)
-    outcomes.push(
-      // Under the wallet the install's key names now (`boat_install`), as its every request does.
-      // Read-only: a report is never read as an object's absence.
-      await refresh(DEFAULT_ACCOUNT, defaultKey.deploymentId, async () => {
-        const wallet = await run(Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()));
-        // Not applied yet (the worker's resolve pass applies it): observed under the setting.
-        return {
-          credential: defaultKey.credential,
-          organization: wallet?.organization ?? defaultKey.organization,
-        };
-      }),
-    );
-  for (const account of accounts) {
-    // An account being removed is going away: its key is not checked again.
-    if (account.removalRequestedAt !== null) continue;
-    outcomes.push(await refresh(account.id, account.deploymentId, () => storedKey(account.id)));
-  }
-  return outcomes;
-};
+    const outcomes: BoatKeyRefreshOutcome[] = [];
+    const defaultKey = options.defaultKey;
+    if (defaultKey !== undefined)
+      outcomes.push(
+        // Under the wallet the install's key names now (`boat_install`), as its every request
+        // does. Read-only: a report is never read as an object's absence.
+        yield* refresh(
+          DEFAULT_ACCOUNT,
+          defaultKey.deploymentId,
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()).pipe(
+            // Not applied yet (the worker's resolve pass applies it): observed under the setting.
+            Effect.map(
+              (wallet): OpenedBoatKey => ({
+                credential: defaultKey.credential,
+                organization: wallet?.organization ?? defaultKey.organization,
+              }),
+            ),
+          ),
+        ),
+      );
+    for (const account of accounts) {
+      // An account being removed is going away: its key is not checked again.
+      if (account.removalRequestedAt !== null) continue;
+      outcomes.push(
+        yield* refresh(
+          account.id,
+          account.deploymentId,
+          openStoredBoatKey(options.cipher, account.id),
+        ),
+      );
+    }
+    return outcomes;
+  });

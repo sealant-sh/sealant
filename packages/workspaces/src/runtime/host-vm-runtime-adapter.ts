@@ -43,7 +43,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 import {
   hostVmBaseImageKey,
@@ -115,6 +115,13 @@ import {
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "./runtime-adapter.js";
+import {
+  adapterFail,
+  adapterSync,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "./runtime-call.js";
 
 const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
@@ -280,9 +287,17 @@ export interface HostVmDiskRecords {
       readonly runId: string;
       readonly runnerEgress?: HostVmRunnerEgress;
     },
-  ) => Promise<void>;
-  readonly load: (runId: string) => Promise<HostVmDiskRecord | undefined>;
+  ) => Effect.Effect<void, HostVmDiskRecordError>;
+  readonly load: (
+    runId: string,
+  ) => Effect.Effect<HostVmDiskRecord | undefined, HostVmDiskRecordError>;
 }
+
+/** A host VM's disk record could not be written or read. */
+export class HostVmDiskRecordError extends Schema.TaggedError<HostVmDiskRecordError>()(
+  "HostVmDiskRecordError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
 
 /**
  * The per-workspace egress proxy (`<name>-proxy`, §3.1, §7) the runner sends every guest packet
@@ -408,18 +423,6 @@ export const hostVmMemory = (
 
 const createAdapterError = (code: string, message: string): Error & { code: string } =>
   Object.assign(new Error(message), { code });
-
-const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-const withTimeout = <A>(promise: Promise<A>, ms: number, what: string): Promise<A> => {
-  let timer: NodeJS.Timeout | undefined;
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${what} took longer than ${String(ms)} ms`)), ms);
-    }),
-  ]).finally(() => clearTimeout(timer));
-};
 
 /**
  * Write `content` to `path` by a rename, so the runner never reads half a file. The control
@@ -567,6 +570,17 @@ interface HostVmRunnerStartInput {
   readonly containerBytes: number;
   readonly runId?: string;
   readonly egress?: HostVmEgressAttachment;
+}
+
+/** What a host VM launch has made so far, for its failure path. */
+interface HostVmLaunchState {
+  executor: { readonly ended: boolean } | undefined;
+  /**
+   * What THIS launch made, and so may remove when it fails. Anything it found, adopted, or whose
+   * creation it cannot vouch for (a failed inspection, a `docker run` whose outcome is unclear)
+   * is left for the reconcilers and the recovery sweep.
+   */
+  readonly owned: { container: boolean; proxy: boolean; disk: boolean };
 }
 
 export class HostVmRuntimeAdapter implements RuntimeAdapter {
@@ -952,142 +966,227 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
    * the socket before the guest boots, so a connection alone proves nothing: only an answer from
    * the daemon does. Fails at once when the runner exits.
    */
-  async #awaitReady(name: string, scope: string): Promise<void> {
+  #awaitReady(name: string, scope: string): Effect.Effect<void, RuntimeAdapterError> {
     const target = {
       kind: "unix-socket" as const,
       socketPath: this.#endpoint(scope).slice("unix://".length),
     };
-    const deadline = Date.now() + this.#readinessTimeoutMs;
-    for (;;) {
-      try {
-        await withTimeout(this.#control.health(target), HEALTH_ATTEMPT_MS, "the health probe");
-        return;
-      } catch {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = Date.now() + this.#readinessTimeoutMs;
+      for (;;) {
+        const answered = yield* this.#control
+          .health(target)
+          .pipe(Effect.timeout(HEALTH_ATTEMPT_MS), Effect.result);
+        if (Result.isSuccess(answered)) return;
         // Not up yet; the runner's state decides whether to wait.
+        const ended = yield* adapterTry(() => this.#runnerEnded(name));
+        if (ended !== undefined) return yield* adapterFail(ended);
+        if (Date.now() > deadline) {
+          const logs = yield* adapterTry(() => this.#logs(name));
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Host VM '${name}' did not answer on its control socket within ${String(this.#readinessTimeoutMs)} ms.${logs === undefined ? "" : ` Logs:\n${logs}`}`,
+            ),
+          );
+        }
+        yield* Effect.sleep(READINESS_POLL_MS);
       }
-      const state = await this.#containerState(name).catch(() => undefined);
-      if (state !== undefined && (state.kind === "absent" || !state.running)) {
-        throw new HostVmRunnerEnded(
-          name,
-          state.kind === "absent" ? undefined : state.exitCode,
-          await this.#logs(name),
-        );
-      }
-      if (Date.now() > deadline) {
-        const logs = await this.#logs(name);
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Host VM '${name}' did not answer on its control socket within ${String(this.#readinessTimeoutMs)} ms.${logs === undefined ? "" : ` Logs:\n${logs}`}`,
-        );
-      }
-      await delay(READINESS_POLL_MS);
-    }
+    });
   }
 
-  public async launch(
+  /** The runner's end, when it has ended: absent, or stopped with its exit and its logs. */
+  async #runnerEnded(name: string): Promise<HostVmRunnerEnded | undefined> {
+    const state = await this.#containerState(name).catch(() => undefined);
+    if (state === undefined || (state.kind === "present" && state.running)) return undefined;
+    return new HostVmRunnerEnded(
+      name,
+      state.kind === "absent" ? undefined : state.exitCode,
+      await this.#logs(name),
+    );
+  }
+
+  public readonly launch = (
     input: RuntimeAdapterLaunchInput,
     hooks?: RuntimeAdapterLaunchHooks,
-  ): Promise<RuntimeAdapterLaunchResult> {
-    // Before the first await: the launching fiber is still current (`withLaunchTelemetry`).
-    const parsed = withLaunchTelemetry(
-      parseRuntimeAdapterLaunchInput(input),
-      this.#daemonTelemetry,
-    );
-    const support = this.supports({ blueprint: parsed.blueprint });
-    if (!support.supported) throw createAdapterError(support.reason, support.message);
-    const egressProxy = this.#egressProxy;
-    const runId = parsed.runId;
-    if (egressProxy === undefined || runId === undefined) {
-      throw createAdapterError(
-        "adapter-unavailable",
-        "A host VM launch needs its run id: the run's row records the VM's disks.",
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      // The launching fiber is current here (`withLaunchTelemetry`).
+      const parsed = withLaunchTelemetry(
+        yield* adapterSync(() => parseRuntimeAdapterLaunchInput(input)),
+        this.#daemonTelemetry,
       );
-    }
-    const name = this.containerName(runId);
-    // Where the runner binds control.sock and the caller serves capture.sock and session.sock.
-    const scope = parsed.controlScope ?? name;
-    const identity = this.#identity(name, scope);
-    const holdsCaptures = launchHoldsCaptures(parsed.blueprint);
-    const bootEnvPath = joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.normal);
-    let executor: { readonly ended: boolean } | undefined;
-    // What THIS launch made, and so may remove when it fails. Anything it found, adopted, or whose
-    // creation it cannot vouch for (a failed inspection, a `docker run` whose outcome is unclear)
-    // is left for the reconcilers and the recovery sweep.
-    const owned = { container: false, proxy: false, disk: false };
-    try {
-      const existing = await this.#containerState(name);
+      const support = this.supports({ blueprint: parsed.blueprint });
+      if (!support.supported)
+        return yield* adapterFail(createAdapterError(support.reason, support.message));
+      const egressProxy = this.#egressProxy;
+      const runId = parsed.runId;
+      if (egressProxy === undefined || runId === undefined) {
+        return yield* adapterFail(
+          createAdapterError(
+            "adapter-unavailable",
+            "A host VM launch needs its run id: the run's row records the VM's disks.",
+          ),
+        );
+      }
+      const name = this.containerName(runId);
+      // Where the runner binds control.sock and the caller serves capture.sock and session.sock.
+      const scope = parsed.controlScope ?? name;
+      const identity = this.#identity(name, scope);
+      const bootEnvPath = joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.normal);
+      const state: HostVmLaunchState = {
+        executor: undefined,
+        owned: { container: false, proxy: false, disk: false },
+      };
+      return yield* this.#launchRunner(parsed, hooks, {
+        egressProxy,
+        runId,
+        name,
+        scope,
+        identity,
+        bootEnvPath,
+        state,
+      }).pipe(
+        Effect.catch((error) =>
+          // Whatever failed, the launch's secrets never stay on disk: a runner that boots later
+          // reads none, and a kept executor is recovered from the secret-free template.
+          adapterTry(() => rm(bootEnvPath, { force: true })).pipe(
+            Effect.ignore,
+            Effect.andThen(
+              failLaunch({
+                blueprint: parsed.blueprint,
+                identity: state.executor === undefined ? undefined : identity,
+                runtime: state.executor?.ended === true ? "exited" : "running",
+                error,
+                cleanup: Effect.gen({ self: this }, function* () {
+                  const owned = state.owned;
+                  if (owned.container)
+                    yield* adapterTry(() => this.#run("docker", ["rm", "-f", name])).pipe(
+                      Effect.ignore,
+                    );
+                  if (owned.proxy) yield* egressProxy.proxies.remove(name).pipe(Effect.ignore);
+                  // The caller's sockets stay bound for the next launch of this executor.
+                  if (owned.disk) {
+                    yield* adapterTry(() =>
+                      this.#storage.removeExecutor(name, {
+                        controlScope: scope,
+                        keepCallerSockets: true,
+                      }),
+                    ).pipe(Effect.ignore);
+                  }
+                }),
+              }),
+            ),
+          ),
+        ),
+      );
+    });
+  };
+
+  #launchRunner(
+    parsed: RuntimeAdapterLaunchInput,
+    hooks: RuntimeAdapterLaunchHooks | undefined,
+    launch: {
+      readonly egressProxy: HostVmEgressProxyOptions;
+      readonly runId: string;
+      readonly name: string;
+      readonly scope: string;
+      readonly identity: RuntimeLaunchIdentity;
+      readonly bootEnvPath: string;
+      readonly state: HostVmLaunchState;
+    },
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> {
+    const { egressProxy, runId, name, scope, identity, bootEnvPath, state } = launch;
+    const owned = state.owned;
+    return Effect.gen({ self: this }, function* () {
+      const holdsCaptures = launchHoldsCaptures(parsed.blueprint);
+      const existing = yield* adapterTry(() => this.#containerState(name));
       const adopt = existing.kind === "present" && existing.running;
       if (existing.kind === "present" && !existing.running) {
         // An ended runner of this run: its data disk may hold the newest work.
-        executor = { ended: true };
+        state.executor = { ended: true };
         if (holdsCaptures) {
-          throw createAdapterError(
-            "adapter-unavailable",
-            `Host VM '${name}' of this run already exists and has ended; its data disk is kept for recovery.`,
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Host VM '${name}' of this run already exists and has ended; its data disk is kept for recovery.`,
+            ),
           );
         }
-        await this.#run("docker", ["rm", "-f", name]);
-        executor = undefined;
+        yield* adapterTry(() => this.#run("docker", ["rm", "-f", name]));
+        state.executor = undefined;
       } else if (
         existing.kind === "absent" &&
         holdsCaptures &&
-        (await this.#storage.dataDiskExists(name))
+        (yield* adapterTry(() => this.#storage.dataDiskExists(name)))
       ) {
         // The runner was pruned after it ran: its data disk is the only copy of its work.
-        executor = { ended: true };
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Host VM '${name}' of this run left a data disk and no container; the disk is kept for recovery.`,
+        state.executor = { ended: true };
+        return yield* adapterFail(
+          createAdapterError(
+            "adapter-unavailable",
+            `Host VM '${name}' of this run left a data disk and no container; the disk is kept for recovery.`,
+          ),
         );
       }
 
       if (!adopt) {
-        await this.#storage.assertLaunchHeadroom();
+        yield* adapterTry(() => this.#storage.assertLaunchHeadroom());
         const digest = parsed.publication.image.digest;
-        const base = await this.#storage.ensureBaseImage({
-          digest,
-          reference: parsed.publication.image.digestReference,
-        });
-        const prepared = await this.#storage.prepareExecutor({
-          containerName: name,
-          baseImageDigest: digest,
-          controlScope: scope,
-        });
+        const base = yield* adapterTry(() =>
+          this.#storage.ensureBaseImage({
+            digest,
+            reference: parsed.publication.image.digestReference,
+          }),
+        );
+        const prepared = yield* adapterTry(() =>
+          this.#storage.prepareExecutor({
+            containerName: name,
+            baseImageDigest: digest,
+            controlScope: scope,
+          }),
+        );
         owned.disk = prepared.created;
         // On record before the container exists: from here a prune cannot lose the disk's owner.
         const flags = hostVmEgressFlags(parsed.blueprint.networkPolicy);
-        await this.#records.record({
-          runId,
-          dataDiskPath: prepared.dataDiskPath,
-          baseImageDigest: digest,
-          runnerEgress: { mode: flags.egress, allowTcpPorts: flags.allowTcpPorts },
-        });
+        yield* this.#records
+          .record({
+            runId,
+            dataDiskPath: prepared.dataDiskPath,
+            baseImageDigest: digest,
+            runnerEgress: { mode: flags.egress, allowTcpPorts: flags.allowTcpPorts },
+          })
+          .pipe(Effect.mapError(runtimeAdapterError));
         // The proxy comes up on the workspace's isolated network and takes its first policy
         // before the runner exists, so the VM never has a moment without it (§7.1).
-        const launch = parsed.egressProxy;
-        if (launch === undefined) {
-          throw createAdapterError(
-            "adapter-unavailable",
-            "A host VM boots only behind its egress proxy, and this launch carries no executor CA or policy for it.",
+        const proxyLaunch = parsed.egressProxy;
+        if (proxyLaunch === undefined) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              "A host VM boots only behind its egress proxy, and this launch carries no executor CA or policy for it.",
+            ),
           );
         }
-        await this.#assertIsolatedGatewaySupport(egressProxy);
-        const macHealth = await this.#probeMacVmdHealth();
+        yield* adapterTry(() => this.#assertIsolatedGatewaySupport(egressProxy));
+        const macHealth = yield* adapterTry(() => this.#probeMacVmdHealth());
         if (macHealth?.memoryPressure === "critical") {
-          throw createAdapterError(
-            "adapter-unavailable",
-            "macOS is under critical memory pressure; stop an idle workspace before launching another host VM.",
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              "macOS is under critical memory pressure; stop an idle workspace before launching another host VM.",
+            ),
           );
         }
-        owned.proxy = (await egressProxy.proxies.state(name)) === undefined;
-        const host = await egressProxy.hostPolicy();
+        owned.proxy = (yield* adapterTry(() => egressProxy.proxies.state(name))) === undefined;
+        const host = yield* adapterTry(() => egressProxy.hostPolicy());
         const hostPublicIps =
           macHealth === undefined
             ? host.hostPublicIps
             : mergeHostPublicIps(host.hostPublicIps, macHealth.hostIps);
-        const proxy = await egressProxy.proxies.launchProxy({
+        const proxy = yield* egressProxy.proxies.launchProxy({
           workspaceContainer: name,
-          launch,
+          launch: proxyLaunch,
           operatorAllowedPrivateCidrs: host.operatorAllowedPrivateCidrs,
           hostPublicIps,
         });
@@ -1097,86 +1196,99 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
           ...flags,
         };
         const dockerService = parsed.blueprint.tooling.services?.docker?.enabled === true;
-        const launchFiles = await this.#launchFiles(parsed, dockerService);
-        await this.#stage(scope, base, {
-          launch: launchFiles.normal,
-          recoveryTemplate: launchFiles.recoveryTemplate,
-          // The guest trusts the proxy's inspecting hosts through it (its combined CA bundle).
-          executorCaPem: proxy.caCertPem,
-        });
-        const memory = hostVmMemory(await this.#limits(), dockerService);
-        try {
-          await this.#startRunner({
+        yield* adapterTry(() =>
+          this.#startNormalRunner(parsed, {
             name,
-            controlScope: scope,
-            mode: "normal",
-            baseImageDigest: digest,
-            guestMib: memory.guestMib,
-            containerBytes: memory.containerBytes,
+            scope,
             runId,
+            digest,
+            base,
             egress,
-          });
-          owned.container = true;
-        } catch (error) {
-          // A concurrent launch of the same run created it first: adopt it when it runs. Its
-          // proxy is that launch's too.
-          const raced = await this.#containerState(name).catch(() => undefined);
-          // Created and never started (no /dev/kvm, a refused device): this launch's own, and
-          // removed with its failure, or every redelivery would find an "ended" runner to keep.
-          if (raced?.kind === "present" && raced.status === "created") owned.container = true;
-          if (raced?.kind !== "present" || !raced.running) throw error;
-          owned.proxy = false;
-          owned.disk = false;
-        }
+            dockerService,
+            executorCaPem: proxy.caCertPem,
+            owned,
+          }),
+        );
       }
-      executor = { ended: false };
-      await reportStartedLaunch(hooks, identity);
-      await this.#awaitReady(name, scope);
+      state.executor = { ended: false };
+      yield* reportStartedLaunch(hooks, identity);
+      yield* this.#awaitReady(name, scope);
       // The guest has read its secrets: they are not left on disk.
-      await rm(bootEnvPath, { force: true });
+      yield* adapterTry(() => rm(bootEnvPath, { force: true }));
       const target = {
         kind: "unix-socket" as const,
         socketPath: this.#endpoint(scope).slice("unix://".length),
       };
-      return await completeReadyLaunch({
+      return yield* completeReadyLaunch({
         blueprint: parsed.blueprint,
         identity,
         hooks,
-        steps: async () => {
+        steps: Effect.gen({ self: this }, function* () {
           const credentialFiles = parsed.credentialFiles ?? [];
           if (credentialFiles.length > 0) {
-            await this.#control.writeCredentialFiles(target, credentialFiles);
+            yield* this.#control.writeCredentialFiles(target, credentialFiles);
           }
-          return parseRuntimeAdapterLaunchResult({
-            adapter: this.id,
-            resourceId: name,
-            reference: name,
-            status: "ready",
-            endpoint: identity.endpoint,
-            controlScope: scope,
-          });
-        },
+          return yield* adapterSync(() =>
+            parseRuntimeAdapterLaunchResult({
+              adapter: this.id,
+              resourceId: name,
+              reference: name,
+              status: "ready",
+              endpoint: identity.endpoint,
+              controlScope: scope,
+            }),
+          );
+        }),
       });
+    });
+  }
+
+  /** Stage the launch files and start the runner in its normal boot. */
+  async #startNormalRunner(
+    parsed: RuntimeAdapterLaunchInput,
+    runner: {
+      readonly name: string;
+      readonly scope: string;
+      readonly runId: string;
+      readonly digest: string;
+      readonly base: Awaited<ReturnType<HostVmStorage["ensureBaseImage"]>>;
+      readonly egress: HostVmEgressAttachment;
+      readonly dockerService: boolean;
+      readonly executorCaPem: string;
+      readonly owned: HostVmLaunchState["owned"];
+    },
+  ): Promise<void> {
+    const { name, scope, runId, digest, base, egress, dockerService, owned } = runner;
+    const launchFiles = await this.#launchFiles(parsed, dockerService);
+    await this.#stage(scope, base, {
+      launch: launchFiles.normal,
+      recoveryTemplate: launchFiles.recoveryTemplate,
+      // The guest trusts the proxy's inspecting hosts through it (its combined CA bundle).
+      executorCaPem: runner.executorCaPem,
+    });
+    const memory = hostVmMemory(await this.#limits(), dockerService);
+    try {
+      await this.#startRunner({
+        name,
+        controlScope: scope,
+        mode: "normal",
+        baseImageDigest: digest,
+        guestMib: memory.guestMib,
+        containerBytes: memory.containerBytes,
+        runId,
+        egress,
+      });
+      owned.container = true;
     } catch (error) {
-      // Whatever failed, the launch's secrets never stay on disk: a runner that boots later reads
-      // none, and a kept executor is recovered from the secret-free template.
-      await rm(bootEnvPath, { force: true }).catch(() => undefined);
-      return failLaunch({
-        blueprint: parsed.blueprint,
-        identity: executor === undefined ? undefined : identity,
-        runtime: executor?.ended === true ? "exited" : "running",
-        error,
-        cleanup: async () => {
-          if (owned.container) await this.#run("docker", ["rm", "-f", name]).catch(() => undefined);
-          if (owned.proxy) await egressProxy.proxies.remove(name).catch(() => undefined);
-          // The caller's sockets stay bound for the next launch of this executor.
-          if (owned.disk) {
-            await this.#storage
-              .removeExecutor(name, { controlScope: scope, keepCallerSockets: true })
-              .catch(() => undefined);
-          }
-        },
-      });
+      // A concurrent launch of the same run created it first: adopt it when it runs. Its
+      // proxy is that launch's too.
+      const raced = await this.#containerState(name).catch(() => undefined);
+      // Created and never started (no /dev/kvm, a refused device): this launch's own, and
+      // removed with its failure, or every redelivery would find an "ended" runner to keep.
+      if (raced?.kind === "present" && raced.status === "created") owned.container = true;
+      if (raced?.kind !== "present" || !raced.running) throw error;
+      owned.proxy = false;
+      owned.disk = false;
     }
   }
 
@@ -1238,7 +1350,12 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
    * pruned (or removed by hand) after it ended: that is an ENDED executor whose disk survives,
    * never a missing one, so every path that weighs it keeps the disk and asks for its recovery.
    */
-  public async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
+  public readonly inspect = (
+    input: RuntimeAdapterInspectInput,
+  ): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
+    adapterTry(() => this.#inspect(input));
+
+  async #inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
     const name = input.resourceId;
     const state = await this.#containerState(name);
     if (state.kind === "present" && state.status !== "removing") {
@@ -1267,78 +1384,103 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
    * network, no proxy, no session channel), whether its stopped container is still there or was
    * pruned. The recovery boot gets the capture token (`input.secretEnv`) in `recovery-env.json`.
    */
-  public async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
-    const name = input.resourceId;
-    const state = await this.#containerState(name);
-    if (state.kind === "present" && state.running) return { outcome: "running" };
-    if (!(await this.#storage.dataDiskExists(name))) {
-      return state.kind === "absent"
-        ? { outcome: "missing" }
-        : {
-            outcome: "unsupported",
-            detail: `Host VM '${name}' has no data disk at ${this.#storage.dataDiskPath(name)}; there is nothing to boot a recovery on.`,
-          };
-    }
-    const record = await this.#diskRecord(name, input.runId);
-    if (record === undefined) {
-      return {
-        outcome: "unsupported",
-        detail: `Nothing records which base image host VM '${name}' booted from, so its data disk cannot be booted again. Its disk is kept at ${this.#storage.dataDiskPath(name)}.`,
-      };
-    }
-    const base = this.#storage.baseImage(record.baseImageDigest);
-    // The scope it was launched in: the caller binds capture.sock there (and no session.sock).
-    const scope = await this.#scopeOf(name);
-    const template = await this.#recoveryTemplate(name, scope);
-    await this.#egressProxy?.proxies.park(name).catch(() => false);
-    if (state.kind === "present") {
-      // Stopped: it was made for a normal boot, and its mode is fixed at `docker run`.
-      await this.#run("docker", ["rm", "-f", name]);
-    }
-    const memory = hostVmMemory(await this.#limits(), false);
-    try {
-      await this.#stage(scope, base, {
-        launch: { ...template, mode: "recover", secretEnv: input.secretEnv ?? {}, dockerd: false },
-      });
-      await this.#startRunner({
-        name,
-        controlScope: scope,
-        mode: "recover",
-        baseImageDigest: record.baseImageDigest,
-        guestMib: memory.guestMib,
-        containerBytes: memory.containerBytes,
-        ...(input.runId === undefined ? {} : { runId: input.runId }),
-      });
-      await this.#awaitReady(name, scope);
-    } catch (error) {
-      if (error instanceof HostVmRunnerEnded && error.exitCode === SEALANTD_EXIT_NOTHING_TO_SAVE) {
-        // The runner exits 76 only on the guest's synced "nothing to save" and a clean VMM exit.
-        return { outcome: "nothing-to-save", detail: nothingToSaveDetail(error.logs) };
+  public readonly recover = (
+    input: RuntimeAdapterRecoverInput,
+  ): Effect.Effect<RuntimeAdapterRecoverResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const name = input.resourceId;
+      const state = yield* adapterTry(() => this.#containerState(name));
+      if (state.kind === "present" && state.running) return { outcome: "running" } as const;
+      if (!(yield* adapterTry(() => this.#storage.dataDiskExists(name)))) {
+        return state.kind === "absent"
+          ? ({ outcome: "missing" } as const)
+          : ({
+              outcome: "unsupported",
+              detail: `Host VM '${name}' has no data disk at ${this.#storage.dataDiskPath(name)}; there is nothing to boot a recovery on.`,
+            } as const);
       }
-      throw error;
-    } finally {
-      // Booted, ended or never started: the capture token goes, and the template comes back
-      // without it for the next attempt.
-      await this.#stage(scope, base, { recoveryTemplate: template }).catch(async () => {
-        await rm(joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.recover), {
-          force: true,
-        }).catch(() => undefined);
-      });
-    }
-    return { outcome: "restarted" };
-  }
+      const record = yield* this.#diskRecord(name, input.runId);
+      if (record === undefined) {
+        return {
+          outcome: "unsupported",
+          detail: `Nothing records which base image host VM '${name}' booted from, so its data disk cannot be booted again. Its disk is kept at ${this.#storage.dataDiskPath(name)}.`,
+        } as const;
+      }
+      const base = this.#storage.baseImage(record.baseImageDigest);
+      // The scope it was launched in: the caller binds capture.sock there (and no session.sock).
+      const scope = yield* adapterTry(() => this.#scopeOf(name));
+      const template = yield* adapterTry(() => this.#recoveryTemplate(name, scope));
+      const proxies = this.#egressProxy?.proxies;
+      if (proxies !== undefined) yield* adapterTry(() => proxies.park(name)).pipe(Effect.ignore);
+      if (state.kind === "present") {
+        // Stopped: it was made for a normal boot, and its mode is fixed at `docker run`.
+        yield* adapterTry(() => this.#run("docker", ["rm", "-f", name]));
+      }
+      const memory = hostVmMemory(yield* adapterTry(() => this.#limits()), false);
+      return yield* Effect.gen({ self: this }, function* () {
+        yield* adapterTry(async () => {
+          await this.#stage(scope, base, {
+            launch: {
+              ...template,
+              mode: "recover",
+              secretEnv: input.secretEnv ?? {},
+              dockerd: false,
+            },
+          });
+          await this.#startRunner({
+            name,
+            controlScope: scope,
+            mode: "recover",
+            baseImageDigest: record.baseImageDigest,
+            guestMib: memory.guestMib,
+            containerBytes: memory.containerBytes,
+            ...(input.runId === undefined ? {} : { runId: input.runId }),
+          });
+        });
+        yield* this.#awaitReady(name, scope);
+        return { outcome: "restarted" } as const;
+      }).pipe(
+        Effect.catch((error) =>
+          // The runner exits 76 only on the guest's synced "nothing to save" and a clean VMM exit.
+          error.cause instanceof HostVmRunnerEnded &&
+          error.cause.exitCode === SEALANTD_EXIT_NOTHING_TO_SAVE
+            ? Effect.succeed<RuntimeAdapterRecoverResult>({
+                outcome: "nothing-to-save",
+                detail: nothingToSaveDetail(error.cause.logs),
+              })
+            : Effect.fail(error),
+        ),
+        // Booted, ended or never started: the capture token goes, and the template comes back
+        // without it for the next attempt.
+        Effect.ensuring(
+          adapterTry(() =>
+            this.#stage(scope, base, { recoveryTemplate: template }).catch(async () => {
+              await rm(joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.recover), {
+                force: true,
+              }).catch(() => undefined);
+            }),
+          ).pipe(Effect.ignore),
+        ),
+      );
+    });
+  };
 
-  async #diskRecord(
+  #diskRecord(
     name: string,
     runId: string | undefined,
-  ): Promise<HostVmDiskRecord | undefined> {
-    const recorded = runId === undefined ? undefined : await this.#records.load(runId);
-    if (recorded !== undefined) return recorded;
-    // The marker the disk was made with: for a caller that names no run.
-    const digest = await this.#storage.markedBaseImageDigest(name);
-    return digest === undefined
-      ? undefined
-      : { dataDiskPath: this.#storage.dataDiskPath(name), baseImageDigest: digest };
+  ): Effect.Effect<HostVmDiskRecord | undefined, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const recorded =
+        runId === undefined
+          ? undefined
+          : yield* this.#records.load(runId).pipe(Effect.mapError(runtimeAdapterError));
+      if (recorded !== undefined) return recorded;
+      // The marker the disk was made with: for a caller that names no run.
+      const digest = yield* adapterTry(() => this.#storage.markedBaseImageDigest(name));
+      return digest === undefined
+        ? undefined
+        : { dataDiskPath: this.#storage.dataDiskPath(name), baseImageDigest: digest };
+    });
   }
 
   async #recoveryTemplate(name: string, scope: string): Promise<HostVmStagedLaunch> {
@@ -1363,34 +1505,64 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
    * A retained executor that ended has no use for its egress proxy while it waits: stop
    * `<name>-proxy`, keep the data disk and the network. Idempotent.
    */
-  public async parkRetained(input: RuntimeAdapterParkInput): Promise<RuntimeAdapterParkResult> {
-    const state = await this.#containerState(input.resourceId).catch(() => undefined);
-    if (state === undefined || (state.kind === "present" && state.running)) return { stopped: [] };
-    const stopped = (await this.#egressProxy?.proxies.park(input.resourceId)) ?? false;
-    return { stopped: stopped ? [`${input.resourceId}-proxy`] : [] };
-  }
+  public readonly parkRetained = (
+    input: RuntimeAdapterParkInput,
+  ): Effect.Effect<RuntimeAdapterParkResult, RuntimeAdapterError> =>
+    adapterTry(async (): Promise<RuntimeAdapterParkResult> => {
+      const state = await this.#containerState(input.resourceId).catch(() => undefined);
+      if (state === undefined || (state.kind === "present" && state.running))
+        return { stopped: [] };
+      const stopped = (await this.#egressProxy?.proxies.park(input.resourceId)) ?? false;
+      return { stopped: stopped ? [`${input.resourceId}-proxy`] : [] };
+    });
 
   /** The executor a launch of `runId` made: its runner container, or its data disk alone. */
-  public async locate(input: {
+  public readonly locate = (input: {
     readonly runId: string;
-  }): Promise<RuntimeLaunchIdentity | undefined> {
-    const name = this.containerName(input.runId);
-    const state = await this.#containerState(name);
-    if (state.kind === "present" || (await this.#storage.dataDiskExists(name))) {
-      return this.#identity(name, await this.#scopeOf(name));
-    }
-    return undefined;
-  }
+  }): Effect.Effect<RuntimeLaunchIdentity | undefined, RuntimeAdapterError> =>
+    adapterTry(async () => {
+      const name = this.containerName(input.runId);
+      const state = await this.#containerState(name);
+      if (state.kind === "present" || (await this.#storage.dataDiskExists(name))) {
+        return this.#identity(name, await this.#scopeOf(name));
+      }
+      return undefined;
+    });
 
   /**
    * `end` stops the runner (`docker stop -t`, longer than the guest's shutdown grace) and keeps
    * the container and its data disk; `remove` takes the container, its proxy, its data disk and
    * its control directory. Absent, both.
    */
-  public async stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
-    const parsed = parseRuntimeAdapterStopInput(input);
+  public readonly stop = (
+    input: RuntimeAdapterStopInput,
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterStopInput(input));
+      if (parsed.phase === "end") return yield* adapterTry(() => this.#end(parsed));
+      const removed = yield* adapterTry(() => this.#removeRunner(parsed));
+      // Its proxy, its networks and their subnets go with it.
+      const proxies = this.#egressProxy?.proxies;
+      if (proxies !== undefined) yield* proxies.remove(parsed.resourceId);
+      // The data disk and the control scope (its staged files and sockets) go together.
+      yield* adapterTry(() =>
+        this.#storage.removeExecutor(parsed.resourceId, { controlScope: removed.scope }),
+      );
+      return yield* adapterSync(() =>
+        parseRuntimeAdapterStopResult({
+          adapter: this.id,
+          resourceId: parsed.resourceId,
+          outcome: removed.found ? "stopped" : "not-found",
+        }),
+      );
+    });
+  };
+
+  /** The runner's removal: whether anything of it was there, and the scope its disk names. */
+  async #removeRunner(
+    parsed: RuntimeAdapterStopInput,
+  ): Promise<{ readonly found: boolean; readonly scope: string }> {
     const name = parsed.resourceId;
-    if (parsed.phase === "end") return this.#end(parsed);
     if (parsed.fence !== true && parsed.phase !== "remove") await this.#plannedStop(name);
     const state = await this.#containerState(name);
     if (state.kind === "present") {
@@ -1409,15 +1581,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     const disk = await this.#storage.dataDiskExists(name);
     // Read before the disk goes: the marker beside it names the scope.
     const scope = disk ? await this.#scopeOf(name) : name;
-    // Its proxy, its networks and their subnets go with it.
-    await this.#egressProxy?.proxies.remove(name);
-    // The data disk and the control scope (its staged files and sockets) go together.
-    await this.#storage.removeExecutor(name, { controlScope: scope });
-    return parseRuntimeAdapterStopResult({
-      adapter: this.id,
-      resourceId: name,
-      outcome: state.kind === "absent" && !disk ? "not-found" : "stopped",
-    });
+    return { found: !(state.kind === "absent" && !disk), scope };
   }
 
   async #plannedStop(name: string): Promise<void> {

@@ -28,6 +28,7 @@ import { connectedAccountRow, runtimeInstanceRow } from "@sealant/db/testing/row
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
+import { effectControlChannel } from "../runtime/control-channel.fixture.js";
 import { HOME_SCRIPT_EXIT, type HomeCredentialChannel } from "../runtime/home-credentials.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
 import { SealantRuntime, TransportError } from "../sealantd/runtime/service.js";
@@ -189,10 +190,10 @@ const hold = (
       ),
     );
 
-const silentLaunchChannel: ControlChannel = {
+const silentLaunchChannel: ControlChannel = effectControlChannel({
   health: async () => {},
   writeCredentialFiles: async () => {},
-};
+});
 
 interface RanScript {
   readonly target: string;
@@ -242,12 +243,13 @@ describe("instancesHoldingAccount", () => {
   });
 });
 
-const recording = (written: string[]): ControlChannel => ({
-  health: async () => {},
-  writeCredentialFiles: async (_target, files) => {
-    for (const file of files) written.push(Buffer.from(file.contentBase64, "base64").toString());
-  },
-});
+const recording = (written: string[]): ControlChannel =>
+  effectControlChannel({
+    health: async () => {},
+    writeCredentialFiles: async (_target, files) => {
+      for (const file of files) written.push(Buffer.from(file.contentBase64, "base64").toString());
+    },
+  });
 
 describe("pushCredentialCopy re-reads the account before writing at $HOME", () => {
   const sealedCipher = {
@@ -325,7 +327,7 @@ describe("pushCredentialCopy re-reads the account before writing at $HOME", () =
 const flakyChannel = (bFailures: number) => {
   const written: Array<{ readonly endpoint: string; readonly content: string }> = [];
   let bTries = 0;
-  const channel: ControlChannel = {
+  const channel: ControlChannel = effectControlChannel({
     health: async () => {},
     writeCredentialFiles: async (target, files) => {
       const endpoint = JSON.stringify(target);
@@ -337,7 +339,7 @@ const flakyChannel = (bFailures: number) => {
         written.push({ endpoint, content: Buffer.from(file.contentBase64, "base64").toString() });
       }
     },
-  };
+  });
   return { channel, written, bTries: () => bTries };
 };
 const push = (channel: ControlChannel) =>

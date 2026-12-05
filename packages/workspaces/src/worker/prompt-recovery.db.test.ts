@@ -36,6 +36,7 @@ import {
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
+import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
@@ -132,14 +133,16 @@ describe.skipIf(DATABASE_URL === undefined)(
             const adapter: RuntimeAdapter = {
               id: "docker",
               supports: () => ({ supported: true }),
-              launch: async () => {
-                throw new Error("unused");
-              },
-              stop: async () => {
-                throw new Error("a retained executor is never removed without evidence");
-              },
-              inspect: async () => state,
-              recover,
+              ...effectCalls({
+                launch: async () => {
+                  throw new Error("unused");
+                },
+                stop: async () => {
+                  throw new Error("a retained executor is never removed without evidence");
+                },
+                inspect: async () => state,
+                recover,
+              }),
             };
             const stager = {
               stage: () => Promise.reject(new Error("unused")),

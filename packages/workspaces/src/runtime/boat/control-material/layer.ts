@@ -84,7 +84,7 @@ const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> =
           control.prepare === undefined
         )
           return yield* Effect.fail(unavailable());
-        const prepared = yield* Effect.tryPromise({ try: control.prepare, catch: unavailable });
+        const prepared = yield* control.prepare.pipe(Effect.mapError(unavailable));
         return { url: control.url, auth: control.auth, headers: prepared.headers ?? {} };
       });
     const connectMaterial = Effect.fn("sealant.boat.get_control_material")(function* (

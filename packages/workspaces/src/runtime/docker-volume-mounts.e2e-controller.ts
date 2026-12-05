@@ -22,6 +22,7 @@ import {
 import { parseDockerVolumeMappings } from "./docker-volume-mounts.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
 import { bindRootMountPath } from "./mount-intent.js";
+import { promisedAdapter, type PromisedAdapter } from "./runtime-adapter.fixture.js";
 import {
   parseRuntimeAdapterLaunchInput,
   type RuntimeAdapterLaunchInput,
@@ -210,12 +211,12 @@ const assertVolumeMounts = async (
 };
 
 const launch = (
-  adapter: DockerRuntimeAdapter,
+  adapter: PromisedAdapter<DockerRuntimeAdapter>,
   input: RuntimeAdapterLaunchInput,
 ): Promise<RuntimeAdapterLaunchResult> => adapter.launch(input);
 
 const expectLaunchRejected = async (
-  adapter: DockerRuntimeAdapter,
+  adapter: PromisedAdapter<DockerRuntimeAdapter>,
   input: RuntimeAdapterLaunchInput,
   label: string,
   expectedDiagnostic: RegExp,
@@ -389,7 +390,7 @@ const closeSessionServer = async (server: ReturnType<typeof createServer>): Prom
 };
 
 const stopIgnoringFailure = async (
-  adapter: DockerRuntimeAdapter,
+  adapter: PromisedAdapter<DockerRuntimeAdapter>,
   result: RuntimeAdapterLaunchResult,
 ): Promise<void> => {
   try {
@@ -422,7 +423,7 @@ const main = async (): Promise<void> => {
     readinessTimeoutMs: 60_000,
     volumeMappings,
   };
-  const adapter = new DockerRuntimeAdapter(options);
+  const adapter = promisedAdapter(new DockerRuntimeAdapter(options));
   const launched: RuntimeAdapterLaunchResult[] = [];
 
   try {

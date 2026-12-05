@@ -100,18 +100,21 @@ const main = async () => {
       api: api.value,
     }),
   );
-  const core = makeBoatProofCore({
-    config,
-    builderOwner,
-    api: api.value,
-    run: (effect, options) => runtime.runPromise(effect, options),
-  });
+  const core = makeBoatProofCore({ config, builderOwner, api: api.value });
   try {
+    // The proof harness is Promise code: each of the core's reads runs on this process's runtime.
     const services = {
-      ...core,
+      publication: (session: Parameters<typeof core.publication>[0]) =>
+        runtime.runPromise(core.publication(session)),
+      failure: (session: Parameters<typeof core.failure>[0]) =>
+        runtime.runPromise(core.failure(session)),
+      runtime: (session: Parameters<typeof core.runtime>[0]) =>
+        runtime.runPromise(core.runtime(session)),
+      withdraw: (id: string) => runtime.runPromise(core.withdraw(id)),
       record,
-      inventory: async () => core.accountInventory(await provider.inventory()),
-      privacy: async (id: string) => provider.privacy(await core.snapshotName(id)),
+      inventory: async () => runtime.runPromise(core.accountInventory(await provider.inventory())),
+      privacy: async (id: string) =>
+        provider.privacy(await runtime.runPromise(core.snapshotName(id))),
     };
     if (mode === "run") {
       await runBoatLiveCheck(config, mend, services);

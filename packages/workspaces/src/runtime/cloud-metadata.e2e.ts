@@ -19,6 +19,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { DockerRuntimeAdapter, type DockerCommandRunner } from "./docker-runtime-adapter.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+import { promisedAdapter, type PromisedAdapter } from "./runtime-adapter.fixture.js";
 import { parseRuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const execFileAsync = promisify(execFile);
@@ -55,7 +56,7 @@ const dockerMirror = `sealant-metadata-e2e-mirror-${tag}`;
 describe("the cloud metadata address", () => {
   let fixtureDir: string | undefined;
   let image: string | undefined;
-  let adapter: DockerRuntimeAdapter;
+  let adapter: PromisedAdapter<DockerRuntimeAdapter>;
   const launched: Array<{ readonly resourceId: string; readonly reference: string }> = [];
   let guarded = "missing-workspace";
   let reachable = "missing-workspace";
@@ -158,17 +159,19 @@ describe("the cloud metadata address", () => {
       "registry:2.8.3",
     ]);
 
-    adapter = new DockerRuntimeAdapter({
-      commandRunner: docker,
-      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-      verifyRunning: false,
-      mountAllowedStoreRoots: fixtureDir,
-      workspaceNetwork: sharedNetwork,
-      registryMirrors: ["http://docker-mirror:5000"],
-      registryMirrorContainer: dockerMirror,
-      // `sleep` as PID 1 ignores SIGTERM: no flush to wait for.
-      stopGraceSeconds: 1,
-    });
+    adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker,
+        runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+        verifyRunning: false,
+        mountAllowedStoreRoots: fixtureDir,
+        workspaceNetwork: sharedNetwork,
+        registryMirrors: ["http://docker-mirror:5000"],
+        registryMirrorContainer: dockerMirror,
+        // `sleep` as PID 1 ignores SIGTERM: no flush to wait for.
+        stopGraceSeconds: 1,
+      }),
+    );
     guarded = await launch(`metadata-guarded-${tag}`, false, true);
     reachable = await launch(`metadata-reachable-${tag}`, true, false);
   }, 300_000);

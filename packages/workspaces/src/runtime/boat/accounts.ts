@@ -2,7 +2,6 @@ import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   createBoatWalletOf,
-  type BoatAccountRecord,
   type BoatCreateWallet,
   type BoatObjectRef,
   type BoatObjectWallet,
@@ -11,9 +10,9 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
 } from "@sealant/db";
-import { Effect, Option } from "effect";
+import { Context, Effect, Option } from "effect";
 
-import type { EffectRunner } from "../../effect-runner.js";
+import { hostBridge } from "../../host-bridge.js";
 import { HttpBoatApi, type BoatApi, type BoatDiscovery } from "./api.js";
 import {
   BoatApiError,
@@ -423,8 +422,12 @@ export type BoatAccountRepos =
   | BoatObjectWalletRepo;
 
 export interface BoatAccountDirectoryOptions {
-  /** Runs the repositories' and the cipher's effects on the directory's owner's services. */
-  readonly run: EffectRunner<BoatAccountRepos>;
+  /**
+   * The directory's owner's services, captured once (`Effect.context<BoatAccountRepos>()`): its
+   * reads run on its repositories, and its Promise clients' wallet routing on the whole context
+   * (`hostBridge`).
+   */
+  readonly context: Context.Context<BoatAccountRepos>;
   readonly cipher: CredentialCipherService;
   /** The install's default account, from its env; absent when the install has no env key. */
   readonly defaultAccount?: {
@@ -458,56 +461,78 @@ export class BoatAccountDirectory {
     }
   >();
 
+  /** Runs the Promise clients' wallet routing on the owner's services (`hostBridge`). */
+  readonly #bridge: <A, E>(effect: Effect.Effect<A, E, BoatAccountRepos>) => Promise<A>;
+
+  /** The owner's repositories alone: a read on them keeps its caller's span and observers. */
+  readonly #repoContext: Context.Context<BoatAccountRepos>;
+
   constructor(options: BoatAccountDirectoryOptions) {
     this.#options = options;
+    this.#bridge = hostBridge(options.context);
+    this.#repoContext = Context.pick(
+      BoatAccountRepo,
+      BoatAccountRemovalRepo,
+      BoatWalletRepo,
+      BoatObjectWalletRepo,
+    )(options.context);
   }
 
-  #run<A, E>(effect: Effect.Effect<A, E, BoatAccountRepos>): Promise<A> {
-    return this.#options.run(effect);
+  /** One of the directory's reads, on its owner's repositories. */
+  #repos<A, E>(effect: Effect.Effect<A, E, BoatAccountRepos>): Effect.Effect<A, E> {
+    return Effect.provideContext(effect, this.#repoContext);
   }
 
   /** The stored account, whatever its state, removed included; never its key. */
-  account(accountId: string): Promise<BoatAccountRecord | undefined> {
-    return this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.get(accountId)));
+  account(accountId: string) {
+    return this.#repos(Effect.flatMap(BoatAccountRepo, (repo) => repo.get(accountId)));
   }
 
   /** The account a deployment label belongs to: the default one's, or a stored account's. */
-  async accountOfDeployment(deploymentId: string): Promise<BoatAccountId | undefined> {
-    if (this.#options.defaultAccount?.deploymentId === deploymentId) return null;
-    const account = await this.#run(
+  accountOfDeployment(deploymentId: string) {
+    if (this.#options.defaultAccount?.deploymentId === deploymentId)
+      return Effect.succeed<BoatAccountId | undefined>(null);
+    return this.#repos(
       Effect.flatMap(BoatAccountRepo, (repo) => repo.getByDeployment(deploymentId)),
+    ).pipe(
+      Effect.map((account): BoatAccountId | undefined =>
+        account === undefined || account.removedAt !== null ? undefined : account.id,
+      ),
     );
-    return account === undefined || account.removedAt !== null ? undefined : account.id;
   }
 
   /** Every stored account not removed. */
-  list(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.list()));
+  list() {
+    return this.#repos(Effect.flatMap(BoatAccountRepo, (repo) => repo.list()));
   }
 
   /** The stored accounts not removed that have ever had a run: the ones Boat's sweeps visit. */
-  listWithRuns(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.listWithRuns()));
+  listWithRuns() {
+    return this.#repos(Effect.flatMap(BoatAccountRepo, (repo) => repo.listWithRuns()));
   }
 
   /** The accounts whose removal was asked and is not finished. */
-  listRemoving(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.listRemoving()));
+  listRemoving() {
+    return this.#repos(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.listRemoving()));
   }
 
   /**
    * The removal's end, once Boat holds nothing sealant made under the key: the sealed key is erased
    * and the account's client forgotten. `held`: something is still there; nothing changed.
    */
-  async finishRemoval(accountId: string): Promise<"removed" | "held"> {
-    const outcome = await this.#run(
+  finishRemoval(accountId: string) {
+    return this.#repos(
       Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.finishRemoval(accountId)),
+    ).pipe(
+      Effect.tap((outcome) =>
+        Effect.sync(() => {
+          if (outcome === "removed") {
+            this.#providers.delete(accountId);
+            this.#clients.delete(accountId);
+          }
+        }),
+      ),
     );
-    if (outcome === "removed") {
-      this.#providers.delete(accountId);
-      this.#clients.delete(accountId);
-    }
-    return outcome;
   }
 
   /**
@@ -531,8 +556,8 @@ export class BoatAccountDirectory {
   }
 
   /** Accounts the worker resolves: no pin and a personal or unobserved key, or unknown objects. */
-  listUnresolved(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatWalletRepo, (repo) => repo.listUnresolved()));
+  listUnresolved() {
+    return this.#repos(Effect.flatMap(BoatWalletRepo, (repo) => repo.listUnresolved()));
   }
 
   /** Forgets the account's client: its pin changed, and the next call opens one that names it. */
@@ -545,30 +570,35 @@ export class BoatAccountDirectory {
    * or a stored account that is unknown or removed. An account whose removal was asked still has
    * one, for the work its removal waits on.
    */
-  async provider(accountId: BoatAccountId): Promise<BoatAccountProvider | undefined> {
+  provider(accountId: BoatAccountId) {
     if (accountId === null) {
       const fallback = this.#options.defaultAccount;
-      return fallback === undefined
-        ? undefined
-        : {
-            accountId: null,
-            deploymentId: fallback.deploymentId,
-            builderOwner: fallback.builderOwner,
-            api: fallback.api,
-          };
+      return Effect.succeed<BoatAccountProvider | undefined>(
+        fallback === undefined
+          ? undefined
+          : {
+              accountId: null,
+              deploymentId: fallback.deploymentId,
+              builderOwner: fallback.builderOwner,
+              api: fallback.api,
+            },
+      );
     }
     const known = this.#providers.get(accountId);
-    if (known !== undefined) return known;
-    const account = await this.account(accountId);
-    if (account === undefined || account.removedAt !== null) return undefined;
-    const provider: BoatAccountProvider = {
-      accountId,
-      deploymentId: account.deploymentId,
-      builderOwner: account.builderOwner,
-      api: new StoredAccountApi(this.#router(accountId)),
-    };
-    this.#providers.set(accountId, provider);
-    return provider;
+    if (known !== undefined) return Effect.succeed<BoatAccountProvider | undefined>(known);
+    return this.account(accountId).pipe(
+      Effect.map((account): BoatAccountProvider | undefined => {
+        if (account === undefined || account.removedAt !== null) return undefined;
+        const provider: BoatAccountProvider = {
+          accountId,
+          deploymentId: account.deploymentId,
+          builderOwner: account.builderOwner,
+          api: new StoredAccountApi(this.#router(accountId)),
+        };
+        this.#providers.set(accountId, provider);
+        return provider;
+      }),
+    );
   }
 
   /** The account's router: its rows say where each object is. */
@@ -577,15 +607,17 @@ export class BoatAccountDirectory {
     return {
       clientIn: (wallet, fresh) => this.#clientIn(accountId, wallet, fresh),
       createWallet: async () => {
-        const account = await this.account(accountId);
+        const account = await this.#bridge(
+          Effect.flatMap(BoatAccountRepo, (repo) => repo.get(accountId)),
+        );
         return account === undefined
           ? { kind: "unresolved" }
           : createBoatWalletOf(account.organization, account.keyKind);
       },
       objectOf: (ref) =>
-        this.#run(Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.objectWallet(owner, ref))),
+        this.#bridge(Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.objectWallet(owner, ref))),
       record: (ref, found) =>
-        this.#run(
+        this.#bridge(
           Effect.flatMap(BoatObjectWalletRepo, (repo) =>
             repo.recordObjectWallet(owner, ref, found),
           ),
@@ -617,7 +649,7 @@ export class BoatAccountDirectory {
       return api;
     };
     if (!fresh && cached !== undefined && now - cached.checkedAt < every) return named(cached);
-    const revision = await this.#run(
+    const revision = await this.#bridge(
       Effect.flatMap(BoatAccountRepo, (repo) => repo.keyRevision(accountId)),
     );
     if (revision === undefined) {
@@ -628,11 +660,11 @@ export class BoatAccountDirectory {
       cached.checkedAt = now;
       return named(cached);
     }
-    const sealed = await this.#run(
+    const sealed = await this.#bridge(
       Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)),
     );
     if (sealed === undefined) return { ok: false, error: keyUnavailable("credential") };
-    const opened = await this.#run(
+    const opened = await this.#bridge(
       this.#options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option),
     );
     if (Option.isNone(opened)) return { ok: false, error: keyUnavailable("credential") };
@@ -656,8 +688,11 @@ export class BoatAccountDirectory {
  * install's rows record it (`StoredAccountApi`).
  */
 export const installBoatApi = (options: {
-  /** Runs the wallet repositories' effects on the client's owner's services. */
-  readonly run: EffectRunner<BoatWalletRepo | BoatObjectWalletRepo>;
+  /**
+   * The client's owner's services, captured once: the wallet router's reads run on them
+   * (`hostBridge`: this is a Promise client).
+   */
+  readonly context: Context.Context<BoatWalletRepo | BoatObjectWalletRepo>;
   readonly credential: BoatSecret;
   /** The install's own deployment: whose images are the install's. */
   readonly deploymentId: string;
@@ -673,7 +708,7 @@ export const installBuildApi = (
 const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjectRouter => {
   const apis = new Map<string, BoatApi>();
   const owner: BoatWalletOwner = { install: { deploymentId: options.deploymentId } };
-  const repo = options.run;
+  const repo = hostBridge(options.context);
   return {
     clientIn: (wallet) => {
       const known = apis.get(wallet ?? "");

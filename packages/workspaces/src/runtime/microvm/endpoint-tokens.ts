@@ -19,7 +19,12 @@
  *
  * Timers are `unref`'d: a hold never keeps a process alive on its own.
  */
-import type { WebSocketConnectMaterial } from "../../sealantd/runtime/service.js";
+import { Effect } from "effect";
+
+import {
+  ConnectMaterialError,
+  type WebSocketConnectMaterial,
+} from "../../sealantd/runtime/service.js";
 import {
   PROXY_AUTH_HEADER,
   PROXY_PORT_HEADER,
@@ -94,20 +99,31 @@ export class MicrovmEndpointTokens {
     };
   }
 
-  /** The `prepare` hook for a websocket control target bound to this VM. */
-  connectMaterial(microvmId: string): () => Promise<WebSocketConnectMaterial> {
-    return async () => {
-      const token = await this.token(microvmId);
-      return this.#webSocketAuth === "header"
-        ? { headers: { [PROXY_AUTH_HEADER]: token, [PROXY_PORT_HEADER]: String(this.#port) } }
-        : {
-            protocols: [
-              PROXY_SUBPROTOCOL,
-              proxyAuthSubprotocol(token),
-              proxyPortSubprotocol(this.#port),
-            ],
-          };
-    };
+  /** The `prepare` material for a websocket control target bound to this VM, minted per open. */
+  connectMaterial(
+    microvmId: string,
+  ): Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError> {
+    return Effect.tryPromise({
+      try: () => this.token(microvmId),
+      catch: (cause) =>
+        new ConnectMaterialError({
+          message: `minting the MicroVM's endpoint token failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          cause,
+        }),
+    }).pipe(
+      Effect.map(
+        (token): WebSocketConnectMaterial =>
+          this.#webSocketAuth === "header"
+            ? { headers: { [PROXY_AUTH_HEADER]: token, [PROXY_PORT_HEADER]: String(this.#port) } }
+            : {
+                protocols: [
+                  PROXY_SUBPROTOCOL,
+                  proxyAuthSubprotocol(token),
+                  proxyPortSubprotocol(this.#port),
+                ],
+              },
+      ),
+    );
   }
 
   /**

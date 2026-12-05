@@ -31,7 +31,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { MicrovmPublication } from "@sealant/validators";
-import { Result, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
@@ -51,7 +51,6 @@ import {
   parseRuntimeAdapterSupportInput,
   removalRefused,
   type RuntimeAdapter,
-  type RuntimeAdapterCallOptions,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -65,6 +64,7 @@ import {
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "../runtime-adapter.js";
+import { adapterFail, adapterSync, adapterTry, type RuntimeAdapterError } from "../runtime-call.js";
 import {
   AGENT_CONTRACT_VERSION,
   AGENT_CONTROL_ROUTE,
@@ -427,6 +427,9 @@ const isEnded = (state: MicrovmDescription["state"]): boolean =>
 /** Below this length a value is not treated as a secret to redact (see `agent.mjs`). */
 const MIN_REDACTED_LENGTH = 8;
 
+/** A recovery the adapter could answer without restarting the VM. */
+const answered = (result: RuntimeAdapterRecoverResult) => ({ kind: "answered", result }) as const;
+
 /**
  * sealantd's last output as the guest reported it, fit for an error message: the launch's own
  * secrets redacted again here (the agent already does; this does not trust it to), control
@@ -458,6 +461,16 @@ const describeEnded = (vm: MicrovmDescription): string =>
   vm.stateReason !== undefined && vm.stateReason.trim().length > 0
     ? `${vm.state}: ${vm.stateReason.trim()}`
     : vm.state;
+
+/** What a launch has read and checked before it asks the platform for a VM. */
+interface MicrovmLaunchPlan {
+  readonly runId: string;
+  readonly image: MicrovmLaunchInput["publication"]["image"];
+  readonly secretEnv: Readonly<Record<string, string>> | undefined;
+  readonly launchSecret: string;
+  readonly dockerService: boolean;
+  readonly request: AgentLaunchRequest;
+}
 
 export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication> {
   readonly id = "microvm" as const;
@@ -503,11 +516,19 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     return supportForMicrovm(this.#config, parseRuntimeAdapterSupportInput(input));
   }
 
-  async launch(
+  readonly launch = (
     input: MicrovmLaunchInput,
     hooks?: RuntimeAdapterLaunchHooks,
-  ): Promise<RuntimeAdapterLaunchResult> {
-    const parsed = parseMicrovmLaunchInput(input);
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* adapterSync(() => parseMicrovmLaunchInput(input));
+      const planned = yield* adapterTry(() => this.#plan(parsed));
+      return yield* this.#launchPlanned(parsed, planned, hooks);
+    });
+  };
+
+  /** What a launch reads and checks before it asks for a VM: a problem here costs no VM. */
+  async #plan(parsed: MicrovmLaunchInput): Promise<MicrovmLaunchPlan> {
     const support = this.supports({ blueprint: parsed.blueprint });
     if (!support.supported) {
       throw createAdapterError(support.reason, support.message);
@@ -568,115 +589,144 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           services: { docker: "required" },
         }
       : { version: AGENT_CONTRACT_VERSION, ...requestFields };
+    return { runId, image, secretEnv, launchSecret, dockerService, request };
+  }
 
-    const requestedAt = this.#now();
-    const vm = await this.#api.runMicrovm(
-      buildRunInput(config, runId, launchSecret, {
-        dockerService: dockerService ? "required" : "disabled",
-        image,
-      }),
-    );
-    const microvmId = vm.microvmId;
-    const release = this.#tokens.hold(microvmId);
-    // RunMicrovm is idempotent on the run's client token: it answers with the SAME physical VM a
-    // redelivered (or concurrent) launch of this run already booted, and nothing it answers says
-    // whether this call created it. So from here the VM may already run sealantd and user code:
-    // a capture VM is retained on any failure (review 5 #1). Only the platform's own word that
-    // the VM ended (`TERMINATING`/`TERMINATED`, or unknown to it) lets the cleanup run: its disk
-    // is gone with it. There is no platform proof of a fresh VM that never took a push, so the
-    // pre-writer cleanup of the other adapters has no MicroVM counterpart.
-    const platform = { ended: false };
-    let endpointUrlForIdentity: string | undefined;
-    try {
-      const deadline = this.#now() + config.readinessTimeoutMs;
-      const running = await this.#awaitRunning(microvmId, runId, deadline, platform);
-      const endpoint = running.endpoint ?? vm.endpoint;
-      if (endpoint === undefined || endpoint.trim().length === 0) {
-        throw createAdapterError(
-          "adapter-unavailable",
-          `MicroVM ${microvmId} for run ${runId} is RUNNING but has no inbound endpoint; the image must run with an ingress connector (${config.ingressNetworkConnector}).`,
-        );
-      }
-      const host = endpointHost(endpoint);
-      endpointUrlForIdentity = `wss://${host}${AGENT_CONTROL_ROUTE}`;
-      await reportStartedLaunch(hooks, {
-        adapter: this.id,
-        resourceId: microvmId,
-        reference: microvmId,
-        endpoint: endpointUrlForIdentity,
-        deadline: microvmDeadline(running, vm, requestedAt, config.maxDurationSeconds),
-      });
-      await this.#pushLaunchMaterial(
-        host,
-        microvmId,
-        runId,
-        launchSecret,
-        request,
-        deadline,
-        platform,
+  #launchPlanned(
+    parsed: MicrovmLaunchInput,
+    planned: MicrovmLaunchPlan,
+    hooks: RuntimeAdapterLaunchHooks | undefined,
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> {
+    const config = this.#config;
+    const { runId, image, secretEnv, launchSecret, dockerService, request } = planned;
+    return Effect.gen({ self: this }, function* () {
+      const requestedAt = this.#now();
+      const vm = yield* adapterTry(() =>
+        this.#api.runMicrovm(
+          buildRunInput(config, runId, launchSecret, {
+            dockerService: dockerService ? "required" : "disabled",
+            image,
+          }),
+        ),
       );
-      const target = this.#controlTarget(host, microvmId);
-      await this.#awaitHealthy(target, host, microvmId, runId, dockerService, deadline, [
-        config.controlBearerToken,
-        ...Object.values(secretEnv ?? {}),
-      ]);
-      // The daemon answers: a writer can run in the VM from here. A capture-sourced launch that
-      // fails past this point keeps the VM (`launch-retention.ts`); anything else is terminated.
-      const endpointUrl = `wss://${host}${AGENT_CONTROL_ROUTE}`;
-      const runtimeDeadline = microvmDeadline(running, vm, requestedAt, config.maxDurationSeconds);
-      return await completeReadyLaunch({
-        blueprint: parsed.blueprint,
-        identity: {
+      const microvmId = vm.microvmId;
+      const release = this.#tokens.hold(microvmId);
+      // RunMicrovm is idempotent on the run's client token: it answers with the SAME physical VM a
+      // redelivered (or concurrent) launch of this run already booted, and nothing it answers says
+      // whether this call created it. So from here the VM may already run sealantd and user code:
+      // a capture VM is retained on any failure (review 5 #1). Only the platform's own word that
+      // the VM ended (`TERMINATING`/`TERMINATED`, or unknown to it) lets the cleanup run: its disk
+      // is gone with it. There is no platform proof of a fresh VM that never took a push, so the
+      // pre-writer cleanup of the other adapters has no MicroVM counterpart.
+      const platform = { ended: false };
+      let endpointUrlForIdentity: string | undefined;
+      return yield* Effect.gen({ self: this }, function* () {
+        const deadline = this.#now() + config.readinessTimeoutMs;
+        const running = yield* adapterTry(() =>
+          this.#awaitRunning(microvmId, runId, deadline, platform),
+        );
+        const endpoint = running.endpoint ?? vm.endpoint;
+        if (endpoint === undefined || endpoint.trim().length === 0) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `MicroVM ${microvmId} for run ${runId} is RUNNING but has no inbound endpoint; the image must run with an ingress connector (${config.ingressNetworkConnector}).`,
+            ),
+          );
+        }
+        const host = endpointHost(endpoint);
+        endpointUrlForIdentity = `wss://${host}${AGENT_CONTROL_ROUTE}`;
+        yield* reportStartedLaunch(hooks, {
           adapter: this.id,
           resourceId: microvmId,
           reference: microvmId,
-          endpoint: endpointUrl,
-          deadline: runtimeDeadline,
-        },
-        hooks,
-        steps: async () => {
-          if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
-            await this.#control.writeCredentialFiles(target, parsed.credentialFiles);
-          }
-          return {
+          endpoint: endpointUrlForIdentity,
+          deadline: microvmDeadline(running, vm, requestedAt, config.maxDurationSeconds),
+        });
+        yield* adapterTry(() =>
+          this.#pushLaunchMaterial(
+            host,
+            microvmId,
+            runId,
+            launchSecret,
+            request,
+            deadline,
+            platform,
+          ),
+        );
+        const target = this.#controlTarget(host, microvmId);
+        yield* this.#awaitHealthy(target, host, microvmId, runId, dockerService, deadline, [
+          config.controlBearerToken,
+          ...Object.values(secretEnv ?? {}),
+        ]);
+        // The daemon answers: a writer can run in the VM from here. A capture-sourced launch that
+        // fails past this point keeps the VM (`launch-retention.ts`); anything else is terminated.
+        const endpointUrl = `wss://${host}${AGENT_CONTROL_ROUTE}`;
+        const runtimeDeadline = microvmDeadline(
+          running,
+          vm,
+          requestedAt,
+          config.maxDurationSeconds,
+        );
+        return yield* completeReadyLaunch({
+          blueprint: parsed.blueprint,
+          identity: {
             adapter: this.id,
             resourceId: microvmId,
             reference: microvmId,
-            status: "ready" as const,
             endpoint: endpointUrl,
             deadline: runtimeDeadline,
-          };
-        },
-      });
-    } catch (error) {
-      // The one preservation policy decides; a retained launch keeps the VM, and the endpoint
-      // tokens its drain dials with. The VM exists (RunMicrovm answered it), so the policy is
-      // always asked: `missing` only when the platform itself said it ended.
-      return await failLaunch({
-        blueprint: parsed.blueprint,
-        identity: {
-          adapter: this.id,
-          resourceId: microvmId,
-          reference: microvmId,
-          ...(endpointUrlForIdentity === undefined ? {} : { endpoint: endpointUrlForIdentity }),
-        },
-        runtime: platform.ended ? "missing" : "running",
-        error,
-        cleanup: async () => {
-          await this.#api.terminateMicrovm(microvmId).catch(() => undefined);
-          this.#tokens.forget(microvmId);
-        },
-      });
-    } finally {
-      release();
-    }
+          },
+          hooks,
+          steps: Effect.gen({ self: this }, function* () {
+            if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
+              yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
+            }
+            return {
+              adapter: this.id,
+              resourceId: microvmId,
+              reference: microvmId,
+              status: "ready" as const,
+              endpoint: endpointUrl,
+              deadline: runtimeDeadline,
+            };
+          }),
+        });
+      }).pipe(
+        // The one preservation policy decides; a retained launch keeps the VM, and the endpoint
+        // tokens its drain dials with. The VM exists (RunMicrovm answered it), so the policy is
+        // always asked: `missing` only when the platform itself said it ended.
+        Effect.catch((error) =>
+          failLaunch({
+            blueprint: parsed.blueprint,
+            identity: {
+              adapter: this.id,
+              resourceId: microvmId,
+              reference: microvmId,
+              ...(endpointUrlForIdentity === undefined ? {} : { endpoint: endpointUrlForIdentity }),
+            },
+            runtime: platform.ended ? "missing" : "running",
+            error,
+            cleanup: adapterTry(async () => {
+              await this.#api.terminateMicrovm(microvmId).catch(() => undefined);
+              this.#tokens.forget(microvmId);
+            }),
+          }),
+        ),
+        Effect.ensuring(Effect.sync(release)),
+      );
+    });
   }
 
-  async stop(
+  readonly stop = (
     input: RuntimeAdapterStopInput,
-    options?: RuntimeAdapterCallOptions,
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> =>
+    adapterTry((signal) => this.#stop(input, signal));
+
+  async #stop(
+    input: RuntimeAdapterStopInput,
+    signal: AbortSignal | undefined,
   ): Promise<RuntimeAdapterStopResult> {
-    const signal = options?.signal;
     const parsed = parseRuntimeAdapterStopInput(input);
     const microvmId = parsed.resourceId;
     // Both calls are bounded, so nothing of this removal is signed (and can act) past
@@ -742,30 +792,66 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
    * pre-deadline recovery of a retained VM, protect it. An agent without the route (an image built
    * before it) answers 404: `unsupported`, kept.
    */
-  async recover(
+  readonly recover = (
     input: RuntimeAdapterRecoverInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterRecoverResult> {
-    const signal = options?.signal;
+  ): Effect.Effect<RuntimeAdapterRecoverResult, RuntimeAdapterError> =>
+    Effect.gen({ self: this }, function* () {
+      const asked = yield* adapterTry((signal) => this.#askRecovery(input, signal));
+      if (asked.kind === "answered") return asked.result;
+      const { host, release, runId, secretEnv } = asked;
+      // The token stays held while the recovered daemon is waited for.
+      return yield* this.#awaitRecovered(host, input.resourceId, runId, [
+        this.#config.controlBearerToken,
+        ...Object.values(secretEnv),
+      ]).pipe(
+        Effect.map(
+          (recovered): RuntimeAdapterRecoverResult =>
+            recovered === "ready"
+              ? { outcome: "restarted" }
+              : { outcome: "nothing-to-save", detail: recovered.nothingToSave },
+        ),
+        Effect.ensuring(Effect.sync(release)),
+      );
+    });
+
+  /**
+   * A recovery's reads and its request to the agent: what answers it at once, or the restarted
+   * daemon to wait for, with the endpoint-token hold the wait keeps.
+   */
+  async #askRecovery(
+    input: RuntimeAdapterRecoverInput,
+    signal: AbortSignal | undefined,
+  ): Promise<
+    | { readonly kind: "answered"; readonly result: RuntimeAdapterRecoverResult }
+    | {
+        readonly kind: "restarted";
+        readonly host: string;
+        readonly release: () => void;
+        readonly runId: string;
+        readonly secretEnv: Readonly<Record<string, string>>;
+      }
+  > {
     const microvmId = input.resourceId;
     const vm = await this.#api.getMicrovm(microvmId, {
       signal: boundedBy(MICROVM_STOP_READ_BOUND_MS, signal),
     });
     if (vm === undefined || isEnded(vm.state)) {
-      return { outcome: "missing" };
+      return answered({ outcome: "missing" });
     }
-    const state = await this.inspect({ resourceId: microvmId }, options);
+    const state = await this.#inspect({ resourceId: microvmId }, signal);
     if (state.state === "running") {
-      return { outcome: "running" };
+      return answered({ outcome: "running" });
     }
     if (state.state === "missing") {
-      return { outcome: "missing" };
+      return answered({ outcome: "missing" });
     }
-    if (input.runId === undefined || input.secretEnv === undefined) {
-      return {
+    const runId = input.runId;
+    const secretEnv = input.secretEnv;
+    if (runId === undefined || secretEnv === undefined) {
+      return answered({
         outcome: "unsupported",
         detail: `MicroVM ${microvmId} is still up but its daemon ended, and this recovery carries no capture token to boot it with; it is kept.`,
-      };
+      });
     }
     const endpoint = vm.endpoint;
     if (endpoint === undefined || endpoint.trim().length === 0) {
@@ -776,11 +862,12 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
     const host = endpointHost(endpoint);
     const release = this.#tokens.hold(microvmId);
+    let held = true;
     try {
       const request: AgentRecoverRequest = {
         version: AGENT_RECOVER_CONTRACT_VERSION,
-        runId: input.runId,
-        secretEnvJson: JSON.stringify(input.secretEnv),
+        runId,
+        secretEnvJson: JSON.stringify(secretEnv),
       };
       let response: Response;
       try {
@@ -801,10 +888,10 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
         );
       }
       if (response.status === 404) {
-        return {
+        return answered({
           outcome: "unsupported",
           detail: `MicroVM ${microvmId} is still up but its daemon ended, and the agent in its image has no recovery route (the image predates it), so sealantd cannot be started again on its disk. It is kept until its platform deadline ends it.`,
-        };
+        });
       }
       if (!response.ok) {
         throw createAdapterError(
@@ -814,31 +901,28 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       }
       const answer = Schema.decodeUnknownSync(agentRecoverResponseSchema)(await response.json());
       if (answer.outcome === "running") {
-        return { outcome: "running" };
+        return answered({ outcome: "running" });
       }
       if (answer.outcome === "nothing-to-save") {
-        return { outcome: "nothing-to-save", detail: nothingToSaveDetail(answer.detail) };
+        return answered({ outcome: "nothing-to-save", detail: nothingToSaveDetail(answer.detail) });
       }
-      const recovered = await this.#awaitRecovered(
-        host,
-        microvmId,
-        input.runId,
-        [this.#config.controlBearerToken, ...Object.values(input.secretEnv)],
-        signal,
-      );
-      return recovered === "ready"
-        ? { outcome: "restarted" }
-        : { outcome: "nothing-to-save", detail: recovered.nothingToSave };
+      // The wait for the restarted daemon holds the token from here.
+      held = false;
+      return { kind: "restarted", host, release, runId, secretEnv };
     } finally {
-      release();
+      if (held) release();
     }
   }
 
-  async inspect(
+  readonly inspect = (
     input: RuntimeAdapterInspectInput,
-    options?: RuntimeAdapterCallOptions,
+  ): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
+    adapterTry((signal) => this.#inspect(input, signal));
+
+  async #inspect(
+    input: RuntimeAdapterInspectInput,
+    signal: AbortSignal | undefined,
   ): Promise<RuntimeAdapterInspectResult> {
-    const signal = options?.signal;
     const vm = await this.#api.getMicrovm(input.resourceId, callerBound(signal));
     if (vm === undefined) {
       return { state: "missing" };
@@ -913,7 +997,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           }
           let result: RuntimeAdapterInspectResult;
           try {
-            result = await this.inspect({ resourceId });
+            result = await this.#inspect({ resourceId }, undefined);
           } catch (error) {
             input.onError?.(error, resourceId);
             continue;
@@ -1146,7 +1230,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     return undefined;
   }
 
-  async #awaitHealthy(
+  #awaitHealthy(
     target: SealantTarget,
     host: string,
     microvmId: string,
@@ -1154,46 +1238,56 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     dockerRequired: boolean,
     deadline: number,
     redactions: readonly string[],
-  ): Promise<void> {
-    while (this.#now() <= deadline) {
-      try {
-        const health = await this.#readAgentHealth(host, microvmId);
-        const failure = this.#guestFailure(health, dockerRequired, redactions);
-        if (failure !== undefined) {
-          throw new MicrovmGuestFailure(
-            failure.phase,
-            `MicroVM ${microvmId} for run ${runId} failed guest readiness: ${failure.message}`,
-            {
-              failureReason: failure.failureReason,
-              guestExitCode: failure.guestExitCode,
-              guestSignal: failure.guestSignal,
-            },
+  ): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      while (this.#now() <= deadline) {
+        const attempt = yield* Effect.result(
+          adapterTry(() => this.#readAgentHealth(host, microvmId)).pipe(
+            Effect.flatMap((health) => {
+              const failure = this.#guestFailure(health, dockerRequired, redactions);
+              if (failure !== undefined) {
+                return adapterFail(
+                  new MicrovmGuestFailure(
+                    failure.phase,
+                    `MicroVM ${microvmId} for run ${runId} failed guest readiness: ${failure.message}`,
+                    {
+                      failureReason: failure.failureReason,
+                      guestExitCode: failure.guestExitCode,
+                      guestSignal: failure.guestSignal,
+                    },
+                  ),
+                );
+              }
+              const dockerReady =
+                !dockerRequired ||
+                ("version" in health && health.services.docker.status === "ready");
+              return health.booted && health.controlSocket && dockerReady
+                ? this.#control.health(target).pipe(Effect.as(true))
+                : Effect.succeed(false);
+            }),
+          ),
+        );
+        if (Result.isSuccess(attempt) && attempt.success) return;
+        if (Result.isFailure(attempt) && attempt.failure.cause instanceof MicrovmGuestFailure)
+          return yield* attempt.failure;
+        const vm = yield* adapterTry(() => this.#api.getMicrovm(microvmId));
+        if (vm === undefined || isEnded(vm.state)) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `MicroVM ${microvmId} for run ${runId} ended before its control channel answered: ${vm === undefined ? "gone" : describeEnded(vm)}.`,
+            ),
           );
         }
-        const dockerReady =
-          !dockerRequired || ("version" in health && health.services.docker.status === "ready");
-        if (health.booted && health.controlSocket && dockerReady) {
-          await this.#control.health(target);
-          return;
-        }
-      } catch (error) {
-        if (error instanceof MicrovmGuestFailure) {
-          throw error;
-        }
+        yield* Effect.sleep(this.#pollIntervalMs);
       }
-      const vm = await this.#api.getMicrovm(microvmId);
-      if (vm === undefined || isEnded(vm.state)) {
-        throw createAdapterError(
+      return yield* adapterFail(
+        createAdapterError(
           "adapter-unavailable",
-          `MicroVM ${microvmId} for run ${runId} ended before its control channel answered: ${vm === undefined ? "gone" : describeEnded(vm)}.`,
-        );
-      }
-      await sleep(this.#pollIntervalMs);
-    }
-    throw createAdapterError(
-      "adapter-unavailable",
-      `sealantd in MicroVM ${microvmId} did not become ready within ${String(this.#config.readinessTimeoutMs)} ms.`,
-    );
+          `sealantd in MicroVM ${microvmId} did not become ready within ${String(this.#config.readinessTimeoutMs)} ms.`,
+        ),
+      );
+    });
   }
 
   /**
@@ -1201,53 +1295,71 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
    * socket, and the control channel answers. A recovery boot that exits again fails the attempt
    * (the executor stays retained; the next attempt follows the backoff).
    */
-  async #awaitRecovered(
+  #awaitRecovered(
     host: string,
     microvmId: string,
     runId: string,
     redactions: readonly string[],
-    signal: AbortSignal | undefined,
-  ): Promise<"ready" | { readonly nothingToSave: string }> {
-    const deadline = this.#now() + this.#config.readinessTimeoutMs;
-    const target = this.#controlTarget(host, microvmId);
-    while (this.#now() <= deadline) {
-      signal?.throwIfAborted();
-      try {
-        const health = await this.#readAgentHealth(host, microvmId, signal);
-        if (health.daemonExit?.code === SEALANTD_EXIT_NOTHING_TO_SAVE) {
-          // The recovery boot found nothing to save: it never materialized a capture.
-          return { nothingToSave: nothingToSaveDetail(health.daemonExit.output) };
-        }
-        if (health.daemonExit !== undefined) {
-          const failure = this.#guestFailure(health, false, redactions);
-          throw new MicrovmGuestFailure(
-            "sealantd",
-            `The recovery boot of sealantd in MicroVM ${microvmId} for run ${runId} exited: ${failure?.message ?? "no detail"}`,
-            {},
+  ): Effect.Effect<"ready" | { readonly nothingToSave: string }, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = this.#now() + this.#config.readinessTimeoutMs;
+      const target = this.#controlTarget(host, microvmId);
+      while (this.#now() <= deadline) {
+        const attempt = yield* Effect.result(
+          adapterTry((signal) => this.#readAgentHealth(host, microvmId, signal)).pipe(
+            Effect.flatMap(
+              (
+                health,
+              ): Effect.Effect<
+                "ready" | { readonly nothingToSave: string } | undefined,
+                RuntimeAdapterError
+              > => {
+                if (health.daemonExit?.code === SEALANTD_EXIT_NOTHING_TO_SAVE) {
+                  // The recovery boot found nothing to save: it never materialized a capture.
+                  return Effect.succeed({
+                    nothingToSave: nothingToSaveDetail(health.daemonExit.output),
+                  });
+                }
+                if (health.daemonExit !== undefined) {
+                  const failure = this.#guestFailure(health, false, redactions);
+                  return adapterFail(
+                    new MicrovmGuestFailure(
+                      "sealantd",
+                      `The recovery boot of sealantd in MicroVM ${microvmId} for run ${runId} exited: ${failure?.message ?? "no detail"}`,
+                      {},
+                    ),
+                  );
+                }
+                return health.booted && health.controlSocket
+                  ? this.#control.health(target).pipe(Effect.as("ready" as const))
+                  : Effect.succeed(undefined);
+              },
+            ),
+          ),
+        );
+        if (Result.isSuccess(attempt) && attempt.success !== undefined) return attempt.success;
+        if (Result.isFailure(attempt) && attempt.failure.cause instanceof MicrovmGuestFailure)
+          return yield* attempt.failure;
+        const vm = yield* adapterTry((signal) =>
+          this.#api.getMicrovm(microvmId, callerBound(signal)),
+        );
+        if (vm === undefined || isEnded(vm.state)) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `MicroVM ${microvmId} for run ${runId} ended before its recovered daemon answered: ${vm === undefined ? "gone" : describeEnded(vm)}.`,
+            ),
           );
         }
-        if (health.booted && health.controlSocket) {
-          await this.#control.health(target);
-          return "ready";
-        }
-      } catch (error) {
-        if (error instanceof MicrovmGuestFailure) {
-          throw error;
-        }
+        yield* Effect.sleep(this.#pollIntervalMs);
       }
-      const vm = await this.#api.getMicrovm(microvmId, callerBound(signal));
-      if (vm === undefined || isEnded(vm.state)) {
-        throw createAdapterError(
+      return yield* adapterFail(
+        createAdapterError(
           "adapter-unavailable",
-          `MicroVM ${microvmId} for run ${runId} ended before its recovered daemon answered: ${vm === undefined ? "gone" : describeEnded(vm)}.`,
-        );
-      }
-      await sleep(this.#pollIntervalMs);
-    }
-    throw createAdapterError(
-      "adapter-unavailable",
-      `sealantd restarted in recovery mode in MicroVM ${microvmId} did not answer within ${String(this.#config.readinessTimeoutMs)} ms.`,
-    );
+          `sealantd restarted in recovery mode in MicroVM ${microvmId} did not answer within ${String(this.#config.readinessTimeoutMs)} ms.`,
+        ),
+      );
+    });
   }
 
   /** Fence: the VM must be TERMINATED (or gone) before a replacement may claim its worktree. */

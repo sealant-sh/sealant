@@ -2,6 +2,7 @@ import { mkdtemp, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Effect } from "effect";
 import { Redacted } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -19,6 +20,7 @@ import {
   ProxyAdminUnreachableError,
   type ProxyAdminClient,
 } from "./proxy-admin-client.js";
+import { effectSubnets, runAdapterCall } from "./runtime-adapter.fixture.js";
 
 /** Docker's answer about something it does not have, as the CLI and engines before 29 word it. */
 const noSuchCli = (what: "container" | "network", name: string) =>
@@ -127,17 +129,19 @@ const subnetPool = () => {
   let next = 0;
   return {
     held,
-    allocate: async ({ name }: { name: string }) => {
-      const existing = held.get(name);
-      if (existing !== undefined) return existing;
-      const subnet = `10.210.0.${String(next * 16)}/28`;
-      next += 1;
-      held.set(name, subnet);
-      return subnet;
-    },
-    release: async (name: string) => {
-      held.delete(name);
-    },
+    ...effectSubnets({
+      allocate: async ({ name }: { name: string }) => {
+        const existing = held.get(name);
+        if (existing !== undefined) return existing;
+        const subnet = `10.210.0.${String(next * 16)}/28`;
+        next += 1;
+        held.set(name, subnet);
+        return subnet;
+      },
+      release: async (name: string) => {
+        held.delete(name);
+      },
+    }),
   };
 };
 
@@ -256,17 +260,20 @@ describe("EgressProxyOrchestrator", () => {
     });
     const { orchestrator: proxies } = orchestrator(docker);
     const prepared: Array<Parameters<EgressProxyLaunch["prepare"]>[0]> = [];
-    await proxies.launchProxy({
-      workspaceContainer: "sealant-run1",
-      operatorAllowedPrivateCidrs: [],
-      hostPublicIps: [],
-      launch: {
-        prepare: async (measured) => {
-          prepared.push(measured);
-          return { caCertPem: "CA", document: documentFor(measured.host) };
+    await runAdapterCall(
+      proxies.launchProxy({
+        workspaceContainer: "sealant-run1",
+        operatorAllowedPrivateCidrs: [],
+        hostPublicIps: [],
+        launch: {
+          prepare: (measured) =>
+            Effect.sync(() => {
+              prepared.push(measured);
+              return { caCertPem: "CA", document: documentFor(measured.host) };
+            }),
         },
-      },
-    });
+      }),
+    );
     expect(prepared[0]?.host.blockedCidrs).toEqual(
       expect.arrayContaining([
         "192.0.10.0/24",
@@ -283,12 +290,14 @@ describe("EgressProxyOrchestrator", () => {
     const docker = fakeDocker({ bridges: "unreadable" });
     const { orchestrator: proxies } = orchestrator(docker);
     await expect(
-      proxies.launchProxy({
-        workspaceContainer: "sealant-run1",
-        operatorAllowedPrivateCidrs: [],
-        hostPublicIps: [],
-        launch: { prepare: async () => ({ caCertPem: "CA", document: documentFor() }) },
-      }),
+      runAdapterCall(
+        proxies.launchProxy({
+          workspaceContainer: "sealant-run1",
+          operatorAllowedPrivateCidrs: [],
+          hostPublicIps: [],
+          launch: { prepare: () => Effect.succeed({ caCertPem: "CA", document: documentFor() }) },
+        }),
+      ),
     ).rejects.toThrow();
     expect(docker.calls.some((call) => call[0] === "create")).toBe(false);
   });
@@ -298,7 +307,7 @@ describe("EgressProxyOrchestrator", () => {
     const { orchestrator: proxies } = orchestrator(docker, healthyClient(), async () => {
       throw Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
     });
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await expect(
       proxies.startProxy({ workspaceContainer: "sealant-run1", networks }),
     ).rejects.toThrow(/must run as root/);
@@ -310,7 +319,7 @@ describe("EgressProxyOrchestrator", () => {
   it("puts the workspace's network alone with its proxy, and the proxy's route out apart", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies } = orchestrator(docker);
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     expect(networks).toEqual({
       isolated: { name: "sealant-run1-isolated", subnet: "10.210.0.0/28" },
       outbound: { name: "sealant-run1-proxy-egress", subnet: "10.210.0.16/28" },
@@ -333,7 +342,7 @@ describe("EgressProxyOrchestrator", () => {
   it("joins the outbound network before the proxy starts, then waits for its admin socket", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies } = orchestrator(docker);
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await proxies.startProxy({
       workspaceContainer: "sealant-run1",
       networks,
@@ -360,7 +369,7 @@ describe("EgressProxyOrchestrator", () => {
   it("restarts a stopped proxy rather than making a second one", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies } = orchestrator(docker);
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
     await proxies.park("sealant-run1");
     await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
@@ -380,7 +389,7 @@ describe("EgressProxyOrchestrator", () => {
         },
       }),
     );
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await expect(
       proxies.startProxy({ workspaceContainer: "sealant-run1", networks }),
     ).rejects.toThrow(/exited before it answered/);
@@ -390,7 +399,7 @@ describe("EgressProxyOrchestrator", () => {
     const started = async (client: ProxyAdminClient) => {
       const docker = fakeDocker();
       const { orchestrator: proxies } = orchestrator(docker, client);
-      const networks = await proxies.prepareNetworks("sealant-run1");
+      const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
       await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
       return { docker, proxies };
     };
@@ -469,7 +478,7 @@ describe("EgressProxyOrchestrator", () => {
   it("parks a running proxy and keeps its container and networks for recovery", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies } = orchestrator(docker);
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
     expect(await proxies.park("sealant-run1")).toBe(true);
     expect(docker.containers.get("sealant-run1-proxy")).toEqual({ running: false });
@@ -481,28 +490,28 @@ describe("EgressProxyOrchestrator", () => {
     const docker = fakeDocker({ noSuch: noSuchEngine29 });
     const { orchestrator: proxies, subnets } = orchestrator(docker);
     // A first launch asks whether each network exists, and makes it when the engine says no.
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     expect(docker.networks.has(networks.isolated.name)).toBe(true);
     expect(docker.networks.has(networks.outbound.name)).toBe(true);
     await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
-    await proxies.remove("sealant-run1");
+    await runAdapterCall(proxies.remove("sealant-run1"));
     expect(docker.networks.size).toBe(0);
     expect(subnets.held.size).toBe(0);
     // Everything already gone reads as gone, not as a failure.
-    await proxies.remove("sealant-run1");
+    await runAdapterCall(proxies.remove("sealant-run1"));
     expect(await proxies.state("sealant-run1")).toBeUndefined();
   });
 
   it("removes the proxy and both networks, mirrors disconnected first, and frees the subnets", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies, subnets } = orchestrator(docker);
-    const networks = await proxies.prepareNetworks("sealant-run1");
+    const networks = await runAdapterCall(proxies.prepareNetworks("sealant-run1"));
     await proxies.startProxy({ workspaceContainer: "sealant-run1", networks });
-    await proxies.remove("sealant-run1");
+    await runAdapterCall(proxies.remove("sealant-run1"));
     expect(docker.containers.has("sealant-run1-proxy")).toBe(false);
     expect(docker.networks.size).toBe(0);
     expect(subnets.held.size).toBe(0);
     // Removing again is a no-op.
-    await proxies.remove("sealant-run1");
+    await runAdapterCall(proxies.remove("sealant-run1"));
   });
 });

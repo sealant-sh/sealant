@@ -34,6 +34,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "@sealant/workspaces";
+import { promisedAdapter } from "@sealant/workspaces/testing/runtime-adapter";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startSshGatewayServer } from "./gateway-server.js";
@@ -176,12 +177,14 @@ beforeAll(async () => {
   const worktree = join(scratch, "worktree");
   await mkdir(worktree);
   await writeFile(join(worktree, "README.md"), "ssh user e2e\n");
-  const adapter = new DockerRuntimeAdapter({
-    autoRemove: false,
-    containerNamePrefix: "sealant-ssh-user-e2e",
-    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-    mountAllowedStoreRoots: scratch,
-  });
+  const adapter = promisedAdapter(
+    new DockerRuntimeAdapter({
+      autoRemove: false,
+      containerNamePrefix: "sealant-ssh-user-e2e",
+      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+      mountAllowedStoreRoots: scratch,
+    }),
+  );
   const launched = await adapter.launch(
     parseRuntimeAdapterLaunchInput({
       blueprint: {

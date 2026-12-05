@@ -11,6 +11,7 @@
     "./testing/recorded-boat": "./src/runtime/boat/recorded-boat.fixture.ts",
     "./testing/fake-boat": "./boat-harness/fake-boat.ts",
     "./testing/repo-runners": "./src/runtime/boat/repo-runners.fixture.ts",
+    "./testing/runtime-adapter": "./src/runtime/runtime-adapter.fixture.ts",
     "./testing/capture-drain-ledger": "./src/worker/capture-drain-ledger.fixture.ts"
   },
   "scripts": {

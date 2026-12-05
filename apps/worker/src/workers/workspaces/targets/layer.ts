@@ -6,7 +6,7 @@ import {
   microvmRuntimeConfigFromEnv,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
+import { Effect, Layer, Option, type Scope } from "effect";
 
 import { WorkerSettings } from "../../../settings/service.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
@@ -19,9 +19,6 @@ export const make: Effect.Effect<
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
   const boatControl = Option.getOrUndefined(yield* BoatLaunching)?.control;
-  // Target derivation is Promise code: a Boat run's control material is read on this layer's
-  // services and observers, as fibers its scope interrupts when it closes.
-  const run = yield* FiberSet.makeRuntimePromise();
   // Lambda MicroVMs, where the build role (and the rest of the contract) is set: the adapter and
   // this worker's control connections share one endpoint-token cache.
   const microvmConfig = microvmRuntimeConfigFromEnv(env);
@@ -45,14 +42,14 @@ export const make: Effect.Effect<
       ...baseTargetOptions,
       ...(boatControl === undefined
         ? {}
-        : { boatConnectMaterial: boatConnectMaterial(boatControl, run) }),
+        : { boatConnectMaterial: boatConnectMaterial(boatControl) }),
     },
     drainTargetOptions: {
       ...baseTargetOptions,
       ...(boatControl === undefined
         ? {}
         : {
-            boatConnectMaterial: boatDrainConnectMaterial(boatControl, run),
+            boatConnectMaterial: boatDrainConnectMaterial(boatControl),
             // A launch that failed before its control URL was recorded left a VM to drain too.
             boatEndpointOptional: true,
           }),

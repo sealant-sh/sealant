@@ -314,15 +314,16 @@ const openWebSocket = (target: Extract<SealantTarget, { readonly kind: "websocke
     const material =
       target.prepare === undefined
         ? undefined
-        : yield* Effect.tryPromise({
-            try: target.prepare,
-            catch: (cause) =>
-              new TransportError({
-                operation: "open",
-                message: `preparing the websocket connection failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-                cause,
-              }),
-          });
+        : yield* target.prepare.pipe(
+            Effect.mapError(
+              (cause) =>
+                new TransportError({
+                  operation: "open",
+                  message: `preparing the websocket connection failed: ${cause.message}`,
+                  cause,
+                }),
+            ),
+          );
     return yield* connectWebSocket(target, material);
   });
 

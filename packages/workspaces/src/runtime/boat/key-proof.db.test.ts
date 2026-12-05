@@ -67,7 +67,7 @@ const withProof = (
     readonly proofs: BoatKeyProofRepoService;
     readonly client: BoatKeyProofClient;
     readonly account: string;
-    readonly sweep: (at?: Date) => ReturnType<typeof sweepBoatKeyProofs>;
+    readonly sweep: (at?: Date) => Promise<Effect.Success<ReturnType<typeof sweepBoatKeyProofs>>>;
   }) => Promise<void>,
 ) =>
   withWorkspaceJobTestDatabase(databaseUrl ?? "", async (url) => {
@@ -106,14 +106,15 @@ const withProof = (
         client,
         account: randomUUID(),
         sweep: (at) =>
-          sweepBoatKeyProofs({
-            run: Effect.runPromise,
-            proofs,
-            clientFor: async () => client,
-            ...(at === undefined ? {} : { now: () => at }),
-            pollMs: 20,
-            waitMs: 2_000,
-          }),
+          Effect.runPromise(
+            sweepBoatKeyProofs({
+              proofs,
+              clientFor: () => Effect.succeed(client),
+              ...(at === undefined ? {} : { now: () => at }),
+              pollMs: 20,
+              waitMs: 2_000,
+            }),
+          ),
       });
     } finally {
       await boat.stop();
@@ -132,14 +133,15 @@ describe.skipIf(databaseUrl === undefined)(
   () => {
     it("passes every step with one start, and leaves nothing", () =>
       withProof(async (c) => {
-        const proven = await proveBoatKey({
-          run: Effect.runPromise,
-          proofs: c.proofs,
-          account: c.account,
-          wallet: null,
-          client: c.client,
-          ...fast,
-        });
+        const proven = await Effect.runPromise(
+          proveBoatKey({
+            proofs: c.proofs,
+            account: c.account,
+            wallet: null,
+            client: c.client,
+            ...fast,
+          }),
+        );
         if (proven.kind !== "proven") throw new Error("not proven");
         expect(proven.proof).toMatchObject({
           outcome: "passed",
@@ -172,14 +174,15 @@ describe.skipIf(databaseUrl === undefined)(
           c.boat.faults = {
             refuse: (seen) => (refused(seen) ? BOAT_REFUSALS["permission-missing"] : undefined),
           };
-          const proven = await proveBoatKey({
-            run: Effect.runPromise,
-            proofs: c.proofs,
-            account: c.account,
-            wallet: null,
-            client: c.client,
-            ...fast,
-          });
+          const proven = await Effect.runPromise(
+            proveBoatKey({
+              proofs: c.proofs,
+              account: c.account,
+              wallet: null,
+              client: c.client,
+              ...fast,
+            }),
+          );
           if (proven.kind !== "proven") throw new Error("not proven");
           const steps = new Map(proven.proof.steps.map((each) => [each.step, each]));
           expect(proven.proof.outcome).toBe("refused");
@@ -218,14 +221,15 @@ describe.skipIf(databaseUrl === undefined)(
           c.boat.faults = {
             refuse: (seen) => (refused(seen) ? BOAT_REFUSALS["permission-missing"] : undefined),
           };
-          const proven = await proveBoatKey({
-            run: Effect.runPromise,
-            proofs: c.proofs,
-            account: c.account,
-            wallet: null,
-            client: c.client,
-            ...fast,
-          });
+          const proven = await Effect.runPromise(
+            proveBoatKey({
+              proofs: c.proofs,
+              account: c.account,
+              wallet: null,
+              client: c.client,
+              ...fast,
+            }),
+          );
           if (proven.kind !== "proven") throw new Error("not proven");
           expect(proven.proof.steps.find((each) => each.step === step)).toMatchObject({
             outcome: "refused",
@@ -238,14 +242,15 @@ describe.skipIf(databaseUrl === undefined)(
           ).not.toBeNull();
           // While it is left, a second check of the account is refused.
           expect(
-            await proveBoatKey({
-              run: Effect.runPromise,
-              proofs: c.proofs,
-              account: c.account,
-              wallet: null,
-              client: c.client,
-              ...fast,
-            }),
+            await Effect.runPromise(
+              proveBoatKey({
+                proofs: c.proofs,
+                account: c.account,
+                wallet: null,
+                client: c.client,
+                ...fast,
+              }),
+            ),
           ).toEqual({ kind: "running" });
           // Boat lets the key delete again: the sweep removes it.
           c.boat.faults = {};
@@ -257,21 +262,22 @@ describe.skipIf(databaseUrl === undefined)(
       it(`a crash after ${step}: the sweep takes the check over once its claim passed, and removes everything`, () =>
         withProof(async (c) => {
           // The process stops here for good.
-          const stopped = new Promise<void>(() => undefined);
           let reachedStep = false;
-          void proveBoatKey({
-            run: Effect.runPromise,
-            proofs: c.proofs,
-            account: c.account,
-            wallet: null,
-            client: c.client,
-            ...fast,
-            afterStep: async (reached) => {
-              if (reached !== step) return;
-              reachedStep = true;
-              await stopped;
-            },
-          });
+          void Effect.runPromise(
+            proveBoatKey({
+              proofs: c.proofs,
+              account: c.account,
+              wallet: null,
+              client: c.client,
+              ...fast,
+              afterStep: (reached) =>
+                reached !== step
+                  ? Effect.void
+                  : Effect.sync(() => {
+                      reachedStep = true;
+                    }).pipe(Effect.andThen(Effect.never)),
+            }),
+          );
           const made = async () => {
             for (let tries = 0; tries < 200; tries++) {
               const now = holding(c.boat);
@@ -284,14 +290,15 @@ describe.skipIf(databaseUrl === undefined)(
           await made();
           // A second check of the same account is refused while the first holds it.
           expect(
-            await proveBoatKey({
-              run: Effect.runPromise,
-              proofs: c.proofs,
-              account: c.account,
-              wallet: null,
-              client: c.client,
-              ...fast,
-            }),
+            await Effect.runPromise(
+              proveBoatKey({
+                proofs: c.proofs,
+                account: c.account,
+                wallet: null,
+                client: c.client,
+                ...fast,
+              }),
+            ),
           ).toEqual({ kind: "running" });
           // Within its claim the sweep leaves it alone.
           expect(await c.sweep()).toEqual([]);
@@ -310,14 +317,15 @@ describe.skipIf(databaseUrl === undefined)(
     it("a lost reply to the create: the VM is found by its label and deleted", () =>
       withProof(async (c) => {
         c.boat.faults = { create: () => "lose-reply" };
-        const proven = await proveBoatKey({
-          run: Effect.runPromise,
-          proofs: c.proofs,
-          account: c.account,
-          wallet: null,
-          client: c.client,
-          ...fast,
-        });
+        const proven = await Effect.runPromise(
+          proveBoatKey({
+            proofs: c.proofs,
+            account: c.account,
+            wallet: null,
+            client: c.client,
+            ...fast,
+          }),
+        );
         if (proven.kind !== "proven") throw new Error("not proven");
         expect(proven.proof.steps[0]).toMatchObject({ step: "start-vm", outcome: "no-answer" });
         expect(proven.proof.steps.find((each) => each.step === "delete-vm")?.outcome).toBe(
@@ -334,14 +342,15 @@ describe.skipIf(databaseUrl === undefined)(
           refuse: (seen) =>
             listing(seen) ? { status: 503, code: "service_unavailable" } : undefined,
         };
-        const proven = await proveBoatKey({
-          run: Effect.runPromise,
-          proofs: c.proofs,
-          account: c.account,
-          wallet: null,
-          client: c.client,
-          ...fast,
-        });
+        const proven = await Effect.runPromise(
+          proveBoatKey({
+            proofs: c.proofs,
+            account: c.account,
+            wallet: null,
+            client: c.client,
+            ...fast,
+          }),
+        );
         if (proven.kind !== "proven") throw new Error("not proven");
         // The VM's id is unknown: it is not reported as nothing left.
         expect(proven.proof.leftBehind).toEqual({
@@ -358,14 +367,15 @@ describe.skipIf(databaseUrl === undefined)(
     it("a lost reply to the snapshot save: the snapshot is deleted by its name", () =>
       withProof(async (c) => {
         c.boat.faults = { saveReply: () => "lose" };
-        const proven = await proveBoatKey({
-          run: Effect.runPromise,
-          proofs: c.proofs,
-          account: c.account,
-          wallet: null,
-          client: c.client,
-          ...fast,
-        });
+        const proven = await Effect.runPromise(
+          proveBoatKey({
+            proofs: c.proofs,
+            account: c.account,
+            wallet: null,
+            client: c.client,
+            ...fast,
+          }),
+        );
         if (proven.kind !== "proven") throw new Error("not proven");
         expect(proven.proof.steps.find((each) => each.step === "save-snapshot")?.outcome).toBe(
           "no-answer",

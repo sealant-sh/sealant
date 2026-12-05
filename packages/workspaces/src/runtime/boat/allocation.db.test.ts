@@ -122,9 +122,13 @@ import {
   publishBoatResourceLinkChanged,
 } from "../../queue/boat-resource-link-queue.js";
 import { BoatTunnelError } from "../../resources/boat-tunnel.js";
-import { makeResourceReconciler } from "../../resources/reconciler.js";
+import { makeResourceReconciler, ResourceTickError } from "../../resources/reconciler.js";
 import { postgresSpec } from "../../resources/resource.fixture.js";
-import { SealantRuntime, TransportError } from "../../sealantd/runtime/service.js";
+import {
+  SealantRuntime,
+  TransportError,
+  ConnectMaterialError,
+} from "../../sealantd/runtime/service.js";
 import { adoptStrandedLaunchesEffect } from "../../worker/adopt-stranded-launches.js";
 import {
   boatReadinessWorkerLayer,
@@ -157,14 +161,17 @@ import { recoverRetainedExecutorsEffect } from "../../worker/recover-retained-ex
 import { testControlChannel } from "../control-channel.fixture.js";
 import { cases as launchCases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
+import { effectHooks, promisedAdapter, type PromisedAdapter } from "../runtime-adapter.fixture.js";
 import {
   isRemovalPending,
   isRemovalRefusal,
   selectRuntimeAdapter,
   type RuntimeAdapterLifecycle,
 } from "../runtime-adapter.js";
+import { runtimeCallError } from "../runtime-call.js";
 import * as BoatRunControlLayer from "./account-control/layer.js";
 import { BoatRunControlSettings } from "./account-control/service.js";
+import { fakeAdapterProvider } from "./adapter.fixture.js";
 import {
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
   BOAT_INSPECT_READ_MS,
@@ -446,11 +453,10 @@ const sharedPaths = (input: {
       reportsMissingAsLost: adapter.reportsMissingAsLost,
       recoverAnswersUnstarted: adapter.recoverAnswersUnstarted,
       supports: (support) => adapter.supports(support),
-      stop: async (stopInput) => {
-        const stopped = await adapter.stop(stopInput);
-        await hooks.afterAdapterStop();
-        return stopped;
-      },
+      stop: (stopInput) =>
+        adapter
+          .stop(stopInput)
+          .pipe(Effect.tap(() => Effect.promise(() => hooks.afterAdapterStop()))),
       inspect: (inspectInput) => adapter.inspect(inspectInput),
       recover: (recoverInput) => adapter.recover(recoverInput),
       locate: (locateInput) => adapter.locate(locateInput),
@@ -464,16 +470,11 @@ const sharedPaths = (input: {
       connect: (target) =>
         Effect.gen(function* () {
           if (target.kind === "websocket" && target.prepare !== undefined) {
-            const prepare = target.prepare;
-            yield* Effect.tryPromise({
-              try: prepare,
-              catch: (cause) =>
-                new TransportError({
-                  operation: "open",
-                  message: cause instanceof Error ? cause.message : "connect material refused",
-                  cause,
-                }),
-            });
+            yield* target.prepare.pipe(
+              Effect.mapError(
+                (cause) => new TransportError({ operation: "open", message: cause.message, cause }),
+              ),
+            );
           }
           return yield* scripted.connect(target);
         }),
@@ -497,10 +498,11 @@ const sharedPaths = (input: {
     const options = {
       runtimeAdapters: [lifecycle],
       targetOptions: {
-        boatConnectMaterial: async (runId: string, sandboxId: string) => {
-          connects.push(runId);
-          return Effect.runPromise(input.control.drainMaterial(runId, sandboxId));
-        },
+        boatConnectMaterial: (runId: string, sandboxId: string) =>
+          Effect.sync(() => connects.push(runId)).pipe(
+            Effect.andThen(input.control.drainMaterial(runId, sandboxId)),
+            Effect.mapError((cause) => new ConnectMaterialError({ message: cause.message, cause })),
+          ),
         boatEndpointOptional: true,
       },
     };
@@ -592,7 +594,10 @@ const sharedPaths = (input: {
         Effect.andThen(
           input.convergence.reconcile({
             ...page,
-            stop: ({ runId, stopReason }) => Effect.runPromise(stop({ runId }, stopReason)),
+            stop: ({ runId, stopReason }) =>
+              stop({ runId }, stopReason).pipe(
+                Effect.mapError((cause) => runtimeCallError("the shared stop", cause)),
+              ),
           }),
         ),
         Effect.provide(recorder),
@@ -607,7 +612,9 @@ const sharedPaths = (input: {
       );
     const row = (runId: string) => runtimes.getRuntimeInstanceByRunId(runId);
     const paths = {
-      adapter,
+      /** The adapter, its calls awaited by the test's async body. */
+      adapter: promisedAdapter(adapter),
+      runtimeAdapter: adapter,
       runtime: input.runtime,
       clock,
       daemon,
@@ -1019,7 +1026,7 @@ const test = async (
                 const adapter = new BoatRuntimeAdapter({
                   control: testControlChannel,
                   deploymentId: "test",
-                  run: Effect.runPromiseWith(yield* Effect.promise(() => runtime.context())),
+                  provide: fakeAdapterProvider(yield* Effect.promise(() => runtime.context())),
                   now: () => clock.now,
                   ...(resourceGateway === undefined ? {} : { resourceGateway }),
                 });
@@ -1276,7 +1283,7 @@ const adapterFixture = async (
   const close = await execute(
     s.final([savedStatus()], undefined, options.deletionWaitMs, options.resourceGateway),
   );
-  const { runtime, adapter } = close;
+  const { runtime, adapter, runtimeAdapter } = close;
   if (s.input.scope.kind !== "owner") throw new Error("expected owned fixture");
   const input = {
     ...launchCases.capture,
@@ -1309,7 +1316,7 @@ const adapterFixture = async (
       daemonRecoveryBoot: input.publication.evidence.daemonRecovery === "supported",
     }),
   );
-  return { runtime, adapter, input, close };
+  return { runtime, adapter, runtimeAdapter, input, close };
 };
 
 describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () => {
@@ -2060,7 +2067,7 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
         // No owner list: whoever may create workspaces is launched on the deployment's Boat account.
         const result = await f.adapter.launch(
           { ...f.input, principalId: "usr_any_creator" },
-          {
+          effectHooks({
             onStarted: async (identity) => {
               hooks.push("started");
               expect(s.guest.starts).toBe(0);
@@ -2082,7 +2089,7 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
                 }),
               );
             },
-          },
+          }),
         );
         expect(result).toMatchObject({
           adapter: "boat",
@@ -2145,11 +2152,14 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
       const f = await adapterFixture(s);
       try {
         await expect(
-          f.adapter.launch(f.input, {
-            onStarted: async () => {
-              throw new Error("local persistence failed");
-            },
-          }),
+          f.adapter.launch(
+            f.input,
+            effectHooks({
+              onStarted: async () => {
+                throw new Error("local persistence failed");
+              },
+            }),
+          ),
         ).rejects.toBeInstanceOf(LaunchRetainedError);
         expect(s.provider.creates).toHaveLength(1);
         expect(s.guest.starts).toBe(0);
@@ -2230,7 +2240,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         expect(s.provider.hostCalls).toBe(1);
         // The target derivation's hook resolves the same material.
         expect(
-          await boatConnectMaterial(f.control, execute)(f.target.runId, f.target.sandboxId),
+          await execute(boatConnectMaterial(f.control)(f.target.runId, f.target.sandboxId)),
         ).toEqual(expected);
         await execute(s.runtimes.markStopRequested({ runId: f.target.runId, stopReason: "user" }));
         expect(await f.failure(f.target.runId, f.target.sandboxId)).toMatchObject({
@@ -2238,7 +2248,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
           reason: "refused",
         });
         await expect(
-          boatConnectMaterial(f.control, execute)(f.target.runId, f.target.sandboxId),
+          execute(boatConnectMaterial(f.control)(f.target.runId, f.target.sandboxId)),
         ).rejects.toThrow("Boat interactive control refused");
         // Still one: the target derivation's hook reused the cookie, and the stopped run is
         // refused on its own checks before Boat is asked.
@@ -2390,9 +2400,8 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         expect(error).toBeInstanceOf(BoatControlError);
         expect(error).toMatchObject({ reason: "unavailable" });
         namesNoSecret(error);
-        const rejected = await boatConnectMaterial(f.control, execute)(
-          f.target.runId,
-          f.target.sandboxId,
+        const rejected = await execute(
+          boatConnectMaterial(f.control)(f.target.runId, f.target.sandboxId),
         ).then(
           () => undefined,
           (cause: unknown) => cause,
@@ -3355,11 +3364,14 @@ describe.runIf(databaseUrl !== undefined)(
         );
         const stopped: string[] = [];
         const tick = makeResourceReconciler({
-          run: Effect.runPromise,
           repo: s.resources,
           links: s.resources,
           network: s.resources,
-          externalReach: () => execute(s.resourceOwner.reach()),
+          externalReach: s.resourceOwner
+            .reach()
+            .pipe(
+              Effect.mapError((cause) => new ResourceTickError({ message: cause.message, cause })),
+            ),
           runtime: {
             observe: async () =>
               new Map([[outcome.instance.id, { running: true, exitCode: null }]]),
@@ -3385,7 +3397,7 @@ describe.runIf(databaseUrl !== undefined)(
             },
           },
         });
-        expect(await tick.tick(new Date("2030-01-01T00:00:00Z"))).toMatchObject({
+        expect(await execute(tick.tick(new Date("2030-01-01T00:00:00Z")))).toMatchObject({
           reached: 1,
           idleStopped: [],
           problems: [],
@@ -5449,18 +5461,21 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
       // readiness never asks it, so it launches the same.
       s.guest.networkStatus = { configured: false, handshake: "unverified", dns: "unavailable" };
       try {
-        const result = await f.adapter.launch(f.input, {
-          onStarted: async (identity) => {
-            await execute(
-              s.runtimes.upsertRuntimeInstance({ runId, ...identity, status: "running" }),
-            );
-          },
-          onReady: async (identity) => {
-            await execute(
-              s.runtimes.upsertRuntimeInstance({ runId, ...identity, status: "ready" }),
-            );
-          },
-        });
+        const result = await f.adapter.launch(
+          f.input,
+          effectHooks({
+            onStarted: async (identity) => {
+              await execute(
+                s.runtimes.upsertRuntimeInstance({ runId, ...identity, status: "running" }),
+              );
+            },
+            onReady: async (identity) => {
+              await execute(
+                s.runtimes.upsertRuntimeInstance({ runId, ...identity, status: "ready" }),
+              );
+            },
+          }),
+        );
         expect(result).toMatchObject({
           adapter: "boat",
           resourceId: "bx_23456789",
@@ -5919,7 +5934,7 @@ describe.runIf(databaseUrl !== undefined)("Boat deployment with no resource gate
           expect(() =>
             selectRuntimeAdapter({
               blueprint: f.input.blueprint,
-              adapters: [f.adapter],
+              adapters: [f.runtimeAdapter],
               defaultAdapterId: "boat",
             }),
           ).toThrow(
@@ -7035,7 +7050,7 @@ describe.runIf(databaseUrl !== undefined).each([
         expect(instance?.reference).toBe(`boat:${target.sandboxId}`);
         const input = { resourceId: target.sandboxId, reference: `boat:${target.sandboxId}` };
         // Boat states no bound on a deletion: the generic path reads none from its adapter.
-        const lifecycle: RuntimeAdapterLifecycle = f.adapter;
+        const lifecycle: RuntimeAdapterLifecycle = f.runtimeAdapter;
         expect(lifecycle.removalFenceMs).toBeUndefined();
         s.provider.deletionCompleted = false;
         for (const attempt of [1, 2, 3]) {
@@ -7094,7 +7109,7 @@ describe.runIf(databaseUrl !== undefined).each([
         const target = await launched(s);
         s.gateway.allowRemoval = true;
         await discardedBy(s, target.runId);
-        const failure = (adapter: BoatRuntimeAdapter, resourceId: string) =>
+        const failure = (adapter: PromisedAdapter<BoatRuntimeAdapter>, resourceId: string) =>
           stopFailure(adapter.stop({ resourceId }));
         // Not stopping: nothing is fenced and Boat is asked nothing, whatever is on record. A
         // definitive refusal.
@@ -7116,11 +7131,13 @@ describe.runIf(databaseUrl !== undefined).each([
         expect(unknown).toMatchObject({ code: "target-mismatch" });
         expect(isRemovalRefusal(unknown)).toBe(true);
         const foreign = await failure(
-          new BoatRuntimeAdapter({
-            control: testControlChannel,
-            deploymentId: "other",
-            run: Effect.runPromiseWith(await f.runtime.context()),
-          }),
+          promisedAdapter(
+            new BoatRuntimeAdapter({
+              control: testControlChannel,
+              deploymentId: "other",
+              provide: fakeAdapterProvider(await f.runtime.context()),
+            }),
+          ),
           target.sandboxId,
         );
         expect(foreign).toMatchObject({ code: "target-mismatch" });
@@ -7288,12 +7305,14 @@ describe.runIf(databaseUrl !== undefined).each([
         const target = await stopLaunched(s);
         await discardedBy(s, target.runId);
         s.provider.beforeDeletion = () => release.promise;
-        const bounded = new BoatRuntimeAdapter({
-          control: testControlChannel,
-          deploymentId: "test",
-          run: Effect.runPromiseWith(await f.runtime.context()),
-          stopBoundMs: 300,
-        });
+        const bounded = promisedAdapter(
+          new BoatRuntimeAdapter({
+            control: testControlChannel,
+            deploymentId: "test",
+            provide: fakeAdapterProvider(await f.runtime.context()),
+            stopBoundMs: 300,
+          }),
+        );
         const started = Date.now();
         const stalled = await stopFailure(bounded.stop({ resourceId: target.sandboxId }));
         expect(Date.now() - started).toBeLessThan(2_000);
@@ -7456,13 +7475,15 @@ const daemonKilledOddly = {
 const inspectFixture = async (s: AllocationFixture, inspectBoundMs?: number) => {
   const f = await adapterFixture(s);
   const clock = { now: Date.parse("2026-11-10T00:00:00.000Z") };
-  const adapter = new BoatRuntimeAdapter({
-    control: testControlChannel,
-    deploymentId: "test",
-    run: Effect.runPromiseWith(await f.runtime.context()),
-    now: () => clock.now,
-    ...(inspectBoundMs === undefined ? {} : { inspectBoundMs }),
-  });
+  const adapter = promisedAdapter(
+    new BoatRuntimeAdapter({
+      control: testControlChannel,
+      deploymentId: "test",
+      provide: fakeAdapterProvider(await f.runtime.context()),
+      now: () => clock.now,
+      ...(inspectBoundMs === undefined ? {} : { inspectBoundMs }),
+    }),
+  );
   const target = await readyRun(s);
   return {
     ...f,
@@ -7828,11 +7849,13 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter inspect", () => {
     test(async (s) => {
       const f = await inspectFixture(s);
       try {
-        const other = new BoatRuntimeAdapter({
-          control: testControlChannel,
-          deploymentId: "other",
-          run: Effect.runPromiseWith(await f.runtime.context()),
-        });
+        const other = promisedAdapter(
+          new BoatRuntimeAdapter({
+            control: testControlChannel,
+            deploymentId: "other",
+            provide: fakeAdapterProvider(await f.runtime.context()),
+          }),
+        );
         const read = f.reads();
         expect(await other.inspect({ resourceId: f.target.sandboxId })).toEqual({
           state: "running",
@@ -7880,7 +7903,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material for the worker'
         expect(s.provider.hostCalls).toBe(1);
         // FINAL's daemon is reached after the close held the execution too.
         await execute(s.executor.launch.hold(f.target));
-        expect(await boatDrainConnectMaterial(f.control, execute)(runId, sandboxId)).toEqual(
+        expect(await execute(boatDrainConnectMaterial(f.control)(runId, sandboxId))).toEqual(
           opened,
         );
         // The hosted cookie Boat gave a minute ago is reused, as the strict method does.
@@ -7917,14 +7940,20 @@ describe.runIf(databaseUrl !== undefined)("Boat control material for the worker'
         const { runId, sandboxId } = f.target;
         await execute(s.runtimes.markStopRequested({ runId, stopReason: "user" }));
         const asked = s.provider.reads.length;
+        // A target's connect material fails with Boat's refusal as its cause.
+        const connectRefusal = await execute(
+          boatDrainConnectMaterial(other.control)(runId, sandboxId),
+        ).then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        expect(connectRefusal).toBeInstanceOf(ConnectMaterialError);
+        namesNoSecret(connectRefusal);
         for (const refused of [
           await drainFailure(other.control, runId, sandboxId),
           await drainFailure(f.control, runId, "bx_3456789a"),
           await drainFailure(f.control, randomUUID(), sandboxId),
-          await boatDrainConnectMaterial(other.control, execute)(runId, sandboxId).then(
-            () => undefined,
-            (error: unknown) => error,
-          ),
+          connectRefusal instanceof ConnectMaterialError ? connectRefusal.cause : connectRefusal,
         ]) {
           expect(refused).toBeInstanceOf(BoatControlError);
           expect(refused).toMatchObject({ reason: "refused" });
@@ -9210,11 +9239,13 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         });
         // Another deployment's adapter knows nothing of it.
         expect(
-          await new BoatRuntimeAdapter({
-            control: testControlChannel,
-            deploymentId: "other",
-            run: Effect.runPromiseWith(await f.runtime.context()),
-          }).locate({
+          await promisedAdapter(
+            new BoatRuntimeAdapter({
+              control: testControlChannel,
+              deploymentId: "other",
+              provide: fakeAdapterProvider(await f.runtime.context()),
+            }),
+          ).locate({
             runId,
           }),
         ).toBeUndefined();
@@ -9242,7 +9273,7 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         expect(
           await execute(
             adoptStrandedLaunchesEffect({
-              runtimeAdapters: [f.adapter],
+              runtimeAdapters: [f.runtimeAdapter],
               unownedGraceMs: 0,
               lostLaunchGraceMs: 0,
             }).pipe(Effect.provide(Repos), Effect.provide(Logger.layer([]))),

@@ -286,7 +286,7 @@ const test = <E>(
     }).pipe(Effect.provide(Test));
   });
 /** The shared stop is never reached by these rows: none is stopping with a VM. */
-const stop = async () => "stopped" as const;
+const stop = () => Effect.succeed("stopped" as const);
 
 /**
  * Every kind of run, and whether each sweep's listing returns it. `unsettled`: the convergence

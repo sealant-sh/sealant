@@ -24,20 +24,20 @@ import { Effect, Layer, Logger } from "effect";
 import { TestClock } from "effect/testing";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
+import { effectCalls, effectOptionalCalls } from "../runtime/runtime-adapter.fixture.js";
 import {
   removalPending,
   type RuntimeAdapter,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
+import { adapterFail } from "../runtime/runtime-call.js";
 import { SealantRuntime, TransportError } from "../sealantd/runtime/service.js";
+import { ConnectMaterialError } from "../sealantd/runtime/service.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger } from "./capture-drain.js";
 import { reconcileRuntimeExitsEffect, watchRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
-
-/** What every runtime call is handed: the signal of the fiber that asked for it. */
-const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
 
 const runtimeInstance = (
   overrides: Partial<WorkspaceRuntimeInstance> = {},
@@ -205,11 +205,14 @@ const stubAdapter = (input: {
   const adapter: RuntimeAdapter = {
     id: input.id ?? "docker",
     supports: () => ({ supported: true }),
-    launch: async () => {
-      throw new Error("not used");
-    },
-    stop,
-    ...(input.inspections === undefined ? {} : { inspect }),
+    ...effectCalls({
+      launch: async () => {
+        throw new Error("not used");
+      },
+      stop,
+    }),
+
+    ...(input.inspections === undefined ? {} : effectOptionalCalls({ inspect })),
     ...(input.watch === undefined
       ? {}
       : {
@@ -264,10 +267,10 @@ describe("reconcileRuntimeExitsEffect", () => {
           errorMessage:
             "Workspace runtime 'sealant-run-1' exited on its own (exitCode: 137). status: exited, exitCode: 137\nLogs:\nbye",
         });
-        expect(stop).toHaveBeenCalledWith(
-          { resourceId: "container-1", reference: "sealant-run-1" },
-          RUNTIME_CALL,
-        );
+        expect(stop).toHaveBeenCalledWith({
+          resourceId: "container-1",
+          reference: "sealant-run-1",
+        });
         expect(harness.markRemoved).toHaveBeenCalledWith({
           runId: "run_1",
           resourceId: "container-1",
@@ -307,14 +310,11 @@ describe("reconcileRuntimeExitsEffect", () => {
             olderThanMs: 5 * 60_000,
             limit: 20,
           });
-          expect(stop).toHaveBeenCalledWith(
-            {
-              resourceId: "container-stopped",
-              reference: "sealant-run-stopped",
-              phase: "remove",
-            },
-            RUNTIME_CALL,
-          );
+          expect(stop).toHaveBeenCalledWith({
+            resourceId: "container-stopped",
+            reference: "sealant-run-stopped",
+            phase: "remove",
+          });
           expect(harness.markRemoved).toHaveBeenCalledWith({
             runId: "run_stopped",
             resourceId: "container-stopped",
@@ -335,9 +335,7 @@ describe("reconcileRuntimeExitsEffect", () => {
           const failing: RuntimeAdapter = {
             ...adapter,
             keepsRemains: true,
-            stop: async () => {
-              throw new Error("Error response from daemon: device or resource busy");
-            },
+            stop: () => adapterFail("Error response from daemon: device or resource busy"),
           };
 
           yield* reconcileRuntimeExitsEffect({ runtimeAdapters: [failing] }).pipe(
@@ -420,7 +418,7 @@ describe("reconcileRuntimeExitsEffect", () => {
       }).pipe(Effect.provide(harness.layer));
 
       expect(recorded).toBe(0);
-      expect(docker.inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
+      expect(docker.inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
       expect(harness.markExited).not.toHaveBeenCalled();
       expect(docker.stop).not.toHaveBeenCalled();
       expect(cloudflare.stop).not.toHaveBeenCalled();
@@ -476,7 +474,7 @@ describe("reconcileRuntimeExitsEffect", () => {
 
       expect(recorded).toBe(1);
       expect(inspect).toHaveBeenCalledTimes(1);
-      expect(inspect).toHaveBeenCalledWith({ resourceId: "container-2" }, RUNTIME_CALL);
+      expect(inspect).toHaveBeenCalledWith({ resourceId: "container-2" });
       expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_2"]);
     }),
   );
@@ -1100,9 +1098,8 @@ describe("reconcileRuntimeExitsEffect · retention is recorded with the exit (re
 
 /** A daemon nothing answers for: the probe finds it unreachable, as an ended one is. */
 const silent = () => ({
-  boatConnectMaterial: async (): Promise<never> => {
-    throw new Error("no daemon answers on this VM");
-  },
+  boatConnectMaterial: () =>
+    Effect.fail(new ConnectMaterialError({ message: "no daemon answers on this VM" })),
 });
 
 describe("watchRuntimeExitsEffect", () => {
@@ -1154,7 +1151,7 @@ describe("watchRuntimeExitsEffect", () => {
             for (let i = 0; i < 20 && harness.markExited.mock.calls.length === 0; i++)
               yield* settle;
             expect(inspect).toHaveBeenCalledTimes(1);
-            expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
+            expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
             expect(harness.markExited.mock.calls.map(([input]) => input.runId)).toEqual(["run_1"]);
             expect(close).not.toHaveBeenCalled();
           }),
@@ -1416,7 +1413,7 @@ describe("the exit reconciler on Boat", () => {
           const stop = vi.fn(async (): Promise<never> => {
             throw removalPending(new Error("the provider is still deleting it"));
           });
-          const adapter: RuntimeAdapter = { ...stub.adapter, stop };
+          const adapter: RuntimeAdapter = { ...stub.adapter, stop: effectCalls({ stop }).stop };
           const ledger = inMemoryCaptureDrainLedger();
           yield* ledger.recordStatus("run_1", savedStatus(), Date.now());
           const levels: string[] = [];

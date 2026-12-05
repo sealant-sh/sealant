@@ -91,6 +91,12 @@ import {
   LaunchRetainedError,
   type RuntimeAdapter,
 } from "../runtime/index.js";
+import {
+  type PromiseLaunch,
+  type PromiseStop,
+  callHook,
+  effectCalls,
+} from "../runtime/runtime-adapter.fixture.js";
 import { WorkspaceBuildJobProcessingError } from "./errors.js";
 import {
   dotfilesStagingRoot,
@@ -211,28 +217,30 @@ const createRuntimeAdapterStub = (
   id: RuntimeAdapter["id"],
   options: {
     supports?: RuntimeAdapter["supports"];
-    launch?: RuntimeAdapter["launch"];
-    stop?: RuntimeAdapter["stop"];
+    launch?: PromiseLaunch;
+    stop?: PromiseStop;
   } = {},
 ): RuntimeAdapter => {
   return {
     id,
     supports: options.supports ?? vi.fn(() => ({ supported: true as const })),
-    launch:
-      options.launch ??
-      vi.fn(async () => ({
-        adapter: id,
-        resourceId: "resource_123",
-        reference: "sealant-resource",
-        status: "running" as const,
-      })),
-    stop:
-      options.stop ??
-      vi.fn(async () => ({
-        adapter: id,
-        resourceId: "resource_123",
-        outcome: "stopped" as const,
-      })),
+    ...effectCalls({
+      launch:
+        options.launch ??
+        vi.fn(async () => ({
+          adapter: id,
+          resourceId: "resource_123",
+          reference: "sealant-resource",
+          status: "running" as const,
+        })),
+      stop:
+        options.stop ??
+        vi.fn(async () => ({
+          adapter: id,
+          resourceId: "resource_123",
+          outcome: "stopped" as const,
+        })),
+    }),
   };
 };
 
@@ -1988,7 +1996,7 @@ describe("processWorkspaceBuildJobEffect", () => {
         const runtimeInstances = workspaceRuntimeInstanceRepoStub();
         const runtimeAdapter = createRuntimeAdapterStub("docker", {
           launch: vi.fn(async (_input, hooks) => {
-            await hooks?.onReady?.(identity);
+            await callHook(hooks?.onReady, identity);
             throw new LaunchRetainedError(identity, new Error("credential file write failed"));
           }),
         });
@@ -2053,7 +2061,7 @@ describe("processWorkspaceBuildJobEffect", () => {
       );
       const runtimeAdapter = createRuntimeAdapterStub("docker", {
         launch: vi.fn(async (_input, hooks) => {
-          await hooks?.onReady?.(identity);
+          await callHook(hooks?.onReady, identity);
           return { ...identity, status: "ready" as const };
         }),
       });
@@ -2108,7 +2116,7 @@ describe("processWorkspaceBuildJobEffect", () => {
         });
         const runtimeAdapter = createRuntimeAdapterStub("docker", {
           launch: vi.fn(async (_input, hooks) => {
-            await hooks?.onStarted?.(identity);
+            await callHook(hooks?.onStarted, identity);
             throw new LaunchRetainedError(identity, new Error("readiness timed out"));
           }),
         });
@@ -3480,7 +3488,7 @@ describe("a worker lost after its capture executor started (review 3 #6)", () =>
       const deadline = new Date(Date.now() + 5_000).toISOString();
       const runtimeAdapter = createRuntimeAdapterStub("docker", {
         launch: async (_input, hooks) => {
-          await hooks?.onStarted?.({
+          await callHook(hooks?.onStarted, {
             adapter: "docker",
             resourceId: "container-live",
             reference: "sealant-live",
@@ -3547,7 +3555,7 @@ describe("a launch never waits past its runtime's preservation start (review 4 #
   const neverReady = (deadline: string) =>
     createRuntimeAdapterStub("docker", {
       launch: async (_input, hooks) => {
-        await hooks?.onStarted?.({
+        await callHook(hooks?.onStarted, {
           adapter: "docker",
           resourceId: "container-slow",
           reference: "sealant-slow",
@@ -3772,9 +3780,9 @@ describe("a stop requested while the launch had recorded no executor", () => {
     const onLaunchStopRequested = vi.fn();
     const runtimeAdapter = createRuntimeAdapterStub("docker", {
       launch: vi.fn(async (_input, hooks) => {
-        await hooks?.onStarted?.(identity);
+        await callHook(hooks?.onStarted, identity);
         toldBeforeReady = onLaunchStopRequested.mock.calls.length > 0;
-        await hooks?.onReady?.(identity);
+        await callHook(hooks?.onReady, identity);
         return { ...identity, status: "ready" as const };
       }),
     });

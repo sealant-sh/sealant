@@ -22,7 +22,6 @@ import {
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer } from "effect";
 
-import type { EffectRunner } from "../effect-runner.js";
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
 import * as BoatNativeCatalogLayer from "../images/boat/catalog/layer.js";
 import { BoatNativeCatalog, BoatNativeCatalogTarget } from "../images/boat/catalog/service.js";
@@ -79,14 +78,17 @@ export const boatProofServices = (
 /** What {@link boatProofServices} gives the proof. */
 export type BoatProofServices = Layer.Success<ReturnType<typeof boatProofServices>>;
 
+/** A read of the proof core, typed against the services the operator's runtime provides. */
+const runOn = <A, E>(
+  effect: Effect.Effect<A, E, BoatProofServices>,
+): Effect.Effect<A, E, BoatProofServices> => effect;
+
 /**
- * A separate operator process, without a queue consumer or a guest-launch capability. `run` runs
- * each read on the process's one runtime over {@link boatProofServices}.
+ * A separate operator process, without a queue consumer or a guest-launch capability. Each read is
+ * an effect on {@link boatProofServices}; the process runs it on its one runtime
+ * (`ManagedRuntime`, the host of the Promise-shaped proof harness).
  */
-export const makeBoatProofCore = (
-  input: BoatProofInput & { readonly run: EffectRunner<BoatProofServices> },
-) => {
-  const runOn = input.run;
+export const makeBoatProofCore = (input: BoatProofInput) => {
   const publication = (publicationId: string) =>
     Effect.gen(function* () {
       const record = yield* (yield* NativePublicationRepo).get(publicationId);
@@ -192,7 +194,7 @@ export const makeBoatProofCore = (
           };
         }),
       ),
-    accountInventory: (inventory: BoatProofInventory): Promise<BoatProofInventory> =>
+    accountInventory: (inventory: BoatProofInventory) =>
       runOn(
         Effect.gen(function* () {
           const repo = yield* NativePublicationRetentionRepo;

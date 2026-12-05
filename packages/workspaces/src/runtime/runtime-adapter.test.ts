@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { effectCalls } from "./runtime-adapter.fixture.js";
 import {
   isRemovalPending,
   isRemovalRefusal,
@@ -151,12 +152,14 @@ const createAdapter = (
   return {
     id,
     supports,
-    launch: async () => {
-      throw new Error("not used in selector tests");
-    },
-    stop: async () => {
-      throw new Error("not used in selector tests");
-    },
+    ...effectCalls({
+      launch: async () => {
+        throw new Error("not used in selector tests");
+      },
+      stop: async () => {
+        throw new Error("not used in selector tests");
+      },
+    }),
   };
 };
 

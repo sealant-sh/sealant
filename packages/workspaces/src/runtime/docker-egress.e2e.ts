@@ -55,6 +55,7 @@ import {
   type DockerWorkspaceSubnets,
 } from "./docker-runtime-adapter.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+import { effectSubnets, promisedAdapter, type PromisedAdapter } from "./runtime-adapter.fixture.js";
 import { parseRuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const execFileAsync = promisify(execFile);
@@ -155,7 +156,7 @@ const memorySubnets = () => {
   const held = new Map<string, string>();
   const released: string[] = [];
   let next = 0;
-  const subnets: DockerWorkspaceSubnets = {
+  const subnets: DockerWorkspaceSubnets = effectSubnets({
     allocate: async ({ name }) => {
       const subnet = held.get(name) ?? `10.249.${String(RUN_OCTET)}.${String(next * 16)}/28`;
       if (!held.has(name)) next += 1;
@@ -166,7 +167,7 @@ const memorySubnets = () => {
       held.delete(name);
       released.push(name);
     },
-  };
+  });
   return { subnets, held, released };
 };
 
@@ -175,10 +176,10 @@ describe("per-workspace Docker egress", () => {
   let image: string | undefined;
   let gateway = "172.17.0.1";
   const table = memorySubnets();
-  let strict: DockerRuntimeAdapter;
-  let allowed: DockerRuntimeAdapter;
+  let strict: PromisedAdapter<DockerRuntimeAdapter>;
+  let allowed: PromisedAdapter<DockerRuntimeAdapter>;
   const launched: Array<{
-    readonly adapter: DockerRuntimeAdapter;
+    readonly adapter: PromisedAdapter<DockerRuntimeAdapter>;
     readonly resourceId: string;
     readonly reference: string;
   }> = [];
@@ -211,7 +212,7 @@ describe("per-workspace Docker egress", () => {
   let c = { id: "missing", name: "missing" };
 
   const launch = async (
-    adapter: DockerRuntimeAdapter,
+    adapter: PromisedAdapter<DockerRuntimeAdapter>,
     runId: string,
     dockerService: boolean,
   ): Promise<{ id: string; name: string }> => {
@@ -340,18 +341,22 @@ describe("per-workspace Docker egress", () => {
         hostPublicIps,
       });
     const mirrors = [{ container: mirror, aliases: ["npm-mirror"] }];
-    strict = new DockerRuntimeAdapter({
-      ...common,
-      egress: {
-        policy: policy(undefined, `auto,${LISTED_HOST_ADDRESS}`),
-        subnets: table.subnets,
-        mirrors,
-      },
-    });
-    allowed = new DockerRuntimeAdapter({
-      ...common,
-      egress: { policy: policy(`${gateway}/32`), subnets: table.subnets, mirrors },
-    });
+    strict = promisedAdapter(
+      new DockerRuntimeAdapter({
+        ...common,
+        egress: {
+          policy: policy(undefined, `auto,${LISTED_HOST_ADDRESS}`),
+          subnets: table.subnets,
+          mirrors,
+        },
+      }),
+    );
+    allowed = promisedAdapter(
+      new DockerRuntimeAdapter({
+        ...common,
+        egress: { policy: policy(`${gateway}/32`), subnets: table.subnets, mirrors },
+      }),
+    );
     a = await launch(strict, `egress-a-${tag}`, true);
     b = await launch(strict, `egress-b-${tag}`, false);
     c = await launch(allowed, `egress-c-${tag}`, false);

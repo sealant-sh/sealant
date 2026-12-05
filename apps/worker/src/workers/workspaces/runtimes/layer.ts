@@ -48,10 +48,10 @@ import {
   probeMacVmdHealth,
   processImagePlatform,
   type RuntimeAdapterLifecycle,
-  type SealantRuntime,
+  SealantRuntime,
   workspaceEgressSubnets,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
+import { Effect, Layer, Option, type Scope } from "effect";
 
 import { type WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
@@ -69,7 +69,7 @@ import * as WorkspaceTargetsLayer from "../targets/layer.js";
 import { WorkspaceTargets } from "../targets/service.js";
 import { WorkspaceRuntimes } from "./service.js";
 
-/** What the adapters' Promise code runs on: the disk records' rows, the control runtime. */
+/** What the adapters are built over: the disk records' rows, the control runtime. */
 type AdapterServices = WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo | SealantRuntime;
 
 export const make: Effect.Effect<
@@ -85,10 +85,8 @@ export const make: Effect.Effect<
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
   const targets = yield* WorkspaceTargets;
-  // The adapters are Promise code: their database and control calls run on this graph's services
-  // and observers, as fibers this layer's scope interrupts when it closes.
-  const run = yield* FiberSet.makeRuntimePromise<AdapterServices>();
-  const controlChannel = liveControlChannel(run);
+  const controlChannel = liveControlChannel(yield* SealantRuntime);
+  const diskRecords = yield* databaseHostVmDiskRecords;
 
   // Where workspace daemons report (`SEALANTD_SENTRY_DSN`); unset, they export nothing.
   const daemonTelemetry = daemonSentryConfigFromEnv(env);
@@ -249,7 +247,7 @@ export const make: Effect.Effect<
             });
             return {
               policy,
-              subnets: workspaceEgressSubnets(resourceNetwork, policy.pool, run),
+              subnets: workspaceEgressSubnets(resourceNetwork, policy.pool),
               ...(env.SEALANT_DOCKER_WORKSPACE_MIRROR_CONTAINERS === undefined
                 ? {}
                 : {
@@ -432,7 +430,7 @@ export const make: Effect.Effect<
     });
     const adapter = new HostVmRuntimeAdapter({
       storage,
-      diskRecords: databaseHostVmDiskRecords(run),
+      diskRecords,
       controlChannel,
       commandRunner,
       ...(env.SEALANT_VM_RUNNER_IMAGE === undefined

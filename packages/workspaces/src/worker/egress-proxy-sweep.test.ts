@@ -24,6 +24,7 @@ import {
   type ProxyAdminClient,
   type ProxyPolicyDocument,
 } from "../runtime/proxy-admin-client.js";
+import { effectSubnets } from "../runtime/runtime-adapter.fixture.js";
 import { sweepEgressProxy } from "./egress-proxy-sweep.js";
 
 const cipher = Effect.runSync(
@@ -196,7 +197,10 @@ describe("the egress proxy sweep", () => {
   }) =>
     Effect.gen(function* () {
       const { repo, confirmed, networks } = repoRecording();
-      const pool = { allocate: async () => "10.233.0.0/28", release: async () => undefined };
+      const pool = effectSubnets({
+        allocate: async () => "10.233.0.0/28",
+        release: async () => undefined,
+      });
       const proxies = new EgressProxyOrchestrator({
         run: input.docker.run,
         subnets: pool,

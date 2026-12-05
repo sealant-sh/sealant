@@ -15,14 +15,18 @@ import {
   type BoatApi,
   type BoatSecret,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, Result, Schema, type Scope } from "effect";
+import { Cause, Deferred, Effect, Layer, Option, Result, Schema, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
 import type { AssemblyContext } from "../owners.js";
-import { boatCheckClient, pooled } from "../shared.js";
+import { boatCheckClient, pooled, stackFailure, type StackCall } from "../shared.js";
 import { BoatStacks } from "../stacks/service.js";
 import { BoatWalletResolver, type BoatWalletResolverService } from "./service.js";
+
+/** Boat's own reads (a Promise client), their failure as the pass's. */
+const boat = <A>(read: () => Promise<A>): StackCall<A> =>
+  Effect.tryPromise({ try: read, catch: stackFailure });
 
 export const make: Effect.Effect<
   BoatWalletResolverService,
@@ -33,14 +37,15 @@ export const make: Effect.Effect<
   const input = yield* BoatAssemblyInputs;
   const stacks = yield* BoatStacks;
   const { fallback } = stacks;
-  // Promise code (the sweeps' passes, the adapters) runs on the assembly's services, as fibers
-  // this layer's scope interrupts when it closes.
-  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
+  const context = yield* Effect.context<AssemblyContext>();
+  /** One read or write on the assembly's repositories. */
+  const onAssembly = <A, E>(effect: Effect.Effect<A, E, AssemblyContext>): StackCall<A> =>
+    effect.pipe(Effect.provideContext(context), Effect.mapError(stackFailure));
   const checkClient = boatCheckClient(input);
 
   /** Every owner of Boat objects here: the install's own key, and each stored account. */
-  const owners = async () => {
-    const accounts = await directory.list();
+  const owners = Effect.gen(function* () {
+    const accounts = yield* directory.list().pipe(Effect.mapError(stackFailure));
     return [
       ...(fallback === undefined
         ? []
@@ -55,7 +60,7 @@ export const make: Effect.Effect<
         owner: { accountId: account.id } as BoatWalletOwner,
       })),
     ];
-  };
+  });
 
   /**
    * One pass over the saved images recorded in a wallet other than the one their account creates
@@ -63,48 +68,51 @@ export const make: Effect.Effect<
    * catalog whose builder names the wallet it was made in, by the recorded removal that retention
    * uses. A launch never uses one (it builds in the account's wallet); this frees its slot.
    */
-  const removeImagesElsewhere = async () => {
-    const report: { accountId: string; removed: number; pending: number }[] = [];
-    for (const { accountId, owner } of await owners()) {
-      const outcome = await (async () => {
-        // Builds not finished in a wallet the account no longer names (a change of wallet, or of
-        // the install's setting, then a restart mid-build): each reconciled under its own wallet.
-        const builds = await runAssembly(
-          Effect.flatMap(BoatWalletRepo, (repo) => repo.buildsElsewhere(owner)),
-        );
-        if (builds.length > 0) {
-          const stack = await stacks.stackOf(accountId);
-          for (const unfinished of builds)
-            await (async () => {
-              const service = await stack?.catalogIn?.(unfinished.wallet);
-              if (service?.reconcilePublication !== undefined)
-                await runAssembly(service.reconcilePublication(unfinished.publicationId));
-            })().catch(() => undefined);
-        }
-        const elsewhere = await runAssembly(
-          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere(owner)),
-        );
-        if (elsewhere.length === 0) return undefined;
-        const stack = await stacks.stackOf(accountId);
-        if (stack?.catalogIn === undefined) return { removed: 0, pending: elsewhere.length };
-        let removed = 0;
-        let pending = 0;
-        for (const image of elsewhere) {
-          const record = await runAssembly(
-            Effect.flatMap(NativePublicationRepo, (catalog) => catalog.get(image.publicationId)),
+  const removeImagesElsewhere = () =>
+    Effect.gen(function* () {
+      const report: { accountId: string; removed: number; pending: number }[] = [];
+      for (const { accountId, owner } of yield* owners) {
+        const outcome = yield* Effect.gen(function* () {
+          // Builds not finished in a wallet the account no longer names (a change of wallet, or
+          // of the install's setting, then a restart mid-build): each reconciled under its own
+          // wallet.
+          const builds = yield* onAssembly(
+            Effect.flatMap(BoatWalletRepo, (repo) => repo.buildsElsewhere(owner)),
           );
-          if (record === undefined) continue;
-          const service = await stack.catalogIn(image.wallet);
-          const withdrawn = await runAssembly(Effect.result(service.withdraw(record.ownership)));
-          if (Result.isFailure(withdrawn)) pending += 1;
-          else removed += 1;
-        }
-        return { removed, pending };
-      })().catch(() => ({ removed: 0, pending: 1 }));
-      if (outcome !== undefined) report.push({ accountId: accountId ?? "default", ...outcome });
-    }
-    return report;
-  };
+          if (builds.length > 0) {
+            const stack = yield* stacks.stackOf(accountId);
+            for (const unfinished of builds)
+              yield* Effect.gen(function* () {
+                if (stack?.catalogIn === undefined) return;
+                const service = yield* stack.catalogIn(unfinished.wallet);
+                if (service.reconcilePublication !== undefined)
+                  yield* onAssembly(service.reconcilePublication(unfinished.publicationId));
+              }).pipe(Effect.ignore);
+          }
+          const elsewhere = yield* onAssembly(
+            Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere(owner)),
+          );
+          if (elsewhere.length === 0) return undefined;
+          const stack = yield* stacks.stackOf(accountId);
+          if (stack?.catalogIn === undefined) return { removed: 0, pending: elsewhere.length };
+          let removed = 0;
+          let pending = 0;
+          for (const image of elsewhere) {
+            const record = yield* onAssembly(
+              Effect.flatMap(NativePublicationRepo, (catalog) => catalog.get(image.publicationId)),
+            );
+            if (record === undefined) continue;
+            const service = yield* stack.catalogIn(image.wallet);
+            const withdrawn = yield* onAssembly(Effect.result(service.withdraw(record.ownership)));
+            if (Result.isFailure(withdrawn)) pending += 1;
+            else removed += 1;
+          }
+          return { removed, pending };
+        }).pipe(Effect.orElseSucceed(() => ({ removed: 0, pending: 1 })));
+        if (outcome !== undefined) report.push({ accountId: accountId ?? "default", ...outcome });
+      }
+      return report;
+    });
 
   /** A check client for a key; probes name each wallet explicitly, with a bounded wait. */
   const probeClient = (credential: BoatSecret, wallet: string | null) =>
@@ -162,266 +170,300 @@ export const make: Effect.Effect<
    * An image build is reconciled by a catalog of its own whose builder does the same. Then the
    * install's setting is applied, if it changed.
    */
-  const resolveWallets = async () => {
-    const report: { accountId: string; outcome: string }[] = [];
-    const targets: {
-      readonly accountId: BoatAccountId;
-      readonly owner: BoatWalletOwner;
-      readonly deploymentId: string;
-      readonly credential: () => Promise<BoatSecret | undefined>;
-      readonly desired: string | undefined;
-    }[] = [
-      ...(fallback === undefined || envAccount === undefined
-        ? []
-        : [
-            {
-              accountId: null,
-              owner: { install: { deploymentId: fallback.deploymentId } },
-              deploymentId: fallback.deploymentId,
-              credential: () => Promise.resolve(envAccount.credential),
-              desired: envAccount.organization,
-            },
-          ]),
-      ...(await directory.listUnresolved()).map((account) => ({
-        accountId: account.id,
-        owner: { accountId: account.id },
-        deploymentId: account.deploymentId,
-        credential: async () =>
-          (await openStoredBoatKey({ run: runAssembly, cipher: credentialCipher }, account.id))
-            ?.credential,
-        desired: undefined,
-      })),
-    ];
-    const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
-      runAssembly(Effect.flatMap(BoatWalletRepo, (repo) => repo.resolveWallets(owner, resolution)));
-    const nothing = { runs: [], images: [], proofs: [] } as const;
-    for (const target of targets) {
-      const outcome = await (async () => {
-        let current = await stacks.createWallet(target.accountId);
-        // The install's setting names its wallet whatever the key can show.
-        if (current.kind === "unresolved" && target.desired !== undefined) {
-          await resolve(target.owner, {
-            ...nothing,
-            pin: { organization: target.desired, keyKind: null },
-          });
-          current = { kind: "known", wallet: target.desired };
-        }
-        const unknownObjects = () =>
-          runAssembly(
+  const resolveWallets = () =>
+    Effect.gen(function* () {
+      const report: { accountId: string; outcome: string }[] = [];
+      const targets: {
+        readonly accountId: BoatAccountId;
+        readonly owner: BoatWalletOwner;
+        readonly deploymentId: string;
+        readonly credential: StackCall<BoatSecret | undefined>;
+        readonly desired: string | undefined;
+      }[] = [
+        ...(fallback === undefined || envAccount === undefined
+          ? []
+          : [
+              {
+                accountId: null,
+                owner: { install: { deploymentId: fallback.deploymentId } },
+                deploymentId: fallback.deploymentId,
+                credential: Effect.succeed(envAccount.credential),
+                desired: envAccount.organization,
+              },
+            ]),
+        ...(yield* directory.listUnresolved().pipe(Effect.mapError(stackFailure))).map(
+          (account) => ({
+            accountId: account.id,
+            owner: { accountId: account.id },
+            deploymentId: account.deploymentId,
+            credential: onAssembly(openStoredBoatKey(credentialCipher, account.id)).pipe(
+              Effect.map((opened) => opened?.credential),
+            ),
+            desired: undefined,
+          }),
+        ),
+      ];
+      const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
+        onAssembly(
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.resolveWallets(owner, resolution)),
+        );
+      const nothing = { runs: [], images: [], proofs: [] } as const;
+      for (const target of targets) {
+        const outcome = yield* Effect.gen(function* () {
+          let current = yield* stacks.createWallet(target.accountId);
+          // The install's setting names its wallet whatever the key can show.
+          if (current.kind === "unresolved" && target.desired !== undefined) {
+            yield* resolve(target.owner, {
+              ...nothing,
+              pin: { organization: target.desired, keyKind: null },
+            });
+            current = { kind: "known", wallet: target.desired };
+          }
+          const unknownObjects = onAssembly(
             Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.unknownObjects(target.owner)),
           );
-        let unknown = await unknownObjects();
-        if (
-          current.kind === "known" &&
-          unknown.liveRuns.length === 0 &&
-          unknown.images.length === 0 &&
-          unknown.builds.length === 0 &&
-          unknown.proofs.length === 0 &&
-          unknown.relook.images.length === 0 &&
-          unknown.relook.builds.length === 0 &&
-          unknown.relook.runs.length === 0
-        )
-          return "resolved";
-        // Each build, by a catalog of its own; one failing leaves only that build for the next pass.
-        if (unknown.builds.length > 0) {
-          const stack = await stacks.stackOf(target.accountId).catch(() => undefined);
-          for (const publicationId of unknown.builds)
-            await stack?.reconcileBuild?.(publicationId).catch(() => undefined);
-          // A build finished just now is a saved image to place in this same pass.
-          unknown = await unknownObjects();
-        }
-        const credential = await target.credential();
-        if (credential === undefined) return "unavailable";
-        const client = checkClient(credential);
-        if (!client.ok) return "unavailable";
-        const check = await checkBoatKey(client.value, { organization: null }).catch(
-          () => undefined,
-        );
-        if (check?.kind !== "checked") return "unavailable";
-        const observed = check.report;
-        const keyKind = observed.keyKind.observed ? observed.keyKind.kind : null;
-        if (keyKind === "organization")
-          return resolve(target.owner, {
-            runs: unknown.liveRuns.map((run) => ({ runId: run.runId, wallet: null })),
-            images: unknown.images.map((image) => ({
-              publicationId: image.publicationId,
-              wallet: null,
-            })),
-            proofs: unknown.proofs.map((proof) => ({ id: proof.id, wallet: null })),
-            pin: { organization: null, keyKind: "organization" },
-          });
-        const billed = !observed.wallet.observed
-          ? undefined
-          : observed.wallet.kind === "personal"
-            ? "personal"
-            : observed.wallet.organizationId;
-        // Pinned now, before anything is looked for: nothing it made before waits on the pin.
-        if (current.kind === "unresolved") {
-          if (billed === undefined) return "unavailable";
-          await resolve(target.owner, { ...nothing, pin: { organization: billed, keyKind } });
-        }
-        // Where the owner creates now: where an image found under several wallets is placed.
-        const pinned = current.kind === "known" ? current.wallet : (billed ?? null);
-        const wallets =
-          observed.wallets?.observed === true
-            ? observed.wallets.choices.map((choice) => choice.id)
-            : undefined;
-        // Without the list, sealant looks where it can, and a miss there proves nothing.
-        const complete = wallets !== undefined;
-        const searched = wallets ?? [
-          ...new Set([billed, target.desired, "personal"].filter((each) => each !== undefined)),
-        ];
-        const runs = await pooled(
-          unknown.liveRuns.map((run) => async () => {
-            // A create whose VM is not on record is found by its run's own convergence.
-            if (run.sandboxId === null) return undefined;
-            const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
-            if (Result.isFailure(id)) return undefined;
-            const found = await locate(
-              searched,
-              async (api) => {
-                const read = await api.get(id.success);
-                if (read.ok)
-                  return read.value.labels?.["sealant-deployment"] === target.deploymentId
-                    ? "found"
-                    : "absent";
-                return read.error.status === 404 ? "absent" : "unanswered";
-              },
-              credential,
-            );
-            // Found nowhere: its own read (presence, a stop) takes Boat's 404 as its word.
-            return typeof found === "object" && "in" in found
-              ? { runId: run.runId, wallet: found.in }
-              : undefined;
-          }),
-        );
-        /** An image, read by name under every wallet: placed, gone, or left for the next pass. */
-        const placeImage = async (image: {
-          readonly publicationId: string;
-          readonly name: string;
-        }) => {
-          const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(image.name);
-          if (Result.isFailure(name)) return undefined;
-          const found = await locate(
-            searched,
-            async (api) => {
-              const read = await api.getSnapshot(name.success);
-              return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
-            },
-            credential,
+          let unknown = yield* unknownObjects;
+          if (
+            current.kind === "known" &&
+            unknown.liveRuns.length === 0 &&
+            unknown.images.length === 0 &&
+            unknown.builds.length === 0 &&
+            unknown.proofs.length === 0 &&
+            unknown.relook.images.length === 0 &&
+            unknown.relook.builds.length === 0 &&
+            unknown.relook.runs.length === 0
+          )
+            return "resolved" as const;
+          // Each build, by a catalog of its own; one failing leaves only that build for the next pass.
+          if (unknown.builds.length > 0) {
+            const stack = yield* stacks
+              .stackOf(target.accountId)
+              .pipe(Effect.orElseSucceed(() => undefined));
+            const reconcileBuild = stack?.reconcileBuild;
+            if (reconcileBuild !== undefined)
+              for (const publicationId of unknown.builds)
+                yield* reconcileBuild(publicationId).pipe(Effect.ignore);
+            // A build finished just now is a saved image to place in this same pass.
+            unknown = yield* unknownObjects;
+          }
+          const credential = yield* target.credential;
+          if (credential === undefined) return "unavailable" as const;
+          const client = checkClient(credential);
+          if (!client.ok) return "unavailable" as const;
+          const check = yield* Effect.promise(() =>
+            checkBoatKey(client.value, { organization: null }).catch(() => undefined),
           );
-          return typeof found === "object"
-            ? { publicationId: image.publicationId, wallet: "in" in found ? found.in : pinned }
-            : found === "nowhere" && complete
-              ? { publicationId: image.publicationId, gone: true as const }
+          if (check?.kind !== "checked") return "unavailable" as const;
+          const observed = check.report;
+          const keyKind = observed.keyKind.observed ? observed.keyKind.kind : null;
+          if (keyKind === "organization")
+            return yield* resolve(target.owner, {
+              runs: unknown.liveRuns.map((run) => ({ runId: run.runId, wallet: null })),
+              images: unknown.images.map((image) => ({
+                publicationId: image.publicationId,
+                wallet: null,
+              })),
+              proofs: unknown.proofs.map((proof) => ({ id: proof.id, wallet: null })),
+              pin: { organization: null, keyKind: "organization" },
+            });
+          const billed = !observed.wallet.observed
+            ? undefined
+            : observed.wallet.kind === "personal"
+              ? "personal"
+              : observed.wallet.organizationId;
+          // Pinned now, before anything is looked for: nothing it made before waits on the pin.
+          if (current.kind === "unresolved") {
+            if (billed === undefined) return "unavailable" as const;
+            yield* resolve(target.owner, { ...nothing, pin: { organization: billed, keyKind } });
+          }
+          // Where the owner creates now: where an image found under several wallets is placed.
+          const pinned = current.kind === "known" ? current.wallet : (billed ?? null);
+          const wallets =
+            observed.wallets?.observed === true
+              ? observed.wallets.choices.map((choice) => choice.id)
               : undefined;
-        };
-        const images = await pooled(unknown.images.map((image) => () => placeImage(image)));
-        // What an earlier build recorded unreachable, only under a complete list.
-        const relookImages = complete
-          ? await pooled(unknown.relook.images.map((image) => () => placeImage(image)))
-          : [];
-        const relookRuns = complete
-          ? await pooled(
-              unknown.relook.runs.map((run) => async () => {
+          // Without the list, sealant looks where it can, and a miss there proves nothing.
+          const complete = wallets !== undefined;
+          const searched = wallets ?? [
+            ...new Set([billed, target.desired, "personal"].filter((each) => each !== undefined)),
+          ];
+          const runs = yield* boat(() =>
+            pooled(
+              unknown.liveRuns.map((run) => async () => {
+                // A create whose VM is not on record is found by its run's own convergence.
+                if (run.sandboxId === null) return undefined;
                 const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
                 if (Result.isFailure(id)) return undefined;
                 const found = await locate(
                   searched,
                   async (api) => {
                     const read = await api.get(id.success);
-                    return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
+                    if (read.ok)
+                      return read.value.labels?.["sealant-deployment"] === target.deploymentId
+                        ? "found"
+                        : "absent";
+                    return read.error.status === 404 ? "absent" : "unanswered";
                   },
                   credential,
                 );
-                // Found, the VM is still there: it stays reported unreachable.
-                return found === "nowhere" ? { runId: run.runId, gone: true as const } : undefined;
+                // Found nowhere: its own read (presence, a stop) takes Boat's 404 as its word.
+                return typeof found === "object" && "in" in found
+                  ? { runId: run.runId, wallet: found.in }
+                  : undefined;
               }),
-            )
-          : [];
-        const proofs = await pooled(
-          unknown.proofs.map((proof) => async () => {
+            ),
+          );
+          /** An image, read by name under every wallet: placed, gone, or left for the next pass. */
+          const placeImage = async (image: {
+            readonly publicationId: string;
+            readonly name: string;
+          }) => {
+            const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(image.name);
+            if (Result.isFailure(name)) return undefined;
             const found = await locate(
               searched,
-              async (api): Promise<Seen> => {
-                const vm = Schema.decodeUnknownResult(boatSandboxIdSchema)(proof.sandboxId);
-                const snapshot = Schema.decodeUnknownResult(boatSnapshotNameSchema)(
-                  proof.snapshotName,
-                );
-                const reads: Seen[] = [];
-                if (Result.isSuccess(vm)) {
-                  const read = await api.get(vm.success);
-                  reads.push(
-                    read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
-                  );
-                }
-                if (Result.isSuccess(snapshot)) {
-                  const read = await api.getSnapshot(snapshot.success);
-                  reads.push(
-                    read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
-                  );
-                }
-                return reads.includes("found")
-                  ? "found"
-                  : reads.includes("unanswered")
-                    ? "unanswered"
-                    : "absent";
+              async (api) => {
+                const read = await api.getSnapshot(name.success);
+                return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
               },
               credential,
             );
-            // Found under several, or nowhere: the check's sweep reads it by id with the account's
-            // locating client, which takes a 404 under every wallet as Boat's word.
-            return typeof found === "object" && "in" in found
-              ? { id: proof.id, wallet: found.in }
-              : undefined;
-          }),
-        );
-        await resolve(target.owner, {
-          runs: [...runs, ...relookRuns].filter((each) => each !== undefined),
-          images: [...images, ...relookImages].filter((each) => each !== undefined),
-          proofs: proofs.filter((each) => each !== undefined),
-          ...(complete ? { builds: unknown.relook.builds } : {}),
-        });
-        return current.kind === "unresolved" ? "pinned" : "recorded";
-      })().catch(() => "unavailable");
-      if (outcome === "pinned" && target.accountId !== null) directory.forget(target.accountId);
-      if (outcome !== "resolved")
-        report.push({ accountId: target.accountId ?? "default", outcome });
-    }
-    // The install's setting, if it names another wallet than the one applied: what the install makes
-    // from then on is made there; nothing it made before waits.
-    const desired = envAccount?.organization;
-    if (desired !== undefined && fallback !== undefined) {
-      const applied = await runAssembly(
-        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
-      );
-      if (applied?.organization != null && applied.organization !== desired) {
-        const changed = await runAssembly(
-          Effect.flatMap(BoatWalletRepo, (repo) =>
-            repo.changeOrganization(
-              { install: { deploymentId: fallback.deploymentId } },
-              { organization: desired, expected: applied.organization },
+            return typeof found === "object"
+              ? { publicationId: image.publicationId, wallet: "in" in found ? found.in : pinned }
+              : found === "nowhere" && complete
+                ? { publicationId: image.publicationId, gone: true as const }
+                : undefined;
+          };
+          const images = yield* boat(() =>
+            pooled(unknown.images.map((image) => () => placeImage(image))),
+          );
+          // What an earlier build recorded unreachable, only under a complete list.
+          const relookImages = complete
+            ? yield* boat(() =>
+                pooled(unknown.relook.images.map((image) => () => placeImage(image))),
+              )
+            : [];
+          const relookRuns = complete
+            ? yield* boat(() =>
+                pooled(
+                  unknown.relook.runs.map((run) => async () => {
+                    const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
+                    if (Result.isFailure(id)) return undefined;
+                    const found = await locate(
+                      searched,
+                      async (api) => {
+                        const read = await api.get(id.success);
+                        return read.ok
+                          ? "found"
+                          : read.error.status === 404
+                            ? "absent"
+                            : "unanswered";
+                      },
+                      credential,
+                    );
+                    // Found, the VM is still there: it stays reported unreachable.
+                    return found === "nowhere"
+                      ? { runId: run.runId, gone: true as const }
+                      : undefined;
+                  }),
+                ),
+              )
+            : [];
+          const proofs = yield* boat(() =>
+            pooled(
+              unknown.proofs.map((proof) => async () => {
+                const found = await locate(
+                  searched,
+                  async (api): Promise<Seen> => {
+                    const vm = Schema.decodeUnknownResult(boatSandboxIdSchema)(proof.sandboxId);
+                    const snapshot = Schema.decodeUnknownResult(boatSnapshotNameSchema)(
+                      proof.snapshotName,
+                    );
+                    const reads: Seen[] = [];
+                    if (Result.isSuccess(vm)) {
+                      const read = await api.get(vm.success);
+                      reads.push(
+                        read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
+                      );
+                    }
+                    if (Result.isSuccess(snapshot)) {
+                      const read = await api.getSnapshot(snapshot.success);
+                      reads.push(
+                        read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
+                      );
+                    }
+                    return reads.includes("found")
+                      ? "found"
+                      : reads.includes("unanswered")
+                        ? "unanswered"
+                        : "absent";
+                  },
+                  credential,
+                );
+                // Found under several, or nowhere: the check's sweep reads it by id with the account's
+                // locating client, which takes a 404 under every wallet as Boat's word.
+                return typeof found === "object" && "in" in found
+                  ? { id: proof.id, wallet: found.in }
+                  : undefined;
+              }),
             ),
-          ),
-        ).catch(() => undefined);
-        report.push({ accountId: "default", outcome: `setting-${changed?.kind ?? "unavailable"}` });
+          );
+          yield* resolve(target.owner, {
+            runs: [...runs, ...relookRuns].filter((each) => each !== undefined),
+            images: [...images, ...relookImages].filter((each) => each !== undefined),
+            proofs: proofs.filter((each) => each !== undefined),
+            ...(complete ? { builds: unknown.relook.builds } : {}),
+          });
+          return current.kind === "unresolved" ? ("pinned" as const) : ("recorded" as const);
+        }).pipe(Effect.orElseSucceed(() => "unavailable" as const));
+        if (outcome === "pinned" && target.accountId !== null) directory.forget(target.accountId);
+        if (outcome !== "resolved")
+          report.push({ accountId: target.accountId ?? "default", outcome });
       }
-    }
-    return report;
-  };
+      // The install's setting, if it names another wallet than the one applied: what the install makes
+      // from then on is made there; nothing it made before waits.
+      const desired = envAccount?.organization;
+      if (desired !== undefined && fallback !== undefined) {
+        const applied = yield* onAssembly(
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
+        );
+        if (applied?.organization != null && applied.organization !== desired) {
+          const expected = applied.organization;
+          const changed = yield* onAssembly(
+            Effect.flatMap(BoatWalletRepo, (repo) =>
+              repo.changeOrganization(
+                { install: { deploymentId: fallback.deploymentId } },
+                { organization: desired, expected },
+              ),
+            ),
+          ).pipe(Effect.orElseSucceed(() => undefined));
+          report.push({
+            accountId: "default",
+            outcome: `setting-${changed?.kind ?? "unavailable"}`,
+          });
+        }
+      }
+      return report;
+    });
 
   // At start, where unpinned owners' things are, then the install's own catalog in the wallet it
   // makes things in (none while its key is not pinned): in the background, so a Boat that does not
   // answer delays nothing. The sweep tick goes on from there.
-  const startup = resolveWallets()
-    .then(() => fallback?.catalog())
-    .then(
-      () => undefined,
-      () => undefined,
-    );
+  const started = yield* Deferred.make<void>();
+  yield* resolveWallets().pipe(
+    Effect.andThen(fallback === undefined ? Effect.void : Effect.asVoid(fallback.catalog())),
+    Effect.tapCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.void
+        : Effect.logWarning("Boat's wallet pass at start did not finish", cause),
+    ),
+    Effect.ignore,
+    Effect.ensuring(Deferred.succeed(started, undefined)),
+    Effect.forkScoped,
+  );
   return {
     resolveWallets,
-    startup,
+    startup: Deferred.await(started),
     removeImagesElsewhere: launches ? removeImagesElsewhere : undefined,
   };
 });

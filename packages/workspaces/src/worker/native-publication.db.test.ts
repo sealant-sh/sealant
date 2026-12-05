@@ -69,7 +69,9 @@ import { BoatApiError } from "../runtime/boat/config.js";
 import { BoatExecutionError } from "../runtime/boat/execution/shared.js";
 import { boatLaunchDiagnostic } from "../runtime/boat/launch-diagnostics.js";
 import { LaunchRetainedError } from "../runtime/launch-retention.js";
+import { callHook, effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter, RuntimeLaunch } from "../runtime/runtime-adapter.js";
+import { adapterFail, runtimeAdapterError } from "../runtime/runtime-call.js";
 import { BoatResourcesError } from "./boat-resources/service.js";
 import { processWorkspaceBuildJob, reapStaleWorkspaceBuildJobs } from "./build-job.fixture.js";
 import { processWorkspaceBuildJobEffect } from "./process-workspace-build-job.js";
@@ -173,19 +175,21 @@ const setup = async (
   const adapter: RuntimeAdapter<NativePublication> = {
     id: "boat",
     supports: () => ({ supported: true }),
-    launch: async (input, hooks) => {
-      launches.push(input.publication);
-      launchInputs.push(input);
-      const identity = {
-        adapter: "boat" as const,
-        resourceId: `test-${input.runId}`,
-        reference: `test-${input.runId}`,
-      };
-      await hooks?.onStarted?.(identity);
-      await hooks?.onReady?.(identity);
-      return { ...identity, status: "ready" };
-    },
-    stop: forbidden,
+    ...effectCalls({
+      launch: async (input, hooks) => {
+        launches.push(input.publication);
+        launchInputs.push(input);
+        const identity = {
+          adapter: "boat" as const,
+          resourceId: `test-${input.runId}`,
+          reference: `test-${input.runId}`,
+        };
+        await callHook(hooks?.onStarted, identity);
+        await callHook(hooks?.onReady, identity);
+        return { ...identity, status: "ready" };
+      },
+      stop: forbidden,
+    }),
   };
   const enqueue = async (
     scope: NativePublicationKey["scope"] = { kind: "owner", ownerUserId: owner },
@@ -775,60 +779,64 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
       const job = await s.enqueue();
       const adapter: RuntimeAdapter<NativePublication> = {
         ...s.adapter,
-        launch: async (_input, hooks) => {
-          const identity = {
-            adapter: "boat" as const,
-            resourceId: "uncertain-allocation",
-            reference: "uncertain-allocation",
-          };
-          await hooks?.onStarted?.(identity);
-          throw new LaunchRetainedError(
-            identity,
-            new BoatAdapterError(
-              "launch-held",
-              boatLaunchDiagnostic(
-                failure === "command"
-                  ? new BoatExecutionError("transport-unavailable", {
-                      step: "bind-exchange",
-                      errorClass: "BoatExecutionError",
-                      command: {
-                        exitCode: 1,
-                        timedOut: false,
-                        stdoutTail: "token=private-launch-credential",
-                        stderrTail:
-                          "Bearer private-launch-credential\nValueError: outer-owner-required",
-                      },
-                    })
-                  : failure === "agent"
-                    ? new BoatExecutionError("agent-not-ready", {
-                        step: "agent-request",
-                        errorClass: "BoatExecutionError",
-                        provider: { operation: "agent-health", status: 503, causeClass: null },
-                        agent: {
-                          pathClass: "/sealant/health",
-                          responseTail: "token=private-launch-credential agent-unavailable",
-                        },
-                      })
-                    : failure === "resources"
-                      ? new BoatResourcesError("unavailable", {
-                          step: "readiness",
-                          errorClass: "BoatTunnelError",
-                          code: "gateway-unavailable",
-                          resourceOperation: "configure-gateway",
+        launch: (_input, hooks) =>
+          Effect.gen(function* () {
+            const identity = {
+              adapter: "boat" as const,
+              resourceId: "uncertain-allocation",
+              reference: "uncertain-allocation",
+            };
+            if (hooks?.onStarted !== undefined)
+              yield* hooks.onStarted(identity).pipe(Effect.mapError(runtimeAdapterError));
+            return yield* adapterFail(
+              new LaunchRetainedError(
+                identity,
+                new BoatAdapterError(
+                  "launch-held",
+                  boatLaunchDiagnostic(
+                    failure === "command"
+                      ? new BoatExecutionError("transport-unavailable", {
+                          step: "bind-exchange",
+                          errorClass: "BoatExecutionError",
+                          command: {
+                            exitCode: 1,
+                            timedOut: false,
+                            stdoutTail: "token=private-launch-credential",
+                            stderrTail:
+                              "Bearer private-launch-credential\nValueError: outer-owner-required",
+                          },
                         })
-                      : new BoatApiError(
-                          "execute",
-                          503,
-                          "transport_error",
-                          new Error("Bearer private-launch-credential", {
-                            cause: { code: "UND_ERR_SOCKET" },
-                          }),
-                        ),
-                "read-boot-id",
+                      : failure === "agent"
+                        ? new BoatExecutionError("agent-not-ready", {
+                            step: "agent-request",
+                            errorClass: "BoatExecutionError",
+                            provider: { operation: "agent-health", status: 503, causeClass: null },
+                            agent: {
+                              pathClass: "/sealant/health",
+                              responseTail: "token=private-launch-credential agent-unavailable",
+                            },
+                          })
+                        : failure === "resources"
+                          ? new BoatResourcesError("unavailable", {
+                              step: "readiness",
+                              errorClass: "BoatTunnelError",
+                              code: "gateway-unavailable",
+                              resourceOperation: "configure-gateway",
+                            })
+                          : new BoatApiError(
+                              "execute",
+                              503,
+                              "transport_error",
+                              new Error("Bearer private-launch-credential", {
+                                cause: { code: "UND_ERR_SOCKET" },
+                              }),
+                            ),
+                    "read-boot-id",
+                  ),
+                ),
               ),
-            ),
-          );
-        },
+            );
+          }),
       };
       await expect(
         processWorkspaceBuildJob({

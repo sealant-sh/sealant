@@ -4,12 +4,12 @@ import {
   boatAccountCatalog,
   boatAccountControl,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
+import { Effect, Layer, Option, type Scope } from "effect";
 
-import { fromPromise } from "../../sweep.js";
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
 import type { AssemblyContext } from "../owners.js";
+import { stackFailure } from "../shared.js";
 import { BoatStacks } from "../stacks/service.js";
 import { BoatLaunching, type BoatLaunchingService } from "./service.js";
 
@@ -21,9 +21,8 @@ export const make: Effect.Effect<
   const { launches, gateway, allocationsOnly } = yield* BoatAccounts;
   const input = yield* BoatAssemblyInputs;
   const stacks = yield* BoatStacks;
-  // Promise code (the sweeps' passes, the adapters) runs on the assembly's services, as fibers
-  // this layer's scope interrupts when it closes.
-  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
+  // The launch report is written on the assembly's repositories.
+  const installRepo = yield* BoatInstallRepo;
 
   const router = new BoatAccountRouterAdapter({
     stacks: stacks.routing,
@@ -50,28 +49,26 @@ export const make: Effect.Effect<
   const control = allocationsOnly
     ? undefined
     : boatAccountControl((runId) =>
-        fromPromise("boat_account_stack", () => stacks.ofRun(runId)).pipe(
-          Effect.map((stack) => stack?.control),
-        ),
+        stacks.ofRun(runId).pipe(Effect.map((stack) => stack?.control)),
       );
-  const reportLaunch = async (worker: string, observedAt?: Date) => {
-    // The install's own account launches only once sealant knows which wallet its key bills: until
-    // then this worker says it cannot, and the API refuses a create that would need it.
-    const installReady =
-      launchReport.defaultAccount &&
-      (await stacks.createWallet(null).catch(() => ({ kind: "unresolved" }) as const)).kind ===
-        "known";
-    await runAssembly(
-      Effect.flatMap(BoatInstallRepo, (repo) =>
-        repo.reportLaunch({
+  const reportLaunch = (worker: string, observedAt?: Date) =>
+    Effect.gen(function* () {
+      // The install's own account launches only once sealant knows which wallet its key bills:
+      // until then this worker says it cannot, and the API refuses a create that would need it.
+      const installReady =
+        launchReport.defaultAccount &&
+        (yield* stacks
+          .createWallet(null)
+          .pipe(Effect.orElseSucceed(() => ({ kind: "unresolved" }) as const))).kind === "known";
+      yield* installRepo
+        .reportLaunch({
           worker,
           ...launchReport,
           defaultAccount: installReady,
           ...(observedAt === undefined ? {} : { observedAt }),
-        }),
-      ),
-    );
-  };
+        })
+        .pipe(Effect.mapError(stackFailure));
+    });
   return {
     registration,
     lifecycle: allocationsOnly ? undefined : router,

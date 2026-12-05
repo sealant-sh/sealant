@@ -8,20 +8,31 @@ import {
   type NativeAcquireInput,
 } from "../../images/boat/catalog/service.js";
 import { withLaunchTelemetry, type DaemonSentryConfig } from "../daemon-telemetry.js";
-import { failLaunch, type RuntimeAdapterLaunchHooks } from "../launch-retention.js";
+import {
+  failLaunch,
+  type RuntimeAdapterLaunchHooks,
+  type RuntimeLaunchIdentity,
+} from "../launch-retention.js";
 import {
   removalRefused,
   type RuntimeAdapter,
-  type RuntimeAdapterCallOptions,
   type RuntimeAdapterInspectInput,
   type RuntimeAdapterInspectResult,
+  type RuntimeAdapterLaunchResult,
   type RuntimeAdapterRecoverInput,
   type RuntimeAdapterRecoverResult,
   type RuntimeAdapterStopInput,
+  type RuntimeAdapterStopResult,
   type RuntimeLaunch,
 } from "../runtime-adapter.js";
+import { type RuntimeAdapterError, runtimeAdapterError } from "../runtime-call.js";
 import type { BoatAccountId } from "./accounts.js";
-import { BoatAdapterError, boatAdapterSupports, type BoatRuntimeAdapter } from "./adapter.js";
+import {
+  BoatAdapterError,
+  boatAdapterSupports,
+  type BoatAccountUnavailable,
+  type BoatRuntimeAdapter,
+} from "./adapter.js";
 import { BoatControlError, type BoatControlMaterial } from "./control-material/service.js";
 
 /** What one Boat account runs in this process: its adapter, its control, its image catalog. */
@@ -35,8 +46,14 @@ export interface BoatAccountStack {
    * The account's image catalog, made on first use: a stored account's catalog and builder exist
    * only once it launches (or holds images to remove). `undefined` where this worker builds none.
    */
-  readonly catalog: () => Promise<BoatNativeCatalogService | undefined>;
+  readonly catalog: () => Effect.Effect<
+    BoatNativeCatalogService | undefined,
+    BoatAccountUnavailable
+  >;
 }
+
+/** A stack found for a call; a store that could not be read fails it. */
+type StackLookup = Effect.Effect<BoatAccountStack | undefined, BoatAccountUnavailable>;
 
 /** How a call finds the stack of the account it is for. */
 export interface BoatAccountStacks {
@@ -44,13 +61,13 @@ export interface BoatAccountStacks {
    * The stack of an account, for a launch: `undefined` for an unknown or removed account, one
    * whose removal was asked, or the default account on an install that has no env key.
    */
-  readonly launching: (accountId: BoatAccountId) => Promise<BoatAccountStack | undefined>;
+  readonly launching: (accountId: BoatAccountId) => StackLookup;
   /** The stack of the account a run was created under, whatever has become of the account since. */
-  readonly ofRun: (runId: string) => Promise<BoatAccountStack | undefined>;
+  readonly ofRun: (runId: string) => StackLookup;
   /** The stack of the account whose run names this VM; `undefined` when no run does. */
-  readonly ofSandbox: (sandboxId: string) => Promise<BoatAccountStack | undefined>;
+  readonly ofSandbox: (sandboxId: string) => StackLookup;
   /** The stack of the account whose catalog owns this deployment label. */
-  readonly ofDeployment: (deploymentId: string) => Promise<BoatAccountStack | undefined>;
+  readonly ofDeployment: (deploymentId: string) => StackLookup;
   /** The install's default account's stack, where it has one. */
   readonly fallback: BoatAccountStack | undefined;
 }
@@ -95,65 +112,89 @@ export class BoatAccountRouterAdapter implements RuntimeAdapter<NativePublicatio
     return boatAdapterSupports(input, this.options.resourceGateway);
   }
 
-  async launch(raw: RuntimeLaunch<NativePublication>, hooks?: RuntimeAdapterLaunchHooks) {
-    // Before the first await: the launching fiber is still current (`withLaunchTelemetry`).
-    const launch = withLaunchTelemetry(raw, this.options.daemonTelemetry);
-    const stack = await this.options.stacks
-      .launching(boatAccountOf(launch.blueprint))
-      .catch(() => undefined);
-    // Refused before anything is asked of Boat: no VM exists, and none is made.
-    if (stack?.adapter === undefined)
-      return failLaunch({
-        blueprint: launch.blueprint,
-        identity: undefined,
-        runtime: "running",
-        error: accountUnavailable(),
-      });
-    return stack.adapter.launch(launch, hooks);
-  }
+  readonly launch = (
+    raw: RuntimeLaunch<NativePublication>,
+    hooks?: RuntimeAdapterLaunchHooks,
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    const { stacks, daemonTelemetry } = this.options;
+    return Effect.gen(function* () {
+      // The launching fiber is current here (`withLaunchTelemetry`).
+      const launch = withLaunchTelemetry(raw, daemonTelemetry);
+      const stack = yield* stacks
+        .launching(boatAccountOf(launch.blueprint))
+        .pipe(Effect.orElseSucceed(() => undefined));
+      // Refused before anything is asked of Boat: no VM exists, and none is made.
+      if (stack?.adapter === undefined)
+        return yield* failLaunch({
+          blueprint: launch.blueprint,
+          identity: undefined,
+          runtime: "running",
+          error: runtimeAdapterError(accountUnavailable()),
+        });
+      return yield* stack.adapter.launch(launch, hooks);
+    });
+  };
 
-  async locate(input: { readonly runId: string }, options?: RuntimeAdapterCallOptions) {
-    const stack = await this.options.stacks.ofRun(input.runId);
-    return stack?.adapter?.locate(input, options);
-  }
+  readonly locate = (input: {
+    readonly runId: string;
+  }): Effect.Effect<RuntimeLaunchIdentity | undefined, RuntimeAdapterError> =>
+    this.options.stacks.ofRun(input.runId).pipe(
+      Effect.mapError(runtimeAdapterError),
+      Effect.flatMap((stack) =>
+        stack?.adapter === undefined ? Effect.succeed(undefined) : stack.adapter.locate(input),
+      ),
+    );
 
   /** The adapter that answers for a VM: its run's account's, or the default one's. */
-  async #forSandbox(sandboxId: string) {
-    return (
-      (await this.options.stacks.ofSandbox(sandboxId))?.adapter ??
-      this.options.stacks.fallback?.adapter
+  readonly #forSandbox = (
+    sandboxId: string,
+  ): Effect.Effect<BoatRuntimeAdapter | undefined, BoatAccountUnavailable> =>
+    this.options.stacks
+      .ofSandbox(sandboxId)
+      .pipe(Effect.map((stack) => stack?.adapter ?? this.options.stacks.fallback?.adapter));
+
+  readonly stop = (
+    input: RuntimeAdapterStopInput,
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> =>
+    this.#forSandbox(input.resourceId).pipe(
+      Effect.mapError(() =>
+        runtimeAdapterError(removalRefused(new BoatAdapterError("close-unavailable"))),
+      ),
+      Effect.flatMap((adapter) =>
+        adapter === undefined
+          ? Effect.fail(
+              runtimeAdapterError(removalRefused(new BoatAdapterError("target-mismatch"))),
+            )
+          : adapter.stop(input),
+      ),
     );
-  }
 
-  async stop(input: RuntimeAdapterStopInput, options?: RuntimeAdapterCallOptions) {
-    const adapter = await this.#forSandbox(input.resourceId).catch(() => {
-      throw removalRefused(new BoatAdapterError("close-unavailable"));
-    });
-    if (adapter === undefined) throw removalRefused(new BoatAdapterError("target-mismatch"));
-    return adapter.stop(input, options);
-  }
-
-  async inspect(
+  readonly inspect = (
     input: RuntimeAdapterInspectInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterInspectResult> {
+  ): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
     // Unknown is never an exit and never absence.
-    const adapter = await this.#forSandbox(input.resourceId).catch(() => undefined);
-    return adapter === undefined ? { state: "running" } : adapter.inspect(input, options);
-  }
+    this.#forSandbox(input.resourceId).pipe(
+      Effect.orElseSucceed(() => undefined),
+      Effect.flatMap(
+        (adapter): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
+          adapter === undefined ? Effect.succeed({ state: "running" }) : adapter.inspect(input),
+      ),
+    );
 
-  async recover(
+  readonly recover = (
     input: RuntimeAdapterRecoverInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterRecoverResult> {
-    const adapter = await this.#forSandbox(input.resourceId);
-    if (adapter === undefined)
-      return {
-        outcome: "unsupported",
-        detail: `no Boat run of this install names VM ${input.resourceId}; it is not this adapter's to recover`,
-      };
-    return adapter.recover(input, options);
-  }
+  ): Effect.Effect<RuntimeAdapterRecoverResult, RuntimeAdapterError> =>
+    this.#forSandbox(input.resourceId).pipe(
+      Effect.mapError(runtimeAdapterError),
+      Effect.flatMap((adapter) =>
+        adapter === undefined
+          ? Effect.succeed({
+              outcome: "unsupported" as const,
+              detail: `no Boat run of this install names VM ${input.resourceId}; it is not this adapter's to recover`,
+            })
+          : adapter.recover(input),
+      ),
+    );
 }
 
 const catalogUnavailable = (detail: string) =>
@@ -170,11 +211,12 @@ export const boatAccountCatalog = (input: {
   /** The repository-level pin writes, which no account's builder takes part in. */
   readonly pins: Pick<BoatNativeCatalogService, "markConsumer" | "release">;
 }): BoatNativeCatalogService => {
-  const catalogOf = (stack: Promise<BoatAccountStack | undefined>, detail: string) =>
-    Effect.tryPromise({
-      try: async () => (await stack)?.catalog(),
-      catch: () => catalogUnavailable(detail),
-    }).pipe(
+  const catalogOf = (stack: StackLookup, detail: string) =>
+    stack.pipe(
+      Effect.flatMap((found) =>
+        found === undefined ? Effect.succeed(undefined) : found.catalog(),
+      ),
+      Effect.mapError(() => catalogUnavailable(detail)),
       Effect.flatMap((catalog) =>
         catalog === undefined ? Effect.fail(catalogUnavailable(detail)) : Effect.succeed(catalog),
       ),

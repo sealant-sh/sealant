@@ -1,7 +1,9 @@
 import { Context, Effect } from "effect";
 
-import type { EffectRunner } from "../../../effect-runner.js";
-import type { WebSocketConnectMaterial } from "../../../sealantd/runtime/service.js";
+import {
+  ConnectMaterialError,
+  type WebSocketConnectMaterial,
+} from "../../../sealantd/runtime/service.js";
 import type { SealantTargetDerivationOptions } from "../../../sealantd/target.js";
 
 /**
@@ -54,15 +56,17 @@ export class BoatRunControl extends Context.Service<
   BoatControlMaterial["Service"]
 >()("@sealant/workspaces/boat/BoatRunControl") {}
 
+/** A Boat control refusal or outage as the target's connect failure; the reason only. */
+const connectFailure = (error: BoatControlError) =>
+  new ConnectMaterialError({ message: error.message, cause: error });
+
 /** The target-derivation hook, one fresh connect material per WebSocket upgrade. */
 export const boatConnectMaterial =
   (
     service: BoatControlMaterial["Service"],
-    /** Runs the read on the hook's owner's services and observers. */
-    run: EffectRunner,
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    run(service.connectMaterial(runId, sandboxId));
+    service.connectMaterial(runId, sandboxId).pipe(Effect.mapError(connectFailure));
 
 /**
  * The same hook for the worker's own drains (the stop consumer, the reapers, the recovery sweep
@@ -71,8 +75,6 @@ export const boatConnectMaterial =
 export const boatDrainConnectMaterial =
   (
     service: BoatControlMaterial["Service"],
-    /** Runs the read on the hook's owner's services and observers. */
-    run: EffectRunner,
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    run(service.drainMaterial(runId, sandboxId));
+    service.drainMaterial(runId, sandboxId).pipe(Effect.mapError(connectFailure));

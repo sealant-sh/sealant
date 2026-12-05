@@ -22,7 +22,7 @@ import path from "node:path";
 
 import type { V1Secret } from "@kubernetes/client-node";
 import type { NewWorkspace } from "@sealant/validators";
-import { Predicate, Schema } from "effect";
+import { Effect, Predicate, Schema } from "effect";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { planWorkspaceImageBuild } from "../buildkit/index.js";
@@ -63,6 +63,7 @@ import type { MicrovmRunInput } from "./microvm/api.js";
 import { microvmRuntimeConfigFromEnv } from "./microvm/config.js";
 import { microvmImageReference } from "./microvm/image-reference.js";
 import { collectMountIntents } from "./mount-intent.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import {
   selectRuntimeAdapter,
   runtimeAdapterIdSchema,
@@ -197,18 +198,20 @@ interface BuiltAndBooted {
 const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
   docker: async () => {
     const calls: string[][] = [];
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: vi.fn(async (_command: string, args: string[]) => {
-        calls.push([...args]);
-        if (args[0] === "run") return { stdout: "container-id\n", stderr: "" };
-        if (args[0] === "network") return { stdout: "", stderr: "" };
-        return {
-          stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
-          stderr: "",
-        };
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: vi.fn(async (_command: string, args: string[]) => {
+          calls.push([...args]);
+          if (args[0] === "run") return { stdout: "container-id\n", stderr: "" };
+          if (args[0] === "network") return { stdout: "", stderr: "" };
+          return {
+            stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
+            stderr: "",
+          };
+        }),
+        runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
       }),
-      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-    });
+    );
     await adapter.launch(launchInput);
     const run = calls.find((args) => args[0] === "run") ?? [];
     return {
@@ -237,26 +240,28 @@ const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
   }),
   cloudflare: async () => {
     const bodies: unknown[] = [];
-    const adapter = new CloudflareRuntimeAdapter({
-      config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
-        bridgeUrl: "https://bridge.example.com/",
-        bridgeToken: "bridge-token",
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({
+        config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
+          bridgeUrl: "https://bridge.example.com/",
+          bridgeToken: "bridge-token",
+        }),
+        fetchImpl: (_input, init) => {
+          bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                resourceId: "do-conformance",
+                reference: "cf-conformance",
+                status: "ready",
+                controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-conformance/control",
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        },
       }),
-      fetchImpl: (_input, init) => {
-        bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              resourceId: "do-conformance",
-              reference: "cf-conformance",
-              status: "ready",
-              controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-conformance/control",
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          ),
-        );
-      },
-    });
+    );
     await adapter.launch(launchInput);
     const launch = bodies[0];
     const image = Predicate.isObject(launch) ? launch["image"] : undefined;
@@ -276,20 +281,22 @@ const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
     });
     if (config === undefined) throw new Error("the MicroVM runtime is not configured");
     const runs: MicrovmRunInput[] = [];
-    const adapter = new MicrovmRuntimeAdapter({
-      controlChannel: testControlChannel,
-      config,
-      api: {
-        runMicrovm: async (input) => {
-          runs.push(input);
-          // The request is what this file reads; the launch need go no further.
-          throw new Error("stop after RunMicrovm");
+    const adapter = promisedAdapter(
+      new MicrovmRuntimeAdapter({
+        controlChannel: testControlChannel,
+        config,
+        api: {
+          runMicrovm: async (input) => {
+            runs.push(input);
+            // The request is what this file reads; the launch need go no further.
+            throw new Error("stop after RunMicrovm");
+          },
+          getMicrovm: async () => undefined,
+          terminateMicrovm: async () => "not-found",
+          createAuthToken: async () => "token",
         },
-        getMicrovm: async () => undefined,
-        terminateMicrovm: async () => "not-found",
-        createAuthToken: async () => "token",
-      },
-    });
+      }),
+    );
     // A MicroVM boots no container image, so this case builds with the MicroVM builder.
     const built = await microvmBuilder().buildAndPublish({
       spec: customisedBlueprint,
@@ -467,14 +474,19 @@ const kubernetesCarriedDotfiles = async (adapter: "k8s" | "k3s"): Promise<Carrie
       return createSecret(secret);
     },
   };
-  await new KubernetesRuntimeAdapter({
-    id: adapter,
-    config,
-    api,
-    clientTls: { caPath: "/tls/ca.crt", certPath: "/tls/tls.crt", keyPath: "/tls/tls.key" },
-    controlChannel: { health: async () => undefined, writeCredentialFiles: async () => undefined },
-    pollIntervalMs: 1,
-  }).launch({
+  await promisedAdapter(
+    new KubernetesRuntimeAdapter({
+      id: adapter,
+      config,
+      api,
+      clientTls: { caPath: "/tls/ca.crt", certPath: "/tls/tls.crt", keyPath: "/tls/tls.key" },
+      controlChannel: {
+        health: () => Effect.void,
+        writeCredentialFiles: () => Effect.void,
+      },
+      pollIntervalMs: 1,
+    }),
+  ).launch({
     ...launchInput,
     blueprint: dotfilesBlueprint,
     runId: DOTFILES_RUN_ID,
@@ -504,18 +516,20 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
   docker: async () => {
     const dir = await stageOnHost();
     const calls: string[][] = [];
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: vi.fn(async (_command: string, args: string[]) => {
-        calls.push([...args]);
-        if (args[0] === "run") return { stdout: "container-id\n", stderr: "" };
-        if (args[0] === "network") return { stdout: "", stderr: "" };
-        return {
-          stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
-          stderr: "",
-        };
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: vi.fn(async (_command: string, args: string[]) => {
+          calls.push([...args]);
+          if (args[0] === "run") return { stdout: "container-id\n", stderr: "" };
+          if (args[0] === "network") return { stdout: "", stderr: "" };
+          return {
+            stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
+            stderr: "",
+          };
+        }),
+        runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
       }),
-      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-    });
+    );
     await adapter.launch({
       ...launchInput,
       blueprint: dotfilesBlueprint,
@@ -571,26 +585,28 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
   cloudflare: async () => {
     const dir = await stageOnHost();
     const bodies: unknown[] = [];
-    const adapter = new CloudflareRuntimeAdapter({
-      config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
-        bridgeUrl: "https://bridge.example.com/",
-        bridgeToken: "bridge-token",
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({
+        config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
+          bridgeUrl: "https://bridge.example.com/",
+          bridgeToken: "bridge-token",
+        }),
+        fetchImpl: (_input, init) => {
+          bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                resourceId: "do-conformance",
+                reference: "cf-conformance",
+                status: "ready",
+                controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-conformance/control",
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            ),
+          );
+        },
       }),
-      fetchImpl: (_input, init) => {
-        bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
-        return Promise.resolve(
-          new Response(
-            JSON.stringify({
-              resourceId: "do-conformance",
-              reference: "cf-conformance",
-              status: "ready",
-              controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-conformance/control",
-            }),
-            { status: 200, headers: { "content-type": "application/json" } },
-          ),
-        );
-      },
-    });
+    );
     await adapter.launch({
       ...launchInput,
       blueprint: dotfilesBlueprint,
@@ -618,22 +634,26 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
       endpoint: "microvm-conformance.lambda-microvm.eu-central-1.on.aws",
     };
     const pushes: unknown[] = [];
-    const adapter = new MicrovmRuntimeAdapter({
-      controlChannel: testControlChannel,
-      config,
-      api: {
-        runMicrovm: async () => running,
-        getMicrovm: async () => running,
-        terminateMicrovm: async () => "terminated",
-        createAuthToken: async () => "token",
-      },
-      fetchImpl: (_input, init) => {
-        pushes.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
-        // The push is what this file reads; the launch need go no further.
-        return Promise.resolve(new Response(JSON.stringify({ message: "stop" }), { status: 400 }));
-      },
-      pollIntervalMs: 1,
-    });
+    const adapter = promisedAdapter(
+      new MicrovmRuntimeAdapter({
+        controlChannel: testControlChannel,
+        config,
+        api: {
+          runMicrovm: async () => running,
+          getMicrovm: async () => running,
+          terminateMicrovm: async () => "terminated",
+          createAuthToken: async () => "token",
+        },
+        fetchImpl: (_input, init) => {
+          pushes.push(typeof init?.body === "string" ? JSON.parse(init.body) : undefined);
+          // The push is what this file reads; the launch need go no further.
+          return Promise.resolve(
+            new Response(JSON.stringify({ message: "stop" }), { status: 400 }),
+          );
+        },
+        pollIntervalMs: 1,
+      }),
+    );
     const built = await microvmBuilder().buildAndPublish({
       spec: dotfilesBlueprint,
       repository: "ignored",

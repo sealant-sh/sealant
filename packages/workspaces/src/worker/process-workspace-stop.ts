@@ -18,7 +18,7 @@ import {
   type LaunchMaterialStager,
 } from "../runtime/launch-material.js";
 import { isRemovalPending, type RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { runtimeCall } from "../runtime/runtime-call.js";
+import { adapterCall, runtimeCall } from "../runtime/runtime-call.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -157,9 +157,7 @@ const runtimeState = (
   if (inspect === undefined) {
     return Effect.succeed("running");
   }
-  return runtimeCall("inspecting the runtime", (signal) =>
-    inspect.call(adapter, { resourceId }, { signal }),
-  ).pipe(
+  return adapterCall("inspecting the runtime", inspect.call(adapter, { resourceId })).pipe(
     Effect.map((result) => result.state),
     Effect.catchCause((cause) =>
       Effect.logWarning(
@@ -315,13 +313,9 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
             ...(input.fence ? { fence: true } : {}),
           };
           const stop = (phase?: "end" | "remove") =>
-            Effect.tryPromise({
-              try: (signal) =>
-                input.adapter.stop(phase === undefined ? stopInput : { ...stopInput, phase }, {
-                  signal,
-                }),
-              catch: toWorkspaceStopProcessingError,
-            });
+            input.adapter
+              .stop(phase === undefined ? stopInput : { ...stopInput, phase })
+              .pipe(Effect.mapError((error) => toWorkspaceStopProcessingError(error.cause)));
           const recordStopped = Effect.suspend(() =>
             runtimeInstances.markStopped({ runId: options.runId, stopReason: options.stopReason }),
           ).pipe(Effect.mapError(toWorkspaceStopProcessingError));

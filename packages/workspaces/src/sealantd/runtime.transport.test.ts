@@ -6,7 +6,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { Cause, Effect, Exit, Option } from "effect";
 
 import * as SealantRuntimeLayer from "./runtime/layer.js";
-import { SealantTransport, TransportError } from "./runtime/service.js";
+import { ConnectMaterialError, SealantTransport, TransportError } from "./runtime/service.js";
 
 const listen = (server: ReturnType<typeof createServer>, socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {
@@ -217,7 +217,7 @@ describe("websocket control transport prepare", () => {
         const target = {
           kind: "websocket" as const,
           url: "wss://stale.invalid/control",
-          prepare: async () => ({
+          prepare: Effect.succeed({
             url: `ws://127.0.0.1:${address.port}/control`,
             auth: { bearerToken: "current-daemon" },
             headers: { Cookie: "current-hosted", authorization: "cannot-override" },
@@ -301,16 +301,16 @@ describe("websocket control transport prepare", () => {
         kind: "websocket" as const,
         url,
         auth: { bearerToken: "control-token" },
-        prepare: () => {
+        prepare: Effect.sync(() => {
           minted += 1;
-          return Promise.resolve({
+          return {
             headers: { "X-aws-proxy-auth": `endpoint-token-${minted}` },
             protocols: [
               "lambda-microvms",
               `lambda-microvms.authentication.endpoint-token-${minted}`,
             ],
-          });
-        },
+          };
+        }),
       };
 
       yield* Effect.gen(function* () {
@@ -358,7 +358,10 @@ describe("websocket control transport prepare", () => {
         ]);
 
         // A failing prepare fails the open on the typed channel (Effect) and the stream (plain).
-        const failing = { ...target, prepare: () => Promise.reject(new Error("mint refused")) };
+        const failing = {
+          ...target,
+          prepare: Effect.fail(new ConnectMaterialError({ message: "mint refused" })),
+        };
         const exit = yield* Effect.exit(
           Effect.scoped(
             Effect.gen(function* () {

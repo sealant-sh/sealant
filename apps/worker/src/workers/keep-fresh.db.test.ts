@@ -38,7 +38,11 @@ import {
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
-import { type PushCredentialCopyInput, SealantRuntime } from "@sealant/workspaces";
+import {
+  type PushCredentialCopyInput,
+  runtimeAdapterError,
+  SealantRuntime,
+} from "@sealant/workspaces";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
@@ -308,12 +312,15 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       const recording = (fails: boolean) => {
         const written: string[] = [];
         const channel: ControlChannel = {
-          health: async () => undefined,
-          writeCredentialFiles: async (_target, files) => {
-            if (fails) throw new Error("the workspace did not answer");
-            for (const file of files) {
-              written.push(Buffer.from(file.contentBase64, "base64").toString("utf8"));
-            }
+          health: () => Effect.void,
+          writeCredentialFiles: (_target, files) => {
+            if (fails)
+              return Effect.fail(runtimeAdapterError(new Error("the workspace did not answer")));
+            return Effect.sync(() => {
+              for (const file of files) {
+                written.push(Buffer.from(file.contentBase64, "base64").toString("utf8"));
+              }
+            });
           },
         };
         return { written, channel };

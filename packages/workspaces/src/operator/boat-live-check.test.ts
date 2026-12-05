@@ -6,7 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 
@@ -229,27 +229,35 @@ const fixture = async (
           },
     // The real lookup over sealant's rows: workspace, its latest attempt, that attempt's runtime.
     failure: (s) =>
-      findProofFailure(s, "usr_test", {
-        workspace: async (id) =>
-          id === "workspace_test" && generation > 0
-            ? { ownerUserId: "usr_test", latestRunId: `run_${generation}` }
-            : undefined,
-        attempt: async (id) =>
-          id === `run_${generation}`
-            ? {
-                ownerUserId: "usr_test",
-                status: options.coreFailure?.attemptStatus ?? "running",
-              }
-            : undefined,
-        runtime: async (runId) =>
-          runId === `run_${generation}`
-            ? {
-                status: options.coreFailure?.runtimeStatus ?? "pending",
-                errorCode: options.coreFailure?.errorCode ?? null,
-                errorMessage: options.coreFailure?.errorMessage ?? null,
-              }
-            : undefined,
-      }),
+      Effect.runPromise(
+        findProofFailure(s, "usr_test", {
+          workspace: (id) =>
+            Effect.succeed(
+              id === "workspace_test" && generation > 0
+                ? { ownerUserId: "usr_test", latestRunId: `run_${generation}` }
+                : undefined,
+            ),
+          attempt: (id) =>
+            Effect.succeed(
+              id === `run_${generation}`
+                ? {
+                    ownerUserId: "usr_test",
+                    status: options.coreFailure?.attemptStatus ?? "running",
+                  }
+                : undefined,
+            ),
+          runtime: (runId) =>
+            Effect.succeed(
+              runId === `run_${generation}`
+                ? {
+                    status: options.coreFailure?.runtimeStatus ?? "pending",
+                    errorCode: options.coreFailure?.errorCode ?? null,
+                    errorMessage: options.coreFailure?.errorMessage ?? null,
+                  }
+                : undefined,
+            ),
+        }),
+      ),
     runtime: async (s) => {
       options.observeRuntime?.();
       return s.sealantRunId === null ? undefined : runtimes.get(s.sealantRunId);

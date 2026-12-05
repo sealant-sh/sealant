@@ -19,7 +19,6 @@ import {
   type BoatAccountId,
   type BoatAccountProvider,
   type BoatTunnelCarrier,
-  type EffectRunner,
   BoatConvergenceLayer,
   BoatControlMaterialLayer,
   BoatRemovalLayer,
@@ -38,14 +37,14 @@ import {
 
 /** The account's provider; an account unknown or removed has no owners. */
 export const providerOf = (accounts: BoatAccountsService, accountId: BoatAccountId) =>
-  Effect.tryPromise({
-    try: () => accounts.directory.provider(accountId),
-    catch: (cause) =>
-      new BoatOwnersUnavailable({
-        message: "The Boat account could not be read.",
-        cause,
-      }),
-  }).pipe(
+  accounts.directory.provider(accountId).pipe(
+    Effect.mapError(
+      (cause) =>
+        new BoatOwnersUnavailable({
+          message: "The Boat account could not be read.",
+          cause,
+        }),
+    ),
     Effect.flatMap((provider) =>
       provider === undefined
         ? Effect.fail(
@@ -197,6 +196,3 @@ export const imageCatalog = (key: string) =>
 
 /** What every piece of the worker's Boat runs its reads, sweeps and adapter calls on. */
 export type AssemblyContext = AssemblyServices | BoatAccountOwners | BoatImageCatalogs;
-
-/** Runs one effect on the assembly's services: the bridge for the Promise-shaped callers. */
-export type RunAssembly = EffectRunner<AssemblyContext>;

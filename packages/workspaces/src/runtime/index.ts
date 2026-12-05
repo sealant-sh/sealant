@@ -199,7 +199,6 @@ export type {
   PublishedImage,
   RuntimeAdapterBlueprint,
   RuntimeAdapter,
-  RuntimeAdapterCallOptions,
   RuntimeAdapterExitEvent,
   RuntimeAdapterExitWatch,
   RuntimeAdapterExitWatchInput,
@@ -219,6 +218,15 @@ export type {
 } from "./runtime-adapter.js";
 export type { RegisteredRuntime } from "./registered-runtime.js";
 export {
+  adapterCall,
+  RuntimeAdapterError,
+  RuntimeCallError,
+  runtimeAdapterError,
+  runtimeCall,
+  runtimeCallError,
+} from "./runtime-call.js";
+export {
+  LaunchHookError,
   LaunchRetainedError,
   completeReadyLaunch,
   failLaunch,

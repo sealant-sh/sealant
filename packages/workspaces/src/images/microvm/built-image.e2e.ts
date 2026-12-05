@@ -50,6 +50,7 @@ import { createLiveMicrovmApi } from "../../runtime/microvm/api.js";
 import { microvmRuntimeConfigFromEnv } from "../../runtime/microvm/config.js";
 import { MicrovmEndpointTokens } from "../../runtime/microvm/endpoint-tokens.js";
 import { parseMicrovmImageReference } from "../../runtime/microvm/image-reference.js";
+import { promisedAdapter } from "../../runtime/runtime-adapter.fixture.js";
 import { parseMicrovmLaunchInput } from "../../runtime/runtime-adapter.js";
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
@@ -243,12 +244,14 @@ describe.skipIf(!E2E_ENABLED)(
           refreshMarginMs: config.endpointTokenRefreshMarginMs,
           webSocketAuth: config.endpointWebSocketAuth,
         });
-        const adapter = new MicrovmRuntimeAdapter({
-          controlChannel: testControlChannel,
-          config,
-          api: microvmApi,
-          tokens,
-        });
+        const adapter = promisedAdapter(
+          new MicrovmRuntimeAdapter({
+            controlChannel: testControlChannel,
+            config,
+            api: microvmApi,
+            tokens,
+          }),
+        );
 
         try {
           // 1. The managed build of the blueprint's own recipe.

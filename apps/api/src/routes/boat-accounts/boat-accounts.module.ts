@@ -50,7 +50,7 @@ import {
   proveBoatKey,
   type BoatKeyCheck,
 } from "@sealant/workspaces";
-import { Effect, Option, Result, Schema } from "effect";
+import { Cause, Effect, Fiber, Option, Result, Schema } from "effect";
 
 import { ApiEnv } from "../../config/service.js";
 import {
@@ -521,14 +521,24 @@ export const proveBoatAccount = (boatAccountId: string) =>
     if (walletUnresolved(account)) return yield* unpinned(boatAccountId);
     const client = yield* openClient(credential, account.organization);
     const proofs = yield* BoatKeyProofRepo;
-    // The check is Promise code: its ledger writes run on this request's services and span.
-    const run = Effect.runPromiseWith(yield* Effect.context());
     // Recorded in the wallet the client names, and started only if the account creates there now.
-    const proven = yield* Effect.tryPromise({
-      try: () =>
-        proveBoatKey({ proofs, run, account: account.id, client, wallet: account.organization }),
-      catch: internal("Failed to record the Boat account's full check."),
-    });
+    // The check runs to its end whatever becomes of the request: a person who leaves the page
+    // still gets its result recorded, and what it made in Boat is deleted on its own schedule.
+    const proven = yield* proveBoatKey({
+      proofs,
+      account: account.id,
+      client,
+      wallet: account.organization,
+    }).pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logWarning("A Boat account's full check failed", { boatAccountId, cause }),
+      ),
+      Effect.forkDetach,
+      Effect.flatMap(Fiber.join),
+      Effect.mapError(internal("Failed to record the Boat account's full check.")),
+    );
     if (proven.kind === "wallet-changed")
       return yield* new BoatAccountConflictError({
         code: "boat-account-in-use",

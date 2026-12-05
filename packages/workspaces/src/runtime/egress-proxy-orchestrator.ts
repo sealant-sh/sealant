@@ -23,10 +23,12 @@
 import { chmod, chown, mkdir } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
+import { Effect } from "effect";
+
 import { cidr, formatCidr, parseCidr } from "./cidr.js";
 import { mirrorConnectArgv, type WorkspaceMirrorContainer } from "./docker-egress.js";
 import { isolatedNetworkCreateArgv } from "./docker-isolated-network.js";
-import type { DockerCommandRunner } from "./docker-runtime-adapter.js";
+import type { DockerCommandRunner, DockerWorkspaceSubnets } from "./docker-runtime-adapter.js";
 import type { EgressProxyHostFacts, EgressProxyLaunch } from "./egress-proxy-types.js";
 import {
   createProxyAdminClient,
@@ -38,6 +40,12 @@ import {
   type ProxyPolicyDocument,
   type ProxyRevokeRequest,
 } from "./proxy-admin-client.js";
+import {
+  adapterFail,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "./runtime-call.js";
 
 /**
  * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.240's
@@ -85,9 +93,13 @@ export const proxyEgressNetworkName = (workspaceContainer: string): string =>
   `${workspaceContainer}-proxy-egress`;
 
 /** sealant's subnet pool, by network name (the same pool per-workspace egress networks use). */
-export interface EgressProxySubnets {
-  readonly allocate: (input: { readonly name: string; readonly owner: string }) => Promise<string>;
-  readonly release: (name: string) => Promise<void>;
+export type EgressProxySubnets = DockerWorkspaceSubnets;
+
+/** `docker network create` failed and no concurrent launch made the network meanwhile. */
+class NetworkCreateFailed extends Error {
+  public constructor(name: string, cause: unknown) {
+    super(`Could not create the network '${name}'.`, { cause });
+  }
 }
 
 /** The two networks of one workspace and the proxy's fixed address on the internal one. */
@@ -316,50 +328,79 @@ export class EgressProxyOrchestrator {
    * The workspace's isolated network and the proxy's outbound one, created when missing (found
    * when a launch of the same run made them), each on the subnet the pool holds for its name.
    */
-  public async prepareNetworks(workspaceContainer: string): Promise<EgressProxyNetworks> {
-    const isolatedName = isolatedNetworkName(workspaceContainer);
-    const outboundName = proxyEgressNetworkName(workspaceContainer);
-    const isolatedSubnet = await this.#subnets.allocate({
-      name: isolatedName,
-      owner: workspaceContainer,
+  public prepareNetworks(
+    workspaceContainer: string,
+  ): Effect.Effect<EgressProxyNetworks, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const isolatedName = isolatedNetworkName(workspaceContainer);
+      const outboundName = proxyEgressNetworkName(workspaceContainer);
+      const isolatedSubnet = yield* this.#allocate(isolatedName, workspaceContainer);
+      yield* this.#ensureNetwork(isolatedName, isolatedSubnet, [
+        ...isolatedNetworkCreateArgv({
+          name: isolatedName,
+          subnet: isolatedSubnet,
+          labels: { [ISOLATED_NETWORK_LABEL]: workspaceContainer },
+        }),
+      ]);
+      const outboundSubnet = yield* this.#allocate(outboundName, workspaceContainer);
+      yield* this.#ensureNetwork(outboundName, outboundSubnet, [
+        "network",
+        "create",
+        "--driver",
+        "bridge",
+        "--ipv6=false",
+        "--subnet",
+        outboundSubnet,
+        "--label",
+        `${PROXY_EGRESS_NETWORK_LABEL}=${workspaceContainer}`,
+        outboundName,
+      ]);
+      yield* adapterTry(async () => {
+        for (const mirror of this.#mirrors) {
+          // Best effort: a mirror that is missing or already joined changes nothing.
+          await this.#run("docker", [...mirrorConnectArgv(outboundName, mirror)]).catch(
+            () => undefined,
+          );
+        }
+      });
+      return {
+        isolated: { name: isolatedName, subnet: isolatedSubnet },
+        outbound: { name: outboundName, subnet: outboundSubnet },
+        proxyIp: proxyAddressOf(isolatedSubnet),
+      };
     });
-    await this.#ensureNetwork(isolatedName, isolatedSubnet, [
-      ...isolatedNetworkCreateArgv({
-        name: isolatedName,
-        subnet: isolatedSubnet,
-        labels: { [ISOLATED_NETWORK_LABEL]: workspaceContainer },
-      }),
-    ]);
-    const outboundSubnet = await this.#subnets.allocate({
-      name: outboundName,
-      owner: workspaceContainer,
-    });
-    await this.#ensureNetwork(outboundName, outboundSubnet, [
-      "network",
-      "create",
-      "--driver",
-      "bridge",
-      "--ipv6=false",
-      "--subnet",
-      outboundSubnet,
-      "--label",
-      `${PROXY_EGRESS_NETWORK_LABEL}=${workspaceContainer}`,
-      outboundName,
-    ]);
-    for (const mirror of this.#mirrors) {
-      // Best effort: a mirror that is missing or already joined changes nothing.
-      await this.#run("docker", [...mirrorConnectArgv(outboundName, mirror)]).catch(
-        () => undefined,
-      );
-    }
-    return {
-      isolated: { name: isolatedName, subnet: isolatedSubnet },
-      outbound: { name: outboundName, subnet: outboundSubnet },
-      proxyIp: proxyAddressOf(isolatedSubnet),
-    };
   }
 
-  async #ensureNetwork(name: string, subnet: string, createArgv: Array<string>): Promise<void> {
+  #allocate(name: string, owner: string): Effect.Effect<string, RuntimeAdapterError> {
+    return this.#subnets.allocate({ name, owner }).pipe(Effect.mapError(runtimeAdapterError));
+  }
+
+  #ensureNetwork(
+    name: string,
+    subnet: string,
+    createArgv: Array<string>,
+  ): Effect.Effect<void, RuntimeAdapterError> {
+    return adapterTry(() => this.#createNetwork(name, createArgv)).pipe(
+      // Neither created nor made meanwhile: its subnet is freed, and the launch fails.
+      Effect.catch((error) =>
+        error.cause instanceof NetworkCreateFailed
+          ? Effect.ignore(this.#subnets.release(name)).pipe(
+              Effect.andThen(
+                adapterFail(
+                  new Error(
+                    `Could not create the network '${name}' on ${subnet}: ${failureText(error.cause.cause)}`,
+                    { cause: error.cause.cause },
+                  ),
+                ),
+              ),
+            )
+          : Effect.fail(error),
+      ),
+    );
+  }
+
+  /** The network created, or found made by a concurrent launch; `NetworkCreateFailed` when not. */
+  async #createNetwork(name: string, createArgv: Array<string>): Promise<void> {
     const exists = await this.#run("docker", [
       "network",
       "inspect",
@@ -384,13 +425,7 @@ export class EgressProxyOrchestrator {
         () => false,
       );
       if (madeMeanwhile) return;
-      await this.#subnets.release(name).catch(() => undefined);
-      throw new Error(
-        `Could not create the network '${name}' on ${subnet}: ${failureText(error)}`,
-        {
-          cause: error,
-        },
-      );
+      throw new NetworkCreateFailed(name, error);
     }
   }
 
@@ -469,36 +504,45 @@ export class EgressProxyOrchestrator {
    * workspace's own subnet are refused by the proxy as well (`blockedCidrs`), whatever the operator
    * allowlist says.
    */
-  public async launchProxy(input: {
+  public launchProxy(input: {
     readonly workspaceContainer: string;
     readonly launch: EgressProxyLaunch;
     readonly operatorAllowedPrivateCidrs: ReadonlyArray<string>;
     readonly hostPublicIps: ReadonlyArray<string>;
     readonly resourceHosts?: ReadonlyArray<string>;
     readonly reachNetworks?: ReadonlyArray<string>;
-  }): Promise<LaunchedEgressProxy> {
-    const networks = await this.prepareNetworks(input.workspaceContainer);
-    // Measured before the proxy starts: a host whose bridges cannot be read launches nothing.
-    const host = await this.hostFacts({
-      networks,
-      operatorAllowedPrivateCidrs: input.operatorAllowedPrivateCidrs,
-      hostPublicIps: input.hostPublicIps,
-      ...(input.resourceHosts === undefined ? {} : { resourceHosts: input.resourceHosts }),
+  }): Effect.Effect<LaunchedEgressProxy, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const networks = yield* this.prepareNetworks(input.workspaceContainer);
+      // Measured before the proxy starts: a host whose bridges cannot be read launches nothing.
+      const host = yield* adapterTry(() =>
+        this.hostFacts({
+          networks,
+          operatorAllowedPrivateCidrs: input.operatorAllowedPrivateCidrs,
+          hostPublicIps: input.hostPublicIps,
+          ...(input.resourceHosts === undefined ? {} : { resourceHosts: input.resourceHosts }),
+        }),
+      );
+      yield* adapterTry(() =>
+        this.startProxy({
+          workspaceContainer: input.workspaceContainer,
+          networks,
+          ...(input.reachNetworks === undefined ? {} : { reachNetworks: input.reachNetworks }),
+        }),
+      );
+      const { caCertPem, document } = yield* input.launch
+        .prepare({
+          proxyContainer: egressProxyName(input.workspaceContainer),
+          adminSocketPath: this.adminSocketPath(input.workspaceContainer),
+          proxyIp: networks.proxyIp,
+          host,
+        })
+        .pipe(Effect.mapError(runtimeAdapterError));
+      const applied = yield* adapterTry(() => this.pushPolicy(input.workspaceContainer, document));
+      if (input.launch.confirmed !== undefined)
+        yield* input.launch.confirmed(applied).pipe(Effect.mapError(runtimeAdapterError));
+      return { networks, applied, caCertPem };
     });
-    await this.startProxy({
-      workspaceContainer: input.workspaceContainer,
-      networks,
-      ...(input.reachNetworks === undefined ? {} : { reachNetworks: input.reachNetworks }),
-    });
-    const { caCertPem, document } = await input.launch.prepare({
-      proxyContainer: egressProxyName(input.workspaceContainer),
-      adminSocketPath: this.adminSocketPath(input.workspaceContainer),
-      proxyIp: networks.proxyIp,
-      host,
-    });
-    const applied = await this.pushPolicy(input.workspaceContainer, document);
-    await input.launch.confirmed?.(applied);
-    return { networks, applied, caCertPem };
   }
 
   /**
@@ -651,24 +695,28 @@ export class EgressProxyOrchestrator {
    * a network (mirrors) is disconnected first. Whatever cannot be removed fails the call, and its
    * subnet stays held so nothing is reused under it.
    */
-  public async remove(workspaceContainer: string): Promise<void> {
-    const name = egressProxyName(workspaceContainer);
-    try {
-      await this.#run("docker", ["rm", "-f", name]);
-    } catch (error) {
-      if (!isNoSuch(error)) {
-        throw new Error(`Could not remove the egress proxy '${name}': ${failureText(error)}`, {
-          cause: error,
-        });
+  public remove(workspaceContainer: string): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const name = egressProxyName(workspaceContainer);
+      yield* adapterTry(async () => {
+        try {
+          await this.#run("docker", ["rm", "-f", name]);
+        } catch (error) {
+          if (!isNoSuch(error)) {
+            throw new Error(`Could not remove the egress proxy '${name}': ${failureText(error)}`, {
+              cause: error,
+            });
+          }
+        }
+      });
+      for (const network of [
+        isolatedNetworkName(workspaceContainer),
+        proxyEgressNetworkName(workspaceContainer),
+      ]) {
+        yield* adapterTry(() => this.#removeNetwork(network));
+        yield* this.#subnets.release(network).pipe(Effect.mapError(runtimeAdapterError));
       }
-    }
-    for (const network of [
-      isolatedNetworkName(workspaceContainer),
-      proxyEgressNetworkName(workspaceContainer),
-    ]) {
-      await this.#removeNetwork(network);
-      await this.#subnets.release(network);
-    }
+    });
   }
 
   async #removeNetwork(network: string): Promise<void> {

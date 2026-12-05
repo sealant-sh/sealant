@@ -36,7 +36,7 @@ import {
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
-import { Effect, Layer } from "effect";
+import { Context, Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -178,12 +178,11 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
           reach: parseSubnetPool(`10.246.${String(third)}.0/20`, 27),
           egress: parseSubnetPool(`10.245.${String(third)}.0/20`, 28),
         },
-        Effect.runPromise,
+        Context.empty(),
       ),
       readyTimeoutMs: 90_000,
     });
     reconciler = makeResourceReconciler({
-      run: Effect.runPromise,
       repo,
       links,
       network: networkRepo,
@@ -239,7 +238,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
   }, 120_000);
 
   it("starts an instance its row asks to run, at the first tick", async () => {
-    const report = await reconciler.tick();
+    const report = await Effect.runPromise(reconciler.tick());
     expect(report.restarted).toEqual(["db"]);
     expect(report.problems).toEqual([]);
     expect((await current()).observed.kind).toBe("running");
@@ -248,15 +247,19 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
 
   it("attaches a launched executor, and gives its replacement a new network while the old one goes", async () => {
     await launchExecutor(runs.first, executors.first);
-    await reconciler.hooks.launched({ runId: runs.first, executor: executors.first });
+    await Effect.runPromise(
+      reconciler.hooks.launched({ runId: runs.first, executor: executors.first }),
+    );
     expect(await succeeds("exec", executors.first, "nc", "-z", "-w", "3", "db", "5432")).toBe(true);
 
     // The replacement, as the worker runs one: the old executor ends and is removed, a new run launches.
     await endRun(runs.first);
     await docker("rm", "-f", executors.first);
-    await reconciler.hooks.removed(executors.first);
+    await Effect.runPromise(reconciler.hooks.removed(executors.first));
     await launchExecutor(runs.replacement, executors.replacement);
-    await reconciler.hooks.launched({ runId: runs.replacement, executor: executors.replacement });
+    await Effect.runPromise(
+      reconciler.hooks.launched({ runId: runs.replacement, executor: executors.replacement }),
+    );
 
     expect(await succeeds("exec", executors.replacement, "nc", "-z", "-w", "3", "db", "5432")).toBe(
       true,
@@ -265,7 +268,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     expect(
       (await Effect.runPromise(networkRepo.networks("reach"))).map((network) => network.owner),
     ).not.toContain(executors.first);
-    const report = await reconciler.tick();
+    const report = await Effect.runPromise(reconciler.tick());
     expect(report.problems).toEqual([]);
     expect(report.reached).toBe(1);
   }, 180_000);
@@ -275,7 +278,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     // `kill` returns once the signal is sent; `docker ps`, which the tick reads, can still list the
     // container as running until Docker records its exit, which `wait` waits for.
     await docker("wait", instanceContainerName(instance.id));
-    const report = await reconciler.tick();
+    const report = await Effect.runPromise(reconciler.tick());
     expect(report.restarted).toEqual(["db"]);
     expect(report.problems).toEqual([]);
     expect(
@@ -293,7 +296,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
   it("stops an instance no live executor reached for its idle time, and keeps its data", async () => {
     await endRun(runs.replacement);
     await delay(6000);
-    const report = await reconciler.tick();
+    const report = await Effect.runPromise(reconciler.tick());
     expect(report.idleStopped).toEqual(["db"]);
     expect(report.problems).toEqual([]);
     const stopped = await current();
@@ -316,7 +319,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
         cause: "use",
       }),
     );
-    const again = await reconciler.tick();
+    const again = await Effect.runPromise(reconciler.tick());
     expect(again).toMatchObject({ restarted: ["db"], problems: [] });
     expect((await current()).observed).toMatchObject({ kind: "running" });
     expect(await psql("select v from kept")).toBe("row-1");

@@ -31,6 +31,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { createLiveKubernetesApi } from "../runtime/kubernetes/api.js";
 import { kubernetesRuntimeConfigSchema } from "../runtime/kubernetes/config.js";
+import { promisedAdapter, type PromisedAdapter } from "../runtime/runtime-adapter.fixture.js";
 import type { PublishedImage } from "../runtime/runtime-adapter.js";
 import type { SealantTarget } from "../sealantd/runtime/service.js";
 import {
@@ -91,7 +92,7 @@ const blueprint = parseWorkspaceBlueprint({
 });
 
 describe.skipIf(!E2E_ENABLED)("Kubernetes workspace-scoped Docker", () => {
-  let adapter: KubernetesRuntimeAdapter;
+  let adapter: PromisedAdapter<KubernetesRuntimeAdapter>;
   let publishedImage: PublishedImage;
   let target: SealantTarget | undefined;
   let podName = "";
@@ -138,13 +139,15 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes workspace-scoped Docker", () => {
       docker: { enabled: true, graphSize: "4Gi" },
       ...(kubeconfigPath === undefined ? {} : { kubeconfigPath }),
     });
-    adapter = new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config,
-      api: createLiveKubernetesApi({ namespace: NAMESPACE, kubeconfigPath }),
-      clientTls,
-      controlChannel: forwardedControlChannel,
-    });
+    adapter = promisedAdapter(
+      new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config,
+        api: createLiveKubernetesApi({ namespace: NAMESPACE, kubeconfigPath }),
+        clientTls,
+        controlChannel: forwardedControlChannel,
+      }),
+    );
   }, 30 * 60_000);
 
   afterAll(async () => {

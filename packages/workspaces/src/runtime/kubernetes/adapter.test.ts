@@ -7,10 +7,12 @@ import type { V1Pod, V1PodStatus } from "@kubernetes/client-node";
 import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
+import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
 import { cases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
+import { effectHooks, promisedAdapter } from "../runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput } from "../runtime-adapter.js";
-import { KubernetesRuntimeAdapter, supportForKubernetes, type ControlChannel } from "./adapter.js";
+import { KubernetesRuntimeAdapter, supportForKubernetes } from "./adapter.js";
 import { kubernetesRuntimeConfigSchema, type KubernetesRuntimeConfig } from "./config.js";
 import { fakeCluster, type FakeCluster } from "./fake-cluster.fixture.js";
 import { workspaceResourceNames } from "./names.js";
@@ -33,21 +35,23 @@ const controlChannel = () =>
   ({
     health: vi.fn(async (): Promise<void> => {}),
     writeCredentialFiles: vi.fn(async (): Promise<void> => {}),
-  }) satisfies ControlChannel;
+  }) satisfies PromiseControlChannel;
 
 const adapterFor = (
   cluster: FakeCluster,
-  channel: ControlChannel,
+  channel: PromiseControlChannel,
   overrides: Partial<KubernetesRuntimeConfig> = {},
 ) =>
-  new KubernetesRuntimeAdapter({
-    id: "k8s",
-    config: { ...config, ...overrides },
-    api: cluster,
-    clientTls,
-    controlChannel: channel,
-    pollIntervalMs: 1,
-  });
+  promisedAdapter(
+    new KubernetesRuntimeAdapter({
+      id: "k8s",
+      config: { ...config, ...overrides },
+      api: cluster,
+      clientTls,
+      controlChannel: effectControlChannel(channel),
+      pollIntervalMs: 1,
+    }),
+  );
 
 const launchInput: RuntimeAdapterLaunchInput = {
   ...cases.mendMount,
@@ -280,7 +284,7 @@ describe("KubernetesRuntimeAdapter", () => {
     const onStarted = vi.fn(async () => undefined);
     const onReady = vi.fn(async () => undefined);
     const failure = await adapterFor(cluster, channel, { readinessTimeoutMs: 200 })
-      .launch({ ...cases.capture, secretEnvDir: undefined }, { onStarted, onReady })
+      .launch({ ...cases.capture, secretEnvDir: undefined }, effectHooks({ onStarted, onReady }))
       .then(
         () => undefined,
         (error: unknown) => error,
@@ -348,7 +352,7 @@ describe("KubernetesRuntimeAdapter", () => {
           secretEnvDir: undefined,
           credentialFiles: [{ path: "$HOME/.codex/auth.json", contentBase64: "e30=", mode: "600" }],
         },
-        { onReady },
+        effectHooks({ onReady }),
       )
       .then(
         () => undefined,
@@ -695,16 +699,18 @@ describe("KubernetesRuntimeAdapter.inspect", () => {
   it("maps each Pod state: running, pending, exited with exit code and log tail, terminating, stuck, missing", async () => {
     const cluster = fakeCluster();
     const now = Date.parse("2026-09-14T12:00:00.000Z");
-    const adapter = new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config,
-      api: cluster,
-      clientTls,
-      controlChannel: controlChannel(),
-      pollIntervalMs: 1,
-      now: () => now,
-      listCoalesceMs: 0,
-    });
+    const adapter = promisedAdapter(
+      new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config,
+        api: cluster,
+        clientTls,
+        controlChannel: effectControlChannel(controlChannel()),
+        pollIntervalMs: 1,
+        now: () => now,
+        listCoalesceMs: 0,
+      }),
+    );
     cluster.pods.set("pod-live", podWith("pod-live", { phase: "Running" }));
     cluster.pods.set("pod-pending", podWith("pod-pending", { phase: "Pending" }));
     cluster.pods.set(
@@ -943,16 +949,18 @@ describe("KubernetesRuntimeAdapter.stop", () => {
     const cluster = fakeCluster();
     cluster.deletesLinger = true;
     let now = 0;
-    const adapter = new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config,
-      api: cluster,
-      clientTls,
-      controlChannel: controlChannel(),
-      pollIntervalMs: 1,
-      stopTerminationMarginMs: 10_000,
-      now: () => now,
-    });
+    const adapter = promisedAdapter(
+      new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config,
+        api: cluster,
+        clientTls,
+        controlChannel: effectControlChannel(controlChannel()),
+        pollIntervalMs: 1,
+        stopTerminationMarginMs: 10_000,
+        now: () => now,
+      }),
+    );
     const launched = await adapter.launch(launchInput);
     const polls: number[] = [];
     const getPod = cluster.getPod;
@@ -979,16 +987,18 @@ describe("KubernetesRuntimeAdapter.stop", () => {
     const cluster = fakeCluster();
     cluster.deletesLinger = true;
     let now = 0;
-    const adapter = new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config,
-      api: cluster,
-      clientTls,
-      controlChannel: controlChannel(),
-      pollIntervalMs: 1,
-      stopTerminationMarginMs: 4_000,
-      now: () => now,
-    });
+    const adapter = promisedAdapter(
+      new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config,
+        api: cluster,
+        clientTls,
+        controlChannel: effectControlChannel(controlChannel()),
+        pollIntervalMs: 1,
+        stopTerminationMarginMs: 4_000,
+        now: () => now,
+      }),
+    );
     const launched = await adapter.launch(launchInput);
     const getPod = cluster.getPod;
     vi.spyOn(cluster, "getPod").mockImplementation(async (name) => {

@@ -11,11 +11,12 @@ import {
   BoatApiError,
   selectRuntimeAdapter,
   type BoatNativeCatalogOptions,
+  runtimeCallError,
 } from "@sealant/workspaces";
 import { Effect, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { assembleBoatFor, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
+import { assembleBoatFor, settled, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
 import type { BoatResourceDockerHost } from "./boat/shared.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
@@ -34,9 +35,9 @@ const unused = async (): Promise<never> => {
   throw new Error("the Boat builder is not used by this test");
 };
 /** The shared stop Boat's sweep nudges: with no Boat run on record it is never called. */
-const neverStops = async (): Promise<never> => {
-  throw new Error("no Boat run exists to stop");
-};
+/** A shared stop that fails, as one the sweep must not call would: the sweep reports it. */
+const neverStops = () =>
+  Effect.fail(runtimeCallError("the shared stop", new Error("no Boat run exists to stop")));
 const snapshotBuilder = async (): Promise<BoatNativeCatalogOptions["builder"]> => ({
   plan: unused,
   build: unused,
@@ -159,29 +160,29 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
     // No gateway means no resource reach to account for, and its sweeps run with nothing to do.
     expect(boat.runs.reach).toBeUndefined();
     // The sweeps visit the default account first.
-    const [only] = await boat.runs.sweptStacks();
+    const [only] = await settled(boat.runs.sweptStacks());
     if (only === undefined) throw new Error("the default account is not swept");
     expect(only.accountId).toBeNull();
-    expect(await only.reconcileConvergence?.({ limit: 20, stop: neverStops })).toEqual({
+    expect(await settled(only.reconcileConvergence?.({ limit: 20, stop: neverStops }))).toEqual({
       entries: [],
     });
-    expect(await only.reconcileResources?.({ limit: 20 })).toEqual({ entries: [] });
+    expect(await settled(only.reconcileResources?.({ limit: 20 }))).toEqual({ entries: [] });
     // The shared stop, exit and recovery paths hold the one adapter the launches use.
     expect(boat.launching.lifecycle).toBe(registration.adapter);
     // A tick with its page of live runs, and a link job, find nothing to configure here.
-    expect(await only.reconcileResources?.({ limit: 20, live: { limit: 20 } })).toEqual({
+    expect(await settled(only.reconcileResources?.({ limit: 20, live: { limit: 20 } }))).toEqual({
       entries: [],
       live: { entries: [] },
     });
-    expect(await boat.runs.applyLink?.("run_unknown")).toBe("pending");
+    expect(await settled(boat.runs.applyLink?.("run_unknown"))).toBe("pending");
     expect(boat.launching.control).toBeDefined();
     // The adapter's stop and inspect find a VM by its id in this assembly: one it holds no
     // allocation for is refused before Boat is asked anything, and nothing is said of it.
-    await expect(registration.adapter.stop({ resourceId: "bx_23456789" })).rejects.toMatchObject({
-      code: "target-mismatch",
-      removalRefused: true,
-    });
-    expect(await registration.adapter.inspect({ resourceId: "bx_23456789" })).toEqual({
+    // The adapter's failure carries Boat's refusal as its cause.
+    await expect(
+      settled(registration.adapter.stop({ resourceId: "bx_23456789" })),
+    ).rejects.toMatchObject({ cause: { code: "target-mismatch", removalRefused: true } });
+    expect(await settled(registration.adapter.inspect({ resourceId: "bx_23456789" }))).toEqual({
       state: "running",
     });
     // The worker's drains and its exec jobs each have their own way to a Boat daemon.
@@ -206,15 +207,15 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
     expect(registration.adapter.supports({ blueprint: boatWorkspace("none") })).toEqual({
       supported: true,
     });
-    expect(await boat.runs.reach?.()).toEqual([]);
-    const [only] = await boat.runs.sweptStacks();
-    expect(await only?.reconcileResources?.({ limit: 20 })).toEqual({ entries: [] });
-    expect(await only?.reconcileResources?.({ limit: 20, live: { limit: 20 } })).toEqual({
+    expect(await settled(boat.runs.reach?.())).toEqual([]);
+    const [only] = await settled(boat.runs.sweptStacks());
+    expect(await settled(only?.reconcileResources?.({ limit: 20 }))).toEqual({ entries: [] });
+    expect(await settled(only?.reconcileResources?.({ limit: 20, live: { limit: 20 } }))).toEqual({
       entries: [],
       live: { entries: [] },
     });
     // A link job for a run this deployment never had changes nothing.
-    expect(await boat.runs.applyLink?.("run_unknown")).toBe("pending");
+    expect(await settled(boat.runs.applyLink?.("run_unknown"))).toBe("pending");
   });
 
   it("refuses the gateway settings without the Docker resource host they run on", async () => {
@@ -230,15 +231,19 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
       control: undefined,
       lifecycle: undefined,
     });
-    const [keyOnlyStack] = (await keyOnly?.runs.sweptStacks()) ?? [];
+    const [keyOnlyStack] = (await settled(keyOnly?.runs.sweptStacks())) ?? [];
     expect(keyOnlyStack?.reconcileConvergence).toBeUndefined();
-    expect(await keyOnlyStack?.reconcileAllocations({ limit: 20 })).toEqual({ entries: [] });
+    expect(await settled(keyOnlyStack?.reconcileAllocations({ limit: 20 }))).toEqual({
+      entries: [],
+    });
     // No resource owner here: this worker takes no link jobs.
     expect(keyOnly?.runs.applyLink).toBeUndefined();
     const sweeps = await assemble({ ...provider, ...gateway }, dockerHost);
     expect(sweeps?.launching.registration).toBeUndefined();
-    const [sweepsStack] = (await sweeps?.runs.sweptStacks()) ?? [];
-    expect(await sweepsStack?.reconcileConvergence?.({ limit: 20, stop: neverStops })).toEqual({
+    const [sweepsStack] = (await settled(sweeps?.runs.sweptStacks())) ?? [];
+    expect(
+      await settled(sweepsStack?.reconcileConvergence?.({ limit: 20, stop: neverStops })),
+    ).toEqual({
       entries: [],
     });
     // It launches nothing and still ends Boat sessions: only it can release their tunnels, so

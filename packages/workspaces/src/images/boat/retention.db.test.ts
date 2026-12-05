@@ -46,7 +46,7 @@ import { HttpBoatApi, type BoatApi } from "../../runtime/boat/api.js";
 import { BoatSecret } from "../../runtime/boat/config.js";
 import { observeBoatKey } from "../../runtime/boat/key-check.js";
 import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
-import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
+import { boatKeyRepos } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderProbe } from "./builder.fixture.js";
 import { BoatSnapshotBuilder, type IBoatSnapshotBuilder } from "./builder.js";
 import * as BoatNativeCatalogLayer from "./catalog/layer.js";
@@ -546,9 +546,11 @@ describe.skipIf(databaseUrl === undefined || bundleDirectory === undefined)(
         expect((await Effect.runPromise(c.repo.get(quarantined)))?.reason).toBe(
           "native-boat-billing-required",
         );
-        expect(await reopenBoatQuarantine(boatKeyReposRunner(c.db), c.catalog.deploymentId)).toBe(
-          1,
-        );
+        expect(
+          await Effect.runPromise(
+            reopenBoatQuarantine(c.catalog.deploymentId).pipe(Effect.provide(boatKeyRepos(c.db))),
+          ),
+        ).toBe(1);
         // A control: an image nothing holds or wants, removed by the same pass.
         const unused = await c.build(environment("unused"), person);
         await c.release(unused.pin, unused.publicationId);

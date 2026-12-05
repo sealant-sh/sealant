@@ -15,6 +15,7 @@ import {
   dockerBindArgsForIntent,
   STANDBY_ROOT_MOUNT_PATH,
 } from "./mount-intent.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const blueprint = () => cases.mendMount;
@@ -157,14 +158,16 @@ describe("collectMountIntents", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: async () => ({
-        defaultRuntime: "runc",
-        runtimes: new Set(["runc", "runsc"]),
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: async () => ({
+          defaultRuntime: "runc",
+          runtimes: new Set(["runc", "runsc"]),
+        }),
+        mountAllowedStoreRoots: "/var/lib/mend/store",
       }),
-      mountAllowedStoreRoots: "/var/lib/mend/store",
-    });
+    );
     await adapter.launch(input);
 
     const runArgs = commandRunner.mock.calls.find(([, args]) => args[0] === "run")?.[1] ?? [];

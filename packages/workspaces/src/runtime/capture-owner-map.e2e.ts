@@ -47,6 +47,7 @@ import {
 } from "./index.js";
 import { WORKSPACE_CAPABILITIES } from "./kubernetes/manifests.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 
 const IMAGE_REF = process.env["SEALANT_OWNER_MAP_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
 const CAPTURE_TOKEN = "capture-owner-map-e2e-token";
@@ -225,12 +226,14 @@ const temporaryDirectories = new Set<string>();
 let channel: CaptureChannel | undefined;
 let secretEnvDir = "";
 
-const adapter = new DockerRuntimeAdapter({
-  autoRemove: false,
-  containerNamePrefix: "sealant-owner-map-e2e",
-  runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-  workspaceNetwork: "host",
-});
+const adapter = promisedAdapter(
+  new DockerRuntimeAdapter({
+    autoRemove: false,
+    containerNamePrefix: "sealant-owner-map-e2e",
+    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+    workspaceNetwork: "host",
+  }),
+);
 
 const launch = async (ownerMap?: typeof OWNER_MAP, image?: string) => {
   if (channel === undefined) throw new Error("the capture channel is not up");

@@ -10,7 +10,6 @@ import { RuntimeState } from "@sealant/runtime-protocol";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Cause, Context, Effect, Redacted, Result, Schema } from "effect";
 
-import type { EffectRunner } from "../../../effect-runner.js";
 import { safeCommandTail } from "../../../images/boat/command-diagnostics.js";
 import {
   SealantControlError,
@@ -109,7 +108,10 @@ export interface BoatGuestTransport {
     signal?: AbortSignal,
   ) => Promise<BoatAgentReply>;
   /** Round-trips daemon health through the agent's control relay. */
-  readonly probe: (access: BoatHostedControl, bearer: BoatSecret) => Promise<BoatDaemonReady>;
+  readonly probe: (
+    access: BoatHostedControl,
+    bearer: BoatSecret,
+  ) => Effect.Effect<BoatDaemonReady, BoatExecutionError>;
 }
 
 /** Safe daemon observation. The generated runtime ID is correlated by the surrounding reads. */
@@ -156,8 +158,6 @@ export const boatGuestPublicCommand = (request: BoatAgentBindRequest) => {
 export const createBoatGuestTransport = (
   api: Pick<BoatApi, "get" | "execute" | "hostControl">,
   runtime: SealantRuntimeService,
-  /** Runs the transport's control effects on its owner's services and observers. */
-  run: EffectRunner,
 ): BoatGuestTransport => {
   const verify = async (target: BoatExecutionTarget) => {
     const id = Schema.decodeUnknownSync(boatSandboxIdSchema)(target.sandboxId);
@@ -185,23 +185,21 @@ export const createBoatGuestTransport = (
   };
   return {
     probe: (access, bearer) =>
-      run(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const connection = boatControlConnection(access, bearer);
-            const session = yield* runtime.connect({
-              kind: "websocket",
-              ...connection,
-              auth: { bearerToken: bearer.reveal() },
-            });
-            const health = yield* session.health;
-            return {
-              runtimeId: health.runtimeId,
-              healthy: health.state === RuntimeState.HEALTHY,
-            };
-          }),
-        ).pipe(Effect.timeout(15_000), Effect.mapError(boatControlFailure)),
-      ),
+      Effect.scoped(
+        Effect.gen(function* () {
+          const connection = boatControlConnection(access, bearer);
+          const session = yield* runtime.connect({
+            kind: "websocket",
+            ...connection,
+            auth: { bearerToken: bearer.reveal() },
+          });
+          const health = yield* session.health;
+          return {
+            runtimeId: health.runtimeId,
+            healthy: health.state === RuntimeState.HEALTHY,
+          };
+        }),
+      ).pipe(Effect.timeout(15_000), Effect.mapError(boatControlFailure)),
     bind: async (target, request) => {
       const id = await verify(target);
       const publicRequest = Schema.decodeUnknownResult(bootstrapSchema)(request);

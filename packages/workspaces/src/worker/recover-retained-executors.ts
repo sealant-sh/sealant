@@ -78,7 +78,12 @@ import {
   type RuntimeAdapterLifecycle,
   type RuntimeAdapterRecoverResult,
 } from "../runtime/runtime-adapter.js";
-import { RuntimeCallError, runtimeCall, runtimeCallError } from "../runtime/runtime-call.js";
+import {
+  adapterCall,
+  RuntimeCallError,
+  runtimeCall,
+  runtimeCallError,
+} from "../runtime/runtime-call.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -341,14 +346,14 @@ const blueprintNamesWorktree = (payload: unknown): boolean | undefined => {
 
 /**
  * A runtime call of a recovery attempt, bounded (review 9 #8): past it, it failed, and the runtime
- * work it started is stopped (the call is handed the signal the timeout aborts).
+ * work it started is stopped (the timeout interrupts the call).
  */
 const boundedCall = <A>(
-  call: (signal: AbortSignal) => Promise<A>,
+  call: Effect.Effect<A, RuntimeCallError>,
   boundMs: number,
   what: string,
 ): Effect.Effect<A, RuntimeCallError> =>
-  runtimeCall(what, call).pipe(
+  call.pipe(
     Effect.timeoutOrElse({
       duration: boundMs,
       orElse: () =>
@@ -411,11 +416,10 @@ const recoverOne = (
           runId,
           ticket,
           remove: boundedCall(
-            (signal) =>
-              adapter.stop(
-                { resourceId, ...(reference === null ? {} : { reference }) },
-                { signal },
-              ),
+            adapterCall(
+              "the runtime's removal of the executor",
+              adapter.stop({ resourceId, ...(reference === null ? {} : { reference }) }),
+            ),
             bounds.removeMs,
             "the runtime's removal of the executor",
           ),
@@ -463,7 +467,7 @@ const recoverOne = (
       inspect === undefined
         ? Effect.succeed("unknown")
         : boundedCall(
-            (signal) => inspect.call(adapter, { resourceId }, { signal }),
+            adapterCall("the runtime's inspection", inspect.call(adapter, { resourceId })),
             bounds.inspectMs,
             "the runtime's inspection",
           ).pipe(
@@ -480,12 +484,10 @@ const recoverOne = (
     const park = adapter.parkRetained;
     if (state === "exited" && park !== undefined) {
       yield* boundedCall(
-        (signal) =>
-          park.call(
-            adapter,
-            { resourceId, ...(reference === null ? {} : { reference }) },
-            { signal },
-          ),
+        adapterCall(
+          "parking the executor",
+          park.call(adapter, { resourceId, ...(reference === null ? {} : { reference }) }),
+        ),
         bounds.parkMs,
         "stopping what runs beside the executor",
       ).pipe(
@@ -615,7 +617,7 @@ const recoverOne = (
     if (restarts && !handsTokenOver && recoverySecretEnv !== undefined && restage !== undefined) {
       const secretEnv = recoverySecretEnv;
       const staged = yield* boundedCall(
-        () => restage.call(stager, runId, secretEnv),
+        runtimeCall("staging the capture token", () => restage.call(stager, runId, secretEnv)),
         bounds.restageMs,
         "staging the capture token",
       ).pipe(
@@ -642,19 +644,17 @@ const recoverOne = (
             detail: `the ${adapter.id} runtime cannot restart an ended executor on its own disk`,
           }
         : yield* boundedCall(
-            (signal) =>
-              recover.call(
-                adapter,
-                {
-                  resourceId,
-                  ...(reference === null ? {} : { reference }),
-                  ...(handsTokenOver && recoverySecretEnv !== undefined
-                    ? { runId, secretEnv: recoverySecretEnv }
-                    : {}),
-                  ...(asksAnyway ? { daemonRecoveryBoot: instance.daemonRecoveryBoot } : {}),
-                },
-                { signal },
-              ),
+            adapterCall(
+              "the runtime's restart of the executor",
+              recover.call(adapter, {
+                resourceId,
+                ...(reference === null ? {} : { reference }),
+                ...(handsTokenOver && recoverySecretEnv !== undefined
+                  ? { runId, secretEnv: recoverySecretEnv }
+                  : {}),
+                ...(asksAnyway ? { daemonRecoveryBoot: instance.daemonRecoveryBoot } : {}),
+              }),
+            ),
             bounds.recoverMs,
             "the runtime's restart of the executor",
           ).pipe(

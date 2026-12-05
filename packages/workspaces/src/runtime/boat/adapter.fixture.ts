@@ -32,7 +32,7 @@ import { type Context, Effect, Layer, Logger, Redacted, Schema } from "effect";
 
 import { BoatReadiness, type BoatReadinessService } from "../../worker/boat-readiness/service.js";
 import type { RuntimeLaunch } from "../runtime-adapter.js";
-import type { BoatAdapterServices } from "./adapter.js";
+import type { BoatAdapterProvider, BoatAdapterServices } from "./adapter.js";
 import { BoatGuestControl, type BoatGuestControlService } from "./execution/control/service.js";
 import { BoatRemoval } from "./removal/service.js";
 import { BoatVmLaunch, type BoatVmLaunchService } from "./vm/launch/service.js";
@@ -263,3 +263,9 @@ export const fakeAdapterServices = (
   // Every fake is a plain value: nothing is released when the build's scope closes.
   return Effect.runSync(Effect.scoped(Layer.build(layer)));
 };
+
+/** The adapter's provider over fakes: each of its steps runs on the fake services. */
+export const fakeAdapterProvider =
+  (context: Context.Context<BoatAdapterServices>): BoatAdapterProvider =>
+  (effect) =>
+    Effect.provideContext(effect, context);

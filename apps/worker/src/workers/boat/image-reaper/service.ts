@@ -1,6 +1,6 @@
 import { Context, type Option } from "effect";
 
-import type { BoatImageRetention } from "../shared.js";
+import type { BoatImageRetention, StackCall } from "../shared.js";
 
 /** What one Boat image retention pass did in one account. */
 export interface BoatImageReaperReport {
@@ -17,7 +17,7 @@ export interface BoatImageReaperService {
    * being removed (a removal deletes every image of its account itself), each saved image no
    * workspace can use any more is removed.
    */
-  readonly reapImages: (policy: BoatImageRetention) => Promise<readonly BoatImageReaperReport[]>;
+  readonly reapImages: (policy: BoatImageRetention) => StackCall<readonly BoatImageReaperReport[]>;
 }
 
 /** Only a worker that builds images has one: none on any other, and where Boat is off. */

@@ -35,6 +35,7 @@ import {
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
+import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
@@ -157,11 +158,13 @@ describe.skipIf(DATABASE_URL === undefined)(
             const adapter: RuntimeAdapter = {
               id: "docker",
               supports: () => ({ supported: true }),
-              launch: async () => {
-                throw new Error("unused");
-              },
-              stop,
-              inspect: async () => ({ state: "exited", exitCode: 0 }),
+              ...effectCalls({
+                launch: async () => {
+                  throw new Error("unused");
+                },
+                stop,
+                inspect: async () => ({ state: "exited", exitCode: 0 }),
+              }),
             };
 
             yield* run(
@@ -240,11 +243,13 @@ describe.skipIf(DATABASE_URL === undefined)(
             const adapter: RuntimeAdapter = {
               id: "docker",
               supports: () => ({ supported: true }),
-              launch: async () => {
-                throw new Error("unused");
-              },
-              stop,
-              inspect: async () => ({ state: "exited", exitCode: 75 }),
+              ...effectCalls({
+                launch: async () => {
+                  throw new Error("unused");
+                },
+                stop,
+                inspect: async () => ({ state: "exited", exitCode: 75 }),
+              }),
             };
             const sweep = () =>
               run(

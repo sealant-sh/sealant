@@ -19,9 +19,11 @@
  */
 import { LAUNCH_RETAINED_ERROR_CODE } from "@sealant/db";
 import type { RuntimeAdapterId } from "@sealant/validators";
+import { Effect, Schema } from "effect";
 
 import { decideExecutorDeletion, type ExecutorRuntimeState } from "./executor-preservation.js";
 import type { RuntimeAdapterBlueprint } from "./runtime-adapter.js";
+import { type RuntimeAdapterError, runtimeAdapterError } from "./runtime-call.js";
 
 /** What locates a launched executor: enough to reach its daemon, drain it and stop it. */
 export interface RuntimeLaunchIdentity {
@@ -43,22 +45,22 @@ export interface RuntimeLaunchIdentity {
 export interface RuntimeAdapterLaunchHooks {
   /**
    * The executor exists (created and started; its daemon may not answer yet): record its
-   * identity at once, so a worker that dies before readiness leaves a row to find it by. Awaited;
-   * a failure here is a post-start failure like any other (retained when capture-sourced).
+   * identity at once, so a worker that dies before readiness leaves a row to find it by. A failure
+   * here is a post-start failure like any other (retained when capture-sourced).
    */
-  readonly onStarted?: (identity: RuntimeLaunchIdentity) => Promise<void>;
+  readonly onStarted?: (identity: RuntimeLaunchIdentity) => Effect.Effect<void, LaunchHookError>;
   /**
-   * The executor's daemon answers: record its identity before anything else happens. Awaited; a
-   * failure here is a post-start failure like any other (retained when capture-sourced).
+   * The executor's daemon answers: record its identity before anything else happens. A failure
+   * here is a post-start failure like any other (retained when capture-sourced).
    */
-  readonly onReady?: (identity: RuntimeLaunchIdentity) => Promise<void>;
-  /**
-   * Aborts when the caller gives the launch up (its fiber was interrupted, or the launch was
-   * abandoned): an adapter that honours it stops waiting for readiness and starts no later step.
-   * What it already created stays, as a retained launch, for the sweeps to settle.
-   */
-  readonly signal?: AbortSignal;
+  readonly onReady?: (identity: RuntimeLaunchIdentity) => Effect.Effect<void, LaunchHookError>;
 }
+
+/** A launch hook (`onStarted`, `onReady`) failed; `cause` is what failed in the caller. */
+export class LaunchHookError extends Schema.TaggedError<LaunchHookError>()("LaunchHookError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
 /** A capture-sourced launch failed after its executor existed; the executor was kept. */
 export class LaunchRetainedError extends Error {
@@ -84,65 +86,73 @@ export const launchHoldsCaptures = (blueprint: RuntimeAdapterBlueprint): boolean
 
 /**
  * A launch step failed. With no executor yet (`identity` undefined) the adapter's cleanup runs
- * and the error is rethrown. With one, the preservation policy decides: a capture-sourced
- * executor is retained (`LaunchRetainedError`, its cleanup NOT run); anything else is cleaned up
- * and the error rethrown. An error that already is a `LaunchRetainedError` passes through.
+ * and the failure stands. With one, the preservation policy decides: a capture-sourced executor
+ * is retained (a `LaunchRetainedError` cause, its cleanup NOT run); anything else is cleaned up
+ * and the failure stands. A failure that already is a retained launch passes through.
  */
-export const failLaunch = async (input: {
+export const failLaunch = (input: {
   readonly blueprint: RuntimeAdapterBlueprint;
   readonly identity: RuntimeLaunchIdentity | undefined;
   /** What the launch knows of the executor it created or found. */
   readonly runtime: ExecutorRuntimeState;
-  readonly error: unknown;
-  readonly cleanup?: () => Promise<void>;
-}): Promise<never> => {
-  if (input.error instanceof LaunchRetainedError) {
-    throw input.error;
-  }
-  if (input.identity !== undefined) {
-    const decision = decideExecutorDeletion({
-      captureSourced: launchHoldsCaptures(input.blueprint),
-      runtime: input.runtime,
-    });
-    if (!decision.delete) {
-      throw new LaunchRetainedError(input.identity, input.error);
+  readonly error: RuntimeAdapterError;
+  /** Best effort: its own failure is dropped, the launch's stands. */
+  readonly cleanup?: Effect.Effect<void, RuntimeAdapterError>;
+}): Effect.Effect<never, RuntimeAdapterError> =>
+  Effect.gen(function* () {
+    if (input.error.cause instanceof LaunchRetainedError) {
+      return yield* input.error;
     }
-  }
-  await input.cleanup?.().catch(() => undefined);
-  throw input.error;
-};
+    if (input.identity !== undefined) {
+      const decision = decideExecutorDeletion({
+        captureSourced: launchHoldsCaptures(input.blueprint),
+        runtime: input.runtime,
+      });
+      if (!decision.delete) {
+        return yield* runtimeAdapterError(
+          new LaunchRetainedError(input.identity, input.error.cause),
+        );
+      }
+    }
+    if (input.cleanup !== undefined) yield* Effect.ignore(input.cleanup);
+    return yield* input.error;
+  });
 
 /** Report a created executor (`onStarted`); its failure is a post-start launch failure. */
-export const reportStartedLaunch = async (
+export const reportStartedLaunch = (
   hooks: RuntimeAdapterLaunchHooks | undefined,
   identity: RuntimeLaunchIdentity,
-): Promise<void> => {
-  await hooks?.onStarted?.(identity);
-};
+): Effect.Effect<void, RuntimeAdapterError> =>
+  hooks?.onStarted === undefined
+    ? Effect.void
+    : hooks.onStarted(identity).pipe(Effect.mapError(runtimeAdapterError));
 
 /**
  * The post-readiness half of a launch: report the identity, run the remaining steps, and on any
  * failure let the preservation policy decide (`failLaunch`): keep the executor (capture-sourced:
- * `LaunchRetainedError`) or run the adapter's cleanup and rethrow (everything else).
+ * `LaunchRetainedError`) or run the adapter's cleanup and fail (everything else).
  */
-export const completeReadyLaunch = async <A>(input: {
+export const completeReadyLaunch = <A>(input: {
   readonly blueprint: RuntimeAdapterBlueprint;
   readonly identity: RuntimeLaunchIdentity;
   readonly hooks: RuntimeAdapterLaunchHooks | undefined;
-  readonly steps: () => Promise<A>;
+  readonly steps: Effect.Effect<A, RuntimeAdapterError>;
   /** What removes the executor when it is not kept; absent when the caller's own catch does. */
-  readonly cleanup?: () => Promise<void>;
-}): Promise<A> => {
-  try {
-    await input.hooks?.onReady?.(input.identity);
-    return await input.steps();
-  } catch (error) {
-    return failLaunch({
-      blueprint: input.blueprint,
-      identity: input.identity,
-      runtime: "running",
-      error,
-      ...(input.cleanup === undefined ? {} : { cleanup: input.cleanup }),
-    });
-  }
-};
+  readonly cleanup?: Effect.Effect<void, RuntimeAdapterError>;
+}): Effect.Effect<A, RuntimeAdapterError> =>
+  (input.hooks?.onReady === undefined
+    ? input.steps
+    : input.hooks
+        .onReady(input.identity)
+        .pipe(Effect.mapError(runtimeAdapterError), Effect.andThen(input.steps))
+  ).pipe(
+    Effect.catch((error) =>
+      failLaunch({
+        blueprint: input.blueprint,
+        identity: input.identity,
+        runtime: "running",
+        error,
+        ...(input.cleanup === undefined ? {} : { cleanup: input.cleanup }),
+      }),
+    ),
+  );

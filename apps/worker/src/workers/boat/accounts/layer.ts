@@ -11,7 +11,7 @@ import {
   type BoatAccountRepos,
   type BoatApi,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Option, type Scope } from "effect";
+import { Effect, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher } from "../../../settings/service.js";
 import {
@@ -40,9 +40,8 @@ export const makeBoatAccounts = (
 > =>
   Effect.gen(function* () {
     const { env } = input;
-    // The account directory and the install's client are Promise code: their reads run on the
-    // Boat graph's services and observers, as fibers its scope interrupts when it closes.
-    const run = yield* FiberSet.makeRuntimePromise<BoatAccountRepos>();
+    // The repositories the account directory reads, and its Promise clients' wallet routing.
+    const repos = yield* Effect.context<BoatAccountRepos>();
     const envAccount = boatProviderFromEnv(env);
     const gateway = yield* Effect.try({
       try: () => boatGatewayHost(env, input.docker),
@@ -88,7 +87,7 @@ export const makeBoatAccounts = (
         : {
             deploymentId: names.deploymentId,
             api: installBoatApi({
-              run,
+              context: repos,
               credential: envAccount.credential,
               deploymentId: names.deploymentId,
               ...(input.clientFor === undefined ? {} : { clientFor: input.clientFor }),
@@ -105,7 +104,7 @@ export const makeBoatAccounts = (
             ...(names === undefined ? {} : { deploymentId: names.deploymentId }),
           };
     const directory = new BoatAccountDirectory({
-      run,
+      context: repos,
       cipher: credentialCipher,
       ...(defaultProvider === undefined ? {} : { defaultAccount: defaultProvider }),
       ...(input.clientFor === undefined ? {} : { clientFor: input.clientFor }),

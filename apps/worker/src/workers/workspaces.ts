@@ -58,6 +58,7 @@ import {
   watchRuntimeExitsEffect,
   publishWorkspaceBuildJobRequested,
   workspaceBuildJobRequestedMessageKind,
+  runtimeCallError,
 } from "@sealant/workspaces";
 import {
   Clock,
@@ -96,7 +97,7 @@ import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
-import { fromPromise, observedPass, sweep } from "./sweep.js";
+import { fromEffect, fromPromise, observedPass, sweep } from "./sweep.js";
 import * as WorkspaceResourcesLayer from "./workspaces/resources/layer.js";
 import { WorkspaceResources } from "./workspaces/resources/service.js";
 import * as WorkspaceRuntimesLayer from "./workspaces/runtimes/layer.js";
@@ -342,7 +343,7 @@ const BoatLinkConsumer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerR
                 databaseUrl: env.DATABASE_URL,
                 concurrency: BOAT_RESOURCE_PASS.linkJobs,
                 onMessage: ({ message }) =>
-                  fromPromise("boat_resource_link", () => applyLink(message.runId)).pipe(
+                  fromEffect("boat_resource_link", applyLink(message.runId)).pipe(
                     Effect.tap((outcome) =>
                       outcome === "configured"
                         ? Effect.void
@@ -730,7 +731,7 @@ const RetentionSweeps = Layer.effectDiscard(
       yield* sweep(
         "resource_instances",
         { every: env.SEALANT_RESOURCE_TICK_MS },
-        fromPromise("resource_instances", () => reconciler.tick()).pipe(
+        fromEffect("resource_instances", reconciler.tick()).pipe(
           Effect.tap((report) =>
             report.restarted.length + report.stopped.length + report.idleStopped.length > 0 ||
             report.problems.length > 0
@@ -844,20 +845,17 @@ const BoatSweeps = Layer.effectDiscard(
     const { launching, runs, wallets, keys } = pieces.value;
     const accountRemovals = Option.getOrUndefined(yield* BoatAccountRemovals);
     const reaper = Option.getOrUndefined(yield* BoatImageReaper);
-    // The Boat sweeps' Promise code calls back into the shared stop: it runs on the root's
-    // services and observers, as fibers this layer's scope interrupts when it closes.
-    const runWith = yield* FiberSet.makeRuntimePromise<WorkerServices>();
+    // Boat's convergence calls back into the shared stop, on the root's services.
+    const workerServices = yield* Effect.context<WorkerServices>();
 
     // What this worker does for Boat, written at start (before the first consumer takes a job,
     // since this layer is built beside them) and every minute after: the API answers "can this
     // install launch Boat" from it, so a create no worker can serve is refused at create.
-    const reportLaunch = fromPromise("boat_launch_report", () =>
-      launching.reportLaunch(env.WORKER_ID),
-    );
+    const reportLaunch = fromEffect("boat_launch_report", launching.reportLaunch(env.WORKER_ID));
     yield* observedPass("boat_launch_report", reportLaunch);
     // Again once the start-time pass has pinned the install's own key, which it runs without
     // holding the start up: until then this worker reports it cannot launch in that account.
-    yield* fromPromise("boat_startup", () => wallets.startup).pipe(
+    yield* fromEffect("boat_startup", wallets.startup).pipe(
       Effect.andThen(reportLaunch),
       (self) => observedPass("boat_launch_report", self),
       Effect.forkScoped,
@@ -878,15 +876,18 @@ const BoatSweeps = Layer.effectDiscard(
     // The nudge: Boat's convergence sweep calls the shared stop for a Boat run that is stopping or
     // failed, as the expiry reaper calls it for every runtime. The stop decides; the sweep asks.
     const stopBoatRun: BoatSharedStop = ({ runId, stopReason }) =>
-      runWith(
-        stops.stop(
+      stops
+        .stop(
           { ...stops.stopBase, runId, stopReason },
           {
             budgetMs: RETAINED_LAUNCH_DRAIN_BUDGET_MS,
             label: "Boat convergence",
           },
-        ),
-      );
+        )
+        .pipe(
+          Effect.provideContext(workerServices),
+          Effect.mapError((error) => runtimeCallError("the shared stop", error)),
+        );
     /**
      * One pass of Boat's sweeps for one account, each sweep from where it stopped last for that
      * account: its creates, its stops and cleanups, its resource links, its build journals.
@@ -894,7 +895,8 @@ const BoatSweeps = Layer.effectDiscard(
     const sweepAccount = (stack: BoatWorkerStack) =>
       Effect.gen(function* () {
         const { cursors } = stack;
-        const report = yield* fromPromise("boat_allocations", () =>
+        const report = yield* fromEffect(
+          "boat_allocations",
           stack.reconcileAllocations({
             limit: 20,
             ...(cursors.vm === undefined ? {} : { after: cursors.vm }),
@@ -904,7 +906,8 @@ const BoatSweeps = Layer.effectDiscard(
         const now = yield* Clock.currentTimeMillis;
         const reconcileConvergence = stack.reconcileConvergence;
         if (reconcileConvergence !== undefined) {
-          const converged = yield* fromPromise("boat_convergence", () =>
+          const converged = yield* fromEffect(
+            "boat_convergence",
             reconcileConvergence({
               limit: 20,
               ...(cursors.convergence === undefined ? {} : { after: cursors.convergence }),
@@ -924,7 +927,8 @@ const BoatSweeps = Layer.effectDiscard(
         }
         const reconcileResources = stack.reconcileResources;
         if (reconcileResources !== undefined) {
-          const resources = yield* fromPromise("boat_resources", () =>
+          const resources = yield* fromEffect(
+            "boat_resources",
             reconcileResources({
               limit: 20,
               ...(cursors.resource === undefined ? {} : { after: cursors.resource }),
@@ -948,8 +952,7 @@ const BoatSweeps = Layer.effectDiscard(
             );
         }
         const reconcileCatalog = stack.reconcileCatalog;
-        if (reconcileCatalog !== undefined)
-          yield* fromPromise("boat_catalog", () => reconcileCatalog());
+        if (reconcileCatalog !== undefined) yield* fromEffect("boat_catalog", reconcileCatalog());
         // A launch still being created is not an obligation, and a run held as it is is listed
         // once an hour: a failed read and a launch with more than one VM are listed every pass.
         const unresolved = boatAllocationObligations(report.entries, (runId) =>
@@ -968,7 +971,7 @@ const BoatSweeps = Layer.effectDiscard(
       Effect.gen(function* () {
         // Accounts sealant has not pinned are pinned first, and their old things looked for: until
         // pinned, such an account takes no new workspace.
-        const resolved = yield* fromPromise("boat_wallets", () => wallets.resolveWallets());
+        const resolved = yield* fromEffect("boat_wallets", wallets.resolveWallets());
         const pinned = resolved
           .filter((each) => each.outcome === "pinned")
           .map((each) => each.accountId);
@@ -978,15 +981,15 @@ const BoatSweeps = Layer.effectDiscard(
           );
           yield* observedPass(
             "boat_key_reports",
-            fromPromise("boat_key_reports", () => keys.refreshKeyReports({ force: pinned })),
+            fromEffect("boat_key_reports", keys.refreshKeyReports({ force: pinned })),
           );
           if (pinned.includes("default")) yield* observedPass("boat_launch_report", reportLaunch);
         }
-        const stacks = yield* fromPromise("boat_stacks", () => runs.sweptStacks());
+        const stacks = yield* fromEffect("boat_stacks", runs.sweptStacks());
         for (const stack of stacks) yield* observedPass("boat_account", sweepAccount(stack));
         // What an interrupted full check of a Boat key left in Boat is deleted here, once its claim
         // has passed.
-        const proofs = yield* fromPromise("boat_key_proofs", () => keys.sweepKeyProofs());
+        const proofs = yield* fromEffect("boat_key_proofs", keys.sweepKeyProofs());
         const pending = proofs.filter((each) => each.outcome === "pending");
         if (pending.length > 0)
           yield* Effect.logWarning(
@@ -999,9 +1002,7 @@ const BoatSweeps = Layer.effectDiscard(
         // Saved images an account made in a wallet it no longer names: removed there.
         const removeImagesElsewhere = wallets.removeImagesElsewhere;
         if (removeImagesElsewhere !== undefined) {
-          const elsewhere = yield* fromPromise("boat_images_elsewhere", () =>
-            removeImagesElsewhere(),
-          );
+          const elsewhere = yield* fromEffect("boat_images_elsewhere", removeImagesElsewhere());
           for (const each of elsewhere)
             if (each.removed > 0)
               yield* Effect.logInfo(
@@ -1010,7 +1011,7 @@ const BoatSweeps = Layer.effectDiscard(
         }
         const reconcileRemovals = accountRemovals?.reconcileRemovals;
         if (reconcileRemovals !== undefined) {
-          const removals = yield* fromPromise("boat_removals", () => reconcileRemovals());
+          const removals = yield* fromEffect("boat_removals", reconcileRemovals());
           for (const removal of removals)
             if (removal.outcome === "removed")
               yield* Effect.logInfo("Boat account removed; its saved images are deleted").pipe(
@@ -1025,7 +1026,7 @@ const BoatSweeps = Layer.effectDiscard(
     // live run's carrier now, beside the sweep: a carrier the sweep opens first is left as it is.
     const reopenCarriers = runs.reopenCarriers;
     if (reopenCarriers !== undefined) {
-      yield* fromPromise("boat_carriers", () => reopenCarriers()).pipe(
+      yield* fromEffect("boat_carriers", reopenCarriers()).pipe(
         Effect.tap(({ runIds }) =>
           runIds.length > 0
             ? Effect.logInfo("Boat tunnel carriers reopened").pipe(
@@ -1041,7 +1042,7 @@ const BoatSweeps = Layer.effectDiscard(
     // reads the database only and never stops the worker.
     const verifyBearers = runs.verifyBearers;
     if (verifyBearers !== undefined) {
-      yield* fromPromise("boat_bearers", () => verifyBearers()).pipe(
+      yield* fromEffect("boat_bearers", verifyBearers()).pipe(
         Effect.tap(({ checked, unopened }) =>
           unopened.length > 0
             ? Effect.logError(
@@ -1061,7 +1062,7 @@ const BoatSweeps = Layer.effectDiscard(
     // Every Boat key's report kept fresh: the install's own key checked now, at start, and every
     // key whose report is a day old checked again (looked at hourly). Read-only calls to Boat.
     const refreshKeys = (force: readonly string[]) =>
-      fromPromise("boat_key_reports", () => keys.refreshKeyReports({ force })).pipe(
+      fromEffect("boat_key_reports", keys.refreshKeyReports({ force })).pipe(
         Effect.tap((outcomes) => {
           const unanswered = outcomes.filter(
             (each) => each.outcome !== "refreshed" && each.outcome !== "fresh",
@@ -1097,7 +1098,8 @@ const BoatSweeps = Layer.effectDiscard(
         },
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
-          const accounts = yield* fromPromise("boat_image_retention", () =>
+          const accounts = yield* fromEffect(
+            "boat_image_retention",
             reapImages({
               stoppedSince: new Date(now - env.SEALANT_BOAT_IMAGE_RESUME_DAYS * 86_400_000),
               unusedSince: new Date(now - env.SEALANT_BOAT_IMAGE_MIN_AGE_HOURS * 3_600_000),
