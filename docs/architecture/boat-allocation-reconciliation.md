@@ -5,11 +5,11 @@ ownership to the sealed worker exchange from #459. It does not stage launch payl
 or tunnel permits, start the daemon, report readiness, close FINAL, recover a writer or delete
 disks.
 
-`BoatVmLaunch.prepare` (`src/runtime/boat/vm/`) takes an already authorized scope, actual workspace/run
-identity and the exact publication returned by the native catalog. The catalog must have an
-unreleased consumer pin for that same run/runtime instance. Reservation checks the canonical ready
-publication and scope under the catalog's publication/consumer locks. One transaction reserves the
-run's row in `boat_runs` and creates its pending Boat runtime row. The publication catalog still
+`BoatVmLaunch.prepare` (`src/runtime/boat/vm/`) takes an already authorized scope, actual
+workspace/run identity and the exact publication returned by the native catalog. The catalog must
+have an unreleased consumer pin for that same run/runtime instance. Reservation checks the canonical
+ready publication and scope under the catalog's publication/consumer locks. One transaction reserves
+the run's row in `boat_runs` and creates its pending Boat runtime row. The publication catalog still
 owns images; the VM owner never invents a pin or changes the scope. The future native launch caller
 must invoke this after authorized catalog acquisition. Ordinary build/launch registration stays off
 until isolation, tunnel and readiness are executable.
@@ -39,14 +39,14 @@ work. A reservation stopped before issuance never creates. The publication pin o
 row is released on one thing only: Boat's committed absence on that row (`absent_at`), after its
 tunnel slot is released. There is deliberately no reset, replacement or delete of a run's row.
 
-The sweep (`BoatVmReconciler.reconcile`) resolves what a launch left unresolved and nothing more: an issued
-create with no VM on record, and a run that stopped before its create. It issues no first create,
-reads no boot, binds nothing and exchanges nothing. A VM its launch never bound stays unbound and is
-removed on sealant's own record that nothing ran on it.
+The sweep (`BoatVmReconciler.reconcile`) resolves what a launch left unresolved and nothing more: an
+issued create with no VM on record, and a run that stopped before its create. It issues no first
+create, reads no boot, binds nothing and exchanges nothing. A VM its launch never bound stays
+unbound and is removed on sealant's own record that nothing ran on it.
 
 Before bootstrap, the launch verifies provider ownership and reads the current boot UUID. It
-persists the complete target on the run's row before calling `BoatGuestBinding.exchange`. Retries use
-that target and the existing sealed exchange operation, and refuse a changed boot rather than
+persists the complete target on the run's row before calling `BoatGuestBinding.exchange`. Retries
+use that target and the existing sealed exchange operation, and refuse a changed boot rather than
 silently rebinding. Bootstrap proves authenticated held compatibility only. It is not daemon
 readiness or session admission.
 
@@ -77,9 +77,10 @@ listed.
 
 The existing `BoatApi` owns HTTP and inventory parsing. `BoatRunRepo` is necessary because neither
 an ephemeral job claim nor the publication catalog can own a run's issued create and atomic runtime
-projection. Boat's guest execution (`src/runtime/boat/execution/`) continues to own the bind exchange's sealed bearer and the launch's
-state, on the same row. The create's resolution (`BoatVmCreate`) centralizes issuance and positive adoption so callers cannot
-accidentally turn an uncertain result into a new disk.
+projection. Boat's guest execution (`src/runtime/boat/execution/`) continues to own the bind
+exchange's sealed bearer and the launch's state, on the same row. The create's resolution
+(`BoatVmCreate`) centralizes issuance and positive adoption so callers cannot accidentally turn an
+uncertain result into a new disk.
 
 At start the worker opens every live run's sealed bearer once and logs, by run, any that does not
 open: such a session cannot be drained. It reads the database only and never stops the worker.

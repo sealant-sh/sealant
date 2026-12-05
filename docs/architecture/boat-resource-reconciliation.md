@@ -21,8 +21,8 @@ transaction. Resource links can change concurrently, so acknowledgements describ
 configuration; readiness must obtain fresh observations and authorization before admitting
 execution.
 
-`BoatGuestNetwork.isolate` owns access to the sealed bearer. It refreshes authenticated hosted access
-and delivers the strict network request to the [guest agent](boat-guest-agent.md)
+`BoatGuestNetwork.isolate` owns access to the sealed bearer. It refreshes authenticated hosted
+access and delivers the strict network request to the [guest agent](boat-guest-agent.md)
 (`POST /sealant/network`). The guest private key remains redacted until HTTPS serialization and
 reaches `wg` on its stdin only. It validates the returned binding, configured state and receipt, and
 checks the execution record again. A lost reply reuses identical inputs. The agent verifies a

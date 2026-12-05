@@ -97,7 +97,8 @@ discards it. A malformed answer or lost transport is a failed attempt, retried o
 `BoatRemoval.remove(run, { authorized })` is the one deletion of a Boat VM. It decides nothing about
 the work on the VM. In order:
 
-1. Observe the VM (`BoatVmPresence.observe`). If Boat no longer has it, release what it held and stop.
+1. Observe the VM (`BoatVmPresence.observe`). If Boat no longer has it, release what it held and
+   stop.
 2. If a deletion operation is on record, poll it. DELETE is never sent again.
 3. Otherwise DELETE goes only to the exact owned VM Boat just returned, for a run that is stopping
    or failed. A VM a daemon may have run on (its launch may have been pushed) is deleted only when
@@ -202,11 +203,11 @@ costs no call to Boat. So a caller that asks a moment after another committed it
 polled Boat's deletion, the exit reconciler) is never told `running` for a VM Boat no longer has,
 and no stop drains one. The daemon's last output is redacted with the run's bearer only.
 
-`BoatVmPresence.observe` writes what Boat said on the run's row (`created_seen_at`, or `absent_at` with its
-basis) and nothing else. The run's runtime row and its capture record are written by the shared
-paths, for Boat as for every runtime. A VM Boat lost under a live session is recorded `failed` /
-`runtime-exited` by the exit reconciler and its work reported `gone` unless something on record says
-it was saved (`reportsMissingAsLost`).
+`BoatVmPresence.observe` writes what Boat said on the run's row (`created_seen_at`, or `absent_at`
+with its basis) and nothing else. The run's runtime row and its capture record are written by the
+shared paths, for Boat as for every runtime. A VM Boat lost under a live session is recorded
+`failed` / `runtime-exited` by the exit reconciler and its work reported `gone` unless something on
+record says it was saved (`reportsMissingAsLost`).
 
 The worker's drains reach a Boat daemon through `BoatControlMaterial.drainMaterial`, which requires
 only this deployment's run, on this sandbox, with its sealed bearer and Boat's labels on the VM.
