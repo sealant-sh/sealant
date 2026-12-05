@@ -15,7 +15,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
-  BoatRunRepoLive,
   type DB,
   makeSealantDBs,
   schema,
@@ -31,6 +30,13 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
   BoatInstallRepo,
+  BoatRunRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -123,6 +129,9 @@ describe.skipIf(DATABASE_URL === undefined)(
       | BoatInstallRepo
       | BoatKeyProofRepo
       | BoatRunRepo
+      | BoatRunCreateRepo
+      | BoatRunLaunchRepo
+      | BoatRunDeletionRepo
       | CredentialCipher
       | SealantDB;
     const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
@@ -136,7 +145,10 @@ describe.skipIf(DATABASE_URL === undefined)(
               BoatObjectWalletRepoLayer.layer,
               BoatInstallRepoLayer.layer,
               BoatKeyProofRepoLive,
-              BoatRunRepoLive,
+              BoatRunRepoLayer.layer,
+              BoatRunCreateRepoLayer.layer,
+              BoatRunLaunchRepoLayer.layer,
+              BoatRunDeletionRepoLayer.layer,
             ).pipe(
               Layer.provideMerge(Layer.succeed(SealantDB, db)),
               Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),

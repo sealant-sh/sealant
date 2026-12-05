@@ -208,7 +208,7 @@ const make: Effect.Effect<BoatTunnelCarrier["Service"], Config.ConfigError, Scop
   Effect.gen(function* () {
     const timings = yield* BoatTunnelCarrierConfig;
     // The carriers' socket callbacks log on the context the layer was built in.
-    const context = yield* Effect.context<never>();
+    const context = yield* Effect.context();
     const resolved = {
       ...timings,
       log: (message: string) => {

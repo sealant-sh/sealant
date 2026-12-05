@@ -17,7 +17,13 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { credentialCipherLayer } from "@sealant/credentials";
-import { BoatRunRepo, BoatRunStoreError } from "@sealant/db";
+import {
+  BoatRunRepo,
+  BoatRunStoreError,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+} from "@sealant/db";
 import {
   boatExecutionTargetSchema,
   boatRunLaunchPhase,
@@ -423,7 +429,13 @@ const unused = () => Effect.die("not used");
  * VM owner leaves it (its VM bound to `target`), and each launch statement writes only where its
  * guard holds. Nothing here is the VM's or the deletion's.
  */
-const memoryRepo = (t: BoatExecutionTarget): BoatRunRepo["Service"] => {
+/** One in-memory run behind every Boat run repository the execution owner yields. */
+type MemoryRuns = BoatRunRepo["Service"] &
+  BoatRunCreateRepo["Service"] &
+  BoatRunLaunchRepo["Service"] &
+  BoatRunDeletionRepo["Service"];
+
+const memoryRepo = (t: BoatExecutionTarget): MemoryRuns => {
   let row: BoatRun = boatRunSchema.parse({
     runId: t.runId,
     deploymentId: t.deploymentId,
@@ -545,7 +557,7 @@ const memoryRepo = (t: BoatExecutionTarget): BoatRunRepo["Service"] => {
 
 interface Core {
   readonly executor: BoatExecution["Service"];
-  readonly repo: BoatRunRepo["Service"];
+  readonly repo: MemoryRuns;
   readonly transport: BoatGuestTransport;
   readonly probe: { healthy: boolean };
 }
@@ -581,6 +593,9 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(BoatRunRepo, repo),
+            Layer.succeed(BoatRunCreateRepo, repo),
+            Layer.succeed(BoatRunLaunchRepo, repo),
+            Layer.succeed(BoatRunDeletionRepo, repo),
             Layer.succeed(BoatGuestTransportService, transport),
             credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
           ),
@@ -724,6 +739,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(BoatRunRepo, c.repo),
+              Layer.succeed(BoatRunLaunchRepo, c.repo),
               Layer.succeed(BoatGuestTransportService, {
                 ...lossy,
                 probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),

@@ -633,12 +633,24 @@ export {
   type BoatInstallRepoService,
 } from "./repositories/boat-accounts/install/service.js";
 export * as BoatInstallRepoLayer from "./repositories/boat-accounts/install/layer.js";
+export { BoatRunStoreError } from "./repositories/boat-runs/shared.js";
+export { BoatRunRepo, type BoatRunRepoService } from "./repositories/boat-runs/run/service.js";
+export * as BoatRunRepoLayer from "./repositories/boat-runs/run/layer.js";
 export {
-  BoatRunRepo,
-  BoatRunRepoLive,
-  BoatRunStoreError,
-  type BoatRunRepoService,
-} from "./repositories/boat-runs.js";
+  BoatRunCreateRepo,
+  type BoatRunCreateRepoService,
+} from "./repositories/boat-runs/create/service.js";
+export * as BoatRunCreateRepoLayer from "./repositories/boat-runs/create/layer.js";
+export {
+  BoatRunLaunchRepo,
+  type BoatRunLaunchRepoService,
+} from "./repositories/boat-runs/launch/service.js";
+export * as BoatRunLaunchRepoLayer from "./repositories/boat-runs/launch/layer.js";
+export {
+  BoatRunDeletionRepo,
+  type BoatRunDeletionRepoService,
+} from "./repositories/boat-runs/deletion/service.js";
+export * as BoatRunDeletionRepoLayer from "./repositories/boat-runs/deletion/layer.js";
 export {
   BoatTunnelRepo,
   BoatTunnelStoreError,

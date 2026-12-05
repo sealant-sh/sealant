@@ -2,7 +2,12 @@
  * A Boat launch and the fakes of the owners one account's adapter runs on: enough for the adapter's
  * own decisions (what it pushes, when it stops, what it answers), with no Boat and no database.
  */
-import { BoatRunRepo, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo } from "@sealant/db";
+import {
+  BoatRunRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceRuntimeInstanceRepo,
+  BoatRunLaunchRepo,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
 import {
@@ -199,6 +204,7 @@ export const fakeAdapterServices = (
       BoatRunRepo,
       fakeService<BoatRunRepo["Service"]>({ get: () => Effect.succeed(undefined), ...fakes.runs }),
     ),
+    Layer.succeed(BoatRunLaunchRepo, fakeService<BoatRunLaunchRepo["Service"]>({})),
     Layer.succeed(WorkspaceCaptureDrainRepo, fakeService<WorkspaceCaptureDrainRepo["Service"]>({})),
     logged === undefined
       ? Layer.empty

@@ -1,10 +1,10 @@
 import type { CredentialCipher } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
+  BoatRunRepoLayer,
 } from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 import type { BoatExecutionTarget } from "@sealant/validators";
@@ -170,7 +170,11 @@ export const boatControlMaterialLayer: Layer.Layer<
   SealantDB | CredentialCipher | BoatAllocationProvider
 > = boatControlMaterialLayerNoDeps.pipe(
   Layer.provide(
-    Layer.mergeAll(boatSealedExecutionLayer, BoatRunRepoLive, WorkspaceRuntimeInstanceRepoLive),
+    Layer.mergeAll(
+      boatSealedExecutionLayer,
+      BoatRunRepoLayer.layer,
+      WorkspaceRuntimeInstanceRepoLive,
+    ),
   ),
 );
 

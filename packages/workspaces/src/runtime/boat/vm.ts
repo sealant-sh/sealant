@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 
 import type { BoatFailureKind } from "@sealant/api-contracts";
-import { BoatRunRepo, BoatRunRepoLive, BoatRunStoreError, type SealantDB } from "@sealant/db";
+import {
+  BoatRunRepo,
+  BoatRunStoreError,
+  type SealantDB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+} from "@sealant/db";
 import {
   boatExecutionTargetSchema,
   boatRunInputSchema,
@@ -356,9 +365,11 @@ const manifestOf = (input: BoatRunInput) => {
 const make: Effect.Effect<
   BoatVmService,
   never,
-  BoatRunRepo | BoatAllocationProvider | BoatExecution
+  BoatRunRepo | BoatRunCreateRepo | BoatRunLaunchRepo | BoatAllocationProvider | BoatExecution
 > = Effect.gen(function* () {
   const runs = yield* BoatRunRepo;
+  const creates = yield* BoatRunCreateRepo;
+  const launches = yield* BoatRunLaunchRepo;
   const { api, deploymentId, accountId } = yield* BoatAllocationProvider;
   /** The run is this account's: created under it, so every call for it uses this key. */
   const ours = (run: { readonly deploymentId: string; readonly accountId: string | null }) =>
@@ -389,7 +400,7 @@ const make: Effect.Effect<
     if (read.ok) {
       if (read.value.id !== id.data || !boatRunMatches(run, read.value))
         return { kind: "unknown", reason: "foreign" } as const;
-      const seen = yield* runs.seen(run.runId, id.data, !CREATING.has(read.value.state));
+      const seen = yield* creates.seen(run.runId, id.data, !CREATING.has(read.value.state));
       // Another observer may have committed absence while this read was in flight; it stands.
       return seen.absentAt !== null
         ? absence(seen)
@@ -398,7 +409,7 @@ const make: Effect.Effect<
     if (!notFound(read.error))
       return { kind: "unknown", reason: "unreadable", error: read.error } as const;
     // A 404 before Boat ever reported the VM past creation may be Boat not yet able to read it.
-    const recorded = yield* runs.recordNotFound(run.runId, id.data);
+    const recorded = yield* creates.recordNotFound(run.runId, id.data);
     return recorded.absentAt !== null
       ? absence(recorded)
       : ({ kind: "unknown", reason: "creating", error: read.error } as const);
@@ -419,7 +430,7 @@ const make: Effect.Effect<
     if (["held", "deleting", "deleted"].includes(phase) && !unresolved)
       return yield* Effect.fail(new BoatAllocationError("allocation-held"));
     if (phase === "reserved" && !(yield* runs.isActive(runId))) {
-      yield* runs.hold(runId, "run-stopped");
+      yield* creates.hold(runId, "run-stopped");
       return yield* Effect.fail(new BoatAllocationError("allocation-held"));
     }
     if (phase !== "reserved" && phase !== "issued" && !unresolved) return run;
@@ -462,7 +473,7 @@ const make: Effect.Effect<
       )
         return yield* Effect.fail(new BoatAllocationError("source-mismatch"));
       // Only the winner of this statement may issue create. Redelivery after it only discovers.
-      yield* runs.issueCreate(runId);
+      yield* creates.issueCreate(runId);
       const reply = yield* traced("create", providerReply("create", create)).pipe(
         Effect.orElseSucceed(() => undefined),
       );
@@ -474,7 +485,7 @@ const make: Effect.Effect<
         // replay first (the run was stopped, or this launch's lease lapsed, while create was out):
         // that replay may make the VM once Boat releases the key, and the run stays tracked.
         if (reply !== undefined && firstCreateRejected(reply.error)) {
-          yield* runs.recordFirstCreateRefused(runId);
+          yield* creates.recordFirstCreateRefused(runId);
           return yield* Effect.fail(new BoatAllocationError("provider-unavailable", diagnostic));
         }
         // Boat may have accepted it (a lost reply, a 5xx). The launch keeps its row: its next
@@ -483,7 +494,7 @@ const make: Effect.Effect<
       }
       if (!boatRunMatches(run, reply.value))
         return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
-      return yield* runs.adopt(runId, reply.value.id);
+      return yield* creates.adopt(runId, reply.value.id);
     }
     const discovered = yield* traced(
       "discover",
@@ -503,7 +514,8 @@ const make: Effect.Effect<
       ];
       if (conflictingSandboxes.length < 2 || conflictingSandboxes.length > 200)
         return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
-      if (phase === "issued") yield* runs.hold(runId, "allocation-conflict", conflictingSandboxes);
+      if (phase === "issued")
+        yield* creates.hold(runId, "allocation-conflict", conflictingSandboxes);
       return yield* Effect.fail(new BoatAllocationError("allocation-held"));
     }
     if (discovered.kind === "unknown" && discovered.reason === "inventory-unavailable")
@@ -523,7 +535,7 @@ const make: Effect.Effect<
       // an issue time in the future (which the table refuses) never allows a replay.
       const age = yield* runs.createAgeMs(runId);
       if (age === undefined || age < 0 || age >= BOAT_CREATE_REPLAY_WINDOW_MS) {
-        if (phase === "issued") yield* runs.hold(runId, "create-unresolved");
+        if (phase === "issued") yield* creates.hold(runId, "create-unresolved");
         return yield* Effect.fail(
           new BoatAllocationError("allocation-held", {
             step: "discover",
@@ -540,7 +552,7 @@ const make: Effect.Effect<
       // refusal of the first create recorded meanwhile stops it, and once marked that refusal no
       // longer records absence. Whichever commits first wins, so the run is never recorded absent
       // while a replay may make its VM.
-      const marked = yield* runs.markReplay(runId);
+      const marked = yield* creates.markReplay(runId);
       if (marked.absentAt !== null)
         return yield* Effect.fail(
           new BoatAllocationError("allocation-held", {
@@ -560,7 +572,7 @@ const make: Effect.Effect<
       ) {
         // A definite refusal of this key: an earlier acceptance would have been replayed, so
         // Boat holds no VM for the launch.
-        yield* runs.recordNeverCreated(runId);
+        yield* creates.recordNeverCreated(runId);
         return yield* Effect.fail(
           new BoatAllocationError("allocation-held", boatLaunchDiagnostic(replay.error, "create")),
         );
@@ -576,7 +588,7 @@ const make: Effect.Effect<
     }
     if (!boatRunMatches(run, sandbox))
       return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
-    return yield* runs.adopt(runId, sandbox.id);
+    return yield* creates.adopt(runId, sandbox.id);
   });
 
   /** A launch's drive: the VM on record, read from Boat, bound to its current boot, exchanged. */
@@ -635,7 +647,7 @@ const make: Effect.Effect<
       observed.snapshots !== true ||
       observed.monitoring !== false
     ) {
-      if (run.target === null) yield* runs.hold(run.runId, "lifetime-unverified");
+      if (run.target === null) yield* creates.hold(run.runId, "lifetime-unverified");
       return yield* Effect.fail(
         new BoatAllocationError("allocation-held", {
           ...observationDiagnostic,
@@ -693,7 +705,7 @@ const make: Effect.Effect<
     if (run.target !== null && run.target.bootId !== bootId)
       return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
     if (run.target === null)
-      run = yield* runs.bind(
+      run = yield* launches.bind(
         run.runId,
         boatExecutionTargetSchema.parse({
           deploymentId,
@@ -857,11 +869,11 @@ const make: Effect.Effect<
     const manifestDigest = yield* attempt(() => manifestOf(input));
     const existing = yield* runs.get(input.consumer.runId);
     if (existing === undefined) {
-      yield* runs.reserve(input, manifestDigest);
+      yield* creates.reserve(input, manifestDigest);
       return yield* prepared(input);
     }
     // Retries may not substitute another source, scope, workspace or launch.
-    if (!(yield* runs.sameLaunch(input, manifestDigest)))
+    if (!(yield* creates.sameLaunch(input, manifestDigest)))
       return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
     return yield* prepared(input);
   });
@@ -923,11 +935,19 @@ const make: Effect.Effect<
 export const boatVmLayerNoDeps: Layer.Layer<
   BoatVm,
   never,
-  BoatRunRepo | BoatAllocationProvider | BoatExecution
+  BoatRunRepo | BoatRunCreateRepo | BoatRunLaunchRepo | BoatAllocationProvider | BoatExecution
 > = Layer.effect(BoatVm, make);
 /** Owns its repository. The worker supplies the already composed exchange owner. */
 export const boatVmLayer: Layer.Layer<
   BoatVm,
   never,
   SealantDB | BoatAllocationProvider | BoatExecution
-> = boatVmLayerNoDeps.pipe(Layer.provide(BoatRunRepoLive));
+> = boatVmLayerNoDeps.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
+      BoatRunLaunchRepoLayer.layer,
+    ),
+  ),
+);

@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   NativePublicationRepoLive,
   SealantDB,
   WorkspaceCaptureDrainRepoLive,
@@ -13,6 +12,10 @@ import {
   user,
   workspaceAttempts,
   type DB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -248,7 +251,10 @@ const test = async (
       ),
     );
     const Stores = Layer.mergeAll(
-      BoatRunRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
+      BoatRunLaunchRepoLayer.layer,
+      BoatRunDeletionRepoLayer.layer,
       NativePublicationRepoLive,
       WorkspaceRuntimeInstanceRepoLive,
       WorkspaceCaptureDrainRepoLive,

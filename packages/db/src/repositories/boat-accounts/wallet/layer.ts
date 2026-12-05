@@ -30,7 +30,7 @@ import { BoatWalletRepo, type BoatWalletRepoService } from "./service.js";
 export const make: Effect.Effect<BoatWalletRepo["Service"], never, SealantDB> = Effect.gen(
   function* () {
     const db = yield* SealantDB;
-    const { locateImage, lockOwner, ownerDeployment } = makeQueries(db);
+    const { lockOwner, ownerDeployment, locateImage } = makeQueries(db);
 
     const changeOrganization = Effect.fnUntraced(function* (
       owner: BoatWalletOwner,

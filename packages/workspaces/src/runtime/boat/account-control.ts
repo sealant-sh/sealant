@@ -3,8 +3,8 @@ import {
   type BoatInstallRepo,
   BoatInstallRepoLayer,
   BoatRunRepo,
-  BoatRunRepoLive,
   SealantDB,
+  BoatRunRepoLayer,
 } from "@sealant/db";
 import { Context, Effect, Layer, RcMap, type Scope } from "effect";
 
@@ -158,4 +158,6 @@ export const layer: Layer.Layer<
   BoatRunControl,
   never,
   SealantDB | CredentialCipher | BoatRunControlSettings
-> = layerNoDeps.pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatInstallRepoLayer.layer)));
+> = layerNoDeps.pipe(
+  Layer.provide(Layer.mergeAll(BoatRunRepoLayer.layer, BoatInstallRepoLayer.layer)),
+);

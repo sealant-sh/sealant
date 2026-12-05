@@ -3,10 +3,16 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   boatTunnelRepoLayer,
   makeSealantDBLayer,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
 } from "@sealant/db";
 import { withDatabaseBeforeMigration } from "@sealant/db/testing/workspace-publications";
 import {
@@ -308,6 +314,9 @@ const upgraded = async <A>(
   url: string,
   run: (services: {
     readonly repo: BoatRunRepo["Service"];
+    readonly creates: BoatRunCreateRepo["Service"];
+    readonly launches: BoatRunLaunchRepo["Service"];
+    readonly deletions: BoatRunDeletionRepo["Service"];
     readonly tunnels: BoatTunnelRepo["Service"];
     readonly executor: BoatExecution["Service"];
   }) => Promise<A>,
@@ -315,12 +324,24 @@ const upgraded = async <A>(
   Effect.runPromise(
     Effect.gen(function* () {
       const repo = yield* BoatRunRepo;
+      const creates = yield* BoatRunCreateRepo;
+      const launches = yield* BoatRunLaunchRepo;
+      const deletions = yield* BoatRunDeletionRepo;
       const tunnels = yield* BoatTunnelRepo;
       const executor = yield* BoatExecution;
-      return yield* Effect.promise(() => run({ repo, tunnels, executor }));
+      return yield* Effect.promise(() =>
+        run({ repo, creates, launches, deletions, tunnels, executor }),
+      );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(boatExecutionLayer, BoatRunRepoLive, boatTunnelRepoLayer).pipe(
+        Layer.mergeAll(
+          boatExecutionLayer,
+          BoatRunRepoLayer.layer,
+          BoatRunCreateRepoLayer.layer,
+          BoatRunLaunchRepoLayer.layer,
+          BoatRunDeletionRepoLayer.layer,
+          boatTunnelRepoLayer,
+        ).pipe(
           Layer.provide(
             Layer.mergeAll(
               makeSealantDBLayer(url),
@@ -436,7 +457,7 @@ describe.runIf(databaseUrl !== undefined)(
           observation: present,
         });
         await upgrade();
-        await upgraded(url, async ({ repo, tunnels, executor }) => {
+        await upgraded(url, async ({ repo, tunnels, executor, launches }) => {
           const read = carried(repo);
           const opens = (seeded: Seeded) => Effect.runPromise(executor.verifyBearer(seeded.runId));
 
@@ -537,7 +558,7 @@ describe.runIf(databaseUrl !== undefined)(
           });
           await opens(issued);
           // The fence the recovery takes says a daemon may have run on it.
-          expect(await Effect.runPromise(repo.fence(issued.runId))).toMatchObject({
+          expect(await Effect.runPromise(launches.fence(issued.runId))).toMatchObject({
             launchIssuedAt: instant,
             sealedControl: issued.sealedControl,
           });
@@ -563,6 +584,7 @@ describe.runIf(databaseUrl !== undefined)(
               Effect.provide(
                 Layer.mergeAll(
                   Layer.succeed(BoatRunRepo, repo),
+                  Layer.succeed(BoatRunLaunchRepo, launches),
                   Layer.succeed(BoatExecution, executor),
                   Logger.layer([Logger.make(({ message }) => void logged.push(String(message)))]),
                 ),
@@ -624,7 +646,7 @@ describe.runIf(databaseUrl !== undefined)(
           },
         });
         await upgrade();
-        await upgraded(url, async ({ repo }) => {
+        await upgraded(url, async ({ repo, creates }) => {
           const read = carried(repo);
           expect(await read(reserved)).toMatchObject({
             vm: "reserved",
@@ -699,15 +721,15 @@ describe.runIf(databaseUrl !== undefined)(
           // its first replay, and from then on a refusal of its first create records nothing.
           for (const unmarked of [reserved, issued, undated, unresolved, refused])
             expect((await read(unmarked)).run.replayIssuedAt).toBeNull();
-          expect(await Effect.runPromise(repo.markReplay(issued.runId))).toMatchObject({
+          expect(await Effect.runPromise(creates.markReplay(issued.runId))).toMatchObject({
             replayIssuedAt: instant,
             absentAt: null,
           });
           expect(
-            await Effect.runPromise(repo.recordFirstCreateRefused(issued.runId)),
+            await Effect.runPromise(creates.recordFirstCreateRefused(issued.runId)),
           ).toMatchObject({ replayIssuedAt: instant, absentAt: null, absentBasis: null });
           // A carried run already recorded absent is never marked: no replay goes out for it.
-          expect(await Effect.runPromise(repo.markReplay(refused.runId))).toMatchObject({
+          expect(await Effect.runPromise(creates.markReplay(refused.runId))).toMatchObject({
             replayIssuedAt: null,
             absentBasis: "never-created",
           });
@@ -795,7 +817,7 @@ describe.runIf(databaseUrl !== undefined)(
           observation: { presence: "absent", basis: "not-found" },
         });
         await upgrade();
-        await upgraded(url, async ({ repo, tunnels, executor }) => {
+        await upgraded(url, async ({ repo, tunnels, executor, launches, deletions }) => {
           const read = carried(repo);
           const slot = async (seeded: Seeded) =>
             (await Effect.runPromise(tunnels.get(seeded.runId)))?.released === true;
@@ -821,10 +843,10 @@ describe.runIf(databaseUrl !== undefined)(
             });
           // An operation on record is never claimed over: it is polled, and no second DELETE goes.
           expect(
-            await Effect.runPromise(repo.claimDeletion(deleting.runId, 180_000)),
+            await Effect.runPromise(deletions.claimDeletion(deleting.runId, 180_000)),
           ).toBeUndefined();
           expect(
-            await Effect.runPromise(repo.claimDeletion(legacy.runId, 180_000)),
+            await Effect.runPromise(deletions.claimDeletion(legacy.runId, 180_000)),
           ).toBeUndefined();
           expect(await read(unbound)).toMatchObject({
             vm: "deleting",
@@ -876,8 +898,9 @@ describe.runIf(databaseUrl !== undefined)(
           const { unopened, checked } = await Effect.runPromise(
             verifyBoatBearers(DEPLOYMENT).pipe(
               Effect.provide(
-                Layer.merge(
+                Layer.mergeAll(
                   Layer.succeed(BoatRunRepo, repo),
+                  Layer.succeed(BoatRunLaunchRepo, launches),
                   Layer.succeed(BoatExecution, executor),
                 ),
               ),

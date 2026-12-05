@@ -4,7 +4,6 @@ import { isDeepStrictEqual } from "node:util";
 import type { CredentialCipher } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   BoatTunnelStoreError,
   boatTunnelRepoLayer,
@@ -12,6 +11,7 @@ import {
   ResourceInstanceRepoLive,
   type ResourceWorkspaceLink,
   type SealantDB,
+  BoatRunRepoLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase, type BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect, Layer, Semaphore } from "effect";
@@ -596,7 +596,7 @@ export const boatResourcesLayer: Layer.Layer<
 > = boatResourcesLayerNoDeps.pipe(
   Layer.provide(
     Layer.mergeAll(
-      BoatRunRepoLive,
+      BoatRunRepoLayer.layer,
       boatTunnelRepoLayer,
       ResourceInstanceRepoLive,
       boatTunnelCredentialsLayer,

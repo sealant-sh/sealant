@@ -1,6 +1,5 @@
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   NativePublicationRepo,
   NativePublicationRepoLive,
   WorkspaceCaptureDrainRepo,
@@ -9,6 +8,9 @@ import {
   WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
   type WorkspaceRuntimeInstanceStopReason,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunCreateRepo,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer } from "effect";
@@ -135,6 +137,7 @@ export const boatConvergenceObligations = (
 
 type Dependencies =
   | BoatRunRepo
+  | BoatRunCreateRepo
   | NativePublicationRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceCaptureDrainRepo
@@ -144,6 +147,7 @@ type Dependencies =
 const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Effect.gen(
   function* () {
     const runs = yield* BoatRunRepo;
+    const creates = yield* BoatRunCreateRepo;
     const catalog = yield* NativePublicationRepo;
     const runtimes = yield* WorkspaceRuntimeInstanceRepo;
     const canonical = yield* WorkspaceCaptureDrainRepo;
@@ -283,7 +287,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           // sealant's own record. Anything else without a VM is a launch still resolving its
           // create, which the VM sweep owns.
           if (run.heldReason !== "run-stopped") return "skipped" as const;
-          ended = yield* runs.recordNeverCreated(runId);
+          ended = yield* creates.recordNeverCreated(runId);
         }
         // Boat holds no VM for the launch, by its own word or because it was never asked.
         const cleaned = yield* removal.cleanup(ended);
@@ -404,7 +408,8 @@ export const boatConvergenceLayer: Layer.Layer<
   Layer.provide(
     Layer.mergeAll(
       boatRemovalLayer,
-      BoatRunRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
       NativePublicationRepoLive,
       WorkspaceCaptureDrainRepoLive,
       WorkspaceRuntimeInstanceRepoLive,

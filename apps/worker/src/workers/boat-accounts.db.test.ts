@@ -10,7 +10,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
-  BoatRunRepoLive,
   NativePublicationRepo,
   NativePublicationRepoLive,
   SealantDB,
@@ -30,6 +29,13 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
   BoatInstallRepo,
+  BoatRunRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import {
   boatRunSeedRows,
@@ -80,6 +86,9 @@ type TestRepos =
   | BoatObjectWalletRepo
   | BoatInstallRepo
   | BoatRunRepo
+  | BoatRunCreateRepo
+  | BoatRunLaunchRepo
+  | BoatRunDeletionRepo
   | NativePublicationRepo;
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
@@ -324,7 +333,10 @@ const withAccounts = async (
                 BoatWalletRepoLayer.layer,
                 BoatObjectWalletRepoLayer.layer,
                 BoatInstallRepoLayer.layer,
-                BoatRunRepoLive,
+                BoatRunRepoLayer.layer,
+                BoatRunCreateRepoLayer.layer,
+                BoatRunLaunchRepoLayer.layer,
+                BoatRunDeletionRepoLayer.layer,
                 NativePublicationRepoLive,
               ),
             ),
@@ -1167,7 +1179,10 @@ describe.skipIf(DATABASE_URL === undefined)(
                     BoatWalletRepoLayer.layer,
                     BoatObjectWalletRepoLayer.layer,
                     BoatInstallRepoLayer.layer,
-                    BoatRunRepoLive,
+                    BoatRunRepoLayer.layer,
+                    BoatRunCreateRepoLayer.layer,
+                    BoatRunLaunchRepoLayer.layer,
+                    BoatRunDeletionRepoLayer.layer,
                     NativePublicationRepoLive,
                   ),
                 ),

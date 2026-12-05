@@ -78,7 +78,6 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
           | BoatWalletRepo
           | BoatObjectWalletRepo
           | BoatInstallRepo
-          | BoatInstallRepo
         >,
       ) =>
         Effect.runPromise(

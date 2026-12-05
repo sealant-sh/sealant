@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { BoatRunRepo, BoatRunRepoLive, type SealantDB } from "@sealant/db";
+import { BoatRunRepo, type SealantDB, BoatRunRepoLayer } from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Clock, Context, Effect, Layer, Redacted, Schedule } from "effect";
 
@@ -173,4 +173,4 @@ export const boatReadinessLayer: Layer.Layer<
   BoatReadiness,
   never,
   SealantDB | BoatExecution | BoatResources
-> = boatReadinessLayerNoDeps.pipe(Layer.provide(BoatRunRepoLive));
+> = boatReadinessLayerNoDeps.pipe(Layer.provide(BoatRunRepoLayer.layer));

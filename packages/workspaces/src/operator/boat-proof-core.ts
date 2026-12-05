@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   boatTunnelRepoLayer,
   NativePublicationRepo,
@@ -16,6 +15,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
+  BoatRunRepoLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -42,7 +42,7 @@ export const makeBoatProofCore = (input: {
 }) => {
   const DB = makeSealantDBLayer(input.databaseUrl);
   const Repos = Layer.mergeAll(
-    BoatRunRepoLive,
+    BoatRunRepoLayer.layer,
     boatTunnelRepoLayer,
     NativePublicationRepoLive,
     WorkspaceAttemptRepoLive,

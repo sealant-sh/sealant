@@ -1,7 +1,12 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { BoatRunRepo, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo } from "@sealant/db";
+import {
+  BoatRunRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceRuntimeInstanceRepo,
+  BoatRunLaunchRepo,
+} from "@sealant/db";
 import {
   boatLaunchSupport,
   nativeArtifactConsumerSchema,
@@ -99,6 +104,7 @@ export type BoatAdapterServices =
   | BoatExecution
   | BoatRemoval
   | BoatRunRepo
+  | BoatRunLaunchRepo
   | WorkspaceCaptureDrainRepo
   | WorkspaceRuntimeInstanceRepo;
 
@@ -527,6 +533,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     const result = await this.#run(
       Effect.gen(function* () {
         const runs = yield* BoatRunRepo;
+        const launches = yield* BoatRunLaunchRepo;
         const run = yield* runs.getBySandbox({ deploymentId, sandboxId });
         if (run === undefined)
           return unsupported(
@@ -557,7 +564,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         const execution = yield* BoatExecution;
         // The durable fence against the push: one statement, which says whether a push was issued
         // before it. Once fenced, no launch is ever pushed.
-        const fenced = yield* runs.fence(run.runId);
+        const fenced = yield* launches.fence(run.runId);
         if (fenced.launchIssuedAt === null)
           return nothingToSave(
             `no launch was ever pushed to the agent of Boat VM ${sandboxId}, so no daemon ran on it`,

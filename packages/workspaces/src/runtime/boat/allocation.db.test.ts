@@ -9,7 +9,6 @@ import {
 } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   type BoatTunnelStoreError,
   DatabaseTransactionLive,
@@ -32,6 +31,13 @@ import {
   workspaceAttempts,
   schema,
   type DB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -593,6 +599,9 @@ const test = async (
       afterFreeze: (outcome: "frozen" | BoatTunnelStoreError["code"]) => void;
     };
     repo: BoatRunRepo["Service"];
+    creates: BoatRunCreateRepo["Service"];
+    launches: BoatRunLaunchRepo["Service"];
+    deletions: BoatRunDeletionRepo["Service"];
     catalog: NativePublicationRepo["Service"];
     runtimes: WorkspaceRuntimeInstanceRepo["Service"];
     provider: ProviderFixture;
@@ -610,7 +619,10 @@ const test = async (
     const DBLayer = makeSealantDBLayer(url);
     const Repos = Layer.mergeAll(
       NativePublicationRepoLive,
-      BoatRunRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
+      BoatRunLaunchRepoLayer.layer,
+      BoatRunDeletionRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
       boatTunnelRepoLayer,
       WorkspaceCaptureDrainRepoLive,
@@ -620,6 +632,9 @@ const test = async (
         const db = yield* SealantDB;
         const catalog = yield* NativePublicationRepo;
         const repo = yield* BoatRunRepo;
+        const creates = yield* BoatRunCreateRepo;
+        const launches = yield* BoatRunLaunchRepo;
+        const deletions = yield* BoatRunDeletionRepo;
         const runtimes = yield* WorkspaceRuntimeInstanceRepo;
         const tunnels = yield* BoatTunnelRepo;
         const captureRepo = yield* WorkspaceCaptureDrainRepo;
@@ -802,6 +817,9 @@ const test = async (
                       ),
                   }),
                   Layer.succeed(BoatRunRepo, repo),
+                  Layer.succeed(BoatRunCreateRepo, creates),
+                  Layer.succeed(BoatRunLaunchRepo, launches),
+                  Layer.succeed(BoatRunDeletionRepo, deletions),
                   Layer.succeed(BoatTunnelRepo, {
                     ...tunnels,
                     get: (id) =>
@@ -846,6 +864,9 @@ const test = async (
                     Layer.succeed(BoatExecution, executor),
                     Layer.succeed(BoatRemoval, removal),
                     Layer.succeed(BoatRunRepo, repo),
+                    Layer.succeed(BoatRunCreateRepo, creates),
+                    Layer.succeed(BoatRunLaunchRepo, launches),
+                    Layer.succeed(BoatRunDeletionRepo, deletions),
                     Layer.succeed(WorkspaceCaptureDrainRepo, captureRepo),
                     Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
                   ),
@@ -881,6 +902,9 @@ const test = async (
             pin,
             tunnelCalls,
             repo,
+            creates,
+            launches,
+            deletions,
             catalog,
             runtimes,
             provider,
@@ -994,7 +1018,8 @@ const stopFailure = (stop: Promise<unknown>) =>
     (error: unknown) => error,
   );
 /** Reserves the run's row, as a launch does before it issues create. */
-const reserve = (s: AllocationFixture) => execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+const reserve = (s: AllocationFixture) =>
+  execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
 
 /** The launch material a test pushes: a capture-sourced boot environment and no secrets. */
 const launchMaterial = (): BoatLaunchMaterial => ({
@@ -1626,7 +1651,7 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
         await execute(s.runtimes.markStopRequested({ runId: f.input.runId, stopReason: "user" }));
         // The first DELETE of a bound VM is claimed only once nothing can start on it.
         await expect(
-          execute(s.repo.claimDeletion(f.input.runId, BOAT_REMOVAL_CLAIM_MS)),
+          execute(s.deletions.claimDeletion(f.input.runId, BOAT_REMOVAL_CLAIM_MS)),
         ).rejects.toThrow("binding-conflict");
         // Run 7: operator already deleted the exact VM. Reconcile must settle without DELETE.
         s.provider.sandboxMissing = true;
@@ -1726,7 +1751,7 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
       await execute(s.executor.recordIsolation(target, ISOLATION));
       // Models the durable issuance boundary before its network response, using the repository's
       // own statement.
-      await execute(s.repo.issueLaunch(target.runId));
+      await execute(s.launches.issueLaunch(target.runId));
       await execute(s.runtimes.markStopRequested({ runId: target.runId, stopReason: "user" }));
       // The push may have reached the agent: the launch is held, never aborted, and with nothing
       // confirmed saved the VM is kept.
@@ -3111,7 +3136,7 @@ describe.runIf(databaseUrl !== undefined)(
         await reserve(s);
         await execute(corruptBoatRun(s.db, s.input.consumer.runId, MALFORMED));
         const second = await execute(seed(s.db, s.catalog));
-        await execute(s.repo.reserve(second, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.reserve(second, AGENT_MANIFEST_DIGEST));
         const sweep = await execute(s.resourceOwner.reconcile({ limit: 2 }));
         expect(sweep.entries).toContainEqual({
           runId: s.input.consumer.runId,
@@ -3342,8 +3367,8 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("resolves an issued create with no VM identity by replaying it under the same key (audit S4)", () =>
       test(async (s) => {
-        const record = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
-        const issued = await execute(s.repo.issueCreate(record.runId));
+        const record = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        const issued = await execute(s.creates.issueCreate(record.runId));
         // An inventory Boat cannot list proves nothing: no replay, the pin stays.
         s.provider.inventoryUnavailable = true;
         expect((await execute(s.allocations.reconcile({ limit: 20 }))).entries[0]?.outcome).toBe(
@@ -3368,10 +3393,10 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("admits only one create issuer under a deterministic same-record race", () =>
       test(async (s) => {
-        const record = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        const record = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         const results = await Promise.allSettled([
-          execute(s.repo.issueCreate(record.runId)),
-          execute(s.repo.issueCreate(record.runId)),
+          execute(s.creates.issueCreate(record.runId)),
+          execute(s.creates.issueCreate(record.runId)),
         ]);
         expect(results.filter((result) => result.status === "fulfilled")).toHaveLength(1);
         expect(results.filter((result) => result.status === "rejected")).toHaveLength(1);
@@ -3381,7 +3406,7 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("refuses changed source, scope, launch identity and publication before provider effects", () =>
       test(async (s) => {
-        await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         for (const input of [
           { ...s.input, launchAttemptId: "other" },
           { ...s.input, scope: { kind: "owner" as const, ownerUserId: "other" } },
@@ -3410,8 +3435,8 @@ describe.runIf(databaseUrl !== undefined)(
             launchLeaseMs: 300_000,
           }),
         );
-        const record = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
-        expect(await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST))).toEqual(record);
+        const record = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        expect(await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST))).toEqual(record);
         const after = await execute(s.runtimes.getRuntimeInstanceByRunId(s.input.consumer.runId));
         expect(after).toEqual(before);
         expect(after?.launchOwner).toBe(owner);
@@ -3432,7 +3457,7 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("never creates a reservation stopped before issuance", () =>
       test(async (s) => {
-        await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         await execute(
           s.runtimes.markStopRequested({ runId: s.input.consumer.runId, stopReason: "user" }),
         );
@@ -3446,7 +3471,7 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("refuses issuance when the catalog quarantines the source after reservation", () =>
       test(async (s) => {
-        await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         await execute(s.catalog.rejectReady(s.input.publication, "fixture-refusal"));
         await expect(execute(s.allocations.prepare(s.input))).rejects.toThrow("pin-unavailable");
         expect(await vmOf(s, s.input.consumer.runId)).toMatchObject({
@@ -3591,8 +3616,8 @@ describe.runIf(databaseUrl !== undefined)(
         await reserve(s);
         await execute(corruptBoatRun(s.db, s.input.consumer.runId, MALFORMED));
         const nextInput = await execute(seed(s.db, s.catalog));
-        const next = await execute(s.repo.reserve(nextInput, AGENT_MANIFEST_DIGEST));
-        await execute(s.repo.issueCreate(next.runId));
+        const next = await execute(s.creates.reserve(nextInput, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.issueCreate(next.runId));
         s.provider.inventoryUnavailable = true;
         const sweep = await execute(s.allocations.reconcile({ limit: 2 }));
         expect(sweep.entries).toContainEqual({
@@ -3625,7 +3650,7 @@ describe.runIf(databaseUrl !== undefined)(
         };
         // Its create was issued and nothing is known of it: the sweep replays it under its key.
         await reserve(s);
-        await execute(s.repo.issueCreate(s.input.consumer.runId));
+        await execute(s.creates.issueCreate(s.input.consumer.runId));
         try {
           const sweep = await execute(
             Effect.gen(function* () {
@@ -3656,8 +3681,8 @@ describe.runIf(databaseUrl !== undefined)(
       }));
     it("wraps only after the last cursor page", () =>
       test(async (s) => {
-        const record = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
-        await execute(s.repo.issueCreate(record.runId));
+        const record = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.issueCreate(record.runId));
         s.provider.inventoryUnavailable = true;
         const first = await execute(s.allocations.reconcile({ limit: 1 }));
         expect(first.next).toBe(s.input.consumer.runId);
@@ -3685,8 +3710,8 @@ const observedLaunch = async (
   if (!api.ok) throw api.error;
   // The VM owner over the recorded Boat: the only reader of presence.
   const observer = await recordedVm(s, api.value);
-  const reserved = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
-  const issued = await execute(s.repo.issueCreate(reserved.runId));
+  const reserved = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
+  const issued = await execute(s.creates.issueCreate(reserved.runId));
   const ownership = BoatOwnership.parse({
     ...s.input,
     ...s.input.consumer,
@@ -3701,7 +3726,7 @@ const observedLaunch = async (
   });
   if (!created.ok) throw created.error;
   expect(created.value.state).toBe("provisioned");
-  const allocation = await execute(s.repo.adopt(issued.runId, created.value.id));
+  const allocation = await execute(s.creates.adopt(issued.runId, created.value.id));
   await execute(
     recordRetainedBoatLaunch(s.db, {
       runId: s.input.consumer.runId,
@@ -3845,7 +3870,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
         expect(await execute(o.observer.observe(o.allocation))).toMatchObject({ kind: "absent" });
         expect(o.boat.requests).toHaveLength(reads);
         await expect(
-          execute(s.repo.seen(s.input.consumer.runId, o.sandboxId, true)),
+          execute(s.creates.seen(s.input.consumer.runId, o.sandboxId, true)),
         ).resolves.toMatchObject({ absentAt: expect.any(Date), absentBasis: "not-found" });
       } finally {
         await o.boat.close();
@@ -3862,7 +3887,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
         o.boat.beforeRead = async () => {
           o.boat.beforeRead = async () => {};
           await execute(
-            s.repo.recordDeletion(s.input.consumer.runId, {
+            s.deletions.recordDeletion(s.input.consumer.runId, {
               id: `bdop_${"a".repeat(32)}`,
               sandboxId: o.sandboxId,
               completed: true,
@@ -4101,7 +4126,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
         const allocations = await recordedAllocations(s, o);
         // A second launch whose create reply is lost and which Boat does not list yet.
         const input = await execute(seed(s.db, s.catalog));
-        const reserved = await execute(s.repo.reserve(input, AGENT_MANIFEST_DIGEST));
+        const reserved = await execute(s.creates.reserve(input, AGENT_MANIFEST_DIGEST));
         o.boat.savedSnapshots.set(input.publication.snapshot.identity.name, {
           ...input.publication.snapshot.identity,
           status: "ready",
@@ -4140,8 +4165,8 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       try {
         const allocations = await recordedAllocations(s, o);
         const input = await execute(seed(s.db, s.catalog));
-        const reserved = await execute(s.repo.reserve(input, AGENT_MANIFEST_DIGEST));
-        await execute(s.repo.issueCreate(reserved.runId));
+        const reserved = await execute(s.creates.reserve(input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.issueCreate(reserved.runId));
         await execute(
           s.runtimes.upsertRuntimeInstance({
             runId: input.consumer.runId,
@@ -4328,8 +4353,8 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       const o = await observedLaunch(s);
       try {
         const input = await execute(seed(s.db, s.catalog));
-        const reserved = await execute(s.repo.reserve(input, AGENT_MANIFEST_DIGEST));
-        await execute(s.repo.issueCreate(reserved.runId));
+        const reserved = await execute(s.creates.reserve(input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.issueCreate(reserved.runId));
         o.boat.savedSnapshots.set(input.publication.snapshot.identity.name, {
           ...input.publication.snapshot.identity,
           status: "ready",
@@ -4337,9 +4362,9 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
         // The worker dies as soon as the refusal is recorded. Recording that Boat holds no VM
         // and ending the run's VM are one statement: nothing is left between them to redo.
         const interrupted = await recordedVm(s, o.api, {
-          ...s.repo,
+          ...s.creates,
           recordNeverCreated: (runId) =>
-            s.repo.recordNeverCreated(runId).pipe(Effect.andThen(Effect.interrupt)),
+            s.creates.recordNeverCreated(runId).pipe(Effect.andThen(Effect.interrupt)),
         });
         o.boat.rejectCreate = { status: 404, code: "snapshot_not_found" };
         await execute(interrupted.reconcile({ limit: 20 })).catch(() => undefined);
@@ -4456,7 +4481,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       await execute(s.resourceOwner.prepare(target));
       await execute(s.executor.recordIsolation(target, ISOLATION));
       // sealant durably issued start; the guest's reply never came.
-      await execute(s.repo.issueLaunch(target.runId));
+      await execute(s.launches.issueLaunch(target.runId));
       await execute(s.runtimes.markStopRequested({ runId: target.runId, stopReason: "user" }));
       s.gateway.allowRemoval = true;
       const paths = await execute(s.final(["unreachable"]));
@@ -4649,7 +4674,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       try {
         const allocations = await recordedAllocations(s, o);
         const input = await execute(seed(s.db, s.catalog));
-        const reserved = await execute(s.repo.reserve(input, AGENT_MANIFEST_DIGEST));
+        const reserved = await execute(s.creates.reserve(input, AGENT_MANIFEST_DIGEST));
         o.boat.savedSnapshots.set(input.publication.snapshot.identity.name, {
           ...input.publication.snapshot.identity,
           status: "ready",
@@ -5006,7 +5031,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
     test(async (s) => {
       const runId = s.input.consumer.runId;
       // The allocation exists but Boat has not been asked for a VM yet; it is not discharged.
-      await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+      await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
       await execute(s.runtimes.upsertRuntimeInstance({ runId, adapter: "boat", status: "failed" }));
       const paths = await execute(s.final([]));
       await execute(paths.sweep({ limit: 20 }));
@@ -5022,7 +5047,7 @@ const vmsFor = (o: Awaited<ReturnType<typeof observedLaunch>>, key: string) =>
 const lostCreate = async (s: AllocationFixture, o: Awaited<ReturnType<typeof observedLaunch>>) => {
   const allocations = await recordedAllocations(s, o);
   const input = await execute(seed(s.db, s.catalog));
-  const reserved = await execute(s.repo.reserve(input, AGENT_MANIFEST_DIGEST));
+  const reserved = await execute(s.creates.reserve(input, AGENT_MANIFEST_DIGEST));
   o.boat.savedSnapshots.set(input.publication.snapshot.identity.name, {
     ...input.publication.snapshot.identity,
     status: "ready",
@@ -5154,7 +5179,7 @@ const agedIssuance = (s: AllocationFixture, id: string) =>
 const recordedVm = (
   s: AllocationFixture,
   api: HttpBoatApi,
-  repo: BoatRunRepo["Service"] = s.repo,
+  creates: BoatRunCreateRepo["Service"] = s.creates,
 ) =>
   execute(
     Effect.gen(function* () {
@@ -5164,7 +5189,9 @@ const recordedVm = (
         boatVmLayerNoDeps.pipe(
           Layer.provide(
             Layer.mergeAll(
-              Layer.succeed(BoatRunRepo, repo),
+              Layer.succeed(BoatRunRepo, s.repo),
+              Layer.succeed(BoatRunCreateRepo, creates),
+              Layer.succeed(BoatRunLaunchRepo, s.launches),
               Layer.succeed(BoatAllocationProvider, { deploymentId: "test", api }),
               Layer.succeed(BoatExecution, s.executor),
             ),
@@ -5565,7 +5592,7 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
     (_name, options, stopped) =>
       test(async (s) => {
         const target = await stopped(s);
-        const claim = () => execute(s.repo.claimDeletion(target.runId, BOAT_REMOVAL_CLAIM_MS));
+        const claim = () => execute(s.deletions.claimDeletion(target.runId, BOAT_REMOVAL_CLAIM_MS));
         const operation = {
           id: s.provider.deletionId,
           sandboxId: target.sandboxId,
@@ -5574,7 +5601,7 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
         // Still running: a launch could be adopted, so the VM is not anyone's to remove, whether
         // under a claim or under an operation.
         await expect(claim()).rejects.toThrow("binding-conflict");
-        await expect(execute(s.repo.recordDeletion(target.runId, operation))).rejects.toThrow(
+        await expect(execute(s.deletions.recordDeletion(target.runId, operation))).rejects.toThrow(
           "binding-conflict",
         );
         await execute(s.executor.hold(target));
@@ -5586,7 +5613,7 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
         expect(vmView(claimed)).toMatchObject({ phase: "deleting", removal: { kind: "issued" } });
         // A live claim is one caller's: a second call gets none.
         expect(await claim()).toBeUndefined();
-        const recorded = await execute(s.repo.recordDeletion(target.runId, operation));
+        const recorded = await execute(s.deletions.recordDeletion(target.runId, operation));
         expect(vmView(recorded)).toMatchObject({
           phase: "deleting",
           removal: { kind: "operation", completed: false },
@@ -5596,18 +5623,23 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
         expect(await claim()).toBeUndefined();
         await expect(
           execute(
-            s.repo.recordDeletion(target.runId, { ...operation, id: `bdop_${"f".repeat(32)}` }),
+            s.deletions.recordDeletion(target.runId, {
+              ...operation,
+              id: `bdop_${"f".repeat(32)}`,
+            }),
           ),
         ).rejects.toThrow("target-conflict");
         const completed = { phase: "deleted", removal: { kind: "operation", completed: true } };
         expect(
           vmView(
-            await execute(s.repo.recordDeletion(target.runId, { ...operation, completed: true })),
+            await execute(
+              s.deletions.recordDeletion(target.runId, { ...operation, completed: true }),
+            ),
           ),
         ).toMatchObject(completed);
-        expect(vmView(await execute(s.repo.recordDeletion(target.runId, operation)))).toMatchObject(
-          completed,
-        );
+        expect(
+          vmView(await execute(s.deletions.recordDeletion(target.runId, operation))),
+        ).toMatchObject(completed);
       }, options),
   );
 
@@ -6196,7 +6228,7 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
         }),
       );
       // This deployment's own run in the same state is only not ready yet.
-      await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+      await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
       expect(await execute(s.resourceOwner.apply(s.input.consumer.runId))).toBe("pending");
       expect(await execute(s.resourceOwner.apply(foreignRun))).toBe("held");
       // The sweep never lists it, and a link job for it released and configured nothing.
@@ -6568,7 +6600,7 @@ describe.runIf(databaseUrl !== undefined).each([
       // Boat completes it, and the worker dies with that recorded and nothing discharged yet.
       s.provider.deletionCompleted = true;
       await execute(
-        s.repo.recordDeletion(target.runId, {
+        s.deletions.recordDeletion(target.runId, {
           id: s.provider.deletionId,
           sandboxId: target.sandboxId,
           completed: true,
@@ -7353,7 +7385,7 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter inspect", () => {
           platformState: "running",
           detail: expect.stringContaining("no launch was confirmed running"),
         });
-        await execute(s.repo.fence(target.runId));
+        await execute(s.launches.fence(target.runId));
         expect(await inspect()).toEqual({
           state: "exited",
           platformEnded: false,
@@ -7531,7 +7563,7 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter inspect", () => {
         expect(await f.inspect()).toEqual({ state: "running" });
         // Another observer commits Boat's 404 for the VM (a removal polling its deletion, the
         // exit reconciler): from then on the run's row says Boat no longer has it.
-        await execute(s.repo.recordNotFound(f.target.runId, f.target.sandboxId));
+        await execute(s.creates.recordNotFound(f.target.runId, f.target.sandboxId));
         expect(await f.observed()).toEqual(["absent"]);
         // Still the same instant, well inside the period: the row is read, not the memory.
         expect(await f.inspect()).toEqual({ state: "missing" });
@@ -7746,7 +7778,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material for the worker'
         expect(await drainFailure(f.control, target.runId, target.sandboxId)).toMatchObject({
           reason: "refused",
         });
-        await execute(s.repo.fence(target.runId));
+        await execute(s.launches.fence(target.runId));
         expect(await drainFailure(f.control, target.runId, target.sandboxId)).toMatchObject({
           reason: "refused",
         });
@@ -8165,7 +8197,7 @@ describe.runIf(databaseUrl !== undefined)(
       test(async (s) => {
         const target = await stopLaunched(s);
         const frozen = await execute(s.tunnels.freeze(await tunnelRecord(s, target), randomUUID()));
-        await execute(s.repo.recordNotFound(target.runId, target.sandboxId));
+        await execute(s.creates.recordNotFound(target.runId, target.sandboxId));
         expect(await vmPhase(s, target.runId)).toBe("deleted");
         // One caller's release holds the slot's row from its read to its write.
         const held = Promise.withResolvers<void>();
@@ -8967,13 +8999,13 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         const runId = s.input.consumer.runId;
         // No allocation at all: this adapter knows no executor of the run.
         expect(await f.adapter.locate({ runId })).toBeUndefined();
-        const reserved = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        const reserved = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         // Reserved: create was never issued.
         expect(await f.adapter.locate({ runId })).toBeUndefined();
-        const issued = await execute(s.repo.issueCreate(reserved.runId));
+        const issued = await execute(s.creates.issueCreate(reserved.runId));
         // Issued with no VM identity: Boat may hold one. Unknown is never taken for none.
         await expect(f.adapter.locate({ runId })).rejects.toThrow("launch-held");
-        const allocated = await execute(s.repo.adopt(issued.runId, "bx_23456789"));
+        const allocated = await execute(s.creates.adopt(issued.runId, "bx_23456789"));
         expect(await f.adapter.locate({ runId })).toEqual({
           adapter: "boat",
           resourceId: "bx_23456789",
@@ -8999,8 +9031,8 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
       const f = await adapterFixture(s);
       try {
         const runId = s.input.consumer.runId;
-        const reserved = await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
-        await execute(s.repo.issueCreate(reserved.runId));
+        const reserved = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
+        await execute(s.creates.issueCreate(reserved.runId));
         const Repos = Layer.merge(WorkspaceRuntimeInstanceRepoLive, WorkspaceAttemptRepoLive).pipe(
           Layer.provide(Layer.succeed(SealantDB, s.db)),
         );
@@ -9029,7 +9061,7 @@ describe.runIf(databaseUrl !== undefined)("Boat convergence: what stays Boat's o
   it("ends a launch stopped before its create was ever issued: Boat was never asked, so nothing is deleted and its pin is released", () =>
     test(async (s) => {
       const runId = s.input.consumer.runId;
-      await execute(s.repo.reserve(s.input, AGENT_MANIFEST_DIGEST));
+      await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
       await execute(s.canonical.storeCaptureToken({ runId, sealed: "sealed-token" }));
       await execute(s.runtimes.markStopRequested({ runId, stopReason: "user" }));
       // The allocation sweep finds the run stopped and holds the reservation unissued.
@@ -9437,7 +9469,7 @@ describe.runIf(databaseUrl !== undefined)("Boat stop across a worker restart", (
       if (recorded.deletionOperationId === null || recorded.sandboxId === null)
         throw new Error("missing operation");
       await execute(
-        s.repo.recordDeletion(runId, {
+        s.deletions.recordDeletion(runId, {
           id: recorded.deletionOperationId,
           sandboxId: recorded.sandboxId,
           completed: true,
@@ -9482,8 +9514,8 @@ describe.runIf(databaseUrl !== undefined)("Boat run row: one guarded statement p
       await execute(s.executor.recordIsolation(target, ISOLATION));
       // Both at once, as a stop meeting a launch: exactly one order is recorded, and it decides.
       const [fenced, issued] = await Promise.allSettled([
-        execute(s.repo.fence(target.runId)),
-        execute(s.repo.issueLaunch(target.runId)),
+        execute(s.launches.fence(target.runId)),
+        execute(s.launches.issueLaunch(target.runId)),
       ]);
       if (fenced.status !== "fulfilled") throw new Error("the fence always lands");
       const run = await runOf(s, target.runId);
@@ -9502,9 +9534,11 @@ describe.runIf(databaseUrl !== undefined)("Boat run row: one guarded statement p
         expect(run.sealedLaunch).toBeNull();
       }
       // Either way nothing is pushed from here on, and a second fence changes nothing.
-      await expect(execute(s.repo.issueLaunch(target.runId))).rejects.toThrow("stale-transition");
+      await expect(execute(s.launches.issueLaunch(target.runId))).rejects.toThrow(
+        "stale-transition",
+      );
       await expect(execute(s.executor.launch(target.runId))).rejects.toThrow();
-      expect(await execute(s.repo.fence(target.runId))).toEqual(run);
+      expect(await execute(s.launches.fence(target.runId))).toEqual(run);
       expect(s.guest.starts).toBe(0);
     }));
 
@@ -9512,52 +9546,56 @@ describe.runIf(databaseUrl !== undefined)("Boat run row: one guarded statement p
     test(async (s) => {
       const target = await launched(s);
       const before = await runOf(s, target.runId);
-      const fenced = await execute(s.repo.fence(target.runId));
+      const fenced = await execute(s.launches.fence(target.runId));
       expect(boatRunLaunchPhase(fenced)).toBe("held");
       expect(fenced.sealedControl).toBe(before.sealedControl);
       expect(fenced.sealedLaunch).toBe(before.sealedLaunch);
-      await expect(execute(s.repo.acceptLaunch(target.runId))).rejects.toThrow("stale-transition");
+      await expect(execute(s.launches.acceptLaunch(target.runId))).rejects.toThrow(
+        "stale-transition",
+      );
       await expect(
-        execute(s.repo.isolate(target.runId, { ...ISOLATION, tunnelReceipt: "a".repeat(64) })),
+        execute(s.launches.isolate(target.runId, { ...ISOLATION, tunnelReceipt: "a".repeat(64) })),
       ).rejects.toThrow("stale-transition");
       await expect(
-        execute(s.repo.bind(target.runId, { ...target, bootId: randomUUID() })),
+        execute(s.launches.bind(target.runId, { ...target, bootId: randomUUID() })),
       ).rejects.toThrow("stale-transition");
     }));
 
   it("records Boat's deletion operation and its 404 on one row in either order: the loser finds the row where it wanted it", () =>
     test(async (s) => {
       const target = await stopLaunched(s);
-      await execute(s.repo.fence(target.runId));
+      await execute(s.launches.fence(target.runId));
       const operation = {
         id: s.provider.deletionId,
         sandboxId: target.sandboxId,
         completed: false,
       };
       // The 404 first: the operation is not written over an absence, and nothing fails.
-      const absent = await execute(s.repo.recordNotFound(target.runId, target.sandboxId));
+      const absent = await execute(s.creates.recordNotFound(target.runId, target.sandboxId));
       expect(absent).toMatchObject({ absentBasis: "not-found", deletionOperationId: null });
-      expect(await execute(s.repo.recordDeletion(target.runId, operation))).toEqual(absent);
+      expect(await execute(s.deletions.recordDeletion(target.runId, operation))).toEqual(absent);
       expect(
-        await execute(s.repo.recordDeletion(target.runId, { ...operation, completed: true })),
+        await execute(s.deletions.recordDeletion(target.runId, { ...operation, completed: true })),
       ).toEqual(absent);
       // The first absence stands, whoever reads the VM afterwards.
-      expect(await execute(s.repo.seen(target.runId, target.sandboxId, true))).toEqual(absent);
-      expect(await execute(s.repo.recordNotFound(target.runId, target.sandboxId))).toEqual(absent);
+      expect(await execute(s.creates.seen(target.runId, target.sandboxId, true))).toEqual(absent);
+      expect(await execute(s.creates.recordNotFound(target.runId, target.sandboxId))).toEqual(
+        absent,
+      );
     }));
 
   it("records Boat's 404 after its deletion operation was recorded, and both at once without a failure", () =>
     test(async (s) => {
       const target = await stopLaunched(s);
-      await execute(s.repo.fence(target.runId));
+      await execute(s.launches.fence(target.runId));
       const operation = {
         id: s.provider.deletionId,
         sandboxId: target.sandboxId,
         completed: false,
       };
       const [recorded, gone] = await Promise.all([
-        execute(s.repo.recordDeletion(target.runId, operation)),
-        execute(s.repo.recordNotFound(target.runId, target.sandboxId)),
+        execute(s.deletions.recordDeletion(target.runId, operation)),
+        execute(s.creates.recordNotFound(target.runId, target.sandboxId)),
       ]);
       expect(gone.sandboxId).toBe(target.sandboxId);
       expect(recorded.sandboxId).toBe(target.sandboxId);
@@ -9568,7 +9606,7 @@ describe.runIf(databaseUrl !== undefined)("Boat run row: one guarded statement p
         absentAt: expect.any(Date),
       });
       expect(
-        await execute(s.repo.recordDeletion(target.runId, { ...operation, completed: true })),
+        await execute(s.deletions.recordDeletion(target.runId, { ...operation, completed: true })),
       ).toMatchObject({ absentBasis: "not-found" });
     }));
 
@@ -9580,13 +9618,13 @@ describe.runIf(databaseUrl !== undefined)("Boat run row: one guarded statement p
       ).rejects.toThrow();
       expect((await runOf(s, run.runId)).createIssuedAt).toBeNull();
       expect(await execute(s.repo.createAgeMs(run.runId))).toBeUndefined();
-      const issued = await execute(s.repo.issueCreate(run.runId));
+      const issued = await execute(s.creates.issueCreate(run.runId));
       expect(issued.createIssuedAt).toBeInstanceOf(Date);
       const age = await execute(s.repo.createAgeMs(run.runId));
       expect(age).toBeGreaterThanOrEqual(0);
       expect(age).toBeLessThan(60_000);
       // Issued once: a second issuer gets nothing, and the issue time does not move.
-      await expect(execute(s.repo.issueCreate(run.runId))).rejects.toThrow("stale-transition");
+      await expect(execute(s.creates.issueCreate(run.runId))).rejects.toThrow("stale-transition");
       expect((await runOf(s, run.runId)).createIssuedAt).toEqual(issued.createIssuedAt);
       await expect(
         execute(corruptBoatRun(s.db, run.runId, { createIssuedAt: new Date(Date.now() + 60_000) })),
@@ -9605,6 +9643,7 @@ describe.runIf(databaseUrl !== undefined)("Boat sealed bearers at worker start",
         Effect.provide(
           Layer.mergeAll(
             Layer.succeed(BoatRunRepo, s.repo),
+            Layer.succeed(BoatRunLaunchRepo, s.launches),
             Layer.succeed(BoatExecution, s.executor),
             log.recorder,
           ),
@@ -9643,7 +9682,7 @@ describe.runIf(databaseUrl !== undefined)("Boat sealed bearers at worker start",
       await execute(s.executor.hold(target));
       expect(await verify(s)).toMatchObject({ checked: 1, unopened: [] });
       // Boat no longer has the VM: its bearer reaches nothing, and is not checked.
-      await execute(s.repo.recordNotFound(target.runId, target.sandboxId));
+      await execute(s.creates.recordNotFound(target.runId, target.sandboxId));
       expect(await verify(s)).toEqual({ checked: 0, unopened: [], errors: [] });
     }));
 });

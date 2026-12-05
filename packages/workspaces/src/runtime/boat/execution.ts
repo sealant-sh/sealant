@@ -9,7 +9,14 @@ import {
 import { isDeepStrictEqual } from "node:util";
 
 import { CredentialCipher, type CredentialCipherError } from "@sealant/credentials";
-import { BoatRunRepo, BoatRunRepoLive, type BoatRunStoreError, type SealantDB } from "@sealant/db";
+import {
+  BoatRunRepo,
+  type BoatRunStoreError,
+  type SealantDB,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunLaunchRepo,
+} from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 import { RuntimeState } from "@sealant/runtime-protocol";
 import {
@@ -777,9 +784,10 @@ const launchState = (run: BoatRun) => ({
 const make: Effect.Effect<
   BoatExecution["Service"],
   never,
-  BoatRunRepo | CredentialCipher | BoatGuestTransportService
+  BoatRunRepo | BoatRunLaunchRepo | CredentialCipher | BoatGuestTransportService
 > = Effect.gen(function* () {
   const runs = yield* BoatRunRepo;
+  const launches = yield* BoatRunLaunchRepo;
   const cipher = yield* CredentialCipher;
   const transport = yield* BoatGuestTransportService;
   const seal = (record: SealContext, purpose: string, value: Redacted.Redacted<unknown>) =>
@@ -1009,7 +1017,7 @@ const make: Effect.Effect<
         Redacted.make({ privateKey: key.privateKey }),
       );
       // Another reservation that won is returned in its place: one exchange per run.
-      stored = yield* runs.beginExchange(target, {
+      stored = yield* launches.beginExchange(target, {
         exchangeId: reserved.exchangeId,
         publicKey: key.publicKey,
         sealedExchange,
@@ -1085,7 +1093,7 @@ const make: Effect.Effect<
         bearer: bearer.reveal(),
       }),
     );
-    yield* runs.sealControl(run.runId, run.exchangeId, sealedControl);
+    yield* launches.sealControl(run.runId, run.exchangeId, sealedControl);
     return bindingReceiptOf(target, run.exchangeId);
   });
   const stage = Effect.fn("sealant.boat.stage_launch")(function* (
@@ -1108,7 +1116,7 @@ const make: Effect.Effect<
       return value;
     });
     const sealedLaunch = yield* seal(run, "admission", Redacted.make(material));
-    yield* runs.stage(id, {
+    yield* launches.stage(id, {
       epoch: 1,
       operationId: randomUUID(),
       digest: sha256(canonical(material)),
@@ -1127,7 +1135,7 @@ const make: Effect.Effect<
     // The agent's launch record is durable per boot: an acknowledged launch is the one it adopted.
     if (phase === "running") return "running" as const;
     // Issuing and fencing compete on the row: once fenced, no push is ever issued.
-    if (phase === "installed") run = yield* bound(yield* runs.issueLaunch(id));
+    if (phase === "installed") run = yield* bound(yield* launches.issueLaunch(id));
     if (run.sealedLaunch === null)
       return yield* Effect.fail(new BoatExecutionError("invalid-input"));
     const material = yield* openMaterial(run, run.sealedLaunch);
@@ -1147,7 +1155,7 @@ const make: Effect.Effect<
     } else {
       yield* attempt("invalid-reply", () => agentLaunchResponseSchema.parse(reply.body));
     }
-    yield* runs.acceptLaunch(id);
+    yield* launches.acceptLaunch(id);
     return "running" as const;
   });
   const isolate = Effect.fn("sealant.boat.isolate_network")(function* (
@@ -1218,7 +1226,7 @@ const make: Effect.Effect<
     receipts: BoatRunIsolation,
   ) {
     const run = yield* loadTarget(target);
-    yield* runs.isolate(run.runId, receipts);
+    yield* launches.isolate(run.runId, receipts);
   });
   const readiness = Effect.fn("sealant.boat.check_readiness")(function* (
     target: BoatExecutionTarget,
@@ -1387,7 +1395,7 @@ const make: Effect.Effect<
     // agent only ever adopts a launch it already recorded (audit S5).
     if (phase !== "running" && phase !== "issued")
       return yield* Effect.fail(new BoatExecutionError("invocation-held"));
-    yield* runs.fence(run.runId);
+    yield* launches.fence(run.runId);
   });
   const recover = Effect.fn("sealant.boat.recover_executor")(function* (
     target: BoatExecutionTarget,
@@ -1480,13 +1488,15 @@ const make: Effect.Effect<
 export const boatExecutionLayerNoDeps: Layer.Layer<
   BoatExecution,
   never,
-  BoatRunRepo | CredentialCipher | BoatGuestTransportService
+  BoatRunRepo | BoatRunLaunchRepo | CredentialCipher | BoatGuestTransportService
 > = Layer.effect(BoatExecution, make);
 /** Owns its PostgreSQL repository; the worker supplies cipher and authenticated guest transport. */
 export const boatExecutionLayer: Layer.Layer<
   BoatExecution,
   never,
   SealantDB | CredentialCipher | BoatGuestTransportService
-> = boatExecutionLayerNoDeps.pipe(Layer.provide(BoatRunRepoLive));
+> = boatExecutionLayerNoDeps.pipe(
+  Layer.provide(Layer.mergeAll(BoatRunRepoLayer.layer, BoatRunLaunchRepoLayer.layer)),
+);
 
 export type { BoatAdmissionPins };

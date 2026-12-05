@@ -6,7 +6,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
-  BoatRunRepoLive,
   NativePublicationRepo,
   NativePublicationRepoLive,
   SealantDB,
@@ -25,6 +24,8 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
   BoatInstallRepo,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -292,7 +293,9 @@ const AssemblyRepos = Layer.mergeAll(
   BoatObjectWalletRepoLayer.layer,
   BoatInstallRepoLayer.layer,
   BoatKeyProofRepoLive,
-  BoatRunRepoLive,
+  BoatRunRepoLayer.layer,
+  // The adapter's launch reads (`BoatAdapterServices`) run on the assembly's repositories.
+  BoatRunLaunchRepoLayer.layer,
   NativePublicationRepoLive,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
