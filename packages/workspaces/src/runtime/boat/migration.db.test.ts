@@ -21,7 +21,7 @@ import {
   boatRunVmPhase,
   type BoatExecutionTarget,
 } from "@sealant/validators";
-import { Effect, Layer, Logger } from "effect";
+import { Effect, Layer, Logger, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { verifyBoatBearers } from "../../worker/boat-allocation.js";
@@ -136,7 +136,7 @@ const seeder = (client: Sql, cipher: CredentialCipher["Service"]) => {
     const sandboxId = hasVm ? sandboxOf(count) : null;
     const target =
       sandboxId !== null && execution !== undefined
-        ? boatExecutionTargetSchema.parse({
+        ? Schema.decodeUnknownSync(boatExecutionTargetSchema)({
             deploymentId: DEPLOYMENT,
             workspaceId: "workspace",
             runId,

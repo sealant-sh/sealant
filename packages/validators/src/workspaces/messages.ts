@@ -1,18 +1,18 @@
-import { z } from "zod";
+import { Schema } from "effect";
+
+import { StrictStruct, TrimmedNonEmpty } from "../schema.js";
 
 export const workspaceBuildJobRequestedMessageKind = "workspace-build-job.requested" as const;
 
-export const workspaceBuildJobRequestedMessageSchema = z.strictObject({
-  kind: z.literal(workspaceBuildJobRequestedMessageKind),
-  jobId: z.string().trim().min(1),
+export const workspaceBuildJobRequestedMessageSchema = StrictStruct({
+  kind: Schema.Literal(workspaceBuildJobRequestedMessageKind),
+  jobId: TrimmedNonEmpty,
 });
 
-export type WorkspaceBuildJobRequestedMessage = z.infer<
-  typeof workspaceBuildJobRequestedMessageSchema
->;
+export type WorkspaceBuildJobRequestedMessage = typeof workspaceBuildJobRequestedMessageSchema.Type;
 
 export const parseWorkspaceBuildJobRequestedMessage = (
   input: unknown,
 ): WorkspaceBuildJobRequestedMessage => {
-  return workspaceBuildJobRequestedMessageSchema.parse(input);
+  return Schema.decodeUnknownSync(workspaceBuildJobRequestedMessageSchema)(input);
 };

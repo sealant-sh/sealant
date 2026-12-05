@@ -147,13 +147,18 @@ export const mapWorkspaceRuntimeInstanceRepoError = (
 export const parseInstance = (row: WorkspaceRuntimeInstance) =>
   Effect.try(() => {
     const publication =
-      row.publication == null ? null : workspacePublicationSchema.parse(row.publication);
+      row.publication == null
+        ? null
+        : Schema.decodeUnknownSync(workspacePublicationSchema)(row.publication);
     if ((publication?.publicationId ?? null) !== row.publicationId)
       throw new Error("Publication identity mismatch.");
     return {
       ...row,
       publication,
-      imageScope: row.imageScope == null ? null : nativeImageScopeSchema.parse(row.imageScope),
+      imageScope:
+        row.imageScope == null
+          ? null
+          : Schema.decodeUnknownSync(nativeImageScopeSchema)(row.imageScope),
     };
   });
 

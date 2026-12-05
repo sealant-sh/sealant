@@ -9,8 +9,8 @@ import {
   type BoatTunnelMaterial,
   type BoatTunnelReservation,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
-import { z } from "zod";
+import { StrictStruct } from "@sealant/validators/schema";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 import {
   type BoatTunnelCredentials,
@@ -18,7 +18,7 @@ import {
   BoatTunnelCredentialsOwner,
 } from "./service.js";
 
-const privateKeys = z.strictObject({
+const privateKeys = StrictStruct({
   gateway: boatWireGuardKeySchema,
   guest: boatWireGuardKeySchema,
 });
@@ -102,9 +102,9 @@ const make: Effect.Effect<
       .pipe(Effect.mapError(() => new BoatTunnelCredentialsError("keys-unavailable")));
     return yield* Effect.try({
       try: (): BoatTunnelCredentials => {
-        const opened = z
-          .strictObject({ context: z.unknown(), keys: privateKeys })
-          .parse(JSON.parse(raw));
+        const opened = Schema.decodeUnknownSync(
+          StrictStruct({ context: Schema.Unknown, keys: privateKeys }),
+        )(JSON.parse(raw));
         if (
           !isDeepStrictEqual(opened.context, context(record, material)) ||
           publicKey(opened.keys.gateway) !== material.gatewayPublicKey ||

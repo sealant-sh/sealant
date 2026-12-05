@@ -34,7 +34,7 @@ import { randomUUID } from "node:crypto";
 
 import { parseLegacyWorkspacePublication } from "@sealant/validators";
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { testControlChannel } from "../../runtime/control-channel.fixture.js";
@@ -166,7 +166,8 @@ const blueprint = (
     },
   });
 
-const parseBlueprint = (input: unknown): NewWorkspace => newWorkspaceSchema.parse(input);
+const parseBlueprint = (input: unknown): NewWorkspace =>
+  Schema.decodeUnknownSync(newWorkspaceSchema)(input);
 
 const observed = (step: string, detail: Record<string, unknown>): void => {
   console.log(`[built-image e2e] ${step} ${JSON.stringify(detail)}`);

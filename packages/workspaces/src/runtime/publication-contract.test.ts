@@ -6,6 +6,7 @@ import {
   type MicrovmPublication,
   type OciPublication,
 } from "@sealant/validators";
+import { Result, Schema } from "effect";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
 import type { BoatNativeCatalogService } from "../images/boat/catalog/service.js";
@@ -59,18 +60,26 @@ describe("publication contracts", () => {
       kind: "microvm",
       image: { imageArn, imageVersion: "1.0", planHash: hash },
     });
-    expect(microvmPublicationSchema.safeParse(parsed).success).toBe(true);
-    expect(ociPublicationSchema.safeParse({ ...parsed, kind: "oci" }).success).toBe(false);
+    expect(Result.isSuccess(Schema.decodeUnknownResult(microvmPublicationSchema)(parsed))).toBe(
+      true,
+    );
+    expect(
+      Result.isSuccess(
+        Schema.decodeUnknownResult(ociPublicationSchema)({ ...parsed, kind: "oci" }),
+      ),
+    ).toBe(false);
   });
   it.each([hash, "native-snapshot", "00000000-0000-4000-8000-000000000001", "boat:snapshot"])(
     "rejects native identity %s as an OCI digest",
     (digest) => {
       expect(
-        ociPublicationSchema.safeParse({
-          ...legacy,
-          kind: "oci",
-          image: { ...legacy.image, digest, digestReference: digest },
-        }).success,
+        Result.isSuccess(
+          Schema.decodeUnknownResult(ociPublicationSchema)({
+            ...legacy,
+            kind: "oci",
+            image: { ...legacy.image, digest, digestReference: digest },
+          }),
+        ),
       ).toBe(false);
     },
   );

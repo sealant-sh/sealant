@@ -78,7 +78,7 @@ const flushHarness = (
   const recorded: Array<{ runId: string; status: Readonly<Record<string, unknown>> }> = [];
   const fences: string[] = [];
   const workspace = workspaceRow({ id: "ws_1", ownerUserId: "usr_owner", latestRunId: "run_1" });
-  const spec = newWorkspaceSchema.parse({
+  const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: {
       workspace: {
         kind: "capture",

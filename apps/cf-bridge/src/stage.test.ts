@@ -20,6 +20,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { bridgeLaunchRequestSchema } from "@sealant/workspaces/cloudflare/bridge-contract";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { INSTALL_STAGED_SCRIPT, LAUNCH_CLAIM_DIR, STAGING_DIR } from "./plan.js";
@@ -116,7 +117,7 @@ const b64 = (text: string | Buffer) => Buffer.from(text).toString("base64");
 const ARCHIVE = Buffer.alloc(200 * 1024, 7);
 
 const launch = (credentialPath = "$HOME/.claude/.credentials.json") =>
-  bridgeLaunchRequestSchema.parse({
+  Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
     version: 1,
     runId: "run_1",
     source: { url: "https://github.com/example/repo.git" },

@@ -35,8 +35,9 @@ import {
   syncGitHubInstallationQuerySchema,
   syncGitHubInstallationResponseSchema,
 } from "@sealant/validators";
+import { TrimmedNonEmpty } from "@sealant/validators/schema";
 import { TRPCError } from "@trpc/server";
-import { z } from "zod";
+import { Schema, Struct } from "effect";
 
 import { CoreApiHttpError, type CoreApiClient } from "@/lib/api/core-api-client";
 import {
@@ -49,51 +50,77 @@ import {
 
 import { protectedProcedure, publicProcedure, router } from "./trpc";
 
-const registryIdSchema = z.object({
-  registryId: z.string().trim().min(1),
+/** A shared Effect schema as the Standard Schema tRPC validates a procedure's input or output with. */
+const trpcSchema = Schema.toStandardSchemaV1;
+
+const registryIdSchema = Schema.Struct({
+  registryId: TrimmedNonEmpty,
 });
 
-const listGitHubInstallationsForSessionSchema = githubInstallationsQuerySchema.omit({
-  userId: true,
+const registryRepositorySchema = Schema.Struct({
+  ...registryIdSchema.fields,
+  repository: TrimmedNonEmpty,
 });
 
-const listGitHubInstallationRepositoriesForSessionSchema = githubInstallationIdParamsSchema.merge(
-  githubInstallationRepositoriesQuerySchema.omit({ userId: true }),
+const registryManifestSchema = Schema.Struct({
+  ...registryRepositorySchema.fields,
+  reference: TrimmedNonEmpty,
+});
+
+const listGitHubInstallationsForSessionSchema = githubInstallationsQuerySchema.mapFields(
+  Struct.omit(["userId"]),
 );
 
-const importGitHubInstallationForSessionSchema = importGitHubInstallationRequestSchema.omit({
-  userId: true,
+const listGitHubInstallationRepositoriesForSessionSchema = Schema.Struct({
+  ...githubInstallationIdParamsSchema.fields,
+  ...Struct.omit(githubInstallationRepositoriesQuerySchema.fields, ["userId"]),
 });
 
-const syncGitHubInstallationForSessionSchema = githubInstallationIdParamsSchema.merge(
-  syncGitHubInstallationQuerySchema.omit({ userId: true }),
+const importGitHubInstallationForSessionSchema = importGitHubInstallationRequestSchema.mapFields(
+  Struct.omit(["userId"]),
 );
 
-const listOwnedWorkspacesInputSchema = listWorkspacesQuerySchema.omit({
-  ownerUserId: true,
+const syncGitHubInstallationForSessionSchema = Schema.Struct({
+  ...githubInstallationIdParamsSchema.fields,
+  ...Struct.omit(syncGitHubInstallationQuerySchema.fields, ["userId"]),
 });
 
-const workspaceAttemptsInputSchema = workspaceIdParamsSchema.extend({
-  limit: listWorkspaceAttemptsQuerySchema.shape.limit,
+const listOwnedWorkspacesInputSchema = listWorkspacesQuerySchema.mapFields(
+  Struct.omit(["ownerUserId"]),
+);
+
+const workspaceAttemptsInputSchema = Schema.Struct({
+  ...workspaceIdParamsSchema.fields,
+  limit: listWorkspaceAttemptsQuerySchema.fields.limit,
 });
 
-const workspaceEventsInputSchema = workspaceIdParamsSchema.extend({
-  limit: listWorkspaceEventsQuerySchema.shape.limit,
+const workspaceEventsInputSchema = Schema.Struct({
+  ...workspaceIdParamsSchema.fields,
+  limit: listWorkspaceEventsQuerySchema.fields.limit,
 });
 
-const createWorkspaceForSessionSchema = createWorkspaceRequestSchema.omit({
-  ownerUserId: true,
+const createWorkspaceForSessionSchema = createWorkspaceRequestSchema.mapFields(
+  Struct.omit(["ownerUserId"]),
+);
+
+const renameWorkspaceInputSchema = Schema.Struct({
+  ...workspaceIdParamsSchema.fields,
+  ...renameWorkspaceRequestSchema.fields,
 });
 
-const renameWorkspaceInputSchema = workspaceIdParamsSchema.merge(renameWorkspaceRequestSchema);
+const createSshKeyForSessionSchema = createSshKeyRequestSchema.mapFields(
+  Struct.omit(["ownerUserId"]),
+);
 
-const createSshKeyForSessionSchema = createSshKeyRequestSchema.omit({
-  ownerUserId: true,
+const runTimelineInputSchema = Schema.Struct({
+  ...runIdParamsSchema.fields,
+  ...runTimelineQuerySchema.fields,
 });
 
-const runTimelineInputSchema = runIdParamsSchema.extend(runTimelineQuerySchema.shape);
-
-const runScrollbackInputSchema = runIdParamsSchema.extend(runScrollbackQuerySchema.shape);
+const runScrollbackInputSchema = Schema.Struct({
+  ...runIdParamsSchema.fields,
+  ...runScrollbackQuerySchema.fields,
+});
 
 /**
  * The sealant API is an unauthenticated internal boundary (it trusts its callers), so per-user
@@ -117,12 +144,11 @@ const requireOwnedRun = async (coreApi: CoreApiClient, userId: string, runId: st
   return run;
 };
 
-const setProfileCredentialBindingForSessionSchema = setProfileCredentialBindingRequestSchema.omit({
-  ownerUserId: true,
-});
+const setProfileCredentialBindingForSessionSchema =
+  setProfileCredentialBindingRequestSchema.mapFields(Struct.omit(["ownerUserId"]));
 
-const profileIdInputSchema = z.object({
-  profileId: z.string().trim().min(1),
+const profileIdInputSchema = Schema.Struct({
+  profileId: TrimmedNonEmpty,
 });
 
 export const appRouter = router({
@@ -136,7 +162,7 @@ export const appRouter = router({
   }),
   setup: router({
     // Public: pre-auth route gating decides between /login and the first-run /setup wizard.
-    state: publicProcedure.output(setupStateResponseSchema).query(async ({ ctx }) => {
+    state: publicProcedure.output(trpcSchema(setupStateResponseSchema)).query(async ({ ctx }) => {
       return ctx.coreApi.system.setupState();
     }),
   }),
@@ -144,54 +170,45 @@ export const appRouter = router({
     list: protectedProcedure.query(async () => {
       return listRegistries();
     }),
-    byId: protectedProcedure.input(registryIdSchema).query(async ({ input }) => {
+    byId: protectedProcedure.input(trpcSchema(registryIdSchema)).query(async ({ input }) => {
       return getRegistry(input.registryId);
     }),
-    repositories: protectedProcedure.input(registryIdSchema).query(async ({ input }) => {
-      return listRepositories(input.registryId);
-    }),
+    repositories: protectedProcedure
+      .input(trpcSchema(registryIdSchema))
+      .query(async ({ input }) => {
+        return listRepositories(input.registryId);
+      }),
     tags: protectedProcedure
-      .input(
-        z.object({
-          registryId: z.string().trim().min(1),
-          repository: z.string().trim().min(1),
-        }),
-      )
+      .input(trpcSchema(registryRepositorySchema))
       .query(async ({ input }) => {
         return getRepositoryTags(input.registryId, input.repository);
       }),
     manifest: protectedProcedure
-      .input(
-        z.object({
-          registryId: z.string().trim().min(1),
-          repository: z.string().trim().min(1),
-          reference: z.string().trim().min(1),
-        }),
-      )
+      .input(trpcSchema(registryManifestSchema))
       .query(async ({ input }) => {
         return getManifest(input.registryId, input.repository, input.reference);
       }),
   }),
   package: router({
     resolve: protectedProcedure
-      .input(resolvePackageQuerySchema)
-      .output(resolvePackageResponseSchema)
+      .input(trpcSchema(resolvePackageQuerySchema))
+      .output(trpcSchema(resolvePackageResponseSchema))
       .query(async ({ ctx, input }) => {
         return ctx.coreApi.packages.resolve(input);
       }),
   }),
   github: router({
     installations: protectedProcedure
-      .input(listGitHubInstallationsForSessionSchema.optional())
-      .output(listGitHubInstallationsResponseSchema)
+      .input(trpcSchema(Schema.UndefinedOr(listGitHubInstallationsForSessionSchema)))
+      .output(trpcSchema(listGitHubInstallationsResponseSchema))
       .query(async ({ ctx }) => {
         return ctx.coreApi.github.installations({
           userId: ctx.session.user.id,
         });
       }),
     installationRepositories: protectedProcedure
-      .input(listGitHubInstallationRepositoriesForSessionSchema)
-      .output(listGitHubInstallationRepositoriesResponseSchema)
+      .input(trpcSchema(listGitHubInstallationRepositoriesForSessionSchema))
+      .output(trpcSchema(listGitHubInstallationRepositoriesResponseSchema))
       .query(async ({ ctx, input }) => {
         return ctx.coreApi.github.installationRepositories({
           installationId: input.installationId,
@@ -200,8 +217,8 @@ export const appRouter = router({
         });
       }),
     importInstallation: protectedProcedure
-      .input(importGitHubInstallationForSessionSchema)
-      .output(importGitHubInstallationResponseSchema)
+      .input(trpcSchema(importGitHubInstallationForSessionSchema))
+      .output(trpcSchema(importGitHubInstallationResponseSchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.github.importInstallation({
           externalInstallationId: input.externalInstallationId,
@@ -209,8 +226,8 @@ export const appRouter = router({
         });
       }),
     syncInstallation: protectedProcedure
-      .input(syncGitHubInstallationForSessionSchema)
-      .output(syncGitHubInstallationResponseSchema)
+      .input(trpcSchema(syncGitHubInstallationForSessionSchema))
+      .output(trpcSchema(syncGitHubInstallationResponseSchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.github.syncInstallation({
           installationId: input.installationId,
@@ -220,7 +237,7 @@ export const appRouter = router({
   }),
   workspace: router({
     create: protectedProcedure
-      .input(createWorkspaceForSessionSchema)
+      .input(trpcSchema(createWorkspaceForSessionSchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.workspaces.create({
           ...input,
@@ -228,7 +245,7 @@ export const appRouter = router({
         });
       }),
     list: protectedProcedure
-      .input(listOwnedWorkspacesInputSchema.optional())
+      .input(trpcSchema(Schema.UndefinedOr(listOwnedWorkspacesInputSchema)))
       .query(async ({ ctx, input }) => {
         /**
          * Keep a stable default limit when optional input is omitted.
@@ -239,77 +256,97 @@ export const appRouter = router({
           ownerUserId: ctx.session.user.id,
         });
       }),
-    byId: protectedProcedure.input(workspaceIdParamsSchema).query(async ({ ctx, input }) => {
-      return ctx.coreApi.workspaces.byId(input);
-    }),
+    byId: protectedProcedure
+      .input(trpcSchema(workspaceIdParamsSchema))
+      .query(async ({ ctx, input }) => {
+        return ctx.coreApi.workspaces.byId(input);
+      }),
     attempts: protectedProcedure
-      .input(workspaceAttemptsInputSchema)
+      .input(trpcSchema(workspaceAttemptsInputSchema))
       .query(async ({ ctx, input }) => {
         return ctx.coreApi.workspaces.attempts(input);
       }),
-    events: protectedProcedure.input(workspaceEventsInputSchema).query(async ({ ctx, input }) => {
-      return ctx.coreApi.workspaces.events(input);
-    }),
+    events: protectedProcedure
+      .input(trpcSchema(workspaceEventsInputSchema))
+      .query(async ({ ctx, input }) => {
+        return ctx.coreApi.workspaces.events(input);
+      }),
     rename: protectedProcedure
-      .input(renameWorkspaceInputSchema)
-      .output(renameWorkspaceResponseSchema)
+      .input(trpcSchema(renameWorkspaceInputSchema))
+      .output(trpcSchema(renameWorkspaceResponseSchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.workspaces.rename(input);
       }),
     // Owner scoping rides in the payload: the sealant API 404s on a mismatch (uniform not-found).
-    stop: protectedProcedure.input(workspaceIdParamsSchema).mutation(async ({ ctx, input }) => {
-      return ctx.coreApi.workspaces.stop({
-        workspaceId: input.workspaceId,
-        ownerUserId: ctx.session.user.id,
-      });
-    }),
-    restart: protectedProcedure.input(workspaceIdParamsSchema).mutation(async ({ ctx, input }) => {
-      return ctx.coreApi.workspaces.restart({
-        workspaceId: input.workspaceId,
-        ownerUserId: ctx.session.user.id,
-      });
-    }),
+    stop: protectedProcedure
+      .input(trpcSchema(workspaceIdParamsSchema))
+      .mutation(async ({ ctx, input }) => {
+        return ctx.coreApi.workspaces.stop({
+          workspaceId: input.workspaceId,
+          ownerUserId: ctx.session.user.id,
+        });
+      }),
+    restart: protectedProcedure
+      .input(trpcSchema(workspaceIdParamsSchema))
+      .mutation(async ({ ctx, input }) => {
+        return ctx.coreApi.workspaces.restart({
+          workspaceId: input.workspaceId,
+          ownerUserId: ctx.session.user.id,
+        });
+      }),
   }),
   run: router({
-    list: protectedProcedure.input(listRunsQuerySchema.optional()).query(async ({ ctx, input }) => {
-      return ctx.coreApi.runs.list({
-        ownerUserId: ctx.session.user.id,
-        ...(input?.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
-        ...(input?.status === undefined ? {} : { status: input.status }),
-        limit: input?.limit ?? 25,
-      });
-    }),
-    byId: protectedProcedure.input(runIdParamsSchema).query(async ({ ctx, input }) => {
+    list: protectedProcedure
+      .input(trpcSchema(Schema.UndefinedOr(listRunsQuerySchema)))
+      .query(async ({ ctx, input }) => {
+        return ctx.coreApi.runs.list({
+          ownerUserId: ctx.session.user.id,
+          ...(input?.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+          ...(input?.status === undefined ? {} : { status: input.status }),
+          limit: input?.limit ?? 25,
+        });
+      }),
+    byId: protectedProcedure.input(trpcSchema(runIdParamsSchema)).query(async ({ ctx, input }) => {
       return requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
     }),
-    timeline: protectedProcedure.input(runTimelineInputSchema).query(async ({ ctx, input }) => {
-      await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
-      return ctx.coreApi.runs.timeline(input);
-    }),
-    event: protectedProcedure.input(runEventParamsSchema).query(async ({ ctx, input }) => {
-      await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
-      return ctx.coreApi.runs.event(input);
-    }),
-    scrollback: protectedProcedure.input(runScrollbackInputSchema).query(async ({ ctx, input }) => {
-      await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
-      return ctx.coreApi.runs.scrollback(input);
-    }),
-    loss: protectedProcedure.input(runIdParamsSchema).query(async ({ ctx, input }) => {
+    timeline: protectedProcedure
+      .input(trpcSchema(runTimelineInputSchema))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
+        return ctx.coreApi.runs.timeline(input);
+      }),
+    event: protectedProcedure
+      .input(trpcSchema(runEventParamsSchema))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
+        return ctx.coreApi.runs.event(input);
+      }),
+    scrollback: protectedProcedure
+      .input(trpcSchema(runScrollbackInputSchema))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
+        return ctx.coreApi.runs.scrollback(input);
+      }),
+    loss: protectedProcedure.input(trpcSchema(runIdParamsSchema)).query(async ({ ctx, input }) => {
       await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
       return ctx.coreApi.runs.loss(input);
     }),
-    changes: protectedProcedure.input(runIdParamsSchema).query(async ({ ctx, input }) => {
-      await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
-      return ctx.coreApi.runs.changes(input);
-    }),
+    changes: protectedProcedure
+      .input(trpcSchema(runIdParamsSchema))
+      .query(async ({ ctx, input }) => {
+        await requireOwnedRun(ctx.coreApi, ctx.session.user.id, input.runId);
+        return ctx.coreApi.runs.changes(input);
+      }),
   }),
   sshKey: router({
-    list: protectedProcedure.output(listSshKeysResponseSchema).query(async ({ ctx }) => {
-      return ctx.coreApi.sshKeys.list({ ownerUserId: ctx.session.user.id });
-    }),
+    list: protectedProcedure
+      .output(trpcSchema(listSshKeysResponseSchema))
+      .query(async ({ ctx }) => {
+        return ctx.coreApi.sshKeys.list({ ownerUserId: ctx.session.user.id });
+      }),
     add: protectedProcedure
-      .input(createSshKeyForSessionSchema)
-      .output(sshKeySummarySchema)
+      .input(trpcSchema(createSshKeyForSessionSchema))
+      .output(trpcSchema(sshKeySummarySchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.sshKeys.create({
           ...input,
@@ -317,8 +354,8 @@ export const appRouter = router({
         });
       }),
     remove: protectedProcedure
-      .input(sshKeyIdParamsSchema)
-      .output(sshKeySummarySchema)
+      .input(trpcSchema(sshKeyIdParamsSchema))
+      .output(trpcSchema(sshKeySummarySchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.sshKeys.archive({
           sshKeyId: input.sshKeyId,
@@ -327,12 +364,14 @@ export const appRouter = router({
       }),
   }),
   connectedAccounts: router({
-    list: protectedProcedure.output(listConnectedAccountsResponseSchema).query(async ({ ctx }) => {
-      return ctx.coreApi.connectedAccounts.list({ ownerUserId: ctx.session.user.id });
-    }),
+    list: protectedProcedure
+      .output(trpcSchema(listConnectedAccountsResponseSchema))
+      .query(async ({ ctx }) => {
+        return ctx.coreApi.connectedAccounts.list({ ownerUserId: ctx.session.user.id });
+      }),
     connect: protectedProcedure
-      .input(connectAccountRequestSchema)
-      .output(connectedAccountSummarySchema)
+      .input(trpcSchema(connectAccountRequestSchema))
+      .output(trpcSchema(connectedAccountSummarySchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.connectedAccounts.create({
           ...input,
@@ -340,20 +379,22 @@ export const appRouter = router({
         });
       }),
     disconnect: protectedProcedure
-      .input(connectedAccountIdParamsSchema)
-      .output(connectedAccountSummarySchema)
+      .input(trpcSchema(connectedAccountIdParamsSchema))
+      .output(trpcSchema(connectedAccountSummarySchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.connectedAccounts.archive({
           connectedAccountId: input.connectedAccountId,
           ownerUserId: ctx.session.user.id,
         });
       }),
-    profilesList: protectedProcedure.output(listProfilesResponseSchema).query(async ({ ctx }) => {
-      return ctx.coreApi.profiles.list({ ownerUserId: ctx.session.user.id });
-    }),
+    profilesList: protectedProcedure
+      .output(trpcSchema(listProfilesResponseSchema))
+      .query(async ({ ctx }) => {
+        return ctx.coreApi.profiles.list({ ownerUserId: ctx.session.user.id });
+      }),
     profileBindings: protectedProcedure
-      .input(profileIdInputSchema)
-      .output(listProfileCredentialBindingsResponseSchema)
+      .input(trpcSchema(profileIdInputSchema))
+      .output(trpcSchema(listProfileCredentialBindingsResponseSchema))
       .query(async ({ ctx, input }) => {
         return ctx.coreApi.profiles.listCredentialBindings({
           profileId: input.profileId,
@@ -361,8 +402,8 @@ export const appRouter = router({
         });
       }),
     setProfileBinding: protectedProcedure
-      .input(setProfileCredentialBindingForSessionSchema)
-      .output(listProfileCredentialBindingsResponseSchema)
+      .input(trpcSchema(setProfileCredentialBindingForSessionSchema))
+      .output(trpcSchema(listProfileCredentialBindingsResponseSchema))
       .mutation(async ({ ctx, input }) => {
         return ctx.coreApi.profiles.setCredentialBinding({
           profileId: input.profileId,

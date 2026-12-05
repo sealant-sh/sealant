@@ -5,7 +5,7 @@ import {
 } from "@sealant/credentials";
 import { WorkspaceAttemptRepo, type WorkspaceLaunchCredentialInjection } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Redacted, Schedule } from "effect";
+import { Effect, Redacted, Schedule, Schema } from "effect";
 
 import type { SealantTarget } from "../sealantd/runtime/service.js";
 import { readWorkspaceFileUnredacted } from "../sealantd/target.js";
@@ -66,7 +66,7 @@ export const syncBackWorkspaceCredentials = Effect.fn("sealant.credential.sync_b
       );
       return;
     }
-    const blueprint = newWorkspaceSchema.parse(snapshot.blueprintPayload);
+    const blueprint = Schema.decodeUnknownSync(newWorkspaceSchema)(snapshot.blueprintPayload);
 
     const target = input.target;
 

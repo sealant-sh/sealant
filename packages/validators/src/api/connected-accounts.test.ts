@@ -1,3 +1,4 @@
+import { Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -11,28 +12,52 @@ const request = { ownerUserId: "user_1", provider: "claude", secret: "sk-ant-oat
 describe("createConnectedAccountRequestSchema", () => {
   it("accepts a name or an accountId alone", () => {
     expect(
-      createConnectedAccountRequestSchema.safeParse({ ...request, name: "work" }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(createConnectedAccountRequestSchema)({
+          ...request,
+          name: "work",
+        }),
+      ),
     ).toBe(true);
     expect(
-      createConnectedAccountRequestSchema.safeParse({ ...request, accountId: "cacc_1" }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(createConnectedAccountRequestSchema)({
+          ...request,
+          accountId: "cacc_1",
+        }),
+      ),
     ).toBe(true);
   });
 
   it("refuses a name and an accountId together", () => {
     const both = { ...request, name: "work", accountId: "cacc_1" };
-    expect(createConnectedAccountRequestSchema.safeParse(both).success).toBe(false);
+    expect(
+      Result.isSuccess(Schema.decodeUnknownResult(createConnectedAccountRequestSchema)(both)),
+    ).toBe(false);
     const { ownerUserId: _ownerUserId, ...withoutOwner } = both;
-    expect(connectAccountRequestSchema.safeParse(withoutOwner).success).toBe(false);
+    expect(
+      Result.isSuccess(Schema.decodeUnknownResult(connectAccountRequestSchema)(withoutOwner)),
+    ).toBe(false);
   });
 });
 
 describe("the login class", () => {
   it("is carried on a connect, a summary and the list, and checked", () => {
     expect(
-      createConnectedAccountRequestSchema.safeParse({ ...request, login: "api-key" }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(createConnectedAccountRequestSchema)({
+          ...request,
+          login: "api-key",
+        }),
+      ),
     ).toBe(true);
     expect(
-      createConnectedAccountRequestSchema.safeParse({ ...request, login: "key" }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(createConnectedAccountRequestSchema)({
+          ...request,
+          login: "key",
+        }),
+      ),
     ).toBe(false);
     const summary = {
       connectedAccountId: "cacc_1",
@@ -49,7 +74,10 @@ describe("the login class", () => {
       login: { kind: "api-key", suffix: "wxyz" },
     };
     expect(
-      listConnectedAccountsResponseSchema.parse({ items: [summary], hasApiKeyHistory: true }),
+      Schema.decodeUnknownSync(listConnectedAccountsResponseSchema)({
+        items: [summary],
+        hasApiKeyHistory: true,
+      }),
     ).toEqual({ items: [summary], hasApiKeyHistory: true });
   });
 });

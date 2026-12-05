@@ -8,7 +8,8 @@
     ".": "./src/index.ts",
     "./env": "./src/env.ts",
     "./ssh-public-key": "./src/ssh-public-key.ts",
-    "./url-for-display": "./src/url-for-display.ts"
+    "./url-for-display": "./src/url-for-display.ts",
+    "./schema": "./src/schema.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware .",
@@ -17,8 +18,7 @@
   },
   "dependencies": {
     "@sealant/api-contracts": "workspace:*",
-    "effect": "catalog:",
-    "zod": "catalog:"
+    "effect": "catalog:"
   },
   "devDependencies": {
     "@sealant/typescript": "workspace:*",

@@ -2,13 +2,10 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { type PublishedImage } from "@sealant/validators";
-import { z } from "zod";
+import { Schema } from "effect";
 
 const execFileAsync = promisify(execFile);
-const imageIdSchema = z
-  .string()
-  .trim()
-  .regex(/^sha256:[a-f0-9]{64}$/);
+const imageIdSchema = Schema.Trim.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/));
 
 export const inspectLocalPublishedImage = async (
   image: Pick<PublishedImage, "repository" | "tag" | "reference">,
@@ -20,6 +17,6 @@ export const inspectLocalPublishedImage = async (
     "--format",
     "{{.Id}}",
   ]);
-  const digest = imageIdSchema.parse(result.stdout);
+  const digest = Schema.decodeUnknownSync(imageIdSchema)(result.stdout);
   return { ...image, digestReference: digest, digest };
 };

@@ -14,52 +14,53 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
+import { NonEmpty, StrictStruct } from "@sealant/validators/schema";
+import { Effect, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { z } from "zod";
 
 const execFileAsync = promisify(execFile);
 const COMMAND_TIMEOUT_MS = 10 * 60_000;
 const RESULT_PREFIX = "SEALANT_VOLUME_E2E_RESULT=";
 
-const phaseOneResultSchema = z.strictObject({
-  phase: z.literal("phase1"),
-  controller: z.string().min(1),
-  platform: z.literal("linux"),
-  primary: z.string().min(1),
-  standby: z.string().min(1),
-  volumeMountCount: z.literal(11),
-  gitCommit: z.literal("workspace volume commit"),
-  sessionSocket: z.literal("controller-reply"),
-  siblingSessionCount: z.literal(0),
-  missingSubpathRejected: z.literal(true),
-  symlinkEscapeRejected: z.literal(true),
+const phaseOneResultSchema = StrictStruct({
+  phase: Schema.Literal("phase1"),
+  controller: NonEmpty,
+  platform: Schema.Literal("linux"),
+  primary: NonEmpty,
+  standby: NonEmpty,
+  volumeMountCount: Schema.Literal(11),
+  gitCommit: Schema.Literal("workspace volume commit"),
+  sessionSocket: Schema.Literal("controller-reply"),
+  siblingSessionCount: Schema.Literal(0),
+  missingSubpathRejected: Schema.Literal(true),
+  symlinkEscapeRejected: Schema.Literal(true),
 });
 
-const phaseTwoResultSchema = z.strictObject({
-  phase: z.literal("phase2"),
-  controller: z.string().min(1),
-  platform: z.literal("linux"),
-  replacement: z.string().min(1),
-  persistedGitCommit: z.literal("workspace volume commit"),
-  persistedHome: z.literal(true),
-  persistedBindable: z.literal(true),
+const phaseTwoResultSchema = StrictStruct({
+  phase: Schema.Literal("phase2"),
+  controller: NonEmpty,
+  platform: Schema.Literal("linux"),
+  replacement: NonEmpty,
+  persistedGitCommit: Schema.Literal("workspace volume commit"),
+  persistedHome: Schema.Literal(true),
+  persistedBindable: Schema.Literal(true),
 });
 
-const controllerMountSchema = z.discriminatedUnion("Type", [
-  z.object({
-    Type: z.literal("volume"),
-    Source: z.string().min(1),
-    Target: z.string().startsWith("/"),
-    ReadOnly: z.boolean().default(false),
+const controllerMountSchema = Schema.Union([
+  Schema.Struct({
+    Type: Schema.Literal("volume"),
+    Source: NonEmpty,
+    Target: Schema.String.check(Schema.isStartingWith("/")),
+    ReadOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   }),
-  z.object({
-    Type: z.literal("bind"),
-    Source: z.string().min(1),
-    Target: z.string().startsWith("/"),
-    ReadOnly: z.boolean().default(false),
+  Schema.Struct({
+    Type: Schema.Literal("bind"),
+    Source: NonEmpty,
+    Target: Schema.String.check(Schema.isStartingWith("/")),
+    ReadOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   }),
 ]);
-const controllerMountsSchema = z.array(controllerMountSchema);
+const controllerMountsSchema = Schema.Array(controllerMountSchema);
 
 interface CommandResult {
   readonly stdout: string;
@@ -92,12 +93,14 @@ const ignoreDockerFailure = async (args: readonly string[]): Promise<void> => {
   }
 };
 
-const parseControllerResult = <T>(stdout: string, schema: z.ZodType<T>): T => {
+const parseControllerResult = <T>(stdout: string, schema: Schema.Decoder<T>): T => {
   const line = stdout.split("\n").find((candidate) => candidate.startsWith(RESULT_PREFIX));
   if (line === undefined) {
     throw new Error(`Controller emitted no result marker. Output:\n${stdout}`);
   }
-  return schema.parse(parseJson(line.slice(RESULT_PREFIX.length), "the controller result"));
+  return Schema.decodeUnknownSync(schema)(
+    parseJson(line.slice(RESULT_PREFIX.length), "the controller result"),
+  );
 };
 
 const normalizedToken = (): string =>
@@ -133,7 +136,7 @@ const dockerSocketSource = async (): Promise<string> => {
 
 const inspectControllerMounts = async (container: string): Promise<void> => {
   const result = await docker(["inspect", "--format", "{{json .HostConfig.Mounts}}", container]);
-  const mounts = controllerMountsSchema.parse(
+  const mounts = Schema.decodeUnknownSync(controllerMountsSchema)(
     parseJson(result.stdout.trim(), "the controller mount list"),
   );
   const dataMounts = mounts.filter((mount) => mount.Target.startsWith("/sealant/"));

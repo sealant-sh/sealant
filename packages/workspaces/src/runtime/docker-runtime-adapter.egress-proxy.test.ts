@@ -8,9 +8,8 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Redacted } from "effect";
+import { Redacted, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 
 import { cidr, cidrContains, cidrsOverlap, formatCidr, type Cidr } from "./cidr.js";
 import { EGRESS_PROXY_GATE_SCRIPT } from "./docker-egress-proxy.js";
@@ -264,9 +263,9 @@ const adminSocket = async (path: string) => {
         return;
       }
       if (req.url === "/v1/policy") {
-        const doc = z
-          .object({ policyHash: z.string(), revocationWatermark: z.number() })
-          .parse(JSON.parse(body));
+        const doc = Schema.decodeUnknownSync(
+          Schema.Struct({ policyHash: Schema.String, revocationWatermark: Schema.Finite }),
+        )(JSON.parse(body));
         res.end(
           JSON.stringify({
             ok: true,
@@ -358,7 +357,9 @@ describe("a Docker workspace behind its own egress proxy", () => {
     // The proxy was told its whole policy (and only then the workspace ran).
     const policy = socket?.requests.find((request) => request.url === "/v1/policy");
     expect(policy?.method).toBe("PUT");
-    const document = z.record(z.string(), z.unknown()).parse(JSON.parse(policy?.body ?? "{}"));
+    const document = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+      JSON.parse(policy?.body ?? "{}"),
+    );
     expect(document).toMatchObject({
       mode: "restricted",
       leaseTtlSecs: 120,

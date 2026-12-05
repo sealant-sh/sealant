@@ -33,8 +33,7 @@ import {
   type EventEnvelope,
   FrameDecoder,
 } from "@sealant/runtime-protocol";
-import { Cause, Effect, Exit, Layer, Option, Stream } from "effect";
-import { z } from "zod";
+import { Cause, Effect, Exit, Layer, Option, Schema, Stream } from "effect";
 
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
@@ -76,11 +75,9 @@ const daemonVersion = (() => {
   if (!hasBinary) {
     return null;
   }
-  const pin = z
-    .object({ source: z.string(), sealantd: z.string() })
-    .parse(
-      JSON.parse(readFileSync(new URL("../images/boat/runtime-pin.json", import.meta.url), "utf8")),
-    );
+  const pin = Schema.decodeUnknownSync(
+    Schema.Struct({ source: Schema.String, sealantd: Schema.String }),
+  )(JSON.parse(readFileSync(new URL("../images/boat/runtime-pin.json", import.meta.url), "utf8")));
   if (createHash("sha256").update(readFileSync(SEALANTD_BIN)).digest("hex") === pin.sealantd) {
     // `ghcr.io/…/sealantd-next:0.21.0-next.235@sha256:…`: the first x.y.z is the tag's.
     return versionIn(pin.source);

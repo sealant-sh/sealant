@@ -51,7 +51,7 @@ import {
   type SealantSession,
 } from "@sealant/workspaces";
 import { captureDrainLedgerOn } from "@sealant/workspaces/testing/capture-drain-ledger";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities/service.js";
@@ -162,7 +162,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             latestRunId: runId,
             status: "ready",
           });
-          const spec = newWorkspaceSchema.parse({
+          const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
             sources: {
               workspace: {
                 kind: "capture",

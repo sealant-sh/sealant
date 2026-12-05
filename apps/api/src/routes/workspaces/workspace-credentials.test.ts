@@ -54,7 +54,7 @@ import {
   SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
-import { Effect, Fiber, Layer, Result } from "effect";
+import { Effect, Fiber, Layer, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
@@ -254,7 +254,7 @@ interface SavedRoots {
   readonly harnessHome?: string;
 }
 const recordedSpec = (roots: SavedRoots) =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     harness: { id: "claude-code" },
     runtime: { workingDirectory: roots.workingDirectory },
     sources: {

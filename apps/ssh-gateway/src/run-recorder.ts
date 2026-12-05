@@ -1,8 +1,9 @@
+import { TrimmedNonEmpty } from "@sealant/validators/schema";
 import {
   splitWorkingTreeChanges,
   workingTreeChangesScript,
 } from "@sealant/workspaces/git/working-tree-changes";
-import { z } from "zod";
+import { Schema } from "effect";
 
 /*
 Interactive-run recording (the consolidated run model: a run is a recorded session of work in a
@@ -22,7 +23,7 @@ Known, accepted gaps (v1):
   when the worker's settle pass fails them: nothing yet tells a live gateway's run from a dead one's.
 */
 
-const createRunResponseSchema = z.object({ runId: z.string().trim().min(1) });
+const createRunResponseSchema = Schema.Struct({ runId: TrimmedNonEmpty });
 
 /** Matches the run-exec worker's capture; the workspace repo checkout path baked into the image. */
 const REPO_WORKDIR = "/workspace/repo";
@@ -114,7 +115,7 @@ export const startInteractiveRun = async (input: {
     if (!created.ok) {
       throw new Error(`createRun responded ${created.status}`);
     }
-    const { runId } = createRunResponseSchema.parse(created.payload);
+    const { runId } = Schema.decodeUnknownSync(createRunResponseSchema)(created.payload);
 
     const running = await postJson(
       new URL(`/v1/runs/${encodeURIComponent(runId)}`, input.config.apiBaseUrl),

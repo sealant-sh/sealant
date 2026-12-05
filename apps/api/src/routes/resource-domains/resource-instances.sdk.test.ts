@@ -31,7 +31,7 @@ import {
   type ResourceExecCommand,
   type ResourceRuntime,
 } from "@sealant/workspaces";
-import { Effect, Layer, Tracer } from "effect";
+import { Effect, Layer, Schema, Tracer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -247,7 +247,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   const workspaceWithoutResources = async (adapter: "boat" | "docker", executor: string) => {
     const workspaceId = `ws_${randomUUID()}`;
     const runId = `run_${randomUUID()}`;
-    const stored = newWorkspaceSchema.parse({
+    const stored = Schema.decodeUnknownSync(newWorkspaceSchema)({
       sources: {
         workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
       },

@@ -104,14 +104,14 @@ import {
   Fiber,
   Layer,
   Logger,
-  Redacted,
   ManagedRuntime,
+  Redacted,
   Result,
+  Schema,
   Scope,
 } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it, vi } from "vitest";
-import { z } from "zod";
 
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { boatProofConfigSchema } from "../../operator/boat-live-check.js";
@@ -297,7 +297,7 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
       sealantd: "b".repeat(64),
       sealantctl: "c".repeat(64),
     };
-    const key = nativePublicationKeySchema.parse({
+    const key = Schema.decodeUnknownSync(nativePublicationKeySchema)({
       deploymentId: "test",
       scope: { kind: "owner", ownerUserId: owner },
       recipeHash: "e".repeat(64),
@@ -305,7 +305,7 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
       platform: "linux/amd64",
       runtime,
     });
-    const consumer = boatRunInputSchema.shape.consumer.parse({
+    const consumer = Schema.decodeUnknownSync(boatRunInputSchema.fields.consumer)({
       runId,
       runtimeInstanceId: runId,
     });
@@ -322,8 +322,10 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
       probe,
       agent: { manifestDigest: AGENT_MANIFEST_DIGEST },
     });
-    const receiptValue = z.object({ owner: z.string() }).parse(JSON.parse(receipt));
-    const publication = nativePublicationSchema.parse({
+    const receiptValue = Schema.decodeUnknownSync(Schema.Struct({ owner: Schema.String }))(
+      JSON.parse(receipt),
+    );
+    const publication = Schema.decodeUnknownSync(nativePublicationSchema)({
       kind: "boat-native",
       publicationId: ownership.publicationId,
       snapshot: {
@@ -354,7 +356,7 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
     const claim = yield* catalog.claim(publication.publicationId, "build", 60000);
     if (claim === undefined) throw new Error("missing claim");
     yield* catalog.publish(claim, publication);
-    return boatRunInputSchema.parse({
+    return Schema.decodeUnknownSync(boatRunInputSchema)({
       deploymentId: "test",
       workspaceId: "workspace",
       consumer,
@@ -730,7 +732,10 @@ const test = async (
         const input =
           options.resources === undefined
             ? seeded
-            : boatRunInputSchema.parse({ ...seeded, resources: options.resources });
+            : Schema.decodeUnknownSync(boatRunInputSchema)({
+                ...seeded,
+                resources: options.resources,
+              });
         const provider = new ProviderFixture(input);
         const guest = new GuestFixture();
         const server = http.createServer((request, response) => {
@@ -2936,9 +2941,9 @@ describe.runIf(databaseUrl !== undefined)(
           handshake: "unverified",
           admission: "held",
         });
-        const body = z
-          .record(z.string(), z.unknown())
-          .parse(JSON.parse(s.guest.networkBodies.at(-1) ?? "{}"));
+        const body = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+          JSON.parse(s.guest.networkBodies.at(-1) ?? "{}"),
+        );
         expect(body).toMatchObject({ carrier: "websocket" });
         expect(body).not.toHaveProperty("endpoint");
         expect(body).not.toHaveProperty("port");
@@ -3042,7 +3047,7 @@ describe.runIf(databaseUrl !== undefined)(
             );
           if (s.input.scope.kind !== "owner") throw new Error("expected owner scope");
           const core = testBoatProofCore({
-            config: boatProofConfigSchema.parse({
+            config: Schema.decodeUnknownSync(boatProofConfigSchema)({
               origin: "https://mend.example.invalid",
               projectId: "proof",
               ownerId: s.input.scope.ownerUserId,
@@ -5125,7 +5130,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       if (s.input.scope.kind !== "owner") throw new Error("expected owner scope");
       const ownerUserId = s.input.scope.ownerUserId;
       // An environment that has never been published, so each launch reserves its build.
-      const key = nativePublicationKeySchema.parse({
+      const key = Schema.decodeUnknownSync(nativePublicationKeySchema)({
         deploymentId: "test",
         scope: { kind: "owner", ownerUserId },
         recipeHash: "9".repeat(64),
@@ -5142,7 +5147,7 @@ describe.runIf(databaseUrl !== undefined)("Boat observed presence", () => {
       const launch = async () => {
         const runId = randomUUID();
         await execute(s.db.insert(workspaceAttempts).values({ id: runId, ownerUserId }));
-        const consumer = boatRunInputSchema.shape.consumer.parse({
+        const consumer = Schema.decodeUnknownSync(boatRunInputSchema.fields.consumer)({
           runId,
           runtimeInstanceId: runId,
         });
@@ -5465,7 +5470,11 @@ describe.runIf(databaseUrl !== undefined)("Boat run without resources", () => {
         // The agent's launch body is the contract's and names no network.
         expect(s.guest.launchBodies).toHaveLength(1);
         const body: unknown = JSON.parse(s.guest.launchBodies[0] ?? "");
-        expect(Object.keys(z.record(z.string(), z.unknown()).parse(body)).toSorted()).toEqual([
+        expect(
+          Object.keys(
+            Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(body),
+          ).toSorted(),
+        ).toEqual([
           "bootEnv",
           "controlToken",
           "flushTimeoutMs",

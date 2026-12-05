@@ -50,17 +50,16 @@ import {
   syncGitHubInstallationQuerySchema,
   syncGitHubInstallationResponseSchema,
 } from "@sealant/validators";
+import { Result, Schema } from "effect";
 
 import type { TraceHeaders } from "@/lib/telemetry/trace-headers";
 
 const DEFAULT_CORE_API_URL = "http://localhost:4000";
 
-interface JsonSchema<TOutput> {
-  parse(input: unknown): TOutput;
-}
+/** The shape a response is decoded with: a shared Effect schema that needs no services. */
+type JsonSchema<TOutput> = Schema.Decoder<TOutput>;
 
-type InferSchema<TSchema extends JsonSchema<unknown>> =
-  TSchema extends JsonSchema<infer TOutput> ? TOutput : never;
+type InferSchema<TSchema extends Schema.Top> = TSchema["Type"];
 
 export class CoreApiHttpError extends Error {
   public readonly status: number;
@@ -131,7 +130,7 @@ const readJson = async (response: Response): Promise<unknown> => {
 };
 
 const parseWithSchema = <TOutput>(schema: JsonSchema<TOutput>, input: unknown): TOutput => {
-  return schema.parse(input);
+  return Schema.decodeUnknownSync(schema)(input);
 };
 
 export interface CoreApiClient {
@@ -353,7 +352,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async createConnectedAccount(
     input: InferSchema<typeof createConnectedAccountRequestSchema>,
   ): Promise<InferSchema<typeof connectedAccountSummarySchema>> {
-    const payload = createConnectedAccountRequestSchema.parse(input);
+    const payload = Schema.decodeUnknownSync(createConnectedAccountRequestSchema)(input);
 
     return this.requestJson({
       method: "POST",
@@ -433,7 +432,7 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly status?: InferSchema<typeof runSchema>["status"];
     readonly limit?: number;
   }): Promise<InferSchema<typeof listRunsResponseSchema>> {
-    const query = listRunsQuerySchema.parse({
+    const query = Schema.decodeUnknownSync(listRunsQuerySchema)({
       workspaceId: input.workspaceId,
       status: input.status,
       limit: input.limit,
@@ -455,7 +454,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRun(
     input: InferSchema<typeof runIdParamsSchema>,
   ): Promise<InferSchema<typeof runSchema>> {
-    const params = runIdParamsSchema.parse(input);
+    const params = Schema.decodeUnknownSync(runIdParamsSchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -467,8 +466,8 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRunTimeline(
     input: InferSchema<typeof runIdParamsSchema> & InferSchema<typeof runTimelineQuerySchema>,
   ): Promise<InferSchema<typeof runTimelineResponseSchema>> {
-    const params = runIdParamsSchema.parse({ runId: input.runId });
-    const query = runTimelineQuerySchema.parse({
+    const params = Schema.decodeUnknownSync(runIdParamsSchema)({ runId: input.runId });
+    const query = Schema.decodeUnknownSync(runTimelineQuerySchema)({
       fromSequence: input.fromSequence,
       toSequence: input.toSequence,
       limit: input.limit,
@@ -492,7 +491,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRunEvent(
     input: InferSchema<typeof runEventParamsSchema>,
   ): Promise<InferSchema<typeof runEventSchema>> {
-    const params = runEventParamsSchema.parse(input);
+    const params = Schema.decodeUnknownSync(runEventParamsSchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -504,8 +503,8 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRunScrollback(
     input: InferSchema<typeof runIdParamsSchema> & InferSchema<typeof runScrollbackQuerySchema>,
   ): Promise<InferSchema<typeof runScrollbackResponseSchema>> {
-    const params = runIdParamsSchema.parse({ runId: input.runId });
-    const query = runScrollbackQuerySchema.parse({
+    const params = Schema.decodeUnknownSync(runIdParamsSchema)({ runId: input.runId });
+    const query = Schema.decodeUnknownSync(runScrollbackQuerySchema)({
       processId: input.processId,
       stream: input.stream,
       atSequence: input.atSequence,
@@ -526,7 +525,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRunLoss(
     input: InferSchema<typeof runIdParamsSchema>,
   ): Promise<InferSchema<typeof runLossReportSchema>> {
-    const params = runIdParamsSchema.parse(input);
+    const params = Schema.decodeUnknownSync(runIdParamsSchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -538,7 +537,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getRunChanges(
     input: InferSchema<typeof runIdParamsSchema>,
   ): Promise<InferSchema<typeof runChangesResponseSchema>> {
-    const params = runIdParamsSchema.parse(input);
+    const params = Schema.decodeUnknownSync(runIdParamsSchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -550,7 +549,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async createSshKey(
     input: InferSchema<typeof createSshKeyRequestSchema>,
   ): Promise<InferSchema<typeof sshKeySummarySchema>> {
-    const payload = createSshKeyRequestSchema.parse(input);
+    const payload = Schema.decodeUnknownSync(createSshKeyRequestSchema)(input);
 
     return this.requestJson({
       method: "POST",
@@ -575,7 +574,7 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly sshKeyId: string;
     readonly ownerUserId: string;
   }): Promise<InferSchema<typeof sshKeySummarySchema>> {
-    const params = sshKeyIdParamsSchema.parse({ sshKeyId: input.sshKeyId });
+    const params = Schema.decodeUnknownSync(sshKeyIdParamsSchema)({ sshKeyId: input.sshKeyId });
 
     return this.requestJson({
       method: "DELETE",
@@ -588,7 +587,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async importGitHubInstallation(
     input: InferSchema<typeof importGitHubInstallationRequestSchema>,
   ): Promise<InferSchema<typeof importGitHubInstallationResponseSchema>> {
-    const payload = importGitHubInstallationRequestSchema.parse(input);
+    const payload = Schema.decodeUnknownSync(importGitHubInstallationRequestSchema)(input);
 
     return this.requestJson({
       method: "POST",
@@ -601,7 +600,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async listGitHubInstallations(
     input: InferSchema<typeof githubInstallationsQuerySchema>,
   ): Promise<InferSchema<typeof listGitHubInstallationsResponseSchema>> {
-    const query = githubInstallationsQuerySchema.parse(input);
+    const query = Schema.decodeUnknownSync(githubInstallationsQuerySchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -616,8 +615,10 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly userId: string;
     readonly search?: string;
   }): Promise<InferSchema<typeof listGitHubInstallationRepositoriesResponseSchema>> {
-    const params = githubInstallationIdParamsSchema.parse({ installationId: input.installationId });
-    const query = githubInstallationRepositoriesQuerySchema.parse({
+    const params = Schema.decodeUnknownSync(githubInstallationIdParamsSchema)({
+      installationId: input.installationId,
+    });
+    const query = Schema.decodeUnknownSync(githubInstallationRepositoriesQuerySchema)({
       userId: input.userId,
       search: input.search,
     });
@@ -634,8 +635,12 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly installationId: string;
     readonly userId: string;
   }): Promise<InferSchema<typeof syncGitHubInstallationResponseSchema>> {
-    const params = githubInstallationIdParamsSchema.parse({ installationId: input.installationId });
-    const query = syncGitHubInstallationQuerySchema.parse({ userId: input.userId });
+    const params = Schema.decodeUnknownSync(githubInstallationIdParamsSchema)({
+      installationId: input.installationId,
+    });
+    const query = Schema.decodeUnknownSync(syncGitHubInstallationQuerySchema)({
+      userId: input.userId,
+    });
 
     return this.requestJson({
       method: "POST",
@@ -648,7 +653,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async resolvePackage(
     input: InferSchema<typeof resolvePackageQuerySchema>,
   ): Promise<InferSchema<typeof resolvePackageResponseSchema>> {
-    const query = resolvePackageQuerySchema.parse(input);
+    const query = Schema.decodeUnknownSync(resolvePackageQuerySchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -721,9 +726,9 @@ class CoreApiClientImpl implements CoreApiClient {
     const payload = await readJson(response);
 
     if (!response.ok) {
-      const parsedMessageResponse = messageResponseSchema.safeParse(payload);
-      const message = parsedMessageResponse.success
-        ? parsedMessageResponse.data.message
+      const parsedMessageResponse = Schema.decodeUnknownResult(messageResponseSchema)(payload);
+      const message = Result.isSuccess(parsedMessageResponse)
+        ? parsedMessageResponse.success.message
         : `sealant API request to ${url.toString()} failed with status ${response.status}.`;
 
       throw new CoreApiHttpError({
@@ -742,7 +747,7 @@ class CoreApiClientImpl implements CoreApiClient {
       readonly idempotencyKey?: string;
     } = {},
   ): Promise<InferSchema<typeof createWorkspaceResponseSchema>> {
-    const payload = createWorkspaceRequestSchema.parse(input);
+    const payload = Schema.decodeUnknownSync(createWorkspaceRequestSchema)(input);
 
     return this.requestJson({
       method: "POST",
@@ -762,7 +767,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async listWorkspaces(
     input: InferSchema<typeof listWorkspacesQuerySchema>,
   ): Promise<InferSchema<typeof listWorkspacesResponseSchema>> {
-    const query = listWorkspacesQuerySchema.parse(input);
+    const query = Schema.decodeUnknownSync(listWorkspacesQuerySchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -775,7 +780,7 @@ class CoreApiClientImpl implements CoreApiClient {
   private async getWorkspace(
     input: InferSchema<typeof workspaceIdParamsSchema>,
   ): Promise<InferSchema<typeof workspaceDetailsSchema>> {
-    const params = workspaceIdParamsSchema.parse(input);
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)(input);
 
     return this.requestJson({
       method: "GET",
@@ -788,8 +793,12 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly workspaceId: string;
     readonly limit?: number;
   }): Promise<InferSchema<typeof listWorkspaceAttemptsResponseSchema>> {
-    const params = workspaceIdParamsSchema.parse({ workspaceId: input.workspaceId });
-    const query = listWorkspaceAttemptsQuerySchema.parse({ limit: input.limit });
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)({
+      workspaceId: input.workspaceId,
+    });
+    const query = Schema.decodeUnknownSync(listWorkspaceAttemptsQuerySchema)({
+      limit: input.limit,
+    });
 
     return this.requestJson({
       method: "GET",
@@ -803,8 +812,10 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly workspaceId: string;
     readonly limit?: number;
   }): Promise<InferSchema<typeof listWorkspaceEventsResponseSchema>> {
-    const params = workspaceIdParamsSchema.parse({ workspaceId: input.workspaceId });
-    const query = listWorkspaceEventsQuerySchema.parse({ limit: input.limit });
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)({
+      workspaceId: input.workspaceId,
+    });
+    const query = Schema.decodeUnknownSync(listWorkspaceEventsQuerySchema)({ limit: input.limit });
 
     return this.requestJson({
       method: "GET",
@@ -818,8 +829,10 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly workspaceId: string;
     readonly name: string;
   }): Promise<InferSchema<typeof renameWorkspaceResponseSchema>> {
-    const params = workspaceIdParamsSchema.parse({ workspaceId: input.workspaceId });
-    const payload = renameWorkspaceRequestSchema.parse({ name: input.name });
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)({
+      workspaceId: input.workspaceId,
+    });
+    const payload = Schema.decodeUnknownSync(renameWorkspaceRequestSchema)({ name: input.name });
 
     return this.requestJson({
       method: "PATCH",
@@ -833,8 +846,12 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly workspaceId: string;
     readonly ownerUserId: string;
   }): Promise<InferSchema<typeof stopWorkspaceResponseSchema>> {
-    const params = workspaceIdParamsSchema.parse({ workspaceId: input.workspaceId });
-    const payload = stopWorkspaceRequestSchema.parse({ ownerUserId: input.ownerUserId });
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)({
+      workspaceId: input.workspaceId,
+    });
+    const payload = Schema.decodeUnknownSync(stopWorkspaceRequestSchema)({
+      ownerUserId: input.ownerUserId,
+    });
 
     return this.requestJson({
       method: "POST",
@@ -848,8 +865,12 @@ class CoreApiClientImpl implements CoreApiClient {
     readonly workspaceId: string;
     readonly ownerUserId: string;
   }): Promise<InferSchema<typeof restartWorkspaceResponseSchema>> {
-    const params = workspaceIdParamsSchema.parse({ workspaceId: input.workspaceId });
-    const payload = restartWorkspaceRequestSchema.parse({ ownerUserId: input.ownerUserId });
+    const params = Schema.decodeUnknownSync(workspaceIdParamsSchema)({
+      workspaceId: input.workspaceId,
+    });
+    const payload = Schema.decodeUnknownSync(restartWorkspaceRequestSchema)({
+      ownerUserId: input.ownerUserId,
+    });
 
     return this.requestJson({
       method: "POST",

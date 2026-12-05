@@ -28,7 +28,7 @@ import {
   parseWorkspaceBlueprint,
   type NativePublication,
 } from "@sealant/validators";
-import { type Context, Effect, Layer, Logger, Redacted } from "effect";
+import { type Context, Effect, Layer, Logger, Redacted, Schema } from "effect";
 
 import { BoatReadiness, type BoatReadinessService } from "../../worker/boat-readiness/service.js";
 import type { RuntimeLaunch } from "../runtime-adapter.js";
@@ -53,7 +53,7 @@ const runtimeIdentity = {
   sealantctl: HASH,
 };
 
-export const publication = nativePublicationSchema.parse({
+export const publication = Schema.decodeUnknownSync(nativePublicationSchema)({
   kind: "boat-native",
   publicationId: PUB_ID,
   snapshot: {
@@ -101,7 +101,7 @@ export const publication = nativePublicationSchema.parse({
   },
 });
 
-export const executionTarget = boatExecutionTargetSchema.parse({
+export const executionTarget = Schema.decodeUnknownSync(boatExecutionTargetSchema)({
   deploymentId: "dep_1",
   workspaceId: "ws_1",
   runId: RUN_ID,

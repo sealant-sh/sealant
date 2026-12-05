@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { LambdaMicrovmsClient } from "@aws-sdk/client-lambda-microvms";
-import { Deferred, Effect, Exit, Fiber } from "effect";
+import { Deferred, Effect, Exit, Fiber, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
@@ -354,7 +354,9 @@ describe("buildRunInput", () => {
       runHookPayload: JSON.stringify({ version: 1, runId: "run-golden-4", launchSecret }),
       clientToken: clientTokenForRun("run-golden-4"),
     });
-    expect(runHookPayloadSchema.parse(JSON.parse(input.runHookPayload))).toEqual({
+    expect(
+      Schema.decodeUnknownSync(runHookPayloadSchema)(JSON.parse(input.runHookPayload)),
+    ).toEqual({
       version: 1,
       runId: "run-golden-4",
       launchSecret,
@@ -372,7 +374,9 @@ describe("buildRunInput", () => {
     });
     expect(input.imageIdentifier).toBe(builtImage.imageArn);
     expect(input.imageVersion).toBe("1.0");
-    expect(runHookPayloadSchema.parse(JSON.parse(input.runHookPayload))).toEqual({
+    expect(
+      Schema.decodeUnknownSync(runHookPayloadSchema)(JSON.parse(input.runHookPayload)),
+    ).toEqual({
       version: DOCKER_AGENT_CONTRACT_VERSION,
       runId: "run-golden-4",
       launchSecret,
@@ -550,7 +554,7 @@ describe("MicrovmRuntimeAdapter.launch", () => {
       authorization: `Bearer ${launchSecret}`,
       "content-type": "application/json",
     });
-    expect(agentLaunchRequestSchema.parse(push?.body)).toEqual({
+    expect(Schema.decodeUnknownSync(agentLaunchRequestSchema)(push?.body)).toEqual({
       version: 1,
       runId: "run-golden-4",
       controlToken: "control-token",
@@ -677,7 +681,7 @@ describe("MicrovmRuntimeAdapter.launch", () => {
 
     expect(api.runs[0]?.imageIdentifier).toBe(builtImage.imageArn);
     expect(api.runs[0]?.imageVersion).toBe("1.0");
-    const request = agentLaunchRequestSchema.parse(endpoint.requests[0]?.body);
+    const request = Schema.decodeUnknownSync(agentLaunchRequestSchema)(endpoint.requests[0]?.body);
     expect(request).toMatchObject({
       version: 2,
       services: { docker: "required" },
@@ -916,7 +920,7 @@ describe("MicrovmRuntimeAdapter.launch", () => {
 
     await adapter.launch({ ...launch, secretEnvDir: dir, dotfilesArchiveDir: dotfilesDir });
 
-    const body = agentLaunchRequestSchema.parse(endpoint.requests[0]?.body);
+    const body = Schema.decodeUnknownSync(agentLaunchRequestSchema)(endpoint.requests[0]?.body);
     expect(body.secretEnvJson).toBe(JSON.stringify({ TOKEN: "staged" }));
     expect(body.bootEnv["SEALANT_SECRET_ENV_FILE"]).toBe("/run/sealant/secrets/env.json");
     expect(body.bootEnv["SEALANT_DOTFILES_ARCHIVE_DIR"]).toBe("/run/sealant/dotfiles");

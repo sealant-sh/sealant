@@ -35,8 +35,7 @@
     "@sealant/validators": "workspace:*",
     "effect": "catalog:",
     "undici": "catalog:",
-    "ws": "catalog:",
-    "zod": "catalog:"
+    "ws": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",

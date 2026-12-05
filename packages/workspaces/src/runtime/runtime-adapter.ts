@@ -13,7 +13,13 @@ import {
   runtimeAdapterIdSchema,
   wantsExecutorSockets,
 } from "@sealant/validators";
-import { z } from "zod";
+import {
+  IsoDateTimeWithOffset,
+  NonEmpty,
+  StrictStruct,
+  TrimmedNonEmpty,
+} from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 import { daemonTelemetrySchema } from "./daemon-telemetry.js";
 import type { EgressProxyLaunch } from "./egress-proxy-types.js";
@@ -25,7 +31,7 @@ export const runtimeAdapterBlueprintSchema = newWorkspaceSchema;
 // keeps importing it from the adapter seam.
 export { runtimeAdapterIdSchema, runtimeAdapterIds } from "@sealant/validators";
 
-export const runtimeAdapterSupportFailureReasonSchema = z.enum([
+export const runtimeAdapterSupportFailureReasonSchema = Schema.Literals([
   "unsupported-runtime",
   "unsupported-access-mode",
   "unsupported-runtime-requirement",
@@ -40,35 +46,35 @@ export const runtimeAdapterSupportFailureReasonSchema = z.enum([
   "gateway-unavailable",
 ]);
 
-export const runtimeAdapterSupportSchema = z.discriminatedUnion("supported", [
-  z.strictObject({
-    supported: z.literal(true),
+export const runtimeAdapterSupportSchema = Schema.Union([
+  StrictStruct({
+    supported: Schema.Literal(true),
   }),
-  z.strictObject({
-    supported: z.literal(false),
+  StrictStruct({
+    supported: Schema.Literal(false),
     reason: runtimeAdapterSupportFailureReasonSchema,
-    message: z.string().trim().min(1),
+    message: TrimmedNonEmpty,
   }),
 ]);
 
 export { publishedImageSchema } from "@sealant/validators";
 
-export const workspaceCloneAuthSchema = z.discriminatedUnion("type", [
-  z.strictObject({
-    type: z.literal("none"),
+export const workspaceCloneAuthSchema = Schema.Union([
+  StrictStruct({
+    type: Schema.Literal("none"),
   }),
-  z.strictObject({
-    type: z.literal("file-ref"),
-    path: z.string().trim().min(1),
+  StrictStruct({
+    type: Schema.Literal("file-ref"),
+    path: TrimmedNonEmpty,
   }),
-  z.strictObject({
-    type: z.literal("http-token"),
-    username: z.string().trim().min(1),
-    token: z.string().trim().min(1),
+  StrictStruct({
+    type: Schema.Literal("http-token"),
+    username: TrimmedNonEmpty,
+    token: TrimmedNonEmpty,
   }),
 ]);
 
-export const runtimeAdapterSupportInputSchema = z.strictObject({
+export const runtimeAdapterSupportInputSchema = StrictStruct({
   blueprint: runtimeAdapterBlueprintSchema,
 });
 
@@ -76,158 +82,161 @@ export const runtimeAdapterSupportInputSchema = z.strictObject({
 // `docker exec -i … base64 -d` with the content piped over stdin, so the bytes never appear in
 // argv, image layers, or `docker inspect`. The path may contain `$HOME/…` — expansion happens
 // inside the container shell.
-export const credentialFileInjectionSchema = z.strictObject({
-  path: z.string().trim().min(1),
-  contentBase64: z.string().min(1),
-  mode: z.string().regex(/^[0-7]{3,4}$/),
+export const credentialFileInjectionSchema = StrictStruct({
+  path: TrimmedNonEmpty,
+  contentBase64: NonEmpty,
+  mode: Schema.String.check(Schema.isPattern(/^[0-7]{3,4}$/)),
   /**
    * A launch's whole `credentialsHome` in one write (docs/connected-accounts-design.md §6d): `path`
    * is the home, `contentBase64` holds one base64 line per login, in `providers` order. The home is
    * made for `uid`:`gid` when missing, reached without a symbolic link, taken with `generation` as
    * its marker, and every file and directory made for it is the owner's.
    */
-  home: z
-    .strictObject({
-      uid: z.number().int().min(0),
-      gid: z.number().int().min(0),
-      generation: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/),
-      providers: z.array(z.enum(["claude", "codex", "github", "antigravity"])).min(1),
-    })
-    .optional(),
+  home: Schema.optional(
+    StrictStruct({
+      uid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      gid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      generation: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{8,64}$/)),
+      providers: Schema.Array(Schema.Literals(["claude", "codex", "github", "antigravity"])).check(
+        Schema.isMinLength(1),
+      ),
+    }),
+  ),
 });
 
 const runtimeLaunchFields = {
   blueprint: runtimeAdapterBlueprintSchema,
   /** Exact worker-resolved credential revisions for sealed native admission. */
-  admissionPins: boatAdmissionPinsSchema.optional(),
+  admissionPins: Schema.optional(boatAdmissionPinsSchema),
 
-  workspaceCloneAuth: workspaceCloneAuthSchema.optional(),
+  workspaceCloneAuth: Schema.optional(workspaceCloneAuthSchema),
   // Connected-account env injections (e.g. CLAUDE_CODE_OAUTH_TOKEN); they join the existing `-e`
   // args, sharing the exposure profile of today's clone tokens (plaintext-argv hardening is a
   // tracked, pre-existing item).
-  credentialEnv: z.record(z.string(), z.string()).optional(),
-  credentialFiles: z.array(credentialFileInjectionSchema).optional(),
+  credentialEnv: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  credentialFiles: Schema.optional(Schema.Array(credentialFileInjectionSchema)),
   // TRANSIENT platform-owned launch environment resolved by the worker just before launch (today:
   // dotfiles clone auth, `SEALANT_DOTFILES_HTTP_*`). Deliberately NOT part of the blueprint: the
   // blueprint is the persisted restart source, and worker-resolved tokens must never be conflated
   // with either caller env field or written to a job/attempt payload. Emitted after every
   // blueprint env so it cannot be shadowed, before `credentialEnv`.
-  platformEnv: z.record(z.string(), z.string()).optional(),
+  platformEnv: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   // Host directory staged by the worker with manifest.json + *.tar.gz dotfiles archives. The
   // adapter bind-mounts it read-only and points SEALANT_DOTFILES_ARCHIVE_DIR at the mount so
   // `sealantd boot` applies the archives before the control socket binds.
-  dotfilesArchiveDir: z.string().trim().min(1).optional(),
+  dotfilesArchiveDir: Schema.optional(TrimmedNonEmpty),
   // Host directory holding the worker-staged `env.json` for the transient secret channel. The
   // adapter bind-mounts it read-only at /run/sealant/secrets and points SEALANT_SECRET_ENV_FILE at
   // the file so `sealantd boot` merges the entries into every child environment and seeds its
   // redactor. The worker deletes the staged file once the workspace is ready.
-  secretEnvDir: z.string().trim().min(1).optional(),
+  secretEnvDir: Schema.optional(TrimmedNonEmpty),
   // The run (workspace attempt) this launch belongs to. When present the docker adapter derives a
   // DETERMINISTIC per-run container name, so a redelivered/reaper-republished or concurrent launch
   // for the same run adopts the existing container instead of spawning a duplicate (#4 double-launch).
-  runId: z.string().trim().min(1).optional(),
+  runId: Schema.optional(TrimmedNonEmpty),
   /**
    * The launch identity the create named for this executor (cross-repo decisions 5 and 11): a
    * capture-sourced executor boots with it (`SEALANT_CAPTURE_LAUNCH_ID`), names it from its first
    * `plan.get`, and refuses a plan that answers another executor. Absent when the create named none.
    */
-  launchId: z.string().trim().min(1).optional(),
+  launchId: Schema.optional(TrimmedNonEmpty),
   /**
    * The control scope the create named for this executor (`controlScope`): the subdirectory of
    * the control root it mounts at `/run/sealant`, where the caller has bound (or will bind)
    * `capture.sock` and `session.sock`. Absent: the executor's container name. Only a runtime that
    * `hasControlScopes` is handed one (`selectRuntimeAdapter`).
    */
-  controlScope: z
-    .string()
-    .refine((scope) => controlScopeProblem(scope) === undefined, {
-      message: CONTROL_SCOPE_PROBLEMS.shape,
-    })
-    .optional(),
+  controlScope: Schema.optional(
+    Schema.String.check(
+      Schema.makeFilter(
+        (scope) => controlScopeProblem(scope) === undefined || CONTROL_SCOPE_PROBLEMS.shape,
+      ),
+    ),
+  ),
   /**
    * Unsealed, policy-validated secret env for runtimes that cannot take a host directory
    * (Kubernetes projects it as the boot secret file). Docker ignores it and uses `secretEnvDir`.
    */
-  secretEnv: z.record(z.string(), z.string()).optional(),
+  secretEnv: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   /** Labelling only (never a secret): the workspace this run belongs to. */
-  workspaceId: z.string().trim().min(1).optional(),
+  workspaceId: Schema.optional(TrimmedNonEmpty),
   /**
    * The daemon's telemetry: the span that launched it, and where it reports (`daemon-telemetry.ts`).
    * Absent: the daemon starts its own trace, and exports nothing unless its image says otherwise.
    */
-  telemetry: daemonTelemetrySchema.optional(),
+  telemetry: Schema.optional(daemonTelemetrySchema),
   /**
    * The workspace's live bindings (sealantd ADR-0014), re-supplied on every launch so a relaunch
    * boots with `/workspace/repo` (and any bindable mount) pointing where it did.
    */
-  binds: z.array(workspaceBindSchema).optional(),
+  binds: Schema.optional(Schema.Array(workspaceBindSchema)),
   /** Labelling only: an opaque principal id, when safe to stamp on resources. */
-  principalId: z.string().trim().min(1).optional(),
+  principalId: Schema.optional(TrimmedNonEmpty),
   /** Hot-pool skeletons may get a different PriorityClass. */
-  pool: z.enum(["hot"]).optional(),
+  pool: Schema.optional(Schema.Literals(["hot"])),
   /**
    * For a workspace behind its own egress proxy (a restricted policy, or any brokered secret):
    * how the worker records the run's proxy and builds its first policy. The CA's key and the
    * secrets' values stay behind its functions, never in the parsed input. A runtime that runs no proxy refuses such a workspace before launch.
    */
-  egressProxy: z
-    .custom<EgressProxyLaunch>(
-      (value) =>
+  egressProxy: Schema.optional(
+    Schema.declare(
+      (value: unknown): value is EgressProxyLaunch =>
         typeof value === "object" &&
         value !== null &&
         "prepare" in value &&
         typeof value.prepare === "function",
       { message: "egressProxy must carry prepare" },
-    )
-    .optional(),
+    ),
+  ),
 };
 
 /** Parse an OCI launch at the container adapter boundary. */
-export const runtimeAdapterLaunchInputSchema = z.strictObject({
+export const runtimeAdapterLaunchInputSchema = StrictStruct({
   ...runtimeLaunchFields,
   publication: ociPublicationSchema,
 });
 /** Parse a MicroVM launch at its provider adapter boundary. */
-export const microvmLaunchInputSchema = z.strictObject({
+export const microvmLaunchInputSchema = StrictStruct({
   ...runtimeLaunchFields,
   publication: microvmPublicationSchema,
 });
 /** Native publications are parsed at the Boat adapter boundary. */
-export const boatLaunchInputSchema = z.strictObject({
+export const boatLaunchInputSchema = StrictStruct({
   ...runtimeLaunchFields,
   publication: nativePublicationSchema,
 });
 
-export const runtimeAdapterLaunchResultSchema = z.strictObject({
+export const runtimeAdapterLaunchResultSchema = StrictStruct({
   adapter: runtimeAdapterIdSchema,
-  resourceId: z.string().trim().min(1),
-  reference: z.string().trim().min(1),
-  status: z.enum(["pending", "running", "ready"]),
-  endpoint: z.string().trim().min(1).optional(),
+  resourceId: TrimmedNonEmpty,
+  reference: TrimmedNonEmpty,
+  status: Schema.Literals(["pending", "running", "ready"]),
+  endpoint: Schema.optional(TrimmedNonEmpty),
   /**
    * ISO-8601 instant the runtime itself ends this executor, whatever anyone asks (a Lambda
    * MicroVM's maximum duration from its start). Absent where the runtime imposes no lifetime.
    * Recorded on the runtime instance and reported on the workspace, so a caller holding unsaved
    * work can drain before it.
    */
-  deadline: z.string().datetime({ offset: true }).optional(),
+  deadline: Schema.optional(IsoDateTimeWithOffset),
   /** The control scope the executor mounted at `/run/sealant` (`RuntimeLaunchIdentity`). */
-  controlScope: z.string().trim().min(1).optional(),
+  controlScope: Schema.optional(TrimmedNonEmpty),
 });
 
 // Workspaces are ephemeral (built fresh from a published image), so stop = remove: there is no
 // stopped-but-resumable container state to preserve. Stop is idempotent — a container that is
 // already gone reports `not-found`, which callers treat as success.
-export const runtimeAdapterStopInputSchema = z.strictObject({
-  resourceId: z.string().trim().min(1),
-  reference: z.string().trim().min(1).optional(),
+export const runtimeAdapterStopInputSchema = StrictStruct({
+  resourceId: TrimmedNonEmpty,
+  reference: Schema.optional(TrimmedNonEmpty),
   /**
    * Confirmed-termination fencing (sealantd ADR-0015): skip the daemon's graceful window and
    * kill the runtime outright, so a replacement executor can claim the worktree knowing the old
    * one cannot write again. Absent = a planned stop, which lets the daemon flush first where the
    * runtime distinguishes the two (today: Cloudflare `stop()` versus `destroy()`).
    */
-  fence: z.boolean().optional(),
+  fence: Schema.optional(Schema.Boolean),
   /**
    * Which part of the stop to do, sent only to a runtime that declares `keepsRemains`. `end` ends
    * the executor (the planned SIGTERM and its grace, or the fenced kill) and returns once nothing
@@ -237,13 +246,13 @@ export const runtimeAdapterStopInputSchema = z.strictObject({
    * `stopped` between the two, so a stop is reported the moment the executor has ended, not after
    * its disk is removed too (4 s of every Stop on Docker, 2026-10-03).
    */
-  phase: z.enum(["end", "remove"]).optional(),
+  phase: Schema.optional(Schema.Literals(["end", "remove"])),
 });
 
-export const runtimeAdapterStopResultSchema = z.strictObject({
+export const runtimeAdapterStopResultSchema = StrictStruct({
   adapter: runtimeAdapterIdSchema,
-  resourceId: z.string().trim().min(1),
-  outcome: z.enum(["stopped", "not-found"]),
+  resourceId: TrimmedNonEmpty,
+  outcome: Schema.Literals(["stopped", "not-found"]),
 });
 
 /**
@@ -267,112 +276,111 @@ export const runtimeAdapterStopResultSchema = z.strictObject({
  *   separate them. `platformState` is the platform's own word, for reports.
  * - `missing`: the runtime no longer knows the resource at all.
  */
-const runtimeAdapterRunningSchema = z.strictObject({
-  state: z.literal("running"),
-  startedAt: z.string().datetime({ offset: true }).optional(),
-  deadline: z.string().datetime({ offset: true }).optional(),
-  maxDurationSeconds: z.number().int().positive().optional(),
-  platformState: z.string().trim().min(1).optional(),
-  detail: z.string().trim().min(1).optional(),
+const runtimeAdapterRunningSchema = StrictStruct({
+  state: Schema.Literal("running"),
+  startedAt: Schema.optional(IsoDateTimeWithOffset),
+  deadline: Schema.optional(IsoDateTimeWithOffset),
+  maxDurationSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+  platformState: Schema.optional(TrimmedNonEmpty),
+  detail: Schema.optional(TrimmedNonEmpty),
 });
 
-const runtimeAdapterEndedSchema = z.discriminatedUnion("state", [
-  z.strictObject({
-    state: z.literal("exited"),
-    exitCode: z.number().int().optional(),
-    detail: z.string().trim().min(1).optional(),
-    platformEnded: z.boolean().optional(),
-    platformState: z.string().trim().min(1).optional(),
+const runtimeAdapterEndedSchema = Schema.Union([
+  StrictStruct({
+    state: Schema.Literal("exited"),
+    exitCode: Schema.optional(Schema.Int),
+    detail: Schema.optional(TrimmedNonEmpty),
+    platformEnded: Schema.optional(Schema.Boolean),
+    platformState: Schema.optional(TrimmedNonEmpty),
   }),
-  z.strictObject({
-    state: z.literal("missing"),
+  StrictStruct({
+    state: Schema.Literal("missing"),
     /** Why the runtime no longer knows it, where it can say. */
-    detail: z.string().trim().min(1).optional(),
+    detail: Schema.optional(TrimmedNonEmpty),
   }),
 ]);
 
-export const runtimeAdapterInspectResultSchema = z.discriminatedUnion("state", [
+export const runtimeAdapterInspectResultSchema = Schema.Union([
   runtimeAdapterRunningSchema,
-  ...runtimeAdapterEndedSchema.options,
+  ...runtimeAdapterEndedSchema.members,
 ]);
 
-export const runtimeAdapterInspectInputSchema = z.strictObject({
-  resourceId: z.string().trim().min(1),
+export const runtimeAdapterInspectInputSchema = StrictStruct({
+  resourceId: TrimmedNonEmpty,
 });
 
 /** One exit observed by `watchExits`: the resource and what `inspect` last saw for it. */
-export const runtimeAdapterExitEventSchema = z.strictObject({
-  resourceId: z.string().trim().min(1),
+export const runtimeAdapterExitEventSchema = StrictStruct({
+  resourceId: TrimmedNonEmpty,
   result: runtimeAdapterEndedSchema,
 });
 
 export const parseRuntimeAdapterSupport = (input: unknown): RuntimeAdapterSupport => {
-  return runtimeAdapterSupportSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterSupportSchema)(input);
 };
 
 export const parseRuntimeAdapterSupportInput = (input: unknown): RuntimeAdapterSupportInput => {
-  return runtimeAdapterSupportInputSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterSupportInputSchema)(input);
 };
 
 export const parseRuntimeAdapterLaunchInput = (input: unknown): RuntimeAdapterLaunchInput => {
-  return runtimeAdapterLaunchInputSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterLaunchInputSchema)(input);
 };
 
 export const parseRuntimeAdapterLaunchResult = (input: unknown): RuntimeAdapterLaunchResult => {
-  return runtimeAdapterLaunchResultSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterLaunchResultSchema)(input);
 };
 
 export const parseRuntimeAdapterStopInput = (input: unknown): RuntimeAdapterStopInput => {
-  return runtimeAdapterStopInputSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterStopInputSchema)(input);
 };
 
 export const parseRuntimeAdapterStopResult = (input: unknown): RuntimeAdapterStopResult => {
-  return runtimeAdapterStopResultSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterStopResultSchema)(input);
 };
 
 export const parseRuntimeAdapterInspectResult = (input: unknown): RuntimeAdapterInspectResult => {
-  return runtimeAdapterInspectResultSchema.parse(input);
+  return Schema.decodeUnknownSync(runtimeAdapterInspectResultSchema)(input);
 };
 
-export type RuntimeAdapterId = z.infer<typeof runtimeAdapterIdSchema>;
+export type RuntimeAdapterId = typeof runtimeAdapterIdSchema.Type;
 
-export type RuntimeAdapterBlueprint = z.infer<typeof runtimeAdapterBlueprintSchema>;
+export type RuntimeAdapterBlueprint = typeof runtimeAdapterBlueprintSchema.Type;
 
-export type RuntimeAdapterSupportFailureReason = z.infer<
-  typeof runtimeAdapterSupportFailureReasonSchema
->;
+export type RuntimeAdapterSupportFailureReason =
+  typeof runtimeAdapterSupportFailureReasonSchema.Type;
 
-export type RuntimeAdapterSupport = z.infer<typeof runtimeAdapterSupportSchema>;
+export type RuntimeAdapterSupport = typeof runtimeAdapterSupportSchema.Type;
 
-export type RuntimeAdapterSupportInput = z.infer<typeof runtimeAdapterSupportInputSchema>;
+export type RuntimeAdapterSupportInput = typeof runtimeAdapterSupportInputSchema.Type;
 
 export type { PublishedImage } from "@sealant/validators";
 
-export type WorkspaceCloneAuth = z.infer<typeof workspaceCloneAuthSchema>;
+export type WorkspaceCloneAuth = typeof workspaceCloneAuthSchema.Type;
 
-export type CredentialFileInjection = z.infer<typeof credentialFileInjectionSchema>;
+export type CredentialFileInjection = typeof credentialFileInjectionSchema.Type;
 
 /** Shared launch fields remain identical for every publication kind. */
 export type RuntimeLaunch<P extends WorkspacePublication> = Omit<
-  z.infer<typeof runtimeAdapterLaunchInputSchema>,
+  typeof runtimeAdapterLaunchInputSchema.Type,
   "publication"
 > & { readonly publication: P };
 export type RuntimeAdapterLaunchInput = RuntimeLaunch<OciPublication>;
 export type MicrovmLaunchInput = RuntimeLaunch<MicrovmPublication>;
 export const parseMicrovmLaunchInput = (input: unknown): MicrovmLaunchInput =>
-  microvmLaunchInputSchema.parse(input);
+  Schema.decodeUnknownSync(microvmLaunchInputSchema)(input);
 
-export type RuntimeAdapterLaunchResult = z.infer<typeof runtimeAdapterLaunchResultSchema>;
+export type RuntimeAdapterLaunchResult = typeof runtimeAdapterLaunchResultSchema.Type;
 
-export type RuntimeAdapterStopInput = z.infer<typeof runtimeAdapterStopInputSchema>;
+export type RuntimeAdapterStopInput = typeof runtimeAdapterStopInputSchema.Type;
 
-export type RuntimeAdapterStopResult = z.infer<typeof runtimeAdapterStopResultSchema>;
+export type RuntimeAdapterStopResult = typeof runtimeAdapterStopResultSchema.Type;
 
-export type RuntimeAdapterInspectInput = z.infer<typeof runtimeAdapterInspectInputSchema>;
+export type RuntimeAdapterInspectInput = typeof runtimeAdapterInspectInputSchema.Type;
 
-export type RuntimeAdapterInspectResult = z.infer<typeof runtimeAdapterInspectResultSchema>;
+export type RuntimeAdapterInspectResult = typeof runtimeAdapterInspectResultSchema.Type;
 
-export type RuntimeAdapterExitEvent = z.infer<typeof runtimeAdapterExitEventSchema>;
+export type RuntimeAdapterExitEvent = typeof runtimeAdapterExitEventSchema.Type;
 
 export interface RuntimeAdapterExitWatchInput {
   /**

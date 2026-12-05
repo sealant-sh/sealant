@@ -20,7 +20,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -69,7 +69,7 @@ const blueprintFor = (
   workspaceDir: string,
   dotfilesArchives: NewWorkspace["runtime"]["dotfilesArchives"],
 ): NewWorkspace =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     version: "1",
     sources: { workspace: { kind: "mount", hostPath: workspaceDir }, inputs: [], mounts: [] },
     harness: { id: "opencode" },

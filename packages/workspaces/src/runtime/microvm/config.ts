@@ -1,3 +1,4 @@
+import { StrictStruct, TrimmedNonEmpty, schemaIssues } from "@sealant/validators/schema";
 /**
  * Lambda MicroVM runtime configuration (worker; the API and SSH gateway need only the region and
  * agent port to mint endpoint tokens for control connections).
@@ -15,7 +16,7 @@
  * (expirationInMinutes ≤ 60), https://docs.aws.amazon.com/lambda/latest/microvm-api/API_MicrovmHooks.html
  * (hook timeouts 1–60 s), https://docs.aws.amazon.com/lambda/latest/dg/microvms-images.html#microvms-images-sizing.
  */
-import { z } from "zod";
+import { Result, Schema } from "effect";
 
 import { AGENT_DEFAULT_PORT } from "./agent-contract.js";
 
@@ -29,131 +30,132 @@ export const MICROVM_HOOK_TIMEOUT_CAP_SECONDS = 60;
 export const MICROVM_ENDPOINT_TOKEN_MAX_MINUTES = 60;
 
 /** The managed base the platform boots under a recipe's root filesystem, or an account's own. */
-const baseImageArnSchema = z
-  .string()
-  .trim()
-  .regex(
-    /^arn:aws[a-z-]*:lambda:[a-z0-9-]+:(\d{12}|aws):microvm-image:[A-Za-z0-9_-]+$/,
-    "must be a MicroVM image ARN (arn:aws:lambda:<region>:<account or aws>:microvm-image:<name>)",
-  );
+const baseImageArnSchema = Schema.Trim.check(
+  Schema.isPattern(/^arn:aws[a-z-]*:lambda:[a-z0-9-]+:(\d{12}|aws):microvm-image:[A-Za-z0-9_-]+$/, {
+    message:
+      "must be a MicroVM image ARN (arn:aws:lambda:<region>:<account or aws>:microvm-image:<name>)",
+  }),
+);
 
 /** The only managed base there is (observed 2026-09-20). A recipe's own `FROM` is free. */
 export const managedBaseImageArn = (region: string): string =>
   `arn:aws:lambda:${region}:aws:microvm-image:al2023-1`;
 
-const roleArnSchema = z
-  .string()
-  .trim()
-  .regex(/^arn:aws[a-z-]*:iam::\d{12}:role\/.+$/, "must be an IAM role ARN");
+const roleArnSchema = Schema.Trim.check(
+  Schema.isPattern(/^arn:aws[a-z-]*:iam::\d{12}:role\/.+$/, { message: "must be an IAM role ARN" }),
+);
 
-const connectorArnSchema = z
-  .string()
-  .trim()
-  .regex(/^arn:aws[a-z-]*:lambda:[a-z0-9-]+:(\d{12}|aws):network-connector:.+$/, {
+const connectorArnSchema = Schema.Trim.check(
+  Schema.isPattern(/^arn:aws[a-z-]*:lambda:[a-z0-9-]+:(\d{12}|aws):network-connector:.+$/, {
     message: "must be a Lambda network connector ARN",
-  });
+  }),
+);
 
 /** The AWS-managed connector that gives a VM its inbound endpoint (control reach needs it). */
 export const managedIngressConnectorArn = (region: string): string =>
   `arn:aws:lambda:${region}:aws:network-connector:aws-network-connector:ALL_INGRESS`;
 
-export const microvmRuntimeConfigSchema = z
-  .strictObject({
-    region: z
-      .string()
-      .trim()
-      .regex(/^[a-z]{2}(-[a-z]+)+-\d$/, "must be an AWS region"),
-    /** How workspace images are built. Nothing here is a tenant's to choose. */
-    build: z.strictObject({
-      /**
-       * The role the managed image build runs recipe steps under. A step can obtain its
-       * credentials, so it holds `s3:GetObject` on the artifacts prefix and the two log actions,
-       * and nothing else.
-       */
-      roleArn: roleArnSchema,
-      artifactBucket: z
-        .string()
-        .trim()
-        .regex(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, "must be an S3 bucket name"),
-      /** Key prefix for build contexts, without a leading or trailing slash. */
-      artifactPrefix: z
-        .string()
-        .trim()
-        .regex(
-          /^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/,
-          "must be a key prefix without outer slashes",
-        ),
-      baseImageArn: baseImageArnSchema,
-      /**
-       * Every image is named `<prefix>-<plan hash>`, and the cap and retention count and sweep the
-       * names with this prefix. Two control planes that share an AWS account take different ones.
-       */
-      imageNamePrefix: z
-        .string()
-        .trim()
-        .regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/, "must be 1 to 32 of [A-Za-z0-9_-]"),
-      /** `minimumMemoryInMiB`; vCPU and disk follow from it. */
-      memoryMiB: z.number().int().min(512),
-      /** Past this many images of its own the builder refuses to create another. */
-      maxImages: z.number().int().min(1),
-      /** CloudWatch log group for build logs; build logging is disabled when unset. */
-      logGroup: z.string().trim().min(1).optional(),
-      timeoutMs: z.number().int().positive(),
-      pollIntervalMs: z.number().int().positive(),
-    }),
+export const microvmRuntimeConfigSchema = StrictStruct({
+  region: Schema.Trim.check(
+    Schema.isPattern(/^[a-z]{2}(-[a-z]+)+-\d$/, { message: "must be an AWS region" }),
+  ),
+  /** How workspace images are built. Nothing here is a tenant's to choose. */
+  build: StrictStruct({
     /**
-     * Whether this install serves `tooling.services.docker`. Such a workspace's image carries the
-     * engine and is created with the image-level `ALL` OS capability: an operator decision.
+     * The role the managed image build runs recipe steps under. A step can obtain its
+     * credentials, so it holds `s3:GetObject` on the artifacts prefix and the two log actions,
+     * and nothing else.
      */
-    dockerService: z.boolean(),
-    executionRoleArn: roleArnSchema,
-    egressNetworkConnector: connectorArnSchema.optional(),
-    ingressNetworkConnector: connectorArnSchema,
-    maxDurationSeconds: z.number().int().min(1).max(MICROVM_MAX_DURATION_CAP_SECONDS),
-    /** CloudWatch log group for the VM's console; logging is disabled when unset. */
-    logGroup: z.string().trim().min(1).optional(),
-    /** The in-VM agent's port: endpoint target and lifecycle hooks alike. */
-    agentPort: z.number().int().min(1).max(65_535),
-    /** RunMicrovm → RUNNING → launch material accepted → daemon health, all within this. */
-    readinessTimeoutMs: z.number().int().positive(),
-    /** Fence bound: TerminateMicrovm → TERMINATED, waiting through the terminate hook. */
-    terminateTimeoutMs: z.number().int().positive(),
-    /** `watchExits` cadence (GetMicrovm is quota'd at 100 TPS; 15 s per VM is generous). */
-    exitPollIntervalMs: z.number().int().positive(),
-    endpointTokenTtlMinutes: z.number().int().min(1).max(MICROVM_ENDPOINT_TOKEN_MAX_MINUTES),
-    /** A token this close to expiry is re-minted before use. */
-    endpointTokenRefreshMarginMs: z.number().int().positive(),
+    roleArn: roleArnSchema,
+    artifactBucket: Schema.Trim.check(
+      Schema.isPattern(/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/, {
+        message: "must be an S3 bucket name",
+      }),
+    ),
+    /** Key prefix for build contexts, without a leading or trailing slash. */
+    artifactPrefix: Schema.Trim.check(
+      Schema.isPattern(/^[A-Za-z0-9._-]+(\/[A-Za-z0-9._-]+)*$/, {
+        message: "must be a key prefix without outer slashes",
+      }),
+    ),
+    baseImageArn: baseImageArnSchema,
     /**
-     * Delivered to the agent: its kill switch for a `sealantctl capture flush` that hangs inside
-     * the suspend/terminate hook; must leave the hook time to answer after it. It does NOT give
-     * the flush more time — sealantd clamps every flush to its own shutdown grace (10 s, not
-     * configurable at boot) and returns within it, drained or not. A drain that needs longer
-     * happens before the VM is terminated (the worker's drain-before-stop), not in the hook.
+     * Every image is named `<prefix>-<plan hash>`, and the cap and retention count and sweep the
+     * names with this prefix. Two control planes that share an AWS account take different ones.
      */
-    flushTimeoutMs: z
-      .number()
-      .int()
-      .positive()
-      .max((MICROVM_HOOK_TIMEOUT_CAP_SECONDS - 5) * 1000),
-    /**
-     * How the endpoint token rides a WebSocket upgrade. `header` sends `X-aws-proxy-auth` /
-     * `X-aws-proxy-port` (documented for every request); `subprotocol` offers the
-     * `lambda-microvms.*` subprotocols documented for browser clients — a Node client then
-     * requires the proxy to echo one back, which is unconfirmed, hence not the default.
-     */
-    endpointWebSocketAuth: z.enum(["header", "subprotocol"]),
-    /** The deployment's control bearer token (SEALANT_CONTROL_BEARER_TOKEN). */
-    controlBearerToken: z.string().trim().min(1),
-  })
-  .refine(
-    (config) => config.endpointTokenRefreshMarginMs < config.endpointTokenTtlMinutes * 60_000,
-    {
-      message: "the endpoint token refresh margin must be shorter than the token TTL",
-      path: ["endpointTokenRefreshMarginMs"],
-    },
-  );
+    imageNamePrefix: Schema.Trim.check(
+      Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$/, {
+        message: "must be 1 to 32 of [A-Za-z0-9_-]",
+      }),
+    ),
+    /** `minimumMemoryInMiB`; vCPU and disk follow from it. */
+    memoryMiB: Schema.Int.check(Schema.isGreaterThanOrEqualTo(512)),
+    /** Past this many images of its own the builder refuses to create another. */
+    maxImages: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+    /** CloudWatch log group for build logs; build logging is disabled when unset. */
+    logGroup: Schema.optional(TrimmedNonEmpty),
+    timeoutMs: Schema.Int.check(Schema.isGreaterThan(0)),
+    pollIntervalMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  }),
+  /**
+   * Whether this install serves `tooling.services.docker`. Such a workspace's image carries the
+   * engine and is created with the image-level `ALL` OS capability: an operator decision.
+   */
+  dockerService: Schema.Boolean,
+  executionRoleArn: roleArnSchema,
+  egressNetworkConnector: Schema.optional(connectorArnSchema),
+  ingressNetworkConnector: connectorArnSchema,
+  maxDurationSeconds: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(MICROVM_MAX_DURATION_CAP_SECONDS),
+  ),
+  /** CloudWatch log group for the VM's console; logging is disabled when unset. */
+  logGroup: Schema.optional(TrimmedNonEmpty),
+  /** The in-VM agent's port: endpoint target and lifecycle hooks alike. */
+  agentPort: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65_535)),
+  /** RunMicrovm → RUNNING → launch material accepted → daemon health, all within this. */
+  readinessTimeoutMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  /** Fence bound: TerminateMicrovm → TERMINATED, waiting through the terminate hook. */
+  terminateTimeoutMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  /** `watchExits` cadence (GetMicrovm is quota'd at 100 TPS; 15 s per VM is generous). */
+  exitPollIntervalMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  endpointTokenTtlMinutes: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(MICROVM_ENDPOINT_TOKEN_MAX_MINUTES),
+  ),
+  /** A token this close to expiry is re-minted before use. */
+  endpointTokenRefreshMarginMs: Schema.Int.check(Schema.isGreaterThan(0)),
+  /**
+   * Delivered to the agent: its kill switch for a `sealantctl capture flush` that hangs inside
+   * the suspend/terminate hook; must leave the hook time to answer after it. It does NOT give
+   * the flush more time — sealantd clamps every flush to its own shutdown grace (10 s, not
+   * configurable at boot) and returns within it, drained or not. A drain that needs longer
+   * happens before the VM is terminated (the worker's drain-before-stop), not in the hook.
+   */
+  flushTimeoutMs: Schema.Int.check(
+    Schema.isGreaterThan(0),
+    Schema.isLessThanOrEqualTo((MICROVM_HOOK_TIMEOUT_CAP_SECONDS - 5) * 1000),
+  ),
+  /**
+   * How the endpoint token rides a WebSocket upgrade. `header` sends `X-aws-proxy-auth` /
+   * `X-aws-proxy-port` (documented for every request); `subprotocol` offers the
+   * `lambda-microvms.*` subprotocols documented for browser clients — a Node client then
+   * requires the proxy to echo one back, which is unconfirmed, hence not the default.
+   */
+  endpointWebSocketAuth: Schema.Literals(["header", "subprotocol"]),
+  /** The deployment's control bearer token (SEALANT_CONTROL_BEARER_TOKEN). */
+  controlBearerToken: TrimmedNonEmpty,
+}).check(
+  Schema.makeFilter(
+    (config) =>
+      config.endpointTokenRefreshMarginMs < config.endpointTokenTtlMinutes * 60_000 || {
+        path: ["endpointTokenRefreshMarginMs"],
+        issue: "the endpoint token refresh margin must be shorter than the token TTL",
+      },
+  ),
+);
 
-export type MicrovmRuntimeConfig = z.infer<typeof microvmRuntimeConfigSchema>;
+export type MicrovmRuntimeConfig = typeof microvmRuntimeConfigSchema.Type;
 
 export interface MicrovmRuntimeEnvLike {
   readonly SEALANT_MICROVM_REGION?: string | undefined;
@@ -193,21 +195,21 @@ export class MicrovmRuntimeConfigError extends Error {
   override readonly name = "MicrovmRuntimeConfigError";
 }
 
-const microvmImagePlanConfigSchema = z.strictObject({
-  agentPort: microvmRuntimeConfigSchema.shape.agentPort,
-  memoryMiB: microvmRuntimeConfigSchema.shape.build.shape.memoryMiB,
+const microvmImagePlanConfigSchema = StrictStruct({
+  agentPort: microvmRuntimeConfigSchema.fields.agentPort,
+  memoryMiB: microvmRuntimeConfigSchema.fields.build.fields.memoryMiB,
 });
 
 /** Read-only recipe settings share worker defaults without requiring AWS roles or credentials. */
 export const microvmImagePlanConfigFromEnv = (
   env: Pick<MicrovmRuntimeEnvLike, "SEALANT_MICROVM_AGENT_PORT" | "SEALANT_MICROVM_MEMORY_MIB">,
-): z.infer<typeof microvmImagePlanConfigSchema> => {
-  const parsed = microvmImagePlanConfigSchema.safeParse({
+): typeof microvmImagePlanConfigSchema.Type => {
+  const parsed = Schema.decodeUnknownResult(microvmImagePlanConfigSchema)({
     agentPort: env.SEALANT_MICROVM_AGENT_PORT ?? AGENT_DEFAULT_PORT,
     memoryMiB: env.SEALANT_MICROVM_MEMORY_MIB ?? 4096,
   });
-  if (!parsed.success) throw new MicrovmRuntimeConfigError(parsed.error.message);
-  return parsed.data;
+  if (Result.isFailure(parsed)) throw new MicrovmRuntimeConfigError(parsed.failure.message);
+  return parsed.success;
 };
 
 /** Undefined when the deployment is not configured for MicroVMs; throws on a half-set contract. */
@@ -278,13 +280,13 @@ export const microvmRuntimeConfigFromEnv = (
     endpointWebSocketAuth: env.SEALANT_MICROVM_WS_AUTH ?? "header",
     controlBearerToken: env.SEALANT_CONTROL_BEARER_TOKEN ?? missing("SEALANT_CONTROL_BEARER_TOKEN"),
   };
-  const parsed = microvmRuntimeConfigSchema.safeParse(candidate);
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(microvmRuntimeConfigSchema)(candidate);
+  if (Result.isFailure(parsed)) {
     throw new MicrovmRuntimeConfigError(
-      `SEALANT_MICROVM_* configuration is invalid: ${parsed.error.issues
+      `SEALANT_MICROVM_* configuration is invalid: ${schemaIssues(parsed.failure)
         .map((issue) => `${issue.path.join(".")}: ${issue.message}`)
         .join("; ")}`,
     );
   }
-  return parsed.data;
+  return parsed.success;
 };

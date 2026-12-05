@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -25,7 +26,7 @@ import {
 import { workspaceResourceNames } from "./names.js";
 import { lowerMountIntents } from "./volumes.js";
 
-const config: KubernetesRuntimeConfig = kubernetesRuntimeConfigSchema.parse({
+const config: KubernetesRuntimeConfig = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
   namespace: "sealant-workspaces",
   volumeMappings: [
     { logicalRoot: "/var/lib/mend/store", claimName: "mend-store" },

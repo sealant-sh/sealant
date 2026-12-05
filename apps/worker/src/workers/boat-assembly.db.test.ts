@@ -12,7 +12,7 @@ import {
   selectRuntimeAdapter,
   type BoatNativeCatalogOptions,
 } from "@sealant/workspaces";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assembleBoatFor, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
@@ -66,7 +66,7 @@ const gateway = {
 
 /** A Boat workspace as a create stores it: `resources` is `runtime.resources` of its spec. */
 const boatWorkspace = (resources?: "none") =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: {
       workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
     },

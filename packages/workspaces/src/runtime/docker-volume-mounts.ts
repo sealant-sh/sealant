@@ -2,7 +2,8 @@ import { chmod, lstat, mkdir } from "node:fs/promises";
 import { posix as path } from "node:path";
 
 import { controlScopeProblem } from "@sealant/api-contracts/control-scope";
-import { z } from "zod";
+import { StrictStruct, schemaIssues } from "@sealant/validators/schema";
+import { Result, Schema } from "effect";
 
 import type { RuntimeMountIntent } from "./mount-intent.js";
 
@@ -12,24 +13,27 @@ const hasUnsafeMountDelimiter = (value: string): boolean =>
     return character === "," || codePoint < 0x20 || codePoint === 0x7f;
   });
 
-const absoluteNormalizedPathSchema = z
-  .string()
-  .min(2)
-  .refine((value) => path.isAbsolute(value), "must be absolute")
-  .refine((value) => path.normalize(value) === value && !value.endsWith("/"), "must be normalized")
-  .refine((value) => value !== "/", "must not be the filesystem root")
-  .refine((value) => !hasUnsafeMountDelimiter(value), "contains a Docker --mount delimiter");
+const absoluteNormalizedPathSchema = Schema.String.check(
+  Schema.isMinLength(2),
+  Schema.makeFilter((value) => path.isAbsolute(value) || "must be absolute"),
+  Schema.makeFilter(
+    (value) => (path.normalize(value) === value && !value.endsWith("/")) || "must be normalized",
+  ),
+  Schema.makeFilter((value) => value !== "/" || "must not be the filesystem root"),
+  Schema.makeFilter(
+    (value) => !hasUnsafeMountDelimiter(value) || "contains a Docker --mount delimiter",
+  ),
+);
 
-const dockerVolumeNameSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .regex(
-    /^[A-Za-z0-9][A-Za-z0-9_.-]*$/,
-    "must be a Docker volume name containing only letters, digits, '.', '_' or '-'",
-  );
+const dockerVolumeNameSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(255),
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/, {
+    message: "must be a Docker volume name containing only letters, digits, '.', '_' or '-'",
+  }),
+);
 
-const dockerVolumeMappingSchema = z.strictObject({
+const dockerVolumeMappingSchema = StrictStruct({
   logicalRoot: absoluteNormalizedPathSchema,
   volumeName: dockerVolumeNameSchema,
 });
@@ -37,39 +41,40 @@ const dockerVolumeMappingSchema = z.strictObject({
 const isProperDescendant = (candidate: string, root: string): boolean =>
   candidate.startsWith(`${root}/`);
 
-const dockerVolumeMappingsSchema = z
-  .array(dockerVolumeMappingSchema)
-  .min(1)
-  .superRefine((mappings, context) => {
+const dockerVolumeMappingsSchema = Schema.Array(dockerVolumeMappingSchema).check(
+  Schema.isMinLength(1),
+  Schema.makeFilter((mappings) => {
+    const issues: Array<Schema.FilterIssue> = [];
+
     for (const [index, mapping] of mappings.entries()) {
       for (const [otherIndex, other] of mappings.entries()) {
         if (index === otherIndex) continue;
         if (mapping.logicalRoot === other.logicalRoot) {
-          context.addIssue({
-            code: "custom",
-            message: `logicalRoot '${mapping.logicalRoot}' is listed more than once`,
+          issues.push({
             path: [index, "logicalRoot"],
+            issue: `logicalRoot '${mapping.logicalRoot}' is listed more than once`,
           });
         } else if (isProperDescendant(mapping.logicalRoot, other.logicalRoot)) {
-          context.addIssue({
-            code: "custom",
-            message: `logicalRoot '${mapping.logicalRoot}' overlaps '${other.logicalRoot}'`,
+          issues.push({
             path: [index, "logicalRoot"],
+            issue: `logicalRoot '${mapping.logicalRoot}' overlaps '${other.logicalRoot}'`,
           });
         }
         if (index < otherIndex && mapping.volumeName === other.volumeName) {
-          context.addIssue({
-            code: "custom",
-            message: `volumeName '${mapping.volumeName}' is mapped to more than one root`,
+          issues.push({
             path: [otherIndex, "volumeName"],
+            issue: `volumeName '${mapping.volumeName}' is mapped to more than one root`,
           });
         }
       }
     }
-  });
+
+    return issues;
+  }),
+);
 
 /** One canonical deployment path mapped to an existing Docker Engine named volume. */
-export type DockerVolumeMapping = z.infer<typeof dockerVolumeMappingSchema>;
+export type DockerVolumeMapping = typeof dockerVolumeMappingSchema.Type;
 
 /** A mount intent resolved to the Docker volume and non-empty subpath that will back it. */
 export interface ResolvedDockerVolumeMount {
@@ -100,29 +105,29 @@ export const parseDockerVolumeMappings = (raw: string): readonly DockerVolumeMap
     );
   }
 
-  const parsed = dockerVolumeMappingsSchema.safeParse(decoded);
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(dockerVolumeMappingsSchema)(decoded);
+  if (Result.isFailure(parsed)) {
     throw configurationError(
-      parsed.error.issues
+      schemaIssues(parsed.failure)
         .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
         .join("; "),
     );
   }
-  return parsed.data;
+  return parsed.success;
 };
 
 const parseAllowedStoreRoots = (raw: string | undefined): readonly string[] => {
   if (raw === undefined || raw.length === 0) return [];
   return raw.split(":").map((root) => {
-    const parsed = absoluteNormalizedPathSchema.safeParse(root);
-    if (!parsed.success) {
+    const parsed = Schema.decodeUnknownResult(absoluteNormalizedPathSchema)(root);
+    if (Result.isFailure(parsed)) {
       throw configurationError(
-        `SEALANT_MOUNT_ALLOWED_STORE_ROOTS root '${root}' ${parsed.error.issues
+        `SEALANT_MOUNT_ALLOWED_STORE_ROOTS root '${root}' ${schemaIssues(parsed.failure)
           .map((issue) => issue.message)
           .join(", ")}`,
       );
     }
-    return parsed.data;
+    return parsed.success;
   });
 };
 
@@ -135,10 +140,10 @@ export const assertDockerVolumeConfiguration = (input: {
   readonly mountAllowedStoreRoots?: string | undefined;
   readonly controlSocketHostDir?: string | undefined;
 }): readonly string[] => {
-  const parsedMappings = dockerVolumeMappingsSchema.safeParse(input.mappings);
-  if (!parsedMappings.success) {
+  const parsedMappings = Schema.decodeUnknownResult(dockerVolumeMappingsSchema)(input.mappings);
+  if (Result.isFailure(parsedMappings)) {
     throw configurationError(
-      parsedMappings.error.issues
+      schemaIssues(parsedMappings.failure)
         .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
         .join("; "),
     );
@@ -149,23 +154,23 @@ export const assertDockerVolumeConfiguration = (input: {
       "WORKSPACE_CONTROL_SOCKET_HOST_DIR must be set when strict Docker volume mode is enabled",
     );
   }
-  const parsedControlRoot = absoluteNormalizedPathSchema.safeParse(controlRoot);
-  if (!parsedControlRoot.success) {
+  const parsedControlRoot = Schema.decodeUnknownResult(absoluteNormalizedPathSchema)(controlRoot);
+  if (Result.isFailure(parsedControlRoot)) {
     throw configurationError(
-      `WORKSPACE_CONTROL_SOCKET_HOST_DIR '${controlRoot}' ${parsedControlRoot.error.issues
+      `WORKSPACE_CONTROL_SOCKET_HOST_DIR '${controlRoot}' ${schemaIssues(parsedControlRoot.failure)
         .map((issue) => issue.message)
         .join(", ")}`,
     );
   }
 
   const allowedStoreRoots = parseAllowedStoreRoots(input.mountAllowedStoreRoots);
-  const requiredRoots = [...allowedStoreRoots, parsedControlRoot.data];
+  const requiredRoots = [...allowedStoreRoots, parsedControlRoot.success];
   for (const root of requiredRoots) {
-    if (!parsedMappings.data.some((mapping) => mapping.logicalRoot === root)) {
+    if (!parsedMappings.success.some((mapping) => mapping.logicalRoot === root)) {
       throw configurationError(`logical root '${root}' has no exact volume mapping`);
     }
   }
-  if (allowedStoreRoots.includes(parsedControlRoot.data)) {
+  if (allowedStoreRoots.includes(parsedControlRoot.success)) {
     throw configurationError(
       "the operational socket root must be separate from allowed store roots",
     );
@@ -186,8 +191,8 @@ export const resolveDockerVolumeMount = (
   intent: RuntimeMountIntent,
   mappings: readonly DockerVolumeMapping[],
 ): ResolvedDockerVolumeMount => {
-  const sourceResult = absoluteNormalizedPathSchema.safeParse(intent.sourcePath);
-  if (!sourceResult.success) {
+  const sourceResult = Schema.decodeUnknownResult(absoluteNormalizedPathSchema)(intent.sourcePath);
+  if (Result.isFailure(sourceResult)) {
     throw new DockerVolumeMountError(
       `Docker volume mount source '${intent.sourcePath}' must be an absolute, normalized path below a mapped root`,
     );
@@ -195,10 +200,10 @@ export const resolveDockerVolumeMount = (
   assertMountValueSafe(intent.mountPath, "Docker volume mount destination");
 
   const matches = mappings.filter((mapping) =>
-    isProperDescendant(sourceResult.data, mapping.logicalRoot),
+    isProperDescendant(sourceResult.success, mapping.logicalRoot),
   );
   if (matches.length !== 1) {
-    if (mappings.some((mapping) => mapping.logicalRoot === sourceResult.data)) {
+    if (mappings.some((mapping) => mapping.logicalRoot === sourceResult.success)) {
       throw new DockerVolumeMountError(
         `Docker volume mount source '${intent.sourcePath}' is a mapped root itself; a non-empty volume subpath is required`,
       );
@@ -215,7 +220,7 @@ export const resolveDockerVolumeMount = (
       `Docker volume mount source '${intent.sourcePath}' has no usable mapping`,
     );
   }
-  const volumeSubpath = sourceResult.data.slice(mapping.logicalRoot.length + 1);
+  const volumeSubpath = sourceResult.success.slice(mapping.logicalRoot.length + 1);
   if (
     volumeSubpath.length === 0 ||
     path.isAbsolute(volumeSubpath) ||

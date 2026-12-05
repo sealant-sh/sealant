@@ -68,7 +68,7 @@ import {
   type SealantSession,
   TransportError,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result, Stream } from "effect";
+import { Effect, Layer, Result, Schema, Stream } from "effect";
 
 import { testApiEnv, testApiServices } from "../../config/api-env.fixture.js";
 
@@ -715,7 +715,7 @@ describe("the control plane's features", () => {
 describe("inspectWorkspaceImage", () => {
   it.effect("plans a MicroVM image without worker roles or artifact credentials", () =>
     Effect.gen(function* () {
-      const blueprint = newWorkspaceSchema.parse({
+      const blueprint = Schema.decodeUnknownSync(newWorkspaceSchema)({
         ...spec,
         target: { runtime: { family: "microvm" } },
       });
@@ -756,7 +756,7 @@ describe("inspectWorkspaceImage", () => {
   // The plan the build would make of this spec, on this machine's platform as the API plans it.
   const planHash = planWorkspaceImageBuild({
     platform: processImagePlatform(),
-    blueprint: newWorkspaceSchema.parse(spec),
+    blueprint: Schema.decodeUnknownSync(newWorkspaceSchema)(spec),
   }).planHash;
 
   const job = (probe: WorkspaceImageProbe | undefined) =>
@@ -883,7 +883,7 @@ describe("inspectWorkspaceImage", () => {
           sealantd: hash,
           sealantctl: hash,
         };
-        const publication = nativePublicationSchema.parse({
+        const publication = Schema.decodeUnknownSync(nativePublicationSchema)({
           kind: "boat-native",
           publicationId: "00000000-0000-4000-8000-000000000001",
           snapshot: {

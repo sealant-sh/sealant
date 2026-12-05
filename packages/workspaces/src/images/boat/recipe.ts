@@ -1,5 +1,5 @@
 import type { WorkspaceBlueprint } from "@sealant/validators";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 
 import { nativeWorkspaceInstallation } from "../../buildkit/buildkit-builder.js";
 import { nixDaemonStartCommands, NIX_PROFILE } from "../../buildkit/person-layout.js";
@@ -356,10 +356,14 @@ export const createNativeRecipe = async (
       },
     };
   } catch (error) {
-    const code = z.object({ code: z.string().regex(/^native-[a-z-]+$/) }).safeParse(error);
+    const code = Schema.decodeUnknownResult(
+      Schema.Struct({ code: Schema.String.check(Schema.isPattern(/^native-[a-z-]+$/)) }),
+    )(error);
     return {
       ok: false,
-      error: new NativeBuildError(code.success ? code.data.code : "native-invalid-recipe"),
+      error: new NativeBuildError(
+        Result.isSuccess(code) ? code.success.code : "native-invalid-recipe",
+      ),
     };
   }
 };

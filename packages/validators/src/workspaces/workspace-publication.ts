@@ -1,84 +1,83 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
+import { StrictStruct, TrimmedNonEmpty } from "../schema.js";
 import { parseMicrovmImageReference } from "./microvm-image-reference.js";
 import { nativePublicationSchema } from "./native-publication.js";
 import { workspaceImageProbeSchema } from "./workspace-image-probe.js";
 
 /** Actual OCI store coordinates, including the store's content digest. */
-export const publishedImageSchema = z.strictObject({
-  repository: z.string().trim().min(1),
-  tag: z.string().trim().min(1),
-  reference: z.string().trim().min(1),
-  digestReference: z.string().trim().min(1),
-  digest: z.string().trim().min(1),
+export const publishedImageSchema = StrictStruct({
+  repository: TrimmedNonEmpty,
+  tag: TrimmedNonEmpty,
+  reference: TrimmedNonEmpty,
+  digestReference: TrimmedNonEmpty,
+  digest: TrimmedNonEmpty,
 });
 
 /** Facts observed during an OCI or MicroVM build. Missing historical evidence stays unknown. */
-export const imageEvidenceSchema = z.object({
-  planHash: z.string().trim().min(1).optional(),
-  imageProbe: workspaceImageProbeSchema.optional(),
+export const imageEvidenceSchema = Schema.Struct({
+  planHash: Schema.optional(TrimmedNonEmpty),
+  imageProbe: Schema.optional(workspaceImageProbeSchema),
 });
 
 /** OCI publications retain their real store identity. */
-export const ociPublicationSchema = z
-  .object({
-    kind: z.literal("oci"),
-    publicationId: z.string().trim().min(1),
-    image: publishedImageSchema,
-    evidence: imageEvidenceSchema,
-  })
-  .refine(
+export const ociPublicationSchema = Schema.Struct({
+  kind: Schema.Literal("oci"),
+  publicationId: TrimmedNonEmpty,
+  image: publishedImageSchema,
+  evidence: imageEvidenceSchema,
+}).check(
+  Schema.makeFilter(
     (p) =>
-      /^sha256:[A-Za-z0-9_+.-]+$/.test(p.image.digest) &&
-      (p.image.digestReference === p.image.digest ||
-        p.image.digestReference.endsWith(`@${p.image.digest}`)) &&
-      !p.image.reference.startsWith("boat:") &&
-      !p.image.digestReference.startsWith("boat:"),
-  );
+      (/^sha256:[A-Za-z0-9_+.-]+$/.test(p.image.digest) &&
+        (p.image.digestReference === p.image.digest ||
+          p.image.digestReference.endsWith(`@${p.image.digest}`)) &&
+        !p.image.reference.startsWith("boat:") &&
+        !p.image.digestReference.startsWith("boat:")) ||
+      "Invalid input",
+  ),
+);
 
 /** MicroVM provider identity is distinct from the compatibility OCI projection. */
-export const microvmPublicationSchema = z.object({
-  kind: z.literal("microvm"),
-  publicationId: z.string().trim().min(1),
-  image: z.object({
-    imageArn: z
-      .string()
-      .regex(/^arn:aws[a-z-]*:lambda:[a-z0-9-]+:\d{12}:microvm-image:[A-Za-z0-9_-]+$/),
-    imageVersion: z
-      .string()
-      .min(1)
-      .regex(/^[^:]+$/),
-    planHash: z.string().regex(/^[a-f0-9]{64}$/),
+export const microvmPublicationSchema = Schema.Struct({
+  kind: Schema.Literal("microvm"),
+  publicationId: TrimmedNonEmpty,
+  image: Schema.Struct({
+    imageArn: Schema.String.check(
+      Schema.isPattern(/^arn:aws[a-z-]*:lambda:[a-z0-9-]+:\d{12}:microvm-image:[A-Za-z0-9_-]+$/),
+    ),
+    imageVersion: Schema.String.check(Schema.isMinLength(1), Schema.isPattern(/^[^:]+$/)),
+    planHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   }),
   evidence: imageEvidenceSchema,
 });
 
 /** One parsed representation crosses job, runtime and inspection boundaries. */
-export const workspacePublicationSchema = z.discriminatedUnion("kind", [
+export const workspacePublicationSchema = Schema.Union([
   ociPublicationSchema,
   microvmPublicationSchema,
   nativePublicationSchema,
 ]);
 
 /** Registry facts consumed only by OCI adapters. */
-export type PublishedImage = z.infer<typeof publishedImageSchema>;
+export type PublishedImage = typeof publishedImageSchema.Type;
 /** Publication accepted by container adapters. */
-export type OciPublication = z.infer<typeof ociPublicationSchema>;
+export type OciPublication = typeof ociPublicationSchema.Type;
 /** Publication accepted by the existing MicroVM adapter. */
-export type MicrovmPublication = z.infer<typeof microvmPublicationSchema>;
+export type MicrovmPublication = typeof microvmPublicationSchema.Type;
 /** Persisted publication retains the artifact kind and its factual evidence. */
-export type WorkspacePublication = z.infer<typeof workspacePublicationSchema>;
+export type WorkspacePublication = typeof workspacePublicationSchema.Type;
 
 /** Parse old rows only when they contain complete OCI or the existing MicroVM coordinates. */
 export const parseLegacyWorkspacePublication = (input: {
   readonly publicationId: string;
   readonly image: PublishedImage;
-  readonly evidence: z.infer<typeof imageEvidenceSchema>;
+  readonly evidence: typeof imageEvidenceSchema.Type;
 }): WorkspacePublication => {
   const microvm = parseMicrovmImageReference(input.image.digestReference);
   return microvm === undefined
-    ? ociPublicationSchema.parse({ kind: "oci", ...input })
-    : microvmPublicationSchema.parse({
+    ? Schema.decodeUnknownSync(ociPublicationSchema)({ kind: "oci", ...input })
+    : Schema.decodeUnknownSync(microvmPublicationSchema)({
         kind: "microvm",
         publicationId: input.publicationId,
         image: {
@@ -99,10 +98,10 @@ export const parsePersistedWorkspacePublication = (row: {
   readonly publishedReference: string | null;
   readonly publishedDigestReference: string | null;
   readonly publishedDigest: string | null;
-  readonly evidence: z.infer<typeof imageEvidenceSchema>;
+  readonly evidence: typeof imageEvidenceSchema.Type;
 }): WorkspacePublication | null => {
   if (row.publication != null) {
-    const publication = workspacePublicationSchema.parse(row.publication);
+    const publication = Schema.decodeUnknownSync(workspacePublicationSchema)(row.publication);
     if (row.publicationId !== publication.publicationId)
       throw new Error("Publication identity mismatch.");
     return publication;
@@ -116,7 +115,7 @@ export const parsePersistedWorkspacePublication = (row: {
     return null;
   return parseLegacyWorkspacePublication({
     publicationId: row.id,
-    image: publishedImageSchema.parse({
+    image: Schema.decodeUnknownSync(publishedImageSchema)({
       repository: row.repository,
       tag: row.tag,
       reference: row.publishedReference,

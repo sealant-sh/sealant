@@ -13,7 +13,7 @@ import {
   type NativePublicationKey,
 } from "@sealant/validators";
 import { and, eq, ne, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import {
@@ -47,7 +47,7 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
 
     const getActive = Effect.fnUntraced(function* (input: NativePublicationKey) {
       const key = yield* Effect.try({
-        try: () => nativePublicationKeySchema.parse(input),
+        try: () => Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
         catch: () => new NativeCatalogStoreError("getActive", "invalid-input"),
       });
       // Only an image in the wallet the account creates in now: one elsewhere is not its to use.
@@ -79,8 +79,8 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
     ) {
       const parsed = yield* Effect.try({
         try: () => ({
-          key: nativePublicationKeySchema.parse(input),
-          consumer: nativeArtifactConsumerSchema.parse(consumerInput),
+          key: Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
+          consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
         }),
         catch: () => new NativeCatalogStoreError("reserve", "invalid-input"),
       });
@@ -114,7 +114,7 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
               owned === undefined ||
               pin === undefined ||
               pin.publicationId !== owned.id ||
-              !nativeConsumerStateSchema.safeParse(pin.state).success
+              !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
             )
               return yield* Effect.fail(
                 new NativeCatalogStoreError("reserve", "consumer-conflict"),
@@ -157,9 +157,13 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
             record.publication === null &&
             record.claim === null &&
             ((record.buildAttempt === 1 &&
-              nativeBuildRetryReasonSchema.safeParse(record.reason).success) ||
+              Result.isSuccess(
+                Schema.decodeUnknownResult(nativeBuildRetryReasonSchema)(record.reason),
+              )) ||
               (record.reopenedAt !== null &&
-                nativeReopenReasonSchema.safeParse(record.reason).success));
+                Result.isSuccess(
+                  Schema.decodeUnknownResult(nativeReopenReasonSchema)(record.reason),
+                )));
           if (row === undefined || replace) {
             const predecessor = replace ? row : undefined;
             if (predecessor !== undefined) {
@@ -212,7 +216,7 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
           if (
             pin === undefined ||
             pin.publicationId !== row.id ||
-            !nativeConsumerStateSchema.safeParse(pin.state).success
+            !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
           )
             return yield* Effect.fail(new NativeCatalogStoreError("reserve", "consumer-conflict"));
           if (pin.state === "released")

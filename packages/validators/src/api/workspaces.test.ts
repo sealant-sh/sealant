@@ -1,10 +1,11 @@
+import { Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { listWorkspacesResponseSchema } from "./workspaces.js";
 
 describe("listWorkspacesResponseSchema", () => {
   it("accepts a retained workspace, whose executor is kept for recovery", () => {
-    const parsed = listWorkspacesResponseSchema.safeParse({
+    const parsed = Schema.decodeUnknownResult(listWorkspacesResponseSchema)({
       items: [
         {
           workspaceId: "ws_1",
@@ -23,6 +24,6 @@ describe("listWorkspacesResponseSchema", () => {
       ],
     });
 
-    expect(parsed.success).toBe(true);
+    expect(Result.isSuccess(parsed)).toBe(true);
   });
 });

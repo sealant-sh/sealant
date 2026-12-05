@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
 /**
  * The platform a workspace image is planned and built for: the architecture of the Docker daemon
@@ -7,6 +7,6 @@ import { z } from "zod";
  */
 export const workspaceImagePlatforms = ["linux/amd64", "linux/arm64"] as const;
 
-export const workspaceImagePlatformSchema = z.enum(workspaceImagePlatforms);
+export const workspaceImagePlatformSchema = Schema.Literals(workspaceImagePlatforms);
 
-export type WorkspaceImagePlatform = z.infer<typeof workspaceImagePlatformSchema>;
+export type WorkspaceImagePlatform = typeof workspaceImagePlatformSchema.Type;

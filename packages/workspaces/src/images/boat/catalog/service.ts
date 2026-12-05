@@ -7,7 +7,7 @@ import {
   type NativePublicationKey,
   type WorkspaceBlueprint,
 } from "@sealant/validators";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import type { IBoatSnapshotBuilder } from "../builder.js";
 import {
@@ -43,13 +43,15 @@ export class NativeCatalogError extends Error {
     const provider =
       providerFailure === undefined
         ? undefined
-        : nativeProviderFailureSchema.parse(providerFailure);
+        : Schema.decodeUnknownSync(nativeProviderFailureSchema)(providerFailure);
     const diagnostic =
-      commandFailure === undefined ? undefined : nativeCommandFailureSchema.parse(commandFailure);
+      commandFailure === undefined
+        ? undefined
+        : Schema.decodeUnknownSync(nativeCommandFailureSchema)(commandFailure);
     const identity =
       identityMismatch === undefined
         ? undefined
-        : nativeIdentityMismatchSchema.parse(identityMismatch);
+        : Schema.decodeUnknownSync(nativeIdentityMismatchSchema)(identityMismatch);
     super(
       `Native catalog: ${code}${code === "publication-build-attempts-exhausted" ? "; this environment build failed twice. Fix the recorded cause before trying a changed environment" : ""}${detail === undefined ? "" : ` (${detail})`}${diagnostic === undefined ? "" : `; command ${JSON.stringify(diagnostic)}`}${provider === undefined ? "" : `; provider ${JSON.stringify(provider)}`}${identity === undefined ? "" : `; identity differs ${JSON.stringify(identity)}`}`,
     );

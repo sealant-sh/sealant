@@ -19,107 +19,104 @@
  *    `secretEnv` like every other secret. `kind` defaults to `git` so a v1 payload still parses.
  */
 import { workspaceCaptureHarnessHomeSchema } from "@sealant/validators";
-import { z } from "zod";
+import { NonEmpty, StrictStruct, TrimmedNonEmpty } from "@sealant/validators/schema";
+import { Effect, Schema } from "effect";
 
 import { credentialFileInjectionSchema, publishedImageSchema } from "../runtime-adapter.js";
 
 export const BRIDGE_CONTRACT_VERSION = 1;
 
-const envRecordSchema = z.record(z.string(), z.string());
+const envRecordSchema = Schema.Record(Schema.String, Schema.String);
 
-export const bridgeGitSourceSchema = z.strictObject({
-  kind: z.literal("git").default("git"),
-  url: z.string().trim().min(1),
+export const bridgeGitSourceSchema = StrictStruct({
+  kind: Schema.Literal("git").pipe(Schema.withDecodingDefault(Effect.succeed("git"))),
+  url: TrimmedNonEmpty,
   /** Absent means the remote's default branch (sealantd clones HEAD, never assumes `main`). */
-  ref: z.string().trim().min(1).optional(),
+  ref: Schema.optional(TrimmedNonEmpty),
   /** HTTP token auth resolved by the worker; never persisted by the bridge. */
-  auth: z
-    .strictObject({
-      username: z.string().trim().min(1),
-      token: z.string().trim().min(1),
-    })
-    .optional(),
+  auth: Schema.optional(
+    StrictStruct({
+      username: TrimmedNonEmpty,
+      token: TrimmedNonEmpty,
+    }),
+  ),
 });
 
-export const bridgeCaptureSourceSchema = z.strictObject({
-  kind: z.literal("capture"),
+export const bridgeCaptureSourceSchema = StrictStruct({
+  kind: Schema.Literal("capture"),
   /** The session channel the daemon registers with (`SEALANT_CAPTURE_ENDPOINT`). */
-  endpoint: z.string().trim().min(1),
+  endpoint: TrimmedNonEmpty,
   /** Absent for a standby executor: the daemon takes the worktree from the channel's plan answer. */
-  worktreeId: z.string().trim().min(1).optional(),
+  worktreeId: Schema.optional(TrimmedNonEmpty),
   /** Executor-local directory captured and restored under the daemon's `harness/` subtree. */
-  harnessHome: workspaceCaptureHarnessHomeSchema.optional(),
+  harnessHome: Schema.optional(workspaceCaptureHarnessHomeSchema),
 });
 
-// Git first: a payload without `kind` resolves as git; a capture payload fails the git shape (no
-// `url`, wrong literal) and falls through.
-export const bridgeSourceSchema = z.union([bridgeGitSourceSchema, bridgeCaptureSourceSchema]);
+// Chosen by `kind`. Git comes last: a payload without `kind` resolves as git, so git is a candidate
+// for every source, and a capture payload that is refused should be refused for its own reason.
+export const bridgeSourceSchema = Schema.Union([bridgeCaptureSourceSchema, bridgeGitSourceSchema]);
 
-export const bridgeDotfilesSchema = z.strictObject({
+export const bridgeDotfilesSchema = StrictStruct({
   /** The staged manifest.json, verbatim. */
-  manifestJson: z.string().min(1),
-  archives: z
-    .array(
-      z.strictObject({
-        name: z.string().trim().min(1),
-        contentBase64: z.string().min(1),
-      }),
-    )
-    .min(1),
+  manifestJson: NonEmpty,
+  archives: Schema.Array(
+    StrictStruct({
+      name: TrimmedNonEmpty,
+      contentBase64: NonEmpty,
+    }),
+  ).check(Schema.isMinLength(1)),
 });
 
-export const bridgeLaunchRequestSchema = z.strictObject({
-  version: z.literal(BRIDGE_CONTRACT_VERSION),
+export const bridgeLaunchRequestSchema = StrictStruct({
+  version: Schema.Literal(BRIDGE_CONTRACT_VERSION),
   /** Deterministic per-run identity: a redelivered launch adopts, never duplicates. */
-  runId: z.string().trim().min(1),
-  workspaceId: z.string().trim().min(1).optional(),
-  principalId: z.string().trim().min(1).optional(),
+  runId: TrimmedNonEmpty,
+  workspaceId: Schema.optional(TrimmedNonEmpty),
+  principalId: Schema.optional(TrimmedNonEmpty),
   source: bridgeSourceSchema,
   /** What the control plane built/published for this blueprint; informational on Cloudflare. */
   image: publishedImageSchema,
   /** Plain launch env (blueprint env, then platform env, then credential env — later wins). */
   env: envRecordSchema,
   /** Secret env: injected into the sandbox environment and seeded into sealantd's redactor. */
-  secretEnv: envRecordSchema.optional(),
-  credentialFiles: z.array(credentialFileInjectionSchema).optional(),
-  dotfiles: bridgeDotfilesSchema.optional(),
+  secretEnv: Schema.optional(envRecordSchema),
+  credentialFiles: Schema.optional(Schema.Array(credentialFileInjectionSchema)),
+  dotfiles: Schema.optional(bridgeDotfilesSchema),
 });
 
-export type BridgeLaunchRequest = z.infer<typeof bridgeLaunchRequestSchema>;
+export type BridgeLaunchRequest = typeof bridgeLaunchRequestSchema.Type;
 /** The wire shape the adapter builds: `source.kind` may be omitted for git (defaulted on parse). */
-export type BridgeLaunchRequestInput = z.input<typeof bridgeLaunchRequestSchema>;
+export type BridgeLaunchRequestInput = typeof bridgeLaunchRequestSchema.Encoded;
 
-export const bridgeLaunchResponseSchema = z.strictObject({
+export const bridgeLaunchResponseSchema = StrictStruct({
   /** The bridge-side identity of the sandbox (Durable Object id); stop addresses this. */
-  resourceId: z.string().trim().min(1),
+  resourceId: TrimmedNonEmpty,
   /** Human-readable name the bridge chose (defaults to the resourceId when omitted). */
-  reference: z.string().trim().min(1).optional(),
-  status: z.enum(["pending", "running", "ready"]),
+  reference: Schema.optional(TrimmedNonEmpty),
+  status: Schema.Literals(["pending", "running", "ready"]),
   /** The authenticated control endpoint (`wss://…`) proxying to sealantd in the sandbox. */
-  controlEndpoint: z
-    .string()
-    .trim()
-    .min(1)
-    .refine((value) => value.startsWith("wss://"), "must be wss://"),
+  controlEndpoint: TrimmedNonEmpty.check(
+    Schema.makeFilter((value) => value.startsWith("wss://") || "must be wss://"),
+  ),
 });
 
-export type BridgeLaunchResponse = z.infer<typeof bridgeLaunchResponseSchema>;
+export type BridgeLaunchResponse = typeof bridgeLaunchResponseSchema.Type;
 
 /**
  * How a stop reaches the sandbox. `planned` (the default) sends SIGTERM and leaves the daemon its
  * grace window to flush captures; `fence` destroys the sandbox outright (SIGKILL) and is reserved
  * for confirmed-termination fencing before a replacement claims the worktree.
  */
-export const bridgeStopModeSchema = z.enum(["planned", "fence"]);
-export type BridgeStopMode = z.infer<typeof bridgeStopModeSchema>;
+export const bridgeStopModeSchema = Schema.Literals(["planned", "fence"]);
+export type BridgeStopMode = typeof bridgeStopModeSchema.Type;
 
-export const bridgeStopResponseSchema = z.strictObject({
-  outcome: z.enum(["stopped", "not-found"]),
+export const bridgeStopResponseSchema = StrictStruct({
+  outcome: Schema.Literals(["stopped", "not-found"]),
 });
 
-export type BridgeStopResponse = z.infer<typeof bridgeStopResponseSchema>;
+export type BridgeStopResponse = typeof bridgeStopResponseSchema.Type;
 
 /** Error body every non-2xx bridge response carries (mirrors the API's message convention). */
-export const bridgeErrorResponseSchema = z.strictObject({
-  message: z.string().trim().min(1),
+export const bridgeErrorResponseSchema = StrictStruct({
+  message: TrimmedNonEmpty,
 });

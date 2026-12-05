@@ -19,7 +19,7 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { vi } from "vitest";
 
 import { resolveCredentialInjections } from "./connected-account-resolver.js";
@@ -83,7 +83,7 @@ const provideAccounts = (
   );
 
 const createBlueprint = (credentialRefs: NewWorkspace["runtime"]["credentialRefs"]): NewWorkspace =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: { workspace: { url: "https://github.com/example/repo.git" } },
     harness: { id: "opencode" },
     runtime: { credentialRefs },
@@ -352,7 +352,7 @@ describe("resolveCredentialInjections into a credentialsHome", () => {
       metadata: { login: "alice-gh" },
     });
     const accounts = connectedAccountRepoStub([claude, codex, github]);
-    const blueprint = newWorkspaceSchema.parse({
+    const blueprint = Schema.decodeUnknownSync(newWorkspaceSchema)({
       sources: { workspace: { url: "https://github.com/example/repo.git" } },
       harness: { id: "opencode" },
       runtime: {
@@ -439,7 +439,7 @@ describe("resolveCredentialInjections with an API key", () => {
     credentialsHome?: typeof home,
   ) =>
     resolveCredentialInjections({
-      blueprint: newWorkspaceSchema.parse({
+      blueprint: Schema.decodeUnknownSync(newWorkspaceSchema)({
         sources: { workspace: { url: "https://github.com/example/repo.git" } },
         harness: { id: "opencode" },
         runtime: {

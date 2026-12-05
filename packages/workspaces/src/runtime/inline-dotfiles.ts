@@ -6,14 +6,15 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { z } from "zod";
+import { TrimmedNonEmpty } from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 /** Inline dotfiles ride the launch request; refuse silliness rather than time out mid-upload. */
 export const MAX_INLINE_DOTFILES_BYTES = 8 * 1024 * 1024;
 
 /** The slice of `manifest.json` this reader needs (full shape: `launch-material.ts`). */
-const stagedManifestSchema = z.object({
-  archives: z.array(z.object({ file: z.string().trim().min(1) })),
+const stagedManifestSchema = Schema.Struct({
+  archives: Schema.Array(Schema.Struct({ file: TrimmedNonEmpty })),
 });
 
 export interface InlineDotfiles {
@@ -30,7 +31,7 @@ export const inlineDotfilesFromDir = async (
     return undefined;
   }
   const manifestJson = await readFile(path.join(dotfilesArchiveDir, "manifest.json"), "utf8");
-  const manifest = stagedManifestSchema.parse(JSON.parse(manifestJson));
+  const manifest = Schema.decodeUnknownSync(stagedManifestSchema)(JSON.parse(manifestJson));
   let total = 0;
   const archives = await Promise.all(
     manifest.archives.map(async (entry) => {

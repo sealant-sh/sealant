@@ -6,7 +6,7 @@ import {
   type SealantDB,
 } from "@sealant/db";
 import { boatRunVmPhase, type BoatRunInput } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { BoatOwnership, boatSnapshotNameSchema } from "../../config.js";
 import { boatLaunchDiagnostic } from "../../launch-diagnostics.js";
@@ -69,7 +69,9 @@ export const make: Effect.Effect<
       return parsed.value;
     });
     // The same request every time: the key, the labels and the snapshot frozen on the row.
-    const from = yield* attempt(() => boatSnapshotNameSchema.parse(run.snapshotName));
+    const from = yield* attempt(() =>
+      Schema.decodeUnknownSync(boatSnapshotNameSchema)(run.snapshotName),
+    );
     const create = () =>
       api.create({
         idempotencyKey: run.idempotencyKey,

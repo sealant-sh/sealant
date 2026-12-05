@@ -8,7 +8,7 @@ import {
   boatWireGuardKeySchema,
   type BoatExecutionTarget,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 import {
   boatAgentNetworkResponseSchema,
@@ -46,7 +46,7 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
       )
         return yield* Effect.fail(new BoatExecutionError("invocation-held"));
       const network = yield* attempt("invalid-input", () =>
-        boatNetworkIntentSchema.parse(input.network),
+        Schema.decodeUnknownSync(boatNetworkIntentSchema)(input.network),
       );
       if (network.epoch !== run.admissionEpoch || network.operationId !== run.admissionOperationId)
         return yield* Effect.fail(new BoatExecutionError("target-mismatch"));
@@ -62,8 +62,9 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
             attempt(
               "invalid-reply",
               () =>
-                boatAgentNetworkStatusSchema.parse(status.body).carriers?.includes("websocket") ===
-                true,
+                Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
+                  status.body,
+                ).carriers?.includes("websocket") === true,
             ),
           ),
         );
@@ -81,9 +82,11 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
           JSON.stringify({
             format: "sealant-guest-network-v1",
             binding,
-            private_key: boatWireGuardKeySchema.parse(Redacted.value(input.privateKey)),
-            public_key: boatWireGuardKeySchema.parse(input.publicKey),
-            gateway_key: boatWireGuardKeySchema.parse(input.gatewayKey),
+            private_key: Schema.decodeUnknownSync(boatWireGuardKeySchema)(
+              Redacted.value(input.privateKey),
+            ),
+            public_key: Schema.decodeUnknownSync(boatWireGuardKeySchema)(input.publicKey),
+            gateway_key: Schema.decodeUnknownSync(boatWireGuardKeySchema)(input.gatewayKey),
             carrier: "websocket",
             subnet: network.subnet,
           } satisfies BoatAgentNetworkRequest),
@@ -91,7 +94,7 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
       );
       const reply = yield* guest.call(connection, "network", body);
       const receipt = yield* attempt("invalid-reply", () => {
-        const parsed = boatAgentNetworkResponseSchema.parse(reply.body);
+        const parsed = Schema.decodeUnknownSync(boatAgentNetworkResponseSchema)(reply.body);
         if (!isDeepStrictEqual(parsed.binding, binding)) throw new Error();
         return { receipt: parsed.receipt, handshake: parsed.handshake, admission: "held" as const };
       });

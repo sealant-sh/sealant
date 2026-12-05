@@ -13,9 +13,9 @@
  * - `boat`: Boat VMs booted from native saved snapshots, on the deployment's own Boat account.
  */
 import { runtimeAdapterIds } from "@sealant/api-contracts";
-import { z } from "zod";
+import { Schema } from "effect";
 export { runtimeAdapterIds } from "@sealant/api-contracts";
 
-export const runtimeAdapterIdSchema = z.enum(runtimeAdapterIds);
+export const runtimeAdapterIdSchema = Schema.Literals(runtimeAdapterIds);
 
-export type RuntimeAdapterId = z.infer<typeof runtimeAdapterIdSchema>;
+export type RuntimeAdapterId = typeof runtimeAdapterIdSchema.Type;

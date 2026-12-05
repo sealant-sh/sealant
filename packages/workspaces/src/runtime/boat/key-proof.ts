@@ -21,7 +21,7 @@ import { randomUUID } from "node:crypto";
 
 import type { BoatKeyProof, BoatKeyProofStep, BoatKeyProofStepName } from "@sealant/api-contracts";
 import type { BoatKeyProofRecord, BoatKeyProofRepoService } from "@sealant/db";
-import { Effect } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 import type { EffectRunner } from "../../effect-runner.js";
 import type { HttpBoatApi } from "./api.js";
@@ -137,8 +137,10 @@ const deleteVm = async (
 /** The check's VM, from its id or its label; `undefined`: none found (not proof of absence). */
 const locateVm = async (client: BoatKeyProofClient, record: BoatKeyProofRecord) => {
   if (record.sandboxId !== null) {
-    const id = boatSandboxIdSchema.safeParse(record.sandboxId);
-    return id.success ? { kind: "found" as const, id: id.data } : { kind: "unknown" as const };
+    const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(record.sandboxId);
+    return Result.isSuccess(id)
+      ? { kind: "found" as const, id: id.success }
+      : { kind: "unknown" as const };
   }
   const listed = await client.findKeyProof(record.createKey).catch(() => undefined);
   if (listed === undefined || listed.kind === "unknown") return { kind: "unknown" as const };
@@ -166,7 +168,7 @@ export const proveBoatKey = async (
   const store = ledger(options.proofs, options.run);
   const id = randomUUID();
   const createKey = randomUUID();
-  const snapshot = boatSnapshotNameSchema.parse(`sealant-key-proof-${id}`);
+  const snapshot = Schema.decodeUnknownSync(boatSnapshotNameSchema)(`sealant-key-proof-${id}`);
   const startedAt = now();
   const started = await store.do((repo) =>
     repo.start({
@@ -422,8 +424,8 @@ export const sweepBoatKeyProofs = async (options: {
       if (client === undefined) return false;
       let snapshotGone = record.saveIssuedAt === null || record.snapshotDeletedAt !== null;
       if (!snapshotGone) {
-        const name = boatSnapshotNameSchema.safeParse(record.snapshotName);
-        if (name.success && (await deleteSnapshot(client, name.data)).done) {
+        const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(record.snapshotName);
+        if (Result.isSuccess(name) && (await deleteSnapshot(client, name.success)).done) {
           await store.do((repo) => repo.snapshotDeleted(record.id, now()));
           snapshotGone = true;
         }

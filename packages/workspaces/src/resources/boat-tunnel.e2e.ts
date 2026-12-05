@@ -7,9 +7,9 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { boatExecutionTargetSchema } from "@sealant/validators";
-import { Effect, Redacted } from "effect";
+import { CoercedNumber } from "@sealant/validators/schema";
+import { Effect, Redacted, Schema } from "effect";
 import { expect, it } from "vitest";
-import { z } from "zod";
 
 import { createDockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
 import {
@@ -38,7 +38,7 @@ const keys = () => {
   };
 };
 const executionTarget = (id: string) =>
-  boatExecutionTargetSchema.parse({
+  Schema.decodeUnknownSync(boatExecutionTargetSchema)({
     deploymentId: "local-proof",
     workspaceId: `ws-${id}`,
     runId: `run-${id}`,
@@ -77,7 +77,9 @@ const command = async (container: string, script: string, input: unknown) => {
   const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
   try {
     if ((await finished) !== 0) throw new Error(`Owned peer command failed: ${stderr.slice(-500)}`);
-    return z.object({ result: z.string().optional() }).parse(JSON.parse(stdout));
+    return Schema.decodeUnknownSync(Schema.Struct({ result: Schema.optional(Schema.String) }))(
+      JSON.parse(stdout),
+    );
   } finally {
     clearTimeout(timer);
   }
@@ -403,12 +405,13 @@ it("one WireGuard peer reaches only its linked resources and DNS, with replay an
       image,
       "infinity",
     );
-    const hostPort = z.coerce
-      .number()
-      .int()
-      .min(1)
-      .max(65535)
-      .parse((await command(hostControl, startHostService, {})).result);
+    const hostPort = Schema.decodeUnknownSync(
+      CoercedNumber.check(
+        Schema.isInt(),
+        Schema.isGreaterThanOrEqualTo(1),
+        Schema.isLessThanOrEqualTo(65535),
+      ),
+    )((await command(hostControl, startHostService, {})).result);
     expect(
       (
         await command(hostControl, query, {
@@ -504,17 +507,17 @@ it("one WireGuard peer reaches only its linked resources and DNS, with replay an
     expect(await Effect.runPromise(runtime.ensure(relink))).toEqual(restarted);
     const inspection = await docker("inspect", "--format", "{{json .}}", endpoint.container);
     expect(inspection).not.toContain(own.private);
-    const hostConfig = z
-      .object({
-        HostConfig: z.object({
-          CapAdd: z.array(z.string()),
-          CapDrop: z.array(z.string()),
-          PortBindings: z.record(z.string(), z.unknown()),
-          ReadonlyRootfs: z.boolean(),
-          Privileged: z.boolean(),
+    const hostConfig = Schema.decodeUnknownSync(
+      Schema.Struct({
+        HostConfig: Schema.Struct({
+          CapAdd: Schema.Array(Schema.String),
+          CapDrop: Schema.Array(Schema.String),
+          PortBindings: Schema.Record(Schema.String, Schema.Unknown),
+          ReadonlyRootfs: Schema.Boolean,
+          Privileged: Schema.Boolean,
         }),
-      })
-      .parse(JSON.parse(inspection)).HostConfig;
+      }),
+    )(JSON.parse(inspection)).HostConfig;
     expect(hostConfig.CapAdd.map((value: string) => value.replace(/^CAP_/, ""))).toEqual([
       "NET_ADMIN",
     ]);
@@ -708,18 +711,16 @@ it("publishes WireGuard on the relay host only, where the worker relays the carr
   };
   try {
     const result = await Effect.runPromise(runtime.ensure(request));
-    const bindings = z
-      .record(z.string(), z.array(z.object({ HostIp: z.string(), HostPort: z.string() })))
-      .parse(
-        JSON.parse(
-          await docker(
-            "inspect",
-            "--format",
-            "{{json .HostConfig.PortBindings}}",
-            result.container,
-          ),
-        ),
-      );
+    const bindings = Schema.decodeUnknownSync(
+      Schema.Record(
+        Schema.String,
+        Schema.Array(Schema.Struct({ HostIp: Schema.String, HostPort: Schema.String })),
+      ),
+    )(
+      JSON.parse(
+        await docker("inspect", "--format", "{{json .HostConfig.PortBindings}}", result.container),
+      ),
+    );
     // Never on a public interface: only where the worker relays the carried tunnel.
     expect(bindings).toEqual({
       "51820/udp": [{ HostIp: "127.0.0.1", HostPort: String(listenPort) }],

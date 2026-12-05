@@ -103,7 +103,12 @@ each split into a `service.ts` (tag, errors, types) and a `layer.ts` (`make` and
 out of `make` unchanged; a removal's `lapseDeletionClaim` after an unanswered `DELETE` now logs its
 failure at Warn instead of dropping it silently, and still never fails the removal. The other
 covered files changed only their import paths. No statement, call, guard or order changed; no model
-change. `sync` moves to `ecb938d6`.
+change. `sync` moves to `ecb938d6`. Read again at `d427780b` (SLNT-1542, 2026-12-05): the covered
+files decode with Effect `Schema` instead of zod, one call for one call (`parse` becomes
+`Schema.decodeUnknownSync`, `safeParse` becomes `Schema.decodeUnknownResult`), over the same shapes
+and with the same branch taken on a refusal; a Boat launch diagnostic names a refused decode
+`SchemaError`. No statement, call, guard or order changed; no model change. `sync` moves to
+`d427780b`.
 
 ## The two promises
 

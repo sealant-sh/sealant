@@ -1,28 +1,28 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
 const composePath = fileURLToPath(new URL("../../../compose.selfhost.yaml", import.meta.url));
 
-const renderedComposeSchema = z.object({
-  services: z.object({
-    api: z.object({
-      environment: z.record(z.string(), z.string().nullable()),
-      user: z.string(),
-      cap_drop: z.array(z.string()),
-      security_opt: z.array(z.string()),
-      volumes: z.array(
-        z.object({
-          type: z.string(),
-          source: z.string(),
-          target: z.string(),
-          read_only: z.boolean(),
+const renderedComposeSchema = Schema.Struct({
+  services: Schema.Struct({
+    api: Schema.Struct({
+      environment: Schema.Record(Schema.String, Schema.NullOr(Schema.String)),
+      user: Schema.String,
+      cap_drop: Schema.Array(Schema.String),
+      security_opt: Schema.Array(Schema.String),
+      volumes: Schema.Array(
+        Schema.Struct({
+          type: Schema.String,
+          source: Schema.String,
+          target: Schema.String,
+          read_only: Schema.Boolean,
         }),
       ),
     }),
-    web: z.object({ environment: z.record(z.string(), z.string().nullable()) }),
+    web: Schema.Struct({ environment: Schema.Record(Schema.String, Schema.NullOr(Schema.String)) }),
   }),
 });
 
@@ -46,7 +46,7 @@ describe("self-host API control socket access", () => {
           },
         },
       );
-      const compose = renderedComposeSchema.parse(JSON.parse(rendered));
+      const compose = Schema.decodeUnknownSync(renderedComposeSchema)(JSON.parse(rendered));
 
       // The API holds every service key; the web app presents its own and no other.
       expect(compose.services.api.environment["SEALANT_SERVICE_KEYS"]).toBe(

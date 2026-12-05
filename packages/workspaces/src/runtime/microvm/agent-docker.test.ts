@@ -332,7 +332,7 @@ const health = async (agent: Agent) => {
     JSON.stringify(agent.dockerSocket),
     '"/run/docker/docker.sock"',
   );
-  const parsed = agentHealthResponseSchema.parse(JSON.parse(normalized));
+  const parsed = Schema.decodeUnknownSync(agentHealthResponseSchema)(JSON.parse(normalized));
   if (!("version" in parsed)) throw new Error("expected v2 health");
   return { status: response.status, body: parsed, docker: parsed.services.docker };
 };

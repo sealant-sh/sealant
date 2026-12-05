@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 /**
  * A DELETE Boat accepted whose reply never reached sealant (sealant#598). The removal sends DELETE
  * only to the exact owned VM Boat just returned, records the operation before waiting, and never
@@ -6,7 +7,6 @@
  * any Stop.
  */
 import { expect } from "vitest";
-import { z } from "zod";
 
 import type { FakeBoatEvent } from "./fake-boat.js";
 import { isSession, withFaults } from "./faults.js";
@@ -53,13 +53,13 @@ const recordedRemoval = async (stack: HarnessStack, runId: string) => {
                          when b.deletion_claimed_at is not null then 'issued' end as kind
                from boat_runs b where b.run_id = '${sqlText(runId)}') r`,
   );
-  return z
-    .object({
-      kind: z.string().nullable(),
-      id: z.string().nullable(),
-      completed: z.string().nullable(),
-    })
-    .parse(row);
+  return Schema.decodeUnknownSync(
+    Schema.Struct({
+      kind: Schema.NullOr(Schema.String),
+      id: Schema.NullOr(Schema.String),
+      completed: Schema.NullOr(Schema.String),
+    }),
+  )(row);
 };
 
 const deleteRequests = (stack: HarnessStack, sandbox: string, since = 0) =>

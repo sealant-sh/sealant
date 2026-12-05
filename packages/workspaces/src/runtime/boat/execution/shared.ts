@@ -16,8 +16,8 @@ import {
   type BoatNetworkIntent,
   type BoatRun,
 } from "@sealant/validators";
-import { Effect, Redacted, Schedule } from "effect";
-import { z } from "zod";
+import { StrictStruct, Uuid } from "@sealant/validators/schema";
+import { Effect, Redacted, Result, Schedule, Schema } from "effect";
 
 import {
   AGENT_CONTRACT_VERSION,
@@ -67,32 +67,32 @@ export const BIND_PROOF_RETRIES = {
   while: (error: unknown) => boatExecutionRetryable(error),
 };
 
-const envName = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/);
+const envName = Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/));
 /** What a launch is made of, sealed as the admission envelope and pushed to the agent once. */
-export const envelopeSchema = z.strictObject({
-  bootEnv: z.record(envName, z.string()),
-  secretEnv: z.record(z.string(), z.string()),
+export const envelopeSchema = StrictStruct({
+  bootEnv: Schema.Record(envName, Schema.String),
+  secretEnv: Schema.Record(Schema.String, Schema.String),
   pins: boatAdmissionPinsSchema,
-  docker: z.boolean(),
+  docker: Schema.Boolean,
 });
-export const bootstrapSchema = z.strictObject({
-  format: z.literal("sealant-bootstrap-v1"),
+export const bootstrapSchema = StrictStruct({
+  format: Schema.Literal("sealant-bootstrap-v1"),
   identity: boatAgentIdentitySchema,
-  boot_id: z.uuid(),
-  manifest_digest: z.string().regex(/^[a-f0-9]{64}$/),
-  operation_id: z.uuid(),
-  public_key: z
-    .string()
-    .min(100)
-    .max(4096)
-    .regex(/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n$/),
+  boot_id: Uuid,
+  manifest_digest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  operation_id: Uuid,
+  public_key: Schema.String.check(
+    Schema.isMinLength(100),
+    Schema.isMaxLength(4096),
+    Schema.isPattern(/^-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+-----END PUBLIC KEY-----\n$/),
+  ),
 });
-export const controlSchema = z.strictObject({
-  origin: z.string(),
-  cookie: z.string(),
-  bearer: z.string().regex(/^[a-f0-9]{64}$/),
+export const controlSchema = StrictStruct({
+  origin: Schema.String,
+  cookie: Schema.String,
+  bearer: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
-export const exchangeSchema = z.strictObject({ privateKey: z.string() });
+export const exchangeSchema = StrictStruct({ privateKey: Schema.String });
 
 /**
  * The agent routes sealant calls over the hosted proxy, each with the budget sealant gives one
@@ -228,7 +228,7 @@ export const sha256 = (value: string | Uint8Array) =>
   createHash("sha256").update(value).digest("hex");
 
 /** What a launch is made of; sealed once and pushed to the agent as the launch body. */
-export type BoatLaunchMaterial = z.infer<typeof envelopeSchema>;
+export type BoatLaunchMaterial = typeof envelopeSchema.Type;
 
 /**
  * What the agent said of a held workspace's capture when asked to recover it. `running`: its
@@ -383,8 +383,8 @@ export const refusal = (
   reply: BoatAgentReply,
   known: readonly string[],
 ): BoatExecutionError => {
-  const parsed = boatAgentRefusalSchema.safeParse(reply.body);
-  if (!parsed.success || !known.includes(parsed.data.reason))
+  const parsed = Schema.decodeUnknownResult(boatAgentRefusalSchema)(reply.body);
+  if (Result.isFailure(parsed) || !known.includes(parsed.success.reason))
     return new BoatExecutionError("invalid-reply");
   return new BoatExecutionError("agent-refused", {
     step: "agent-request",
@@ -394,7 +394,7 @@ export const refusal = (
     agent: {
       pathClass: boatAgentRoutes[route].pathClass,
       responseTail: "",
-      reason: parsed.data.reason,
+      reason: parsed.success.reason,
     },
   });
 };
@@ -407,8 +407,8 @@ export const refusal = (
  */
 export const healthReply = (reply: BoatAgentReply) =>
   Effect.suspend(() => {
-    const parsed = agentHealthResponseSchema.safeParse(reply.body);
-    if (parsed.success) return Effect.succeed(parsed.data);
+    const parsed = Schema.decodeUnknownResult(agentHealthResponseSchema)(reply.body);
+    if (Result.isSuccess(parsed)) return Effect.succeed(parsed.success);
     return Effect.fail(
       reply.status === 503
         ? new BoatExecutionError("agent-not-ready", {

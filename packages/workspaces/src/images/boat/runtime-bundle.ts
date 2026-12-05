@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { nativeRuntimeIdentitySchema } from "@sealant/validators";
-import { z } from "zod";
+import { Schema } from "effect";
 
 export { nativeRuntimeIdentitySchema } from "@sealant/validators";
 
@@ -40,13 +40,15 @@ export class NativeBuildError extends Error {
     const provider =
       providerFailure === undefined
         ? undefined
-        : nativeProviderFailureSchema.parse(providerFailure);
+        : Schema.decodeUnknownSync(nativeProviderFailureSchema)(providerFailure);
     const diagnostic =
-      commandFailure === undefined ? undefined : nativeCommandFailureSchema.parse(commandFailure);
+      commandFailure === undefined
+        ? undefined
+        : Schema.decodeUnknownSync(nativeCommandFailureSchema)(commandFailure);
     const identity =
       identityMismatch === undefined
         ? undefined
-        : nativeIdentityMismatchSchema.parse(identityMismatch);
+        : Schema.decodeUnknownSync(nativeIdentityMismatchSchema)(identityMismatch);
     super(
       `Native snapshot failed: ${code}${journalPath === undefined ? "" : `; journal ${journalPath}`}${diagnostic === undefined ? "" : `; command ${JSON.stringify(diagnostic)}`}${provider === undefined ? "" : `; provider ${JSON.stringify(provider)}`}${identity === undefined ? "" : `; identity differs ${JSON.stringify(identity)}`}`,
     );
@@ -62,7 +64,7 @@ export type NativeResult<T> =
   | { readonly ok: false; readonly error: NativeBuildError };
 
 /** The pinned daemon and its client, both taken from the one released sealantd image. */
-export type NativeRuntimeIdentity = z.infer<typeof nativeRuntimeIdentitySchema>;
+export type NativeRuntimeIdentity = typeof nativeRuntimeIdentitySchema.Type;
 
 /** Only exact pinned bytes and checked platform provenance can construct this bundle. */
 export class VerifiedRuntimeBundle {
@@ -86,16 +88,16 @@ export class VerifiedRuntimeBundle {
     readonly sealantctl: Uint8Array;
   }): NativeResult<VerifiedRuntimeBundle> {
     try {
-      const index = z
-        .object({
-          manifests: z.array(
-            z.object({
-              digest: z.string(),
-              platform: z.object({ architecture: z.string(), os: z.string() }),
+      const index = Schema.decodeUnknownSync(
+        Schema.Struct({
+          manifests: Schema.Array(
+            Schema.Struct({
+              digest: Schema.String,
+              platform: Schema.Struct({ architecture: Schema.String, os: Schema.String }),
             }),
           ),
-        })
-        .parse(JSON.parse(Buffer.from(input.sourceIndex).toString("utf8")));
+        }),
+      )(JSON.parse(Buffer.from(input.sourceIndex).toString("utf8")));
       const amd64 = index.manifests.filter(
         (m) => m.platform.os === "linux" && m.platform.architecture === "amd64",
       );

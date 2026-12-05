@@ -78,7 +78,7 @@ import {
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import { newWorkspaceSchema, type RuntimeAdapterId } from "@sealant/validators";
 import { openBrokeredValues } from "@sealant/workspaces";
-import { Effect, Layer, Redacted, Result } from "effect";
+import { Effect, Layer, Redacted, Result, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 
@@ -335,7 +335,7 @@ const launchedLayer = (
     readonly runnerEgress?: WorkspaceRuntimeInstance["hostVmRunnerEgress"];
   } = {},
 ) => {
-  const spec = newWorkspaceSchema.parse({
+  const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: { workspace: { kind: "git", url: "https://github.com/example/repo.git" } },
     harness: { id: "opencode" },
     target: { runtime: { family: options.runtime ?? "docker", mode: "require" } },

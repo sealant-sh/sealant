@@ -23,6 +23,7 @@ import {
   type BridgeLaunchResponse,
   type BridgeStopResponse,
 } from "@sealant/workspaces/cloudflare/bridge-contract";
+import { Result, Schema } from "effect";
 
 import {
   bearerMatches,
@@ -55,7 +56,7 @@ const json = (status: number, body: unknown): Response =>
   });
 
 const message = (status: number, text: string): Response =>
-  json(status, bridgeErrorResponseSchema.parse({ message: text }));
+  json(status, Schema.decodeUnknownSync(bridgeErrorResponseSchema)({ message: text }));
 
 /** How long a launch will wait for sealantd to clone the workspace and bind its socket. */
 const BOOT_WAIT_SECONDS = 180;
@@ -92,14 +93,16 @@ const awaitControlReady = async (sandbox: SandboxClient): Promise<void> => {
 };
 
 const handleLaunch = async (env: Env, request: Request): Promise<Response> => {
-  const parsed = bridgeLaunchRequestSchema.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(bridgeLaunchRequestSchema)(
+    await request.json().catch(() => null),
+  );
+  if (Result.isFailure(parsed)) {
     return message(
       400,
-      `launch request does not match the bridge contract: ${parsed.error.message}`,
+      `launch request does not match the bridge contract: ${parsed.failure.message}`,
     );
   }
-  const body = parsed.data;
+  const body = parsed.success;
   const name = sandboxNameForRun(body.runId);
   const sandbox = getSandbox(env.Sandbox, name, sandboxOptionsForLaunch(body));
 

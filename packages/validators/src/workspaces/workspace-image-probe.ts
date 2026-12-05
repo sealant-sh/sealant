@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
 /**
  * What the image probe found inside a built workspace image: whether it can run one Linux user per
@@ -7,47 +7,49 @@ import { z } from "zod";
  * verdict is derived from them (`imagePersonLayoutSupport` in `@sealant/workspaces`), and runtime
  * facts such as ACL support on `/workspace` are not in it.
  */
-export const workspaceImageProbeSchema = z.object({
-  version: z.literal(1),
-  tools: z.object({
-    sudo: z.boolean(),
+export const workspaceImageProbeSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  tools: Schema.Struct({
+    sudo: Schema.Boolean,
     /** `sudo` carries its setuid bit (the nix store cannot hold one). */
-    sudoSetuid: z.boolean(),
-    useradd: z.boolean(),
-    groupadd: z.boolean(),
-    setfacl: z.boolean(),
-    getfacl: z.boolean(),
-    setpriv: z.boolean(),
+    sudoSetuid: Schema.Boolean,
+    useradd: Schema.Boolean,
+    groupadd: Schema.Boolean,
+    setfacl: Schema.Boolean,
+    getfacl: Schema.Boolean,
+    setpriv: Schema.Boolean,
     /** Absent from images probed before it was recorded: unknown. */
-    flock: z.boolean().optional(),
+    flock: Schema.optional(Schema.Boolean),
   }),
   /** `/etc/sudoers.d/mend` exists: the `mend` group's passwordless rule. */
-  sudoersMend: z.boolean(),
+  sudoersMend: Schema.Boolean,
   /** `/etc/sudoers` reads `/etc/sudoers.d`, so a rule can be added there. */
-  sudoersIncludesDir: z.boolean(),
+  sudoersIncludesDir: Schema.Boolean,
   /**
    * The probe ran under `no_new_privs`, where `sudo` cannot raise a person's privileges. Always
    * false at build; a probe run at prepare sees the runtime's (Kubernetes pods set it).
    */
-  noNewPrivileges: z.boolean(),
+  noNewPrivileges: Schema.Boolean,
   /** `/etc/passwd` is a regular, writable file (on nix it links into the read-only store). */
-  passwdWritable: z.boolean(),
+  passwdWritable: Schema.Boolean,
   /** The `mend` group: gid 40000, missing, or the name or the gid taken by something else. */
-  mendGroup: z.enum(["present", "absent", "conflict"]),
+  mendGroup: Schema.Literals(["present", "absent", "conflict"]),
   /** Users and groups other than `mend` in the reserved id range 40000–49999, as `user:name:id`. */
-  reservedIdsInUse: z.array(z.string()),
+  reservedIdsInUse: Schema.Array(Schema.String),
   /** `/etc/sealant/person-env` exists: the environment of a process run as a person. */
-  personEnv: z.boolean(),
+  personEnv: Schema.Boolean,
   /** The shared toolchain and cache directories the image names, for the default ACL at boot. */
-  sharedDirs: z.array(z.string()),
+  sharedDirs: Schema.Array(Schema.String),
   /**
    * git, as the probe's user, trusts `/workspace/repo` whoever owns it (`safe.directory` lists `*`
    * or that path). Absent from images probed before it was recorded: unknown.
    */
-  gitTrustsWorktree: z.boolean().optional(),
+  gitTrustsWorktree: Schema.optional(Schema.Boolean),
   /**
    * What `sealantd capabilities --json` printed: null when that sealantd has no such command,
    * `"unreadable"` when it answered with something other than a JSON object.
    */
-  sealantd: z.union([z.record(z.string(), z.unknown()), z.literal("unreadable")]).nullable(),
+  sealantd: Schema.NullOr(
+    Schema.Union([Schema.Record(Schema.String, Schema.Unknown), Schema.Literal("unreadable")]),
+  ),
 });

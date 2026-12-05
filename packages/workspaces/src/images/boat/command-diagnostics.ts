@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 
-import { z } from "zod";
+import { Schema, SchemaTransformation } from "effect";
 
 import type { BoatCommand } from "../../runtime/boat/api.js";
 import { boatProviderFailureSchema } from "../../runtime/boat/config.js";
@@ -29,8 +29,8 @@ export const safeCommandTail = (raw: string): string => {
 };
 
 /** Fixed operation names, never command text; only bounded redacted output crosses this boundary. */
-export const nativeCommandFailureSchema = z.object({
-  step: z.enum([
+export const nativeCommandFailureSchema = Schema.Struct({
+  step: Schema.Literals([
     "stage-directory",
     "install-asset",
     "install-recipe",
@@ -39,12 +39,20 @@ export const nativeCommandFailureSchema = z.object({
     "read-agent-manifest",
     "install-receipt",
   ]),
-  exitCode: z.number().int().nullable(),
-  timedOut: z.boolean(),
-  stdoutTail: z.string().transform(safeCommandTail),
-  stderrTail: z.string().transform(safeCommandTail),
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.Boolean,
+  stdoutTail: Schema.String.pipe(
+    Schema.decode(
+      SchemaTransformation.transform({ decode: safeCommandTail, encode: (value) => value }),
+    ),
+  ),
+  stderrTail: Schema.String.pipe(
+    Schema.decode(
+      SchemaTransformation.transform({ decode: safeCommandTail, encode: (value) => value }),
+    ),
+  ),
 });
-export type NativeCommandFailure = z.infer<typeof nativeCommandFailureSchema>;
+export type NativeCommandFailure = typeof nativeCommandFailureSchema.Type;
 
 /** Native construction receives no launch credentials. Scrub supplied environment values as well. */
 export const nativeCommandFailure = (
@@ -62,7 +70,7 @@ export const nativeCommandFailure = (
     }
     return text;
   };
-  return nativeCommandFailureSchema.parse({
+  return Schema.decodeUnknownSync(nativeCommandFailureSchema)({
     step,
     exitCode: output.exitCode,
     timedOut: output.timedOut,
@@ -72,27 +80,25 @@ export const nativeCommandFailure = (
 };
 
 /** A value of a saved image's identity: a snapshot name, a `bx_` VM id, an ISO time or Boat's snapshot id. */
-const identityValue = z.string().regex(/^[A-Za-z0-9_.:+-]{1,256}$/);
+const identityValue = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_.:+-]{1,256}$/));
 /**
  * Why sealant refused the saved snapshot Boat answered for an image's name (SLNT-1347): each
  * identity field that differs from what sealant recorded when it saved the image, with both
  * values, `null` where one side has none. Only the identifiers and the time sealant compares, each
  * already checked against Boat's response schema; nothing else from Boat's answer.
  */
-export const nativeIdentityMismatchSchema = z
-  .array(
-    z.object({
-      field: z.enum(["name", "sourceSandboxId", "createdAt", "snapshotId"]),
-      recorded: identityValue.nullable(),
-      boat: identityValue.nullable(),
-    }),
-  )
-  .min(1)
-  .max(4);
-export type NativeIdentityMismatch = z.infer<typeof nativeIdentityMismatchSchema>;
+export const nativeIdentityMismatchSchema = Schema.Array(
+  Schema.Struct({
+    field: Schema.Literals(["name", "sourceSandboxId", "createdAt", "snapshotId"]),
+    recorded: Schema.NullOr(identityValue),
+    boat: Schema.NullOr(identityValue),
+  }),
+).check(Schema.isMinLength(1), Schema.isMaxLength(4));
+export type NativeIdentityMismatch = typeof nativeIdentityMismatchSchema.Type;
 
 /** Transport failures have no command result. Retain safe provider context and the known local step. */
-export const nativeProviderFailureSchema = boatProviderFailureSchema.extend({
-  step: nativeCommandFailureSchema.shape.step.optional(),
+export const nativeProviderFailureSchema = Schema.Struct({
+  ...boatProviderFailureSchema.fields,
+  step: Schema.optional(nativeCommandFailureSchema.fields.step),
 });
-export type NativeProviderFailure = z.infer<typeof nativeProviderFailureSchema>;
+export type NativeProviderFailure = typeof nativeProviderFailureSchema.Type;

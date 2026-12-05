@@ -1,5 +1,5 @@
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
 import { boatLaunchSupport, boatSupport } from "./boat-support.js";
 import { runtimeAdapterIds, type RuntimeAdapterId } from "./runtime-adapter-ids.js";
@@ -31,7 +31,9 @@ const withSpec = (spec: Record<string, unknown>): RuntimeRequest =>
     ...spec,
     sources: {
       workspace: capture,
-      ...z.record(z.string(), z.unknown()).optional().parse(spec["sources"]),
+      ...Schema.decodeUnknownSync(Schema.UndefinedOr(Schema.Record(Schema.String, Schema.Unknown)))(
+        spec["sources"],
+      ),
     },
   });
 
@@ -393,9 +395,16 @@ describe("network policy admission (fail closed, never downgraded)", () => {
     expect(() =>
       withSpec({
         brokeredSecrets: [BROKERED],
-        runtime: { userEnv: { VERCEL_TOKEN: "x" } },
+        runtime: { env: { VERCEL_TOKEN: "x" } },
       }),
     ).toThrow(/also set in runtime.env or runtime.userEnv/);
+    // userEnv refuses a secret-looking name on its own, before the cross-field rule is read.
+    expect(() =>
+      withSpec({
+        brokeredSecrets: [BROKERED],
+        runtime: { userEnv: { VERCEL_TOKEN: "x" } },
+      }),
+    ).toThrow(/env name VERCEL_TOKEN is reserved/);
   });
 });
 

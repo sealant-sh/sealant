@@ -19,7 +19,7 @@
 import { randomUUID } from "node:crypto";
 import http from "node:http";
 
-import { z } from "zod";
+import { Schema } from "effect";
 
 /** Boat keeps an idempotency key for 24 hours (docs/experiments/boat-provider-lifetime.md). */
 const KEY_RETENTION_MS = 24 * 60 * 60_000;
@@ -228,10 +228,12 @@ export class RecordedBoat {
       await this.beforeCreate(key);
       if (this.rejectCreate !== undefined)
         return send(this.rejectCreate.status, { ok: false, code: this.rejectCreate.code });
-      const body = z
-        .object({ labels: z.record(z.string(), z.string()) })
-        .passthrough()
-        .parse(JSON.parse(raw));
+      const body = Schema.decodeUnknownSync(
+        Schema.StructWithRest(
+          Schema.Struct({ labels: Schema.Record(Schema.String, Schema.String) }),
+          [Schema.Record(Schema.String, Schema.Unknown)],
+        ),
+      )(JSON.parse(raw));
       const existing = [...this.vms.values()].find(
         (vm) => vm.key === key && this.#now() - (vm.acceptedAt ?? this.#now()) < KEY_RETENTION_MS,
       );

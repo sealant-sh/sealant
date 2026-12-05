@@ -23,7 +23,8 @@ import http from "node:http";
 import https from "node:https";
 import net from "node:net";
 
-import { z } from "zod";
+import { NonEmpty, StrictStruct } from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 import { HARNESS_LABEL, docker, okWith, type DockerRunner } from "./docker.js";
 
@@ -267,62 +268,54 @@ const tail = (text: string) =>
   Buffer.byteLength(text) <= OUTPUT_LIMIT ? text : text.slice(text.length - OUTPUT_LIMIT);
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
-const createBody = z
-  .object({
-    type: z.literal("small"),
-    ttlSeconds: z.number().int().positive().nullable(),
-    noEnv: z.literal(true),
-    monitoring: z.boolean(),
-    snapshots: z.boolean().optional(),
-    visibility: z.literal("private").optional(),
-    // Boat's label limits: at most 20, each value at most 256 bytes.
-    labels: z
-      .record(z.string(), z.string())
-      .refine((labels) => Object.keys(labels).length <= 20, "too many labels")
-      .refine(
-        (labels) => Object.values(labels).every((value) => Buffer.byteLength(value) <= 256),
+const createBody = StrictStruct({
+  type: Schema.Literal("small"),
+  ttlSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  noEnv: Schema.Literal(true),
+  monitoring: Schema.Boolean,
+  snapshots: Schema.optional(Schema.Boolean),
+  visibility: Schema.optional(Schema.Literal("private")),
+  // Boat's label limits: at most 20, each value at most 256 bytes.
+  labels: Schema.Record(Schema.String, Schema.String).check(
+    Schema.makeFilter((labels) => Object.keys(labels).length <= 20 || "too many labels"),
+    Schema.makeFilter(
+      (labels) =>
+        Object.values(labels).every((value) => Buffer.byteLength(value) <= 256) ||
         "label value too long",
-      ),
-    from: z.string().optional(),
-  })
-  .strict();
-const resumeBody = z
-  .object({
-    type: z.literal("small"),
-    ttlSeconds: z.number().int().positive().nullable(),
-    noEnv: z.literal(true),
-    monitoring: z.boolean().optional(),
-    snapshots: z.boolean().optional(),
-  })
-  .strict();
-const commandBody = z
-  .object({
-    command: z.string().min(1),
-    timeoutSeconds: z.number().int().min(1).max(600),
-    detached: z.literal(true).optional(),
-  })
-  .strict();
-const fileBody = z
-  .object({
-    path: z.string(),
-    content: z.string(),
-    encoding: z.literal("utf8"),
-  })
-  .strict();
-const uploadBody = z.object({ path: z.string(), ttlSeconds: z.number().int() }).strict();
-const hostBody = z
-  .object({
-    port: z.number().int(),
-    public: z.boolean(),
-    localhost: z.boolean(),
-  })
-  .strict();
-const snapshotBody = z
-  .object({
-    sandboxId: z.string(),
-    name: z.string().regex(/^[a-z0-9-]{1,63}$/),
-  })
-  .strict();
+    ),
+  ),
+  from: Schema.optional(Schema.String),
+});
+const resumeBody = StrictStruct({
+  type: Schema.Literal("small"),
+  ttlSeconds: Schema.NullOr(Schema.Int.check(Schema.isGreaterThan(0))),
+  noEnv: Schema.Literal(true),
+  monitoring: Schema.optional(Schema.Boolean),
+  snapshots: Schema.optional(Schema.Boolean),
+});
+const commandBody = StrictStruct({
+  command: NonEmpty,
+  timeoutSeconds: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(600),
+  ),
+  detached: Schema.optional(Schema.Literal(true)),
+});
+const fileBody = StrictStruct({
+  path: Schema.String,
+  content: Schema.String,
+  encoding: Schema.Literal("utf8"),
+});
+const uploadBody = StrictStruct({ path: Schema.String, ttlSeconds: Schema.Int });
+const hostBody = StrictStruct({
+  port: Schema.Int,
+  public: Schema.Boolean,
+  localhost: Schema.Boolean,
+});
+const snapshotBody = StrictStruct({
+  sandboxId: Schema.String,
+  name: Schema.String.check(Schema.isPattern(/^[a-z0-9-]{1,63}$/)),
+});
 
 interface DetachedProcess {
   readonly id: number;
@@ -738,7 +731,7 @@ export class FakeBoat {
       if (method === "POST" && path === "/sandboxes") {
         const key = request.headers["idempotency-key"];
         if (typeof key !== "string") throw new HttpError(400, "idempotency_key_required");
-        const body = createBody.parse(json());
+        const body = Schema.decodeUnknownSync(createBody)(json());
         const kept = this.#idempotency.get(key);
         // After 24 hours Boat forgets the key; a replay then creates another VM.
         const previous =
@@ -791,7 +784,7 @@ export class FakeBoat {
       }
       if ((match = path.match(/^\/sandboxes\/(bx_[a-z0-9]+)\/commands$/)) && method === "POST") {
         const sandbox = this.#owned(match[1] ?? "");
-        const body = commandBody.parse(json());
+        const body = Schema.decodeUnknownSync(commandBody)(json());
         await this.faults.beforeCommand?.(body.command, sandbox);
         if (body.detached === true) {
           const { reply, dropAfterMs } = this.#startDetached(sandbox, body);
@@ -861,7 +854,7 @@ export class FakeBoat {
       }
       if ((match = path.match(/^\/sandboxes\/(bx_[a-z0-9]+)\/files$/)) && method === "PUT") {
         const sandbox = this.#owned(match[1] ?? "");
-        const body = fileBody.parse(json());
+        const body = Schema.decodeUnknownSync(fileBody)(json());
         await this.#writeGuestFile(sandbox, body.path, Buffer.from(body.content, "utf8"));
         return send(200, { ok: true });
       }
@@ -870,7 +863,7 @@ export class FakeBoat {
         method === "POST"
       ) {
         const sandbox = this.#owned(match[1] ?? "");
-        const body = uploadBody.parse(json());
+        const body = Schema.decodeUnknownSync(uploadBody)(json());
         const token = randomBytes(24).toString("hex");
         this.#uploads.set(token, {
           sandboxId: sandbox.id,
@@ -886,7 +879,7 @@ export class FakeBoat {
       }
       if ((match = path.match(/^\/sandboxes\/(bx_[a-z0-9]+)\/host$/)) && method === "POST") {
         const sandbox = this.#owned(match[1] ?? "");
-        const body = hostBody.parse(json());
+        const body = Schema.decodeUnknownSync(hostBody)(json());
         return send(200, {
           ok: true,
           url: `https://${hostLabel(sandbox.id)}-${body.port}.on.boat.dev/?_token=${sandbox.hostToken}`,
@@ -901,7 +894,7 @@ export class FakeBoat {
       }
       if ((match = path.match(/^\/sandboxes\/(bx_[a-z0-9]+)\/resume$/)) && method === "POST") {
         const sandbox = this.#owned(match[1] ?? "");
-        resumeBody.parse(json());
+        Schema.decodeUnknownSync(resumeBody)(json());
         sandbox.state = "provisioned";
         sandbox.stoppedAt = null;
         this.#track(this.#boot(sandbox, "resume"));
@@ -930,7 +923,7 @@ export class FakeBoat {
       if (path === "/saved-snapshots" && method === "POST" && this.options.trialAccount === true)
         throw new HttpError(403, "trial_saved_snapshots_not_allowed");
       if (path === "/saved-snapshots" && method === "POST") {
-        const saved = this.#save(snapshotBody.parse(json()), wallet());
+        const saved = this.#save(Schema.decodeUnknownSync(snapshotBody)(json()), wallet());
         if (this.faults.saveReply?.(saved.name) === "lose") {
           request.socket.destroy();
           return;
@@ -991,7 +984,7 @@ export class FakeBoat {
     } catch (error) {
       if (error instanceof HttpError)
         return send(error.status, boatErrorEnvelope({ status: error.status, code: error.code }));
-      if (error instanceof z.ZodError || error instanceof SyntaxError)
+      if (Schema.isSchemaError(error) || error instanceof SyntaxError)
         return send(400, { ok: false, code: "invalid_request" });
       this.#record("api-error", undefined, String(error));
       return send(500, { ok: false, code: "internal_error" });
@@ -1140,7 +1133,7 @@ export class FakeBoat {
     };
   }
 
-  #create(body: z.infer<typeof createBody>, stuck: boolean, wallet: string): FakeSandbox {
+  #create(body: typeof createBody.Type, stuck: boolean, wallet: string): FakeSandbox {
     let image = this.options.baseImage;
     let dockerSeed: string | undefined;
     if (body.from !== undefined) {
@@ -1375,7 +1368,7 @@ export class FakeBoat {
   }
 
   /** A save counts on the allowance of the wallet the request names (docs.boat.dev templates). */
-  #save(body: z.infer<typeof snapshotBody>, wallet: string): SnapshotView {
+  #save(body: typeof snapshotBody.Type, wallet: string): SnapshotView {
     const sandbox = this.#owned(body.sandboxId);
     if (this.snapshots.has(body.name)) throw new HttpError(409, "snapshot_name_taken");
     const snapshot: FakeSnapshot = {
@@ -1506,7 +1499,7 @@ export class FakeBoat {
 
   async #runSync(
     sandbox: FakeSandbox,
-    body: z.infer<typeof commandBody>,
+    body: typeof commandBody.Type,
     fault: CommandFault | undefined,
   ) {
     if (sandbox.state !== "idle" && sandbox.state !== "running")
@@ -1540,7 +1533,7 @@ export class FakeBoat {
     }
   }
 
-  #startDetached(sandbox: FakeSandbox, body: z.infer<typeof commandBody>) {
+  #startDetached(sandbox: FakeSandbox, body: typeof commandBody.Type) {
     if (sandbox.state !== "idle" && sandbox.state !== "running")
       throw new HttpError(409, "sandbox_not_running");
     const id = this.#nextProcess++;

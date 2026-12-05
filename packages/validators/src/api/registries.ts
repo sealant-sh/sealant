@@ -4,60 +4,58 @@ import {
   OCI_REFERENCE_MESSAGE,
   OCI_REPOSITORY_MESSAGE,
 } from "@sealant/api-contracts";
-import { z } from "zod";
+import { Schema } from "effect";
 
-const ociRepositorySchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine(isOciRepository, { message: `repository ${OCI_REPOSITORY_MESSAGE}` });
-const ociReferenceSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .refine(isOciReference, { message: `reference ${OCI_REFERENCE_MESSAGE}` });
+import { TrimmedNonEmpty, Url } from "../schema.js";
 
-export const registrySummarySchema = z.object({
-  name: z.string(),
-  baseUrl: z.string().url(),
-  pushRegistry: z.string(),
-  hasBasicAuth: z.boolean(),
+const ociRepositorySchema = TrimmedNonEmpty.check(
+  Schema.makeFilter((value) => isOciRepository(value) || `repository ${OCI_REPOSITORY_MESSAGE}`),
+);
+const ociReferenceSchema = TrimmedNonEmpty.check(
+  Schema.makeFilter((value) => isOciReference(value) || `reference ${OCI_REFERENCE_MESSAGE}`),
+);
+
+export const registrySummarySchema = Schema.Struct({
+  name: Schema.String,
+  baseUrl: Url,
+  pushRegistry: Schema.String,
+  hasBasicAuth: Schema.Boolean,
 });
 
-export const registryPingSchema = z.object({
-  name: z.string(),
-  reachable: z.literal(true),
+export const registryPingSchema = Schema.Struct({
+  name: Schema.String,
+  reachable: Schema.Literal(true),
 });
 
-export const extensionSchema = z.object({
-  name: z.string(),
-  url: z.string().optional(),
-  description: z.string().optional(),
-  endpoints: z.array(z.string()),
+export const extensionSchema = Schema.Struct({
+  name: Schema.String,
+  url: Schema.optional(Schema.String),
+  description: Schema.optional(Schema.String),
+  endpoints: Schema.Array(Schema.String),
 });
 
-export const registryExtensionsSchema = z.object({
-  extensions: z.array(extensionSchema),
+export const registryExtensionsSchema = Schema.Struct({
+  extensions: Schema.Array(extensionSchema),
 });
 
-export const tagsQuerySchema = z.object({
+export const tagsQuerySchema = Schema.Struct({
   repository: ociRepositorySchema,
 });
 
-export const tagsResponseSchema = z.object({
-  repository: z.string(),
-  tags: z.array(z.string()),
+export const tagsResponseSchema = Schema.Struct({
+  repository: Schema.String,
+  tags: Schema.Array(Schema.String),
 });
 
-export const manifestQuerySchema = z.object({
+export const manifestQuerySchema = Schema.Struct({
   repository: ociRepositorySchema,
   reference: ociReferenceSchema,
 });
 
-export const manifestResponseSchema = z.object({
-  repository: z.string(),
-  reference: z.string(),
-  digest: z.string().optional(),
-  contentType: z.string().nullable(),
-  manifest: z.unknown(),
+export const manifestResponseSchema = Schema.Struct({
+  repository: Schema.String,
+  reference: Schema.String,
+  digest: Schema.optional(Schema.String),
+  contentType: Schema.NullOr(Schema.String),
+  manifest: Schema.Unknown,
 });

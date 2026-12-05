@@ -1,4 +1,5 @@
 import { newWorkspaceSchema, parseWorkspaceBlueprint } from "@sealant/validators";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 /**
@@ -17,7 +18,7 @@ const specWithCredentials = {
 
 describe("create-payload credentials vs the worker blueprint", () => {
   it("the payload schema accepts the credentials key", () => {
-    const parsed = newWorkspaceSchema.parse(specWithCredentials);
+    const parsed = Schema.decodeUnknownSync(newWorkspaceSchema)(specWithCredentials);
     expect(parsed.credentials).toEqual({ claude: "default" });
   });
 

@@ -5,29 +5,40 @@
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
-import { z } from "zod";
+import { Schema } from "effect";
 
-const planGetRequestSchema = z.looseObject({
-  manifest_format: z.number().int().positive().optional(),
-  manifest_features: z.array(z.string()).optional(),
-});
+const planGetRequestSchema = Schema.StructWithRest(
+  Schema.Struct({
+    manifest_format: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
+    manifest_features: Schema.optional(Schema.Array(Schema.String)),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
 
-const uploadUrlsRequestSchema = z.looseObject({
-  worktree_id: z.string(),
-  epoch: z.number().int().nonnegative(),
-  keys: z.array(z.string()),
-  sizes: z.record(z.string(), z.number().int().nonnegative()).optional(),
-});
+const uploadUrlsRequestSchema = Schema.StructWithRest(
+  Schema.Struct({
+    worktree_id: Schema.String,
+    epoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    keys: Schema.Array(Schema.String),
+    sizes: Schema.optional(
+      Schema.Record(Schema.String, Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+    ),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
 
-const registerRequestSchema = z.looseObject({
-  worktree_id: z.string(),
-  epoch: z.number().int().nonnegative(),
-  n: z.number().int().nonnegative(),
-  parent: z.string().nullable(),
-  capture_id: z.string(),
-  manifest_key: z.string(),
-  manifest: z.unknown(),
-});
+const registerRequestSchema = Schema.StructWithRest(
+  Schema.Struct({
+    worktree_id: Schema.String,
+    epoch: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    n: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    parent: Schema.NullOr(Schema.String),
+    capture_id: Schema.String,
+    manifest_key: Schema.String,
+    manifest: Schema.Unknown,
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
 
 interface CaptureHead {
   readonly n: number;
@@ -154,7 +165,7 @@ export const startCaptureChannel = async (options: {
         // An in-memory store keeps every object as shipped, so it reads every manifest feature and
         // section format the daemon does: answered as asked. A daemon refuses to admit user code
         // over a store that reads less than it writes.
-        const asked = planGetRequestSchema.parse(await readJsonBody(request));
+        const asked = Schema.decodeUnknownSync(planGetRequestSchema)(await readJsonBody(request));
         const getUrls = Object.fromEntries(
           Array.from(state.objects.keys(), (key) => [key, objectUrl(key)] as const),
         );
@@ -174,7 +185,9 @@ export const startCaptureChannel = async (options: {
         return;
       }
       case "/upload.urls": {
-        const parsed = uploadUrlsRequestSchema.parse(await readJsonBody(request));
+        const parsed = Schema.decodeUnknownSync(uploadUrlsRequestSchema)(
+          await readJsonBody(request),
+        );
         writeJson(response, 200, {
           urls: Object.fromEntries(parsed.keys.map((key) => [key, objectUrl(key)])),
           multipart: {},
@@ -182,20 +195,24 @@ export const startCaptureChannel = async (options: {
         return;
       }
       case "/capture.register": {
-        const parsed = registerRequestSchema.parse(await readJsonBody(request));
+        const parsed = Schema.decodeUnknownSync(registerRequestSchema)(await readJsonBody(request));
         state.head = {
           n: parsed.n,
           capture_id: parsed.capture_id,
           manifest_key: parsed.manifest_key,
           manifest: parsed.manifest,
         };
-        const seal = z
-          .object({
-            final_seal: z
-              .object({ complete: z.boolean(), epoch: z.number(), executor: z.string() })
-              .optional(),
-          })
-          .parse(parsed.manifest).final_seal;
+        const seal = Schema.decodeUnknownSync(
+          Schema.Struct({
+            final_seal: Schema.optional(
+              Schema.Struct({
+                complete: Schema.Boolean,
+                epoch: Schema.Finite,
+                executor: Schema.String,
+              }),
+            ),
+          }),
+        )(parsed.manifest).final_seal;
         const recorded =
           seal?.complete === true && seal.epoch === state.epoch && seal.executor === state.executor;
         writeJson(response, 200, {

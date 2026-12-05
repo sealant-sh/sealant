@@ -25,7 +25,8 @@
  */
 import { createHmac } from "node:crypto";
 
-import { z } from "zod";
+import { NonEmpty, StrictStruct, TrimmedNonEmpty } from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 /** Legacy non-Docker guest protocol version, retained for existing MicroVM images. */
 export const AGENT_CONTRACT_VERSION = 1;
@@ -76,30 +77,27 @@ export const proxyPortSubprotocol = (port: number): string => `${PROXY_SUBPROTOC
  * field (whether CloudTrail records request parameters for RunMicrovm is unconfirmed).
  */
 const runHookPayloadFields = {
-  runId: z.string().trim().min(1),
-  launchSecret: z.string().regex(/^[0-9a-f]{64}$/),
+  runId: TrimmedNonEmpty,
+  launchSecret: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
 };
 
 /** Existing run-hook payload for a launch with no required guest service. */
-export const runHookPayloadV1Schema = z.strictObject({
-  version: z.literal(AGENT_CONTRACT_VERSION),
+export const runHookPayloadV1Schema = StrictStruct({
+  version: Schema.Literal(AGENT_CONTRACT_VERSION),
   ...runHookPayloadFields,
 });
 
 /** Run-hook payload that requires the Docker-capable guest image. */
-export const runHookPayloadV2Schema = z.strictObject({
-  version: z.literal(DOCKER_AGENT_CONTRACT_VERSION),
+export const runHookPayloadV2Schema = StrictStruct({
+  version: Schema.Literal(DOCKER_AGENT_CONTRACT_VERSION),
   ...runHookPayloadFields,
-  services: z.strictObject({ docker: z.literal("required") }),
+  services: StrictStruct({ docker: Schema.Literal("required") }),
 });
 
 /** Run-hook payload accepted by current and legacy-compatible guest images. */
-export const runHookPayloadSchema = z.discriminatedUnion("version", [
-  runHookPayloadV1Schema,
-  runHookPayloadV2Schema,
-]);
+export const runHookPayloadSchema = Schema.Union([runHookPayloadV1Schema, runHookPayloadV2Schema]);
 
-export type RunHookPayload = z.infer<typeof runHookPayloadSchema>;
+export type RunHookPayload = typeof runHookPayloadSchema.Type;
 
 /**
  * The launch secret binds the launch-material push to the launch that created the VM: the
@@ -111,62 +109,63 @@ export type RunHookPayload = z.infer<typeof runHookPayloadSchema>;
 export const launchSecretForRun = (controlBearerToken: string, runId: string): string =>
   createHmac("sha256", controlBearerToken).update(`sealant-microvm-launch:${runId}`).digest("hex");
 
-const dotfilesArchiveSchema = z.strictObject({
-  name: z
-    .string()
-    .trim()
-    .min(1)
-    .regex(/^[A-Za-z0-9._-]+$/, "archive names are plain file names"),
-  contentBase64: z.string().min(1),
+const dotfilesArchiveSchema = StrictStruct({
+  name: TrimmedNonEmpty.check(
+    Schema.isPattern(/^[A-Za-z0-9._-]+$/, { message: "archive names are plain file names" }),
+  ),
+  contentBase64: NonEmpty,
 });
 
 const agentLaunchRequestFields = {
-  runId: z.string().trim().min(1),
+  runId: TrimmedNonEmpty,
   /** Authenticates every later `/sealant/control` and `/sealant/health` request. */
-  controlToken: z.string().trim().min(1),
+  controlToken: TrimmedNonEmpty,
   /**
    * The agent's kill switch for a hung `sealantctl capture flush` inside the suspend/terminate
    * hooks. Not the flush's budget: sealantd clamps a flush to its own 10 s shutdown grace.
    */
-  flushTimeoutMs: z.number().int().positive(),
+  flushTimeoutMs: Schema.Int.check(Schema.isGreaterThan(0)),
   /** The `sealantd boot` process environment (non-secret boot facts AND launch-time env). */
-  bootEnv: z.record(z.string().regex(/^[A-Za-z_][A-Za-z0-9_]*$/), z.string()),
+  bootEnv: Schema.Record(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/)),
+    Schema.String,
+  ),
   /** Contents of `SEALANT_SECRET_ENV_FILE` (a JSON object), written 0600 before boot. */
-  secretEnvJson: z.string().min(1).optional(),
-  dotfiles: z
-    .strictObject({
-      manifestJson: z.string().min(1),
-      archives: z.array(dotfilesArchiveSchema),
-    })
-    .optional(),
+  secretEnvJson: Schema.optional(NonEmpty),
+  dotfiles: Schema.optional(
+    StrictStruct({
+      manifestJson: NonEmpty,
+      archives: Schema.Array(dotfilesArchiveSchema),
+    }),
+  ),
 };
 
 /** Existing launch request for a workspace with no required guest service. */
-export const agentLaunchRequestV1Schema = z.strictObject({
-  version: z.literal(AGENT_CONTRACT_VERSION),
+export const agentLaunchRequestV1Schema = StrictStruct({
+  version: Schema.Literal(AGENT_CONTRACT_VERSION),
   ...agentLaunchRequestFields,
 });
 
 /** Launch request that requires guest-local Docker before `sealantd boot` starts. */
-export const agentLaunchRequestV2Schema = z.strictObject({
-  version: z.literal(DOCKER_AGENT_CONTRACT_VERSION),
+export const agentLaunchRequestV2Schema = StrictStruct({
+  version: Schema.Literal(DOCKER_AGENT_CONTRACT_VERSION),
   ...agentLaunchRequestFields,
-  services: z.strictObject({ docker: z.literal("required") }),
+  services: StrictStruct({ docker: Schema.Literal("required") }),
 });
 
 /** Body of `POST /sealant/launch`; the launch secret authenticates it. */
-export const agentLaunchRequestSchema = z.discriminatedUnion("version", [
+export const agentLaunchRequestSchema = Schema.Union([
   agentLaunchRequestV1Schema,
   agentLaunchRequestV2Schema,
 ]);
 
-export type AgentLaunchRequest = z.infer<typeof agentLaunchRequestSchema>;
+export type AgentLaunchRequest = typeof agentLaunchRequestSchema.Type;
 
-export const agentLaunchResponseSchema = z.strictObject({
-  outcome: z.enum(["booting", "already-booted"]),
+export const agentLaunchResponseSchema = StrictStruct({
+  outcome: Schema.Literals(["booting", "already-booted"]),
 });
 
-export type AgentLaunchResponse = z.infer<typeof agentLaunchResponseSchema>;
+export type AgentLaunchResponse = typeof agentLaunchResponseSchema.Type;
 
 /** The recovery contract version (`/sealant/recover`). */
 export const AGENT_RECOVER_CONTRACT_VERSION = 1;
@@ -179,13 +178,13 @@ export const AGENT_RECOVER_CONTRACT_VERSION = 1;
  * (`{"SEALANT_CAPTURE_TOKEN": …}`), which the control plane kept sealed for exactly this; the agent
  * writes it into the first boot's secret env file, which the recovery boot reads.
  */
-export const agentRecoverRequestSchema = z.strictObject({
-  version: z.literal(AGENT_RECOVER_CONTRACT_VERSION),
-  runId: z.string().trim().min(1),
-  secretEnvJson: z.string().min(1),
+export const agentRecoverRequestSchema = StrictStruct({
+  version: Schema.Literal(AGENT_RECOVER_CONTRACT_VERSION),
+  runId: TrimmedNonEmpty,
+  secretEnvJson: NonEmpty,
 });
 
-export type AgentRecoverRequest = z.infer<typeof agentRecoverRequestSchema>;
+export type AgentRecoverRequest = typeof agentRecoverRequestSchema.Type;
 
 /**
  * `restarted`: sealantd had ended and was started again in recovery mode; `running`: it runs
@@ -193,48 +192,45 @@ export type AgentRecoverRequest = z.infer<typeof agentRecoverRequestSchema>;
  * `EXIT_NOTHING_TO_SAVE`: the executor never materialized a capture, so no user code ran on it),
  * `detail` the daemon's own line.
  */
-export const agentRecoverResponseSchema = z.strictObject({
-  outcome: z.enum(["restarted", "running", "nothing-to-save"]),
-  detail: z.string().optional(),
+export const agentRecoverResponseSchema = StrictStruct({
+  outcome: Schema.Literals(["restarted", "running", "nothing-to-save"]),
+  detail: Schema.optional(Schema.String),
 });
 
-export type AgentRecoverResponse = z.infer<typeof agentRecoverResponseSchema>;
+export type AgentRecoverResponse = typeof agentRecoverResponseSchema.Type;
 
 /** The most output a daemon exit reports (`agent.mjs` keeps the tail of sealantd's output). */
 export const DAEMON_EXIT_OUTPUT_MAX_CHARS = 4096;
 
-const processExitSchema = z.strictObject({
-  code: z.number().int().nullable(),
-  signal: z.string().nullable(),
+const processExitSchema = StrictStruct({
+  code: Schema.NullOr(Schema.Int),
+  signal: Schema.NullOr(Schema.String),
   /**
    * What sealantd printed last before it exited: the end of its stdout, then the end of its
    * stderr (which has first claim on the room), so a failed boot (a dotfiles apply that failed,
    * say) says why without the VM console. The agent redacts the control token and every secret
    * env value first. Absent when the daemon printed nothing, and from agents older than this field.
    */
-  output: z.string().max(DAEMON_EXIT_OUTPUT_MAX_CHARS).optional(),
+  output: Schema.optional(Schema.String.check(Schema.isMaxLength(DAEMON_EXIT_OUTPUT_MAX_CHARS))),
 });
 
-const dockerProbeFailureSchema = z.strictObject({
-  reason: z.enum(["spawn-failed", "timeout", "exited"]),
-  code: z.union([
-    z.number().int(),
-    z.enum(["EACCES", "EMFILE", "ENFILE", "ENOENT", "ENOEXEC", "ENOMEM", "ETXTBSY"]),
-    z.null(),
+const dockerProbeFailureSchema = StrictStruct({
+  reason: Schema.Literals(["spawn-failed", "timeout", "exited"]),
+  code: Schema.Union([
+    Schema.Int,
+    Schema.Literals(["EACCES", "EMFILE", "ENFILE", "ENOENT", "ENOEXEC", "ENOMEM", "ETXTBSY"]),
+    Schema.Null,
   ]),
-  signal: z
-    .string()
-    .regex(/^[A-Z0-9]{1,16}$/)
-    .nullable(),
+  signal: Schema.NullOr(Schema.String.check(Schema.isPattern(/^[A-Z0-9]{1,16}$/))),
 });
 
 /** Docker service lifecycle reported by a v2 guest. */
-export const dockerServiceHealthSchema = z.discriminatedUnion("status", [
-  z.strictObject({ status: z.literal("starting") }),
-  z.strictObject({ status: z.literal("ready"), socket: z.literal(DOCKER_SOCKET_PATH) }),
-  z.strictObject({
-    status: z.literal("failed"),
-    reason: z.enum([
+export const dockerServiceHealthSchema = Schema.Union([
+  StrictStruct({ status: Schema.Literal("starting") }),
+  StrictStruct({ status: Schema.Literal("ready"), socket: Schema.Literal(DOCKER_SOCKET_PATH) }),
+  StrictStruct({
+    status: Schema.Literal("failed"),
+    reason: Schema.Literals([
       "spawn-failed",
       "directory-preparation-failed",
       "readiness-timeout",
@@ -245,43 +241,43 @@ export const dockerServiceHealthSchema = z.discriminatedUnion("status", [
       "containerd-failed",
       "container-probe-failed",
     ]),
-    code: z.number().int().nullable(),
-    signal: z.string().nullable(),
-    probe: dockerProbeFailureSchema.optional(),
+    code: Schema.NullOr(Schema.Int),
+    signal: Schema.NullOr(Schema.String),
+    probe: Schema.optional(dockerProbeFailureSchema),
     /**
      * What the engine is made of (the containerd binary and socket dockerd uses, its version and
      * the shim's, whether a system containerd was there) and the failing command's last output.
      * Free text: sealant redacts and bounds it before it enters a diagnostic.
      */
-    output: z.string().max(4096).optional(),
+    output: Schema.optional(Schema.String.check(Schema.isMaxLength(4096))),
   }),
 ]);
 
 /** Legacy health body returned by a v1 image. */
-export const agentHealthResponseV1Schema = z.strictObject({
-  booted: z.boolean(),
-  controlSocket: z.boolean(),
-  daemonExit: processExitSchema.optional(),
+export const agentHealthResponseV1Schema = StrictStruct({
+  booted: Schema.Boolean,
+  controlSocket: Schema.Boolean,
+  daemonExit: Schema.optional(processExitSchema),
 });
 
 /** Docker-aware health body returned by a v2 image. */
-export const agentHealthResponseV2Schema = z.strictObject({
-  version: z.literal(DOCKER_AGENT_CONTRACT_VERSION),
-  booted: z.boolean(),
-  controlSocket: z.boolean(),
-  daemonExit: processExitSchema.optional(),
-  services: z.strictObject({ docker: dockerServiceHealthSchema }),
+export const agentHealthResponseV2Schema = StrictStruct({
+  version: Schema.Literal(DOCKER_AGENT_CONTRACT_VERSION),
+  booted: Schema.Boolean,
+  controlSocket: Schema.Boolean,
+  daemonExit: Schema.optional(processExitSchema),
+  services: StrictStruct({ docker: dockerServiceHealthSchema }),
 });
 
 /** `GET /sealant/health` body for either supported guest protocol version. */
-export const agentHealthResponseSchema = z.union([
+export const agentHealthResponseSchema = Schema.Union([
   agentHealthResponseV2Schema,
   agentHealthResponseV1Schema,
 ]);
 
-export type AgentHealthResponse = z.infer<typeof agentHealthResponseSchema>;
+export type AgentHealthResponse = typeof agentHealthResponseSchema.Type;
 
 /** Error body returned by an authenticated agent route. */
-export const agentErrorResponseSchema = z.strictObject({
-  message: z.string().min(1),
+export const agentErrorResponseSchema = StrictStruct({
+  message: NonEmpty,
 });

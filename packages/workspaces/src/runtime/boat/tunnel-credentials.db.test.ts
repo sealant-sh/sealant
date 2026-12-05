@@ -34,8 +34,7 @@ import {
   type BoatTunnelBinding,
   type BoatTunnelReservation,
 } from "@sealant/validators";
-import { Effect, Exit, Fiber, Layer, Redacted } from "effect";
-import { z } from "zod";
+import { Effect, Exit, Fiber, Layer, Redacted, Schema } from "effect";
 
 import * as BoatTunnelCredentialsOwnerLayer from "./tunnel-credentials/layer.js";
 import {
@@ -150,7 +149,7 @@ const test = <E>(run: (context: TestContext) => Effect.Effect<void, E>) =>
 
 /** Whether a reservation on this host port parses. */
 const reservation = (listenPort: number) =>
-  boatTunnelReservationSchema.safeParse({
+  Schema.is(boatTunnelReservationSchema)({
     binding: {
       target: {
         deploymentId: "test",
@@ -169,7 +168,7 @@ const reservation = (listenPort: number) =>
     reservationId: randomUUID(),
     listenPort,
     material: null,
-  }).success;
+  });
 
 describe("tunnel port boundary", () => {
   it("accepts a reservation on a port of either range, and on no other", () => {
@@ -191,10 +190,8 @@ describe("WireGuard key boundary", () => {
       "not-a-key",
       "A".repeat(44),
     ])
-      expect(boatWireGuardKeySchema.safeParse(value).success).toBe(false);
-    expect(boatWireGuardKeySchema.safeParse(Buffer.alloc(32, 1).toString("base64")).success).toBe(
-      true,
-    );
+      expect(Schema.is(boatWireGuardKeySchema)(value)).toBe(false);
+    expect(Schema.is(boatWireGuardKeySchema)(Buffer.alloc(32, 1).toString("base64"))).toBe(true);
   });
 });
 
@@ -639,12 +636,12 @@ describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
         const second = requireRecord(yield* repo.get(two.target.runId));
         if (first.material === null || second.material === null)
           throw new Error("missing test material");
-        const opened = z
-          .object({
-            context: z.record(z.string(), z.unknown()),
-            keys: z.object({ gateway: z.string(), guest: z.string() }),
-          })
-          .parse(JSON.parse(yield* cipher.decrypt(first.material.sealedKeys)));
+        const opened = Schema.decodeUnknownSync(
+          Schema.Struct({
+            context: Schema.Record(Schema.String, Schema.Unknown),
+            keys: Schema.Struct({ gateway: Schema.String, guest: Schema.String }),
+          }),
+        )(JSON.parse(yield* cipher.decrypt(first.material.sealedKeys)));
         for (const material of [
           second.material,
           { ...first.material, guestPublicKey: second.material.guestPublicKey },

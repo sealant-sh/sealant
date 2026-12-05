@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { nativeBuildOwnershipSchema, nativeSnapshotArtifactSchema } from "@sealant/validators";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { boatErrorEnvelope, type FakeBoatRefusal } from "../../../boat-harness/fake-boat.js";
@@ -503,7 +504,7 @@ describe("attempt-owned durable native cleanup", () => {
     "keeps an expired version 3 create %s without reissuing or saving",
     async (mode) => {
       const f = await fixture();
-      const ownership = nativeBuildOwnershipSchema.parse({
+      const ownership = Schema.decodeUnknownSync(nativeBuildOwnershipSchema)({
         publicationId: randomUUID(),
         buildId: f.journal.build,
         key: {
@@ -606,7 +607,7 @@ describe("attempt-owned durable native cleanup", () => {
   for (const failure of ["html", "unexpected-code", "wrong-resource"] as const)
     it(`keeps ${failure} snapshot 404 unresolved until a valid provider observation`, async () => {
       const f = await fixture();
-      const artifact = nativeSnapshotArtifactSchema.parse({
+      const artifact = Schema.decodeUnknownSync(nativeSnapshotArtifactSchema)({
         kind: "boat-saved-snapshot",
         owner,
         build: f.journal.build,

@@ -1,8 +1,10 @@
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 
-export const packageTargetOsSchema = z.enum(["arch", "fedora", "nix", "ubuntu"]);
+import { IsoDateTime, StrictStruct, TrimmedNonEmpty } from "../schema.js";
 
-export const packageResolutionStatusSchema = z.enum([
+export const packageTargetOsSchema = Schema.Literals(["arch", "fedora", "nix", "ubuntu"]);
+
+export const packageResolutionStatusSchema = Schema.Literals([
   "resolved",
   "ambiguous",
   "unsupported",
@@ -10,46 +12,48 @@ export const packageResolutionStatusSchema = z.enum([
   "invalid",
 ]);
 
-export const packageResolutionSourceSchema = z.enum(["cache", "repology", "override"]);
+export const packageResolutionSourceSchema = Schema.Literals(["cache", "repology", "override"]);
 
-export const packageOsSupportSchema = z.strictObject({
-  supported: z.boolean(),
-  repo: z.string().trim().min(1).optional(),
-  packageName: z.string().trim().min(1).optional(),
-  projectName: z.string().trim().min(1).optional(),
-  version: z.string().trim().min(1).optional(),
-  status: z.string().trim().min(1).optional(),
+export const packageOsSupportSchema = StrictStruct({
+  supported: Schema.Boolean,
+  repo: Schema.optional(TrimmedNonEmpty),
+  packageName: Schema.optional(TrimmedNonEmpty),
+  projectName: Schema.optional(TrimmedNonEmpty),
+  version: Schema.optional(TrimmedNonEmpty),
+  status: Schema.optional(TrimmedNonEmpty),
 });
 
-export const packageResolutionAlternativeSchema = z.strictObject({
-  projectName: z.string().trim().min(1),
+export const packageResolutionAlternativeSchema = StrictStruct({
+  projectName: TrimmedNonEmpty,
 });
 
-export const packageResolutionSchema = z.strictObject({
-  requested: z.string().trim().min(1),
-  normalized: z.string().trim().min(1),
+export const packageResolutionSchema = StrictStruct({
+  requested: TrimmedNonEmpty,
+  normalized: TrimmedNonEmpty,
   status: packageResolutionStatusSchema,
   source: packageResolutionSourceSchema,
-  canonicalId: z.string().trim().min(1).optional(),
-  selectedProject: z.string().trim().min(1).optional(),
-  osSupport: z.strictObject({
+  canonicalId: Schema.optional(TrimmedNonEmpty),
+  selectedProject: Schema.optional(TrimmedNonEmpty),
+  osSupport: StrictStruct({
     arch: packageOsSupportSchema,
     fedora: packageOsSupportSchema,
     nix: packageOsSupportSchema,
     ubuntu: packageOsSupportSchema,
   }),
-  alternatives: z.array(packageResolutionAlternativeSchema).default([]),
-  fetchedAt: z.string().datetime(),
-  expiresAt: z.string().datetime(),
+  alternatives: Schema.Array(packageResolutionAlternativeSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  fetchedAt: IsoDateTime,
+  expiresAt: IsoDateTime,
 });
 
-export type PackageTargetOs = z.infer<typeof packageTargetOsSchema>;
-export type PackageResolutionStatus = z.infer<typeof packageResolutionStatusSchema>;
-export type PackageResolution = z.infer<typeof packageResolutionSchema>;
+export type PackageTargetOs = typeof packageTargetOsSchema.Type;
+export type PackageResolutionStatus = typeof packageResolutionStatusSchema.Type;
+export type PackageResolution = typeof packageResolutionSchema.Type;
 
-export const resolvePackageQuerySchema = z.object({
-  query: z.string().trim().min(1),
-  targetOs: packageTargetOsSchema.default("fedora"),
+export const resolvePackageQuerySchema = Schema.Struct({
+  query: TrimmedNonEmpty,
+  targetOs: packageTargetOsSchema.pipe(Schema.withDecodingDefault(Effect.succeed("fedora"))),
 });
 
 export const resolvePackageResponseSchema = packageResolutionSchema;

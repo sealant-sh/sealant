@@ -1,3 +1,4 @@
+import { StrictStruct, TrimmedNonEmpty } from "@sealant/validators/schema";
 /**
  * Cloudflare runtime configuration.
  *
@@ -7,21 +8,25 @@
  * address and the token that authenticates this control plane to it. Docker and Kubernetes
  * deployments never construct this — the adapter is only built when both are set.
  */
-import { z } from "zod";
+import { Schema, SchemaTransformation } from "effect";
 
-export const cloudflareRuntimeConfigSchema = z.strictObject({
+export const cloudflareRuntimeConfigSchema = StrictStruct({
   /** Base URL of the bridge Worker; the adapter appends `/v1/…` routes. */
-  bridgeUrl: z
-    .string()
-    .trim()
-    .min(1)
-    .refine((value) => value.startsWith("https://"), "must be https://")
-    .transform((value) => value.replace(/\/+$/, "")),
+  bridgeUrl: TrimmedNonEmpty.check(
+    Schema.makeFilter((value) => value.startsWith("https://") || "must be https://"),
+  ).pipe(
+    Schema.decode(
+      SchemaTransformation.transform({
+        decode: (value) => value.replace(/\/+$/, ""),
+        encode: (value) => value,
+      }),
+    ),
+  ),
   /** Bearer token authenticating this control plane to the bridge Worker. */
-  bridgeToken: z.string().trim().min(1),
+  bridgeToken: TrimmedNonEmpty,
 });
 
-export type CloudflareRuntimeConfig = z.infer<typeof cloudflareRuntimeConfigSchema>;
+export type CloudflareRuntimeConfig = typeof cloudflareRuntimeConfigSchema.Type;
 
 export interface CloudflareRuntimeEnvLike {
   readonly SEALANT_CF_BRIDGE_URL?: string | undefined;
@@ -42,5 +47,8 @@ export const cloudflareRuntimeConfigFromEnv = (
       "SEALANT_CF_BRIDGE_URL and SEALANT_CF_BRIDGE_TOKEN must be set together to enable the cloudflare runtime adapter.",
     );
   }
-  return cloudflareRuntimeConfigSchema.parse({ bridgeUrl: url, bridgeToken: token });
+  return Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
+    bridgeUrl: url,
+    bridgeToken: token,
+  });
 };

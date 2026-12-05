@@ -8,9 +8,8 @@ import {
 import http from "node:http";
 
 import type { BoatExecutionTarget, BoatRunInput } from "@sealant/validators";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import { expect } from "vitest";
-import { z } from "zod";
 
 import { boatErrorEnvelope, type FakeBoatRefusal } from "../../../boat-harness/fake-boat.js";
 import {
@@ -114,14 +113,19 @@ export class ProviderFixture {
     let raw = "";
     for await (const part of request) raw += String(part);
     if (request.method === "POST" && url.pathname === "/api/v1/sandboxes") {
-      const body = z.record(z.string(), z.unknown()).parse(JSON.parse(raw));
+      const body = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+        JSON.parse(raw),
+      );
       const header = request.headers["idempotency-key"];
       this.creates.push({ key: typeof header === "string" ? header : undefined, body });
       if (this.createRefusal !== undefined) {
         send(boatErrorEnvelope(this.createRefusal), this.createRefusal.status);
         return;
       }
-      if (!this.noAllocation) this.labels = z.record(z.string(), z.string()).parse(body.labels);
+      if (!this.noAllocation)
+        this.labels = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(
+          body.labels,
+        );
       await this.beforeCreateReply();
       if (this.lostCreate) {
         response.destroy();
@@ -221,9 +225,9 @@ export class ProviderFixture {
         send({ code: "unavailable" }, 503);
         return;
       }
-      const { command, detached } = z
-        .object({ command: z.string(), detached: z.boolean().optional() })
-        .parse(JSON.parse(raw));
+      const { command, detached } = Schema.decodeUnknownSync(
+        Schema.Struct({ command: Schema.String, detached: Schema.optional(Schema.Boolean) }),
+      )(JSON.parse(raw));
       const reply = (result: {
         ok: boolean;
         exitCode: number;
@@ -328,16 +332,16 @@ export class GuestFixture implements BoatGuestTransport {
     this.targets.push(target);
     this.target = target;
     this.starts = 0;
-    const request = z
-      .object({
-        format: z.string(),
-        identity: z.unknown(),
-        boot_id: z.string(),
-        operation_id: z.string(),
-        public_key: z.string(),
-        manifest_digest: z.string(),
-      })
-      .parse(raw);
+    const request = Schema.decodeUnknownSync(
+      Schema.Struct({
+        format: Schema.String,
+        identity: Schema.Unknown,
+        boot_id: Schema.String,
+        operation_id: Schema.String,
+        public_key: Schema.String,
+        manifest_digest: Schema.String,
+      }),
+    )(raw);
     const label = JSON.stringify([
       request.format,
       target.deploymentId,
@@ -399,16 +403,16 @@ export class GuestFixture implements BoatGuestTransport {
     if (route === "network-status") return { status: 200, body: this.networkStatus };
     if (route === "launch") {
       await this.beforeLaunch();
-      const launch = z
-        .object({
-          version: z.number(),
-          runId: z.string(),
-          controlToken: z.string(),
-          bootEnv: z.record(z.string(), z.string()),
-          secretEnvJson: z.string().optional(),
-          services: z.unknown().optional(),
-        })
-        .parse(JSON.parse(raw));
+      const launch = Schema.decodeUnknownSync(
+        Schema.Struct({
+          version: Schema.Finite,
+          runId: Schema.String,
+          controlToken: Schema.String,
+          bootEnv: Schema.Record(Schema.String, Schema.String),
+          secretEnvJson: Schema.optional(Schema.String),
+          services: Schema.optional(Schema.Unknown),
+        }),
+      )(JSON.parse(raw));
       expect(launch.controlToken).toBe(bearer.reveal());
       if (this.starts > 0) return { status: 409, body: { message: "already booted" } };
       this.starts = 1;
@@ -431,7 +435,9 @@ export class GuestFixture implements BoatGuestTransport {
         status: 200,
         body: {
           format: "sealant-guest-network-status-v1",
-          binding: z.object({ binding: z.unknown() }).parse(JSON.parse(raw)).binding,
+          binding: Schema.decodeUnknownSync(Schema.Struct({ binding: Schema.Unknown }))(
+            JSON.parse(raw),
+          ).binding,
           receipt: "e".repeat(64),
           configured: true,
           handshake: "unverified",

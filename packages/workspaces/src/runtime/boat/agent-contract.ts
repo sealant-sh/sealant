@@ -1,3 +1,4 @@
+import { IsoDateTime, StrictStruct, TrimmedNonEmpty } from "@sealant/validators/schema";
 /**
  * The Boat host mode of the guest agent (`packages/workspaces/microvm-image/agent.mjs` with
  * `SEALANT_AGENT_HOST=boat`, its Boat-only logic in `microvm-image/boat-host.mjs`). On Boat the
@@ -12,7 +13,7 @@
  *   - `POST|GET /sealant/network`: bring up the workspace's WireGuard interface to the gateway,
  *     carried over `GET /sealant/tunnel` (a WebSocket sealant opens; the VM dials nothing).
  */
-import { z } from "zod";
+import { Schema } from "effect";
 
 /** `SEALANT_AGENT_HOST` values the agent understands. */
 export const AGENT_HOSTS = ["lambda", "boat"] as const;
@@ -45,13 +46,15 @@ export const BOAT_AGENT_FILES = [
 ] as const;
 
 /** The identity names Boat's receiver accepted; the bind CLI accepts exactly these. */
-const name = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/);
-const uuid = z.string().regex(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
-const sha256Hex = z.string().regex(/^[a-f0-9]{64}$/);
+const name = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/));
+const uuid = Schema.String.check(Schema.isPattern(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/));
+const sha256Hex = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 /** The one failure text the agent lets out: a reason code. */
-export const boatAgentReasonSchema = z.string().regex(/^[a-z][a-z0-9-]{0,63}$/);
+export const boatAgentReasonSchema = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9-]{0,63}$/),
+);
 
-export const boatAgentIdentitySchema = z.strictObject({
+export const boatAgentIdentitySchema = StrictStruct({
   deployment_id: name,
   instance_id: name,
   disk_lineage: name,
@@ -60,27 +63,27 @@ export const boatAgentIdentitySchema = z.strictObject({
 /**
  * What sealant sends the bind CLI (`node boat-bind.mjs '<json>'`), unchanged from the Python guest.
  */
-export const boatAgentBindRequestSchema = z.strictObject({
-  format: z.literal("sealant-bootstrap-v1"),
+export const boatAgentBindRequestSchema = StrictStruct({
+  format: Schema.Literal("sealant-bootstrap-v1"),
   identity: boatAgentIdentitySchema,
   boot_id: uuid,
   manifest_digest: sha256Hex,
   operation_id: name,
-  public_key: z.string().max(4096),
+  public_key: Schema.String.check(Schema.isMaxLength(4096)),
 });
-export type BoatAgentBindRequest = z.infer<typeof boatAgentBindRequestSchema>;
+export type BoatAgentBindRequest = typeof boatAgentBindRequestSchema.Type;
 
 /** The bind CLI's stdout on success; `ciphertext` is the bearer under RSA-OAEP (label as before). */
-export const boatAgentBindReplySchema = z.strictObject({
-  format: z.literal("sealant-bootstrap-reply-v1"),
+export const boatAgentBindReplySchema = StrictStruct({
+  format: Schema.Literal("sealant-bootstrap-reply-v1"),
   identity: boatAgentIdentitySchema,
   boot_id: uuid,
   operation_id: name,
-  ciphertext: z.string().regex(/^[A-Za-z0-9+/]{512}$/),
-  admission: z.literal("held"),
-  boot: z.strictObject({ status: z.literal("compatible") }),
+  ciphertext: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{512}$/)),
+  admission: Schema.Literal("held"),
+  boot: StrictStruct({ status: Schema.Literal("compatible") }),
 });
-export type BoatAgentBindReply = z.infer<typeof boatAgentBindReplySchema>;
+export type BoatAgentBindReply = typeof boatAgentBindReplySchema.Type;
 
 /** Why the bind CLI exited non-zero (its stderr holds exactly one of these). */
 export const BOAT_AGENT_BIND_REFUSALS = [
@@ -94,8 +97,8 @@ export const BOAT_AGENT_BIND_REFUSALS = [
 ] as const;
 
 /** The public bind record (`<data dir>/bind.json`); the bearer itself lives on tmpfs only. */
-export const boatAgentBindRecordSchema = z.strictObject({
-  format: z.literal("sealant-agent-bind-v1"),
+export const boatAgentBindRecordSchema = StrictStruct({
+  format: Schema.Literal("sealant-agent-bind-v1"),
   boot_id: uuid,
   identity: boatAgentIdentitySchema,
   operation_id: name,
@@ -105,11 +108,11 @@ export const boatAgentBindRecordSchema = z.strictObject({
 });
 
 /** The durable launch record (`<data dir>/launch.json`), written before sealantd starts. */
-export const boatAgentLaunchRecordSchema = z.strictObject({
-  format: z.literal("sealant-agent-launch-v1"),
+export const boatAgentLaunchRecordSchema = StrictStruct({
+  format: Schema.Literal("sealant-agent-launch-v1"),
   boot_id: uuid,
-  run_id: z.string().trim().min(1),
-  accepted_at: z.string().datetime(),
+  run_id: TrimmedNonEmpty,
+  accepted_at: IsoDateTime,
 });
 
 /**
@@ -138,18 +141,18 @@ export const BOAT_AGENT_LAUNCH_ENV_FILE = "/run/sealant/agent/launch-env.json";
  * A launch record of this boot without this file adopts nothing: the launch stays accepted and a
  * recovery is `recover-state-unknown`.
  */
-export const boatAgentLaunchEnvRecordSchema = z.strictObject({
-  format: z.literal("sealant-agent-launch-env-v1"),
+export const boatAgentLaunchEnvRecordSchema = StrictStruct({
+  format: Schema.Literal("sealant-agent-launch-env-v1"),
   boot_id: uuid,
-  run_id: z.string().trim().min(1),
-  contract_version: z.union([z.literal(1), z.literal(2)]),
-  capture_sourced: z.boolean(),
-  flush_timeout_ms: z.number().int().positive(),
-  boot_env: z.record(z.string(), z.string()),
+  run_id: TrimmedNonEmpty,
+  contract_version: Schema.Union([Schema.Literal(1), Schema.Literal(2)]),
+  capture_sourced: Schema.Boolean,
+  flush_timeout_ms: Schema.Int.check(Schema.isGreaterThan(0)),
+  boot_env: Schema.Record(Schema.String, Schema.String),
 });
 
 /** A refusal: `409 {reason}`. */
-export const boatAgentRefusalSchema = z.strictObject({ reason: boatAgentReasonSchema });
+export const boatAgentRefusalSchema = StrictStruct({ reason: boatAgentReasonSchema });
 
 /**
  * `503 {reason}` from a recovery that could not prove the workspace's processes gone: nothing is
@@ -172,33 +175,33 @@ export const BOAT_AGENT_RECOVER_REFUSALS = [
  * `POST /sealant/recover` on Boat. `nothing-to-save` names its basis: `no-launch` (this boot was
  * bound and never launched) or `daemon` (the recovery boot exited 76).
  */
-export const boatAgentRecoverResponseSchema = z.discriminatedUnion("outcome", [
-  z.strictObject({ outcome: z.literal("running") }),
-  z.strictObject({ outcome: z.literal("restarted") }),
-  z.strictObject({
-    outcome: z.literal("nothing-to-save"),
-    basis: z.enum(["no-launch", "daemon"]),
-    detail: z.string().optional(),
+export const boatAgentRecoverResponseSchema = Schema.Union([
+  StrictStruct({ outcome: Schema.Literal("running") }),
+  StrictStruct({ outcome: Schema.Literal("restarted") }),
+  StrictStruct({
+    outcome: Schema.Literal("nothing-to-save"),
+    basis: Schema.Literals(["no-launch", "daemon"]),
+    detail: Schema.optional(Schema.String),
   }),
 ]);
-export type BoatAgentRecoverResponse = z.infer<typeof boatAgentRecoverResponseSchema>;
+export type BoatAgentRecoverResponse = typeof boatAgentRecoverResponseSchema.Type;
 
-const wireguardKey = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+const wireguardKey = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9+/]{43}=$/));
 
 /**
  * `POST /sealant/network`: the tunnel's keys and the resource subnet, with the tunnel carried over
  * `/sealant/tunnel` (`carrier: "websocket"`). The agent takes no gateway address to dial.
  */
-export const boatAgentNetworkRequestSchema = z.strictObject({
-  format: z.literal("sealant-guest-network-v1"),
-  binding: z.unknown(),
+export const boatAgentNetworkRequestSchema = StrictStruct({
+  format: Schema.Literal("sealant-guest-network-v1"),
+  binding: Schema.Unknown,
   private_key: wireguardKey,
   public_key: wireguardKey,
   gateway_key: wireguardKey,
-  carrier: z.literal("websocket"),
-  subnet: z.string().regex(/^\d{1,3}(\.\d{1,3}){3}\/27$/),
+  carrier: Schema.Literal("websocket"),
+  subnet: Schema.String.check(Schema.isPattern(/^\d{1,3}(\.\d{1,3}){3}\/27$/)),
 });
-export type BoatAgentNetworkRequest = z.infer<typeof boatAgentNetworkRequestSchema>;
+export type BoatAgentNetworkRequest = typeof boatAgentNetworkRequestSchema.Type;
 
 export const BOAT_AGENT_NETWORK_REFUSALS = [
   "invalid-network-config",
@@ -216,45 +219,45 @@ export const BOAT_AGENT_NETWORK_REFUSALS = [
 ] as const;
 
 /** Mirrors the Python `guest_network.configure` reply. */
-export const boatAgentNetworkResponseSchema = z.strictObject({
-  format: z.literal("sealant-guest-network-status-v1"),
-  binding: z.unknown(),
+export const boatAgentNetworkResponseSchema = StrictStruct({
+  format: Schema.Literal("sealant-guest-network-status-v1"),
+  binding: Schema.Unknown,
   receipt: sha256Hex,
-  configured: z.literal(true),
-  handshake: z.literal("unverified"),
+  configured: Schema.Literal(true),
+  handshake: Schema.Literal("unverified"),
 });
-export type BoatAgentNetworkResponse = z.infer<typeof boatAgentNetworkResponseSchema>;
+export type BoatAgentNetworkResponse = typeof boatAgentNetworkResponseSchema.Type;
 
 /** `GET /sealant/network`: what the agent measured just now. */
-export const boatAgentNetworkStatusSchema = z.strictObject({
-  configured: z.boolean(),
-  handshake: z.enum(["verified", "unverified"]),
-  dns: z.enum(["udp-and-tcp", "unavailable"]),
+export const boatAgentNetworkStatusSchema = StrictStruct({
+  configured: Schema.Boolean,
+  handshake: Schema.Literals(["verified", "unverified"]),
+  dns: Schema.Literals(["udp-and-tcp", "unavailable"]),
   /**
    * Sent by agents built before the in-VM Docker network policy was removed, on sessions started
    * before the upgrade. Accepted so their status still parses; never read, never waited for.
    */
-  docker_policy: z.enum(["absent", "pending", "applied", "failed"]).optional(),
+  docker_policy: Schema.optional(Schema.Literals(["absent", "pending", "applied", "failed"])),
   /**
    * What the tunnel sent the gateway and received from it, in bytes (`wg show transfer`), while it
    * is configured: initiations sent and nothing received is a gateway endpoint that never answers.
    * Absent when wg could not say, and from agents older than this field.
    */
-  transfer: z
-    .strictObject({
-      sent: z.number().int().nonnegative(),
-      received: z.number().int().nonnegative(),
-    })
-    .optional(),
+  transfer: Schema.optional(
+    StrictStruct({
+      sent: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+      received: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    }),
+  ),
   /**
    * How this agent can carry the tunnel. Today's agents list `websocket` alone; older ones also
    * list `udp` (a gateway address the VM dialled, no longer offered), and the oldest list nothing.
    */
-  carriers: z.array(z.enum(["udp", "websocket"])).optional(),
+  carriers: Schema.optional(Schema.Array(Schema.Literals(["udp", "websocket"]))),
   /** Whether sealant's end of `/sealant/tunnel` is attached now. */
-  carrier_attached: z.boolean().optional(),
+  carrier_attached: Schema.optional(Schema.Boolean),
 });
-export type BoatAgentNetworkStatus = z.infer<typeof boatAgentNetworkStatusSchema>;
+export type BoatAgentNetworkStatus = typeof boatAgentNetworkStatusSchema.Type;
 
 /** The interface the agent owns in the VM's own namespace; Boat's `wg0` is never touched. */
 export const BOAT_AGENT_WIREGUARD_INTERFACE = "sealant-wg";

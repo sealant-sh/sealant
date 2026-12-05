@@ -15,7 +15,7 @@ import {
   type BoatApi,
   type BoatSecret,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, Result, type Scope } from "effect";
+import { Effect, FiberSet, Layer, Option, Result, Schema, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
@@ -275,12 +275,12 @@ export const make: Effect.Effect<
           unknown.liveRuns.map((run) => async () => {
             // A create whose VM is not on record is found by its run's own convergence.
             if (run.sandboxId === null) return undefined;
-            const id = boatSandboxIdSchema.safeParse(run.sandboxId);
-            if (!id.success) return undefined;
+            const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
+            if (Result.isFailure(id)) return undefined;
             const found = await locate(
               searched,
               async (api) => {
-                const read = await api.get(id.data);
+                const read = await api.get(id.success);
                 if (read.ok)
                   return read.value.labels?.["sealant-deployment"] === target.deploymentId
                     ? "found"
@@ -300,12 +300,12 @@ export const make: Effect.Effect<
           readonly publicationId: string;
           readonly name: string;
         }) => {
-          const name = boatSnapshotNameSchema.safeParse(image.name);
-          if (!name.success) return undefined;
+          const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(image.name);
+          if (Result.isFailure(name)) return undefined;
           const found = await locate(
             searched,
             async (api) => {
-              const read = await api.getSnapshot(name.data);
+              const read = await api.getSnapshot(name.success);
               return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
             },
             credential,
@@ -324,12 +324,12 @@ export const make: Effect.Effect<
         const relookRuns = complete
           ? await pooled(
               unknown.relook.runs.map((run) => async () => {
-                const id = boatSandboxIdSchema.safeParse(run.sandboxId);
-                if (!id.success) return undefined;
+                const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
+                if (Result.isFailure(id)) return undefined;
                 const found = await locate(
                   searched,
                   async (api) => {
-                    const read = await api.get(id.data);
+                    const read = await api.get(id.success);
                     return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
                   },
                   credential,
@@ -344,17 +344,19 @@ export const make: Effect.Effect<
             const found = await locate(
               searched,
               async (api): Promise<Seen> => {
-                const vm = boatSandboxIdSchema.safeParse(proof.sandboxId);
-                const snapshot = boatSnapshotNameSchema.safeParse(proof.snapshotName);
+                const vm = Schema.decodeUnknownResult(boatSandboxIdSchema)(proof.sandboxId);
+                const snapshot = Schema.decodeUnknownResult(boatSnapshotNameSchema)(
+                  proof.snapshotName,
+                );
                 const reads: Seen[] = [];
-                if (vm.success) {
-                  const read = await api.get(vm.data);
+                if (Result.isSuccess(vm)) {
+                  const read = await api.get(vm.success);
                   reads.push(
                     read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
                   );
                 }
-                if (snapshot.success) {
-                  const read = await api.getSnapshot(snapshot.data);
+                if (Result.isSuccess(snapshot)) {
+                  const read = await api.getSnapshot(snapshot.success);
                   reads.push(
                     read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
                   );

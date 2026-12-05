@@ -7,7 +7,7 @@ import {
   type BoatRunIsolation,
 } from "@sealant/validators";
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { boatRuns } from "../../../schema/boat-runs.js";
@@ -22,7 +22,7 @@ export const make: Effect.Effect<BoatRunLaunchRepo["Service"], never, SealantDB>
 
     const bind = Effect.fnUntraced(function* (runId: string, raw: BoatExecutionTarget) {
       const target = yield* Effect.try({
-        try: () => boatExecutionTargetSchema.parse(raw),
+        try: () => Schema.decodeUnknownSync(boatExecutionTargetSchema)(raw),
         catch: () => new BoatRunStoreError("invalid-record"),
       });
       const bound = yield* one(
@@ -131,7 +131,7 @@ export const make: Effect.Effect<BoatRunLaunchRepo["Service"], never, SealantDB>
 
     const isolate = Effect.fnUntraced(function* (runId: string, raw: BoatRunIsolation) {
       const isolation = yield* Effect.try({
-        try: () => boatRunIsolationSchema.parse(raw),
+        try: () => Schema.decodeUnknownSync(boatRunIsolationSchema)(raw),
         catch: () => new BoatRunStoreError("invalid-record"),
       });
       const isolated = yield* one(

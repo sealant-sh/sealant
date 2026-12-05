@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, BoatRunRepoLayer, type SealantDB } from "@sealant/db";
 import { boatRunLaunchPhase, type BoatExecutionTarget } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 import { safeCommandTail } from "../../../../images/boat/command-diagnostics.js";
 import type { SealantTarget } from "../../../../sealantd/runtime/service.js";
@@ -69,7 +69,7 @@ export const make: Effect.Effect<
     if (reply.status === 409)
       return yield* Effect.fail(refusal("recover", reply, BOAT_AGENT_RECOVER_REFUSALS));
     const outcome = yield* attempt("invalid-reply", () =>
-      boatAgentRecoverResponseSchema.parse(reply.body),
+      Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(reply.body),
     );
     yield* guest.unchanged(run);
     if (outcome.outcome === "running") return "running" as const;

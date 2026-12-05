@@ -7,6 +7,7 @@
 import type { V1ConfigMap, V1Job, V1JobStatus, V1Pod, V1Secret } from "@kubernetes/client-node";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import type { WorkspaceImageProbe } from "@sealant/validators";
+import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -33,7 +34,7 @@ import {
 } from "./builder.js";
 import { kubernetesBuildConfigSchema, type KubernetesBuildConfig } from "./config.js";
 
-const config: KubernetesBuildConfig = kubernetesBuildConfigSchema.parse({
+const config: KubernetesBuildConfig = Schema.decodeUnknownSync(kubernetesBuildConfigSchema)({
   namespace: "sealant-builds",
   pushRegistry: "zot.sealant.svc:5000",
   registryInsecure: true,

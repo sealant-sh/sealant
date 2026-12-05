@@ -124,7 +124,7 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes workspace-scoped Docker", () => {
       tag: "fedora-docker",
       kubeconfigPath,
     }));
-    const config = kubernetesRuntimeConfigSchema.parse({
+    const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
       namespace: NAMESPACE,
       volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
       resources: {

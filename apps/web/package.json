@@ -38,6 +38,7 @@
     "@trpc/client": "^11.14.1",
     "@trpc/server": "^11.14.1",
     "@trpc/tanstack-react-query": "^11.14.1",
+    "effect": "catalog:",
     "lucide-react": "catalog:",
     "react": "catalog:",
     "react-dom": "catalog:",

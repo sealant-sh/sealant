@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import { NonEmpty, StrictStruct, Url, Uuid } from "@sealant/validators/schema";
+import { Effect, Result, Schema } from "effect";
 import { WebSocket, type RawData } from "ws";
-import { z } from "zod";
 
 /** A WebSocket message's bytes as text. A default (nodebuffer) socket delivers one Buffer. */
 export const messageText = (data: RawData): string =>
@@ -23,50 +24,49 @@ export class BoatProofError extends Error {
     );
   }
 }
-const id = z
-  .string()
-  .regex(/^[A-Za-z0-9_:-]+$/)
-  .max(256);
-export const boatProofConfigSchema = z.strictObject({
-  origin: z.url().refine((value) => {
-    const u = new URL(value);
-    return (
-      (u.protocol === "https:" || (u.protocol === "http:" && u.hostname === "127.0.0.1")) &&
-      u.pathname === "/" &&
-      !u.search &&
-      !u.hash &&
-      !u.username &&
-      !u.password
-    );
-  }),
+const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_:-]+$/), Schema.isMaxLength(256));
+export const boatProofConfigSchema = StrictStruct({
+  origin: Url.check(
+    Schema.makeFilter((value) => {
+      const u = new URL(value);
+      return (
+        ((u.protocol === "https:" || (u.protocol === "http:" && u.hostname === "127.0.0.1")) &&
+          u.pathname === "/" &&
+          !u.search &&
+          !u.hash &&
+          !u.username &&
+          !u.password) ||
+        "Invalid input"
+      );
+    }),
+  ),
   projectId: id,
   ownerId: id,
   deploymentId: id,
-  resourceHost: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
-  resourcePort: z.number().int().min(1).max(65535),
-  buildBudgetMs: z
-    .number()
-    .int()
-    .min(60_000)
-    .max(60 * 60_000)
-    .default(30 * 60_000),
-  idleBudgetMs: z
-    .number()
-    .int()
-    .min(60_000)
-    .max(30 * 60_000)
-    .default(20 * 60_000),
+  resourceHost: Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9-]{0,62}$/)),
+  resourcePort: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(65535),
+  ),
+  buildBudgetMs: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(60_000),
+    Schema.isLessThanOrEqualTo(60 * 60_000),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(30 * 60_000))),
+  idleBudgetMs: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(60_000),
+    Schema.isLessThanOrEqualTo(30 * 60_000),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(20 * 60_000))),
 });
-export type BoatProofConfig = z.infer<typeof boatProofConfigSchema>;
-const sessionSchema = z.object({
+export type BoatProofConfig = typeof boatProofConfigSchema.Type;
+const sessionSchema = Schema.Struct({
   id,
-  worktree: z.string(),
+  worktree: Schema.String,
   projectId: id,
-  sealantRunId: id.nullable(),
-  sealantWorkspaceId: id.nullable(),
+  sealantRunId: Schema.NullOr(id),
+  sealantWorkspaceId: Schema.NullOr(id),
   worktreeId: id,
-  idleStoppedAt: z.string().nullable(),
-  status: z.enum([
+  idleStoppedAt: Schema.NullOr(Schema.String),
+  status: Schema.Literals([
     "starting",
     "running",
     "waiting",
@@ -78,7 +78,7 @@ const sessionSchema = z.object({
   ]),
 });
 /** The Mend Session fields used by the proof, parsed from create, detail and list responses. */
-export type ProofSession = z.infer<typeof sessionSchema>;
+export type ProofSession = typeof sessionSchema.Type;
 export interface ProofRuntime {
   readonly runId: string;
   readonly sandboxId: string;
@@ -202,12 +202,12 @@ export class MendProofClient {
   }
   /** Read one Session without accepting a response for another ID. */
   async session(sessionId: string): Promise<ProofSession> {
-    const result = z
-      .object({ session: sessionSchema })
-      .safeParse(await this.request("GET", `/sessions/${sessionId}`));
-    if (!result.success) throw new BoatProofError("mend-session-response");
-    if (result.data.session.id !== sessionId) throw new BoatProofError("session-identity");
-    return result.data.session;
+    const result = Schema.decodeUnknownResult(Schema.Struct({ session: sessionSchema }))(
+      await this.request("GET", `/sessions/${sessionId}`),
+    );
+    if (Result.isFailure(result)) throw new BoatProofError("mend-session-response");
+    if (result.success.session.id !== sessionId) throw new BoatProofError("session-identity");
+    return result.success.session;
   }
   /** Persist the returned ID before parsing fields that could prevent recovery. */
   async create(
@@ -221,14 +221,14 @@ export class MendProofClient {
       name,
       base: null,
     });
-    const identity = z.object({ id }).safeParse(response);
-    if (!identity.success) throw new BoatProofError("mend-create-identity");
-    recordCreated(identity.data.id);
-    const session = sessionSchema.safeParse(response);
-    if (!session.success) throw new BoatProofError("mend-session-response");
-    if (session.data.projectId !== projectId || session.data.worktree !== name)
+    const identity = Schema.decodeUnknownResult(Schema.Struct({ id }))(response);
+    if (Result.isFailure(identity)) throw new BoatProofError("mend-create-identity");
+    recordCreated(identity.success.id);
+    const session = Schema.decodeUnknownResult(sessionSchema)(response);
+    if (Result.isFailure(session)) throw new BoatProofError("mend-session-response");
+    if (session.success.projectId !== projectId || session.success.worktree !== name)
       throw new BoatProofError("session-ownership");
-    return session.data;
+    return session.success;
   }
   /** Resolve the same exact project/worktree for observation and interrupted cleanup. */
   async find(
@@ -237,11 +237,11 @@ export class MendProofClient {
     sessionId?: string,
   ): Promise<ProofSession | undefined> {
     if (sessionId === undefined) {
-      const listed = z
-        .array(z.object({ id, projectId: id, worktree: z.string() }))
-        .safeParse(await this.request("GET", "/sessions?retained=1"));
-      if (!listed.success) throw new BoatProofError("mend-session-list-response");
-      const sessions = listed.data.filter(
+      const listed = Schema.decodeUnknownResult(
+        Schema.Array(Schema.Struct({ id, projectId: id, worktree: Schema.String })),
+      )(await this.request("GET", "/sessions?retained=1"));
+      if (Result.isFailure(listed)) throw new BoatProofError("mend-session-list-response");
+      const sessions = listed.success.filter(
         (s) => s.worktree === worktree && s.projectId === projectId,
       );
       if (sessions.length > 1) throw new BoatProofError("ambiguous-session");
@@ -266,15 +266,13 @@ export class MendProofClient {
       throw new BoatProofError("captured-edit-mismatch");
   }
   async shell(sessionId: string, program: string, marker: string) {
-    const process = z
-      .object({ id })
-      .parse(await this.request("POST", `/sessions/${sessionId}/shell`));
+    const process = Schema.decodeUnknownSync(Schema.Struct({ id }))(
+      await this.request("POST", `/sessions/${sessionId}/shell`),
+    );
     try {
-      const { ticket } = z
-        .object({ ticket: z.string().min(1) })
-        .parse(
-          await this.request("POST", "/upgrade-tickets", { target: "tty", process: process.id }),
-        );
+      const { ticket } = Schema.decodeUnknownSync(Schema.Struct({ ticket: NonEmpty }))(
+        await this.request("POST", "/upgrade-tickets", { target: "tty", process: process.id }),
+      );
       const url = new URL("/api/tty", this.origin);
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.search = new URLSearchParams({ process: process.id, ticket, from: "0" }).toString();
@@ -312,8 +310,8 @@ export class MendProofClient {
                 socket.terminate();
                 return;
               }
-              const frame = z.object({ t: z.string() }).safeParse(raw);
-              if (frame.success && frame.data.t === "end") {
+              const frame = Schema.decodeUnknownResult(Schema.Struct({ t: Schema.String }))(raw);
+              if (Result.isSuccess(frame) && frame.success.t === "end") {
                 finish(proved ? undefined : new BoatProofError("shell-proof-missing"));
                 socket.close();
               }
@@ -430,19 +428,25 @@ export const cleanupBoatLiveCheck = async (
   io: BoatProofServices,
   previous: readonly Readonly<Record<string, unknown>>[],
 ): Promise<void> => {
-  const intent = z
-    .object({
-      event: z.literal("create-intent"),
+  const intent = Schema.decodeUnknownSync(
+    Schema.Struct({
+      event: Schema.Literal("create-intent"),
       // Keep the historical ledger key: Mend's create input names the worktree.
-      name: z.string(),
-      ...boatProofConfigSchema.shape,
-    })
-    .parse(previous.find((e) => e.event === "create-intent"));
-  if (JSON.stringify(boatProofConfigSchema.strip().parse(intent)) !== JSON.stringify(config))
+      name: Schema.String,
+      ...boatProofConfigSchema.fields,
+    }),
+  )(previous.find((e) => e.event === "create-intent"));
+  if (
+    JSON.stringify(
+      Schema.decodeUnknownSync(Schema.Struct(boatProofConfigSchema.fields))(intent),
+    ) !== JSON.stringify(config)
+  )
     throw new BoatProofError("ledger-context-mismatch");
   const saved = previous.find((e) => e.event === "session");
   const publications = new Set(
-    previous.filter((e) => e.event === "runtime").map((e) => z.uuid().parse(e.publicationId)),
+    previous
+      .filter((e) => e.event === "runtime")
+      .map((e) => Schema.decodeUnknownSync(Uuid)(e.publicationId)),
   );
   const owned = trackProofSession({
     config,
@@ -450,7 +454,7 @@ export const cleanupBoatLiveCheck = async (
     io,
     worktree: intent.name,
     publications,
-    ...(saved === undefined ? {} : { sessionId: id.parse(saved.id) }),
+    ...(saved === undefined ? {} : { sessionId: Schema.decodeUnknownSync(id)(saved.id) }),
   });
   await owned.close();
   for (const publication of publications) await withdrawProofPublication(io, publication);

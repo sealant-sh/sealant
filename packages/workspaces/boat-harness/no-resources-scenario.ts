@@ -7,8 +7,8 @@
 import { randomBytes } from "node:crypto";
 
 import { SealantApiError } from "@sealant/sdk";
+import { Schema } from "effect";
 import { expect } from "vitest";
-import { z } from "zod";
 
 import { completeStuckDeletion, isSession, withFaults } from "./faults.js";
 import {
@@ -52,7 +52,7 @@ const assertNoGateway = async (stack: HarnessStack, run: Launch) => {
   const [row] = await stack.query(
     `select count(*)::int as tunnels from boat_tunnels where runtime_instance_id = '${sqlText(run.runId)}'`,
   );
-  expect(z.object({ tunnels: z.number() }).parse(row).tunnels).toBe(0);
+  expect(Schema.decodeUnknownSync(Schema.Struct({ tunnels: Schema.Finite }))(row).tunnels).toBe(0);
 };
 
 /** The run's row carries the option and what the launch was isolated under, frozen at launch. */
