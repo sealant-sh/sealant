@@ -5,6 +5,7 @@
  * that exit code or failed with the daemon's words. Driven against a fake daemon session, sink and
  * run repository; nothing reaches Docker or Postgres.
  */
+import { describe, expect, it } from "@effect/vitest";
 import { RunRepo } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { TelemetrySink } from "@sealant/telemetry";
@@ -22,7 +23,6 @@ import {
   type SealantTarget,
 } from "@sealant/workspaces";
 import { Duration, Effect, Layer, Stream } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { produceDotfilesRun } from "./process-run-exec-job.js";
 
@@ -148,117 +148,136 @@ const world = (daemon: {
     dotfiles: Parameters<typeof produceDotfilesRun>[2] = DOTFILES,
     timeouts: { readonly bootstrapTimeout?: Duration.Input } = {},
   ) =>
-    Effect.runPromise(
-      produceDotfilesRun(RUN, TARGET, dotfiles, { stageChannel, ...timeouts }).pipe(
-        Effect.provide(Layer.mergeAll(runtime, sink, runs)),
-      ),
+    produceDotfilesRun(RUN, TARGET, dotfiles, { stageChannel, ...timeouts }).pipe(
+      Effect.provide(Layer.mergeAll(runtime, sink, runs)),
     );
   return { run, applied, signals, appended, outcomes, cleanups, epochs };
 };
 
 describe("produceDotfilesRun", () => {
-  it("applies as the user with the run as the execution; no bootstrap completes the run with 0", async () => {
-    const w = world({
-      apply: () => Effect.succeed({ user: "m4lice000", home: "/home/m4lice000" }),
-    });
-    await w.run();
-    expect(w.applied).toEqual([
-      { user: "m4lice000", archiveDir: dotfilesStagePath(RUN), executionId: RUN },
-    ]);
-    expect(w.cleanups).toEqual([`rm -rf -- '${dotfilesStagePath(RUN)}'`]);
-    expect(w.outcomes).toEqual([{ status: "completed", id: RUN, exitCode: 0 }]);
-    expect(w.epochs).toEqual(["open", "close:stream-end"]);
-  });
+  it.effect(
+    "applies as the user with the run as the execution; no bootstrap completes the run with 0",
+    () =>
+      Effect.gen(function* () {
+        const w = world({
+          apply: () => Effect.succeed({ user: "m4lice000", home: "/home/m4lice000" }),
+        });
+        yield* w.run();
+        expect(w.applied).toEqual([
+          { user: "m4lice000", archiveDir: dotfilesStagePath(RUN), executionId: RUN },
+        ]);
+        expect(w.cleanups).toEqual([`rm -rf -- '${dotfilesStagePath(RUN)}'`]);
+        expect(w.outcomes).toEqual([{ status: "completed", id: RUN, exitCode: 0 }]);
+        expect(w.epochs).toEqual(["open", "close:stream-end"]);
+      }),
+  );
 
-  it("records the bootstrap's own events to its exit and completes with its exit code", async () => {
-    const w = world({
-      apply: () =>
-        Effect.succeed({
-          user: "m4lice000",
-          home: "/home/m4lice000",
-          bootstrap: { processId: "proc_boot", pid: 7 },
-        }),
-      events: Stream.fromIterable([
-        // Another execution's process (a session in the same workspace) is not this run's.
-        started("proc_other", "run_other"),
-        started("proc_boot", RUN),
-        // An untagged daemon event is not this run's either.
-        started("proc_untagged"),
-        exited("proc_boot", 3, RUN),
-        started("proc_late", RUN),
-      ]),
-    });
-    await w.run();
-    expect(w.appended).toEqual(["proc_boot", "proc_boot"]);
-    expect(w.outcomes).toEqual([{ status: "completed", id: RUN, exitCode: 3 }]);
-    expect(w.epochs).toEqual(["open", "close:stream-end"]);
-  });
-
-  it("fails with the daemon's words when the apply is refused, and still removes the staged archives", async () => {
-    const w = world({
-      apply: () =>
-        Effect.fail(
-          new SealantControlError({
-            operation: "dotfilesApply",
-            code: 5,
-            message: "dotfiles.apply as m4lice000: git clone of dotfiles exited with 128",
+  it.effect("records the bootstrap's own events to its exit and completes with its exit code", () =>
+    Effect.gen(function* () {
+      const w = world({
+        apply: () =>
+          Effect.succeed({
+            user: "m4lice000",
+            home: "/home/m4lice000",
+            bootstrap: { processId: "proc_boot", pid: 7 },
           }),
-        ),
-    });
-    await w.run();
-    expect(w.cleanups).toHaveLength(1);
-    expect(w.outcomes).toEqual([
-      {
-        status: "failed",
-        id: RUN,
-        errorMessage:
-          "The dotfiles were not applied as m4lice000: dotfiles.apply as m4lice000: git clone of dotfiles exited with 128",
-      },
-    ]);
-  });
+        events: Stream.fromIterable([
+          // Another execution's process (a session in the same workspace) is not this run's.
+          started("proc_other", "run_other"),
+          started("proc_boot", RUN),
+          // An untagged daemon event is not this run's either.
+          started("proc_untagged"),
+          exited("proc_boot", 3, RUN),
+          started("proc_late", RUN),
+        ]),
+      });
+      yield* w.run();
+      expect(w.appended).toEqual(["proc_boot", "proc_boot"]);
+      expect(w.outcomes).toEqual([{ status: "completed", id: RUN, exitCode: 3 }]);
+      expect(w.epochs).toEqual(["open", "close:stream-end"]);
+    }),
+  );
 
-  it("stops a bootstrap that runs past its bound and fails the run", async () => {
-    const w = world({
-      apply: () =>
-        Effect.succeed({
+  it.effect(
+    "fails with the daemon's words when the apply is refused, and still removes the staged archives",
+    () =>
+      Effect.gen(function* () {
+        const w = world({
+          apply: () =>
+            Effect.fail(
+              new SealantControlError({
+                operation: "dotfilesApply",
+                code: 5,
+                message: "dotfiles.apply as m4lice000: git clone of dotfiles exited with 128",
+              }),
+            ),
+        });
+        yield* w.run();
+        expect(w.cleanups).toHaveLength(1);
+        expect(w.outcomes).toEqual([
+          {
+            status: "failed",
+            id: RUN,
+            errorMessage:
+              "The dotfiles were not applied as m4lice000: dotfiles.apply as m4lice000: git clone of dotfiles exited with 128",
+          },
+        ]);
+      }),
+  );
+
+  // Live: the bootstrap bound runs out on the wall clock.
+  it.live("stops a bootstrap that runs past its bound and fails the run", () =>
+    Effect.gen(function* () {
+      const w = world({
+        apply: () =>
+          Effect.succeed({
+            user: "m4lice000",
+            home: "/home/m4lice000",
+            bootstrap: { processId: "proc_boot", pid: 7 },
+          }),
+        events: Stream.never,
+      });
+      yield* w.run(DOTFILES, { bootstrapTimeout: Duration.millis(20) });
+      // SIGTERM as sealantd's wire enum numbers it, not the POSIX 15 it refuses.
+      expect(w.signals).toEqual([{ processId: "proc_boot", signal: DaemonSignals.TERM }]);
+      expect(w.outcomes).toHaveLength(1);
+      expect(w.outcomes[0]).toMatchObject({ status: "failed", id: RUN });
+      expect(String(w.outcomes[0]?.["errorMessage"])).toMatch(
+        /more than 30 minutes and was stopped/,
+      );
+    }),
+  );
+
+  it.effect("fails when the daemon applied into another home than the one checked", () =>
+    Effect.gen(function* () {
+      const w = world({
+        apply: () => Effect.succeed({ user: "m4lice000", home: "/home/elsewhere" }),
+      });
+      yield* w.run();
+      expect(w.outcomes[0]).toMatchObject({ status: "failed" });
+      expect(String(w.outcomes[0]?.["errorMessage"])).toMatch(/no longer \/home\/m4lice000/);
+    }),
+  );
+
+  it.effect(
+    "removes only the directory staged for this run; a repository alone removes nothing",
+    () =>
+      Effect.gen(function* () {
+        const w = world({
+          apply: () => Effect.succeed({ user: "m4lice000", home: "/home/m4lice000" }),
+        });
+        yield* w.run({ ...DOTFILES, archiveDir: "/etc" });
+        yield* w.run({
           user: "m4lice000",
           home: "/home/m4lice000",
-          bootstrap: { processId: "proc_boot", pid: 7 },
-        }),
-      events: Stream.never,
-    });
-    await w.run(DOTFILES, { bootstrapTimeout: Duration.millis(20) });
-    // SIGTERM as sealantd's wire enum numbers it, not the POSIX 15 it refuses.
-    expect(w.signals).toEqual([{ processId: "proc_boot", signal: DaemonSignals.TERM }]);
-    expect(w.outcomes).toHaveLength(1);
-    expect(w.outcomes[0]).toMatchObject({ status: "failed", id: RUN });
-    expect(String(w.outcomes[0]?.["errorMessage"])).toMatch(/more than 30 minutes and was stopped/);
-  });
-
-  it("fails when the daemon applied into another home than the one checked", async () => {
-    const w = world({
-      apply: () => Effect.succeed({ user: "m4lice000", home: "/home/elsewhere" }),
-    });
-    await w.run();
-    expect(w.outcomes[0]).toMatchObject({ status: "failed" });
-    expect(String(w.outcomes[0]?.["errorMessage"])).toMatch(/no longer \/home\/m4lice000/);
-  });
-
-  it("removes only the directory staged for this run; a repository alone removes nothing", async () => {
-    const w = world({
-      apply: () => Effect.succeed({ user: "m4lice000", home: "/home/m4lice000" }),
-    });
-    await w.run({ ...DOTFILES, archiveDir: "/etc" });
-    await w.run({
-      user: "m4lice000",
-      home: "/home/m4lice000",
-      repository: { url: "https://github.com/acme/dots.git", bootstrap: true },
-    });
-    expect(w.cleanups).toEqual([]);
-    expect(w.applied[1]).toEqual({
-      user: "m4lice000",
-      repository: { url: "https://github.com/acme/dots.git", bootstrap: true },
-      executionId: RUN,
-    });
-  });
+          repository: { url: "https://github.com/acme/dots.git", bootstrap: true },
+        });
+        expect(w.cleanups).toEqual([]);
+        expect(w.applied[1]).toEqual({
+          user: "m4lice000",
+          repository: { url: "https://github.com/acme/dots.git", bootstrap: true },
+          executionId: RUN,
+        });
+      }),
+  );
 });

@@ -6,6 +6,7 @@
  * executor than the API checked) is asked nothing, and the run fails saying why: such a daemon
  * would start the process as root. Driven against a fake daemon session, sink and run repository.
  */
+import { describe, expect, it } from "@effect/vitest";
 import {
   ConnectedAccountRepo,
   RunRepo,
@@ -42,7 +43,6 @@ import {
   TransportError,
 } from "@sealant/workspaces";
 import { Effect, Layer, Stream } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { processRunExecJobEffect } from "./process-run-exec-job.js";
 
@@ -119,56 +119,60 @@ const world = (supports: readonly string[] = ["exec.user"]) => {
     ),
   );
   const run = (user?: string) =>
-    Effect.runPromise(
-      produceExecRun(
-        RUN,
-        TARGET,
-        [
-          { executable: "id", args: ["-u"] },
-          { executable: "touch", args: ["x"] },
-        ],
-        user,
-      ).pipe(Effect.provide(layer)),
-    );
+    produceExecRun(
+      RUN,
+      TARGET,
+      [
+        { executable: "id", args: ["-u"] },
+        { executable: "touch", args: ["x"] },
+      ],
+      user,
+    ).pipe(Effect.provide(layer));
   return { run, execs, outcomes };
 };
 
 describe("produceExecRun as a user", () => {
-  it("starts every command as the user, and reads the changes as the workspace's user", async () => {
-    const w = world();
-    await w.run("m4lice000");
-    const commands = w.execs.filter((options) => !isChangesReading(options));
-    expect(commands.map((options) => [options.executable, options.user])).toEqual([
-      ["id", "m4lice000"],
-      ["touch", "m4lice000"],
-    ]);
-    const reading = w.execs.filter(isChangesReading);
-    expect(reading).toHaveLength(1);
-    expect(reading[0]?.user).toBeUndefined();
-    // Read as part of the run, so no other run's record takes it for its own.
-    expect(reading[0]?.executionId).toBe(RUN);
-    expect(w.outcomes).toMatchObject([{ status: "completed", id: RUN, exitCode: 0 }]);
-  });
+  it.effect("starts every command as the user, and reads the changes as the workspace's user", () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* w.run("m4lice000");
+      const commands = w.execs.filter((options) => !isChangesReading(options));
+      expect(commands.map((options) => [options.executable, options.user])).toEqual([
+        ["id", "m4lice000"],
+        ["touch", "m4lice000"],
+      ]);
+      const reading = w.execs.filter(isChangesReading);
+      expect(reading).toHaveLength(1);
+      expect(reading[0]?.user).toBeUndefined();
+      // Read as part of the run, so no other run's record takes it for its own.
+      expect(reading[0]?.executionId).toBe(RUN);
+      expect(w.outcomes).toMatchObject([{ status: "completed", id: RUN, exitCode: 0 }]);
+    }),
+  );
 
-  it("sends no user for a run that names none", async () => {
-    const w = world();
-    await w.run();
-    expect(w.execs.every((options) => !("user" in options))).toBe(true);
-  });
+  it.effect("sends no user for a run that names none", () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* w.run();
+      expect(w.execs.every((options) => !("user" in options))).toBe(true);
+    }),
+  );
 
-  it("fails the run, starting nothing, on a daemon that does not report exec.user", async () => {
-    const w = world(["restore.owner_map"]);
-    await w.run("m4lice000");
-    expect(w.execs).toEqual([]);
-    expect(w.outcomes).toEqual([
-      {
-        status: "failed",
-        id: RUN,
-        errorMessage:
-          "The workspace's sealantd doesn't run processes as another user (it does not report exec.user), so nothing was started as 'm4lice000'.",
-      },
-    ]);
-  });
+  it.effect("fails the run, starting nothing, on a daemon that does not report exec.user", () =>
+    Effect.gen(function* () {
+      const w = world(["restore.owner_map"]);
+      yield* w.run("m4lice000");
+      expect(w.execs).toEqual([]);
+      expect(w.outcomes).toEqual([
+        {
+          status: "failed",
+          id: RUN,
+          errorMessage:
+            "The workspace's sealantd doesn't run processes as another user (it does not report exec.user), so nothing was started as 'm4lice000'.",
+        },
+      ]);
+    }),
+  );
 });
 
 describe("a run as a user that reaches another executor than the API checked", () => {
@@ -251,28 +255,28 @@ describe("a run as a user that reaches another executor than the API checked", (
       Layer.succeed(TelemetrySink, fakeService({})),
     );
     const run = () =>
-      Effect.runPromise(
-        processRunExecJobEffect({
-          runId: RUN,
-          commands: [{ executable: "id", args: [] }],
-          user: "m4lice000",
-          checkedExecutorRunId: "run_old",
-          processUserChannel: channel,
-        }).pipe(Effect.provide(layer)),
-      );
+      processRunExecJobEffect({
+        runId: RUN,
+        commands: [{ executable: "id", args: [] }],
+        user: "m4lice000",
+        checkedExecutorRunId: "run_old",
+        processUserChannel: channel,
+      }).pipe(Effect.provide(layer));
     return { run, checked, failed };
   };
 
-  it("checks the user again there, and fails the run without starting it when refused", async () => {
-    const refused = job(95);
-    await refused.run();
-    expect(refused.checked).toEqual(["m4lice000"]);
-    expect(refused.failed).toEqual([
-      "The run reached another executor than the one 'm4lice000' was checked on, and there it is refused (its uid is outside 40001–49999); nothing was started.",
-    ]);
+  it.effect("checks the user again there, and fails the run without starting it when refused", () =>
+    Effect.gen(function* () {
+      const refused = job(95);
+      yield* refused.run();
+      expect(refused.checked).toEqual(["m4lice000"]);
+      expect(refused.failed).toEqual([
+        "The run reached another executor than the one 'm4lice000' was checked on, and there it is refused (its uid is outside 40001–49999); nothing was started.",
+      ]);
 
-    const silent = job("fails");
-    await silent.run();
-    expect(silent.failed[0]).toContain("did not answer the check again");
-  });
+      const silent = job("fails");
+      yield* silent.run();
+      expect(silent.failed[0]).toContain("did not answer the check again");
+    }),
+  );
 });

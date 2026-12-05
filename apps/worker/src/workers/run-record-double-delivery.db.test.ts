@@ -14,6 +14,7 @@
  * the sink alone. This one proves the whole path: both consumers, one copy of each event, the
  * run's exit observed.
  */
+import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import { runs, SealantDB, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -33,7 +34,6 @@ import {
 } from "@sealant/telemetry/testing";
 import { SealantRuntime, type SealantSession, type SealantTarget } from "@sealant/workspaces";
 import { Deferred, Effect, Layer, Logger, PubSub, Stream } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 type EventEnvelope = Stream.Success<SealantSession["events"]>;
 
@@ -203,37 +203,43 @@ describe.skipIf(DATABASE_URL === undefined)(
       await Effect.runPromise(cleanup.pipe(Effect.provide(db)));
     });
 
-    it("records every event once and the run's exit, with no failed append", async () => {
-      const problems: string[] = [];
-      const recorder = Logger.make(({ message, logLevel }) => {
-        if (logLevel === "Error" || logLevel === "Warn") {
-          problems.push(Array.isArray(message) ? message.map(String).join(" ") : "");
-        }
-      });
-
-      const runtimeId = `rt_${TAG}`;
-      const daemon = await Effect.runPromise(daemonFor(runtimeId));
-      const outcome = await Effect.runPromise(
+    it.live(
+      "records every event once and the run's exit, with no failed append",
+      () =>
         Effect.gen(function* () {
-          const ingester = yield* TelemetryIngester;
-          const [exitCode] = yield* Effect.all(
-            [
-              captureRun(execRunId, TARGET, { executable: "sh", args: ["-c", "true"] }),
-              Effect.scoped(ingester.run(launchRunId, TARGET)),
-              daemon.publish,
-            ],
-            { concurrency: "unbounded" },
+          const problems: string[] = [];
+          const recorder = Logger.make(({ message, logLevel }) => {
+            if (logLevel === "Error" || logLevel === "Warn") {
+              problems.push(Array.isArray(message) ? message.map(String).join(" ") : "");
+            }
+          });
+
+          const runtimeId = `rt_${TAG}`;
+          const daemon = yield* daemonFor(runtimeId);
+          const outcome = yield* Effect.gen(function* () {
+            const ingester = yield* TelemetryIngester;
+            const [exitCode] = yield* Effect.all(
+              [
+                captureRun(execRunId, TARGET, { executable: "sh", args: ["-c", "true"] }),
+                Effect.scoped(ingester.run(launchRunId, TARGET)),
+                daemon.publish,
+              ],
+              { concurrency: "unbounded" },
+            );
+            const handle = yield* SealantDB;
+            const [stored] = yield* handle.execute<{ n: number }>(
+              `SELECT count(*)::int AS n FROM "telemetry_events" WHERE "runtime_id" = '${runtimeId}' AND "run_id" = '${execRunId}'`,
+              "objects",
+            );
+            return { exitCode, stored: stored?.n ?? 0 };
+          }).pipe(
+            Effect.provide(layerFor(daemon.runtime)),
+            Effect.provide(Logger.layer([recorder])),
           );
-          const handle = yield* SealantDB;
-          const [stored] = yield* handle.execute<{ n: number }>(
-            `SELECT count(*)::int AS n FROM "telemetry_events" WHERE "runtime_id" = '${runtimeId}' AND "run_id" = '${execRunId}'`,
-            "objects",
-          );
-          return { exitCode, stored: stored?.n ?? 0 };
-        }).pipe(Effect.provide(layerFor(daemon.runtime)), Effect.provide(Logger.layer([recorder]))),
-      );
-      expect(outcome).toEqual({ exitCode: 0, stored: CHUNKS + 2 });
-      expect(problems).toEqual([]);
-    }, 60_000);
+          expect(outcome).toEqual({ exitCode: 0, stored: CHUNKS + 2 });
+          expect(problems).toEqual([]);
+        }),
+      60_000,
+    );
   },
 );

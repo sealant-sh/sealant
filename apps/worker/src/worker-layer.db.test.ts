@@ -10,9 +10,9 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
+import { describe, expect, layer } from "@effect/vitest";
+import { SealantDB, SealantDBLayer } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
-import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect";
 
 import { WorkerMainLayer } from "./worker-layer.js";
@@ -23,10 +23,6 @@ const migrationsFolder = join(
   "..",
   "drizzle",
 );
-
-/** Every database handle this file opens, closed once its tests are done. */
-const databases = makeSealantDBs();
-afterAll(() => databases.close());
 
 /**
  * The worker's settings come from `process.env` (its schema reads the environment directly), so
@@ -57,41 +53,47 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's root layer", () => {
   own.pathname = `/${databaseName}`;
   const url = own.toString();
 
-  beforeAll(async () => {
-    const adminDb = await databases.open(admin.toString());
-    await Effect.runPromise(adminDb.execute(`CREATE DATABASE "${databaseName}"`));
-    await runMigrations({ databaseUrl: url, migrationsFolder, log: () => {} });
-  });
+  /** The suite's own database: created and migrated before its tests, dropped after them. */
+  const OwnDatabase = Layer.effectDiscard(
+    Effect.acquireRelease(
+      Effect.gen(function* () {
+        const adminDb = yield* SealantDB;
+        yield* adminDb.execute(`CREATE DATABASE "${databaseName}"`);
+        yield* Effect.promise(() =>
+          runMigrations({ databaseUrl: url, migrationsFolder, log: () => {} }),
+        );
+      }),
+      () =>
+        Effect.flatMap(SealantDB, (adminDb) =>
+          adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`),
+        ).pipe(Effect.orDie),
+    ),
+  ).pipe(Layer.provide(SealantDBLayer.layerFromUrl(admin.toString())));
 
-  afterAll(async () => {
-    const adminDb = await databases.open(admin.toString());
-    await Effect.runPromise(
-      adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`),
+  layer(OwnDatabase, { excludeTestServices: true, timeout: "120 seconds" })((it) => {
+    it.effect(
+      "builds against the test database, then releases everything when its scope closes",
+      () =>
+        Effect.gen(function* () {
+          yield* withWorkerEnv({ DATABASE_URL: url });
+          // The root's own `Config` reads (the pool, the job queue, the cipher) come from here.
+          const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: url }));
+
+          const scope = yield* Scope.make();
+          const built = yield* Layer.buildWithScope(
+            WorkerMainLayer.pipe(Layer.provide(config)),
+            scope,
+          ).pipe(Effect.exit);
+          expect(Exit.isSuccess(built)).toBe(true);
+
+          // Shutdown finishes: no consumer, sweep or pool is left holding the scope open.
+          const closed = yield* Scope.close(scope, Exit.void).pipe(
+            Effect.timeout("60 seconds"),
+            Effect.exit,
+          );
+          expect(Exit.isSuccess(closed)).toBe(true);
+        }),
+      120_000,
     );
   });
-
-  it.live(
-    "builds against the test database, then releases everything when its scope closes",
-    () =>
-      Effect.gen(function* () {
-        yield* withWorkerEnv({ DATABASE_URL: url });
-        // The root's own `Config` reads (the pool, the job queue, the cipher) come from here.
-        const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: url }));
-
-        const scope = yield* Scope.make();
-        const built = yield* Layer.buildWithScope(
-          WorkerMainLayer.pipe(Layer.provide(config)),
-          scope,
-        ).pipe(Effect.exit);
-        expect(Exit.isSuccess(built)).toBe(true);
-
-        // Shutdown finishes: no consumer, sweep or pool is left holding the scope open.
-        const closed = yield* Scope.close(scope, Exit.void).pipe(
-          Effect.timeout("60 seconds"),
-          Effect.exit,
-        );
-        expect(Exit.isSuccess(closed)).toBe(true);
-      }),
-    120_000,
-  );
 });

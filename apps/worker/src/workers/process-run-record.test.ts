@@ -4,6 +4,7 @@
  * failed append fails it, but saying why, with the changes the commands made, and the commands
  * after it do not run. Driven against a fake daemon session, sink and run repository.
  */
+import { describe, expect, it } from "@effect/vitest";
 import { RunRepo } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -26,7 +27,6 @@ import {
   type SealantTarget,
 } from "@sealant/workspaces";
 import { Effect, Layer, Stream } from "effect";
-import { describe, expect, it } from "vitest";
 
 type EventEnvelope = Stream.Success<SealantSession["events"]>;
 
@@ -110,31 +110,31 @@ const world = () => {
     ),
   );
   const run = () =>
-    Effect.runPromise(
-      produceExecRun(RUN, TARGET, [
-        { executable: "make", args: ["check"] },
-        { executable: "make", args: ["lint"] },
-      ]).pipe(Effect.provide(layer)),
-    );
+    produceExecRun(RUN, TARGET, [
+      { executable: "make", args: ["check"] },
+      { executable: "make", args: ["lint"] },
+    ]).pipe(Effect.provide(layer));
   return { run, execs, outcomes };
 };
 
 describe("an exec run whose record cannot take one of its events", () => {
-  it("fails saying why, with the changes reading, and runs no further command", async () => {
-    const w = world();
-    await w.run();
-    expect(
-      w.execs.filter((options) => options.executionId === RUN && !isChangesReading(options)),
-    ).toHaveLength(1);
-    expect(w.outcomes).toEqual([
-      {
-        status: "failed",
-        id: RUN,
-        errorMessage:
-          "Command 1/2 (make): The run's record could not take its events: 1 event(s) differ from the ones the record holds (evt_proc_1 with other payloadCase, payload); the record keeps its own. Check run aborted.",
-        // The changes reading ran (here it exits 1: no reading).
-        changesReadFailed: true,
-      },
-    ]);
-  });
+  it.effect("fails saying why, with the changes reading, and runs no further command", () =>
+    Effect.gen(function* () {
+      const w = world();
+      yield* w.run();
+      expect(
+        w.execs.filter((options) => options.executionId === RUN && !isChangesReading(options)),
+      ).toHaveLength(1);
+      expect(w.outcomes).toEqual([
+        {
+          status: "failed",
+          id: RUN,
+          errorMessage:
+            "Command 1/2 (make): The run's record could not take its events: 1 event(s) differ from the ones the record holds (evt_proc_1 with other payloadCase, payload); the record keeps its own. Check run aborted.",
+          // The changes reading ran (here it exits 1: no reading).
+          changesReadFailed: true,
+        },
+      ]);
+    }),
+  );
 });
