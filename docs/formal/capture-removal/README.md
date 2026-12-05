@@ -61,7 +61,11 @@ ledger is built on the repositories of the graph that builds it, captured once, 
 over a database handle provided to each call; every ledger transaction and its fail-safe answer are
 as before. No model change. Read again at `ecb938d6` (SLNT-1535, 2026-12-05): the covered files
 changed only their import paths (the database client, the sealantd runtime and Boat's services moved
-into `service.ts` and `layer.ts` modules). No model change; `sync` moves to `ecb938d6`.
+into `service.ts` and `layer.ts` modules). No model change; `sync` moves to `ecb938d6`. Read again
+at `d427780b` (SLNT-1542, 2026-12-05): the covered files decode the stored drain status, sealed
+capture token and blueprint fields with Effect `Schema` instead of zod, one call for one call, and
+take the same branch on a refusal; no ledger transaction or runtime call changed. No model change;
+`sync` moves to `d427780b`.
 
 ## The promise
 
