@@ -94,6 +94,8 @@ const diagnosticSchema = Schema.Struct({
     "TransportError",
     "SealantControlError",
     "SealantUnexpectedError",
+    // A refused decode. `ZodError` stays so a diagnostic recorded before the move still reads.
+    "SchemaError",
     "ZodError",
     "Error",
     "TypeError",
