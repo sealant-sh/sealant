@@ -22,7 +22,7 @@ import {
   type NativePublication,
   type NativePublicationKey,
 } from "@sealant/validators";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { type NativeIdentityMismatch } from "../command-diagnostics.js";
 import type { NativeResult } from "../runtime-bundle.js";
@@ -149,7 +149,7 @@ export const make: Effect.Effect<
     const plan = yield* mechanism(() => builder.plan(input.spec));
     const key = yield* Effect.try({
       try: () =>
-        nativePublicationKeySchema.parse({
+        Schema.decodeUnknownSync(nativePublicationKeySchema)({
           ...plan,
           deploymentId: options.deploymentId,
           scope: input.scope,
@@ -169,7 +169,9 @@ export const make: Effect.Effect<
         if (
           !(repaired.failure instanceof NativeCatalogError) ||
           repaired.failure.code !== "publication-quarantined" ||
-          !nativeBuildRetryReasonSchema.safeParse(repaired.failure.detail).success
+          !Result.isSuccess(
+            Schema.decodeUnknownResult(nativeBuildRetryReasonSchema)(repaired.failure.detail),
+          )
         )
           return yield* Effect.fail(repaired.failure);
       } else if (repaired.success === "active-claim" || repaired.success === "active-attempt") {
@@ -236,7 +238,7 @@ export const make: Effect.Effect<
       record.state === "quarantined" &&
       record.publication === null &&
       record.buildAttempt === 2 &&
-      nativeBuildRetryReasonSchema.safeParse(record.reason).success
+      Result.isSuccess(Schema.decodeUnknownResult(nativeBuildRetryReasonSchema)(record.reason))
     )
       return yield* Effect.fail(
         new NativeCatalogError(
@@ -349,23 +351,28 @@ export const make: Effect.Effect<
       });
       for (const row of rows) {
         // A launch whose spec or scope no longer parses cannot start: its build job refuses it.
-        const spec = newWorkspaceSchema.safeParse(row.spec);
-        const scope = nativeImageScopeSchema.safeParse(row.scope);
-        if (!spec.success || !scope.success || !startsOnBoat(spec.data, row.adapter)) continue;
+        const spec = Schema.decodeUnknownResult(newWorkspaceSchema)(row.spec);
+        const scope = Schema.decodeUnknownResult(nativeImageScopeSchema)(row.scope);
+        if (
+          Result.isFailure(spec) ||
+          Result.isFailure(scope) ||
+          !startsOnBoat(spec.success, row.adapter)
+        )
+          continue;
         const id = createHash("sha256").update(JSON.stringify(row.spec)).digest("hex");
         let plan = plans.get(id);
         if (plan === undefined) {
-          const parsed = spec.data;
+          const parsed = spec.success;
           plan = yield* mechanism(() => builder.plan(parsed));
           if (plans.size >= plannedSpecs) plans.clear();
           plans.set(id, plan);
         }
-        const key = nativePublicationKeySchema.safeParse({
+        const key = Schema.decodeUnknownResult(nativePublicationKeySchema)({
           ...plan,
           deploymentId: options.deploymentId,
-          scope: scope.data,
+          scope: scope.success,
         });
-        if (key.success) wanted.push(key.data);
+        if (Result.isSuccess(key)) wanted.push(key.success);
       }
       if (rows.length < startablePage) return wanted;
       after = rows.at(-1)?.workspaceId;
@@ -430,7 +437,7 @@ export const make: Effect.Effect<
     if (
       record.state === "quarantined" &&
       record.publication === null &&
-      nativeBuildRetryReasonSchema.safeParse(record.reason).success
+      Result.isSuccess(Schema.decodeUnknownResult(nativeBuildRetryReasonSchema)(record.reason))
     )
       return "failed-build";
     if (

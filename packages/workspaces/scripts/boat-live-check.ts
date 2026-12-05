@@ -9,8 +9,8 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
-import { ManagedRuntime } from "effect";
-import { z } from "zod";
+import { NonEmpty, Uuid } from "@sealant/validators/schema";
+import { ManagedRuntime, Schema } from "effect";
 
 import {
   boatProofConfigSchema,
@@ -29,7 +29,7 @@ const main = async () => {
   const directory = process.argv[3];
   if ((mode !== "run" && mode !== "cleanup") || directory === undefined)
     throw new BoatProofError("usage: run|cleanup <ledger-directory>");
-  const config = boatProofConfigSchema.parse({
+  const config = Schema.decodeUnknownSync(boatProofConfigSchema)({
     origin: process.env.MEND_URL,
     projectId: process.env.BOAT_PROOF_PROJECT_ID,
     ownerId: process.env.BOAT_PROOF_OWNER_ID,
@@ -43,10 +43,12 @@ const main = async () => {
       ? {}
       : { idleBudgetMs: Number(process.env.BOAT_PROOF_IDLE_BUDGET_MS) }),
   });
-  const token = z.string().min(1).parse(process.env.MEND_TOKEN);
-  const databaseUrl = z.string().min(1).parse(process.env.DATABASE_URL);
-  const builderOwner = z.uuid().parse(process.env.SEALANT_BOAT_BUILDER_OWNER);
-  const stateDirectory = z.string().startsWith("/").parse(process.env.SEALANT_BOAT_STATE_DIRECTORY);
+  const token = Schema.decodeUnknownSync(NonEmpty)(process.env.MEND_TOKEN);
+  const databaseUrl = Schema.decodeUnknownSync(NonEmpty)(process.env.DATABASE_URL);
+  const builderOwner = Schema.decodeUnknownSync(Uuid)(process.env.SEALANT_BOAT_BUILDER_OWNER);
+  const stateDirectory = Schema.decodeUnknownSync(Schema.String.check(Schema.isStartingWith("/")))(
+    process.env.SEALANT_BOAT_STATE_DIRECTORY,
+  );
   const credential = loadBoatCredential({ file: process.env.SEALANT_BOAT_API_KEY_FILE });
   if (!credential.ok) throw new BoatProofError("credential-file");
   const api = HttpBoatApi.create({ credential: credential.value });
@@ -65,7 +67,11 @@ const main = async () => {
       : readFileSync(path, "utf8")
           .trim()
           .split("\n")
-          .map((line) => z.record(z.string(), z.unknown()).parse(JSON.parse(line)));
+          .map((line) =>
+            Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+              JSON.parse(line),
+            ),
+          );
   const descriptor = openSync(
     path,
     constants.O_WRONLY |

@@ -121,7 +121,10 @@ export interface MarkWorkspaceBuildJobFailedInput {
 export const parseJob = (job: WorkspaceBuildJob) =>
   Effect.try(() => ({
     ...job,
-    imageScope: job.imageScope == null ? null : nativeImageScopeSchema.parse(job.imageScope),
+    imageScope:
+      job.imageScope == null
+        ? null
+        : Schema.decodeUnknownSync(nativeImageScopeSchema)(job.imageScope),
     publication: parsePersistedWorkspacePublication({
       ...job,
       evidence: job.resultPayload?.metadata ?? {},

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
 import type { BoatSecret } from "../runtime/boat/config.js";
 import { BoatProofError, type BoatProofInventory } from "./boat-live-check.js";
@@ -33,17 +33,17 @@ export class BoatProofProvider {
         await response.body?.cancel();
         throw new BoatProofError("inventory-unavailable");
       }
-      const page = z
-        .object({
-          ok: z.literal(true),
-          sandboxes: z.array(z.object({ id: z.string() })),
-          pageInfo: z.object({
-            nextCursor: z.string().nullable(),
-            hasMore: z.boolean(),
-            limit: z.number().int(),
+      const page = Schema.decodeUnknownSync(
+        Schema.Struct({
+          ok: Schema.Literal(true),
+          sandboxes: Schema.Array(Schema.Struct({ id: Schema.String })),
+          pageInfo: Schema.Struct({
+            nextCursor: Schema.NullOr(Schema.String),
+            hasMore: Schema.Boolean,
+            limit: Schema.Int,
           }),
-        })
-        .parse(await response.json());
+        }),
+      )(await response.json());
       sandboxes.push(...page.sandboxes.map((s) => s.id));
       cursor = page.pageInfo.nextCursor;
       if (
@@ -59,12 +59,14 @@ export class BoatProofProvider {
       await response.body?.cancel();
       throw new BoatProofError("snapshot-inventory-unavailable");
     }
-    const saved = z
-      .object({
-        ok: z.literal(true),
-        snapshots: z.array(z.object({ name: z.string() })).max(10000),
-      })
-      .parse(await response.json());
+    const saved = Schema.decodeUnknownSync(
+      Schema.Struct({
+        ok: Schema.Literal(true),
+        snapshots: Schema.Array(Schema.Struct({ name: Schema.String })).check(
+          Schema.isMaxLength(10000),
+        ),
+      }),
+    )(await response.json());
     return {
       sandboxes: [...new Set(sandboxes)],
       snapshots: saved.snapshots.map((s) => s.name),
@@ -98,15 +100,15 @@ export class BoatProofProvider {
       await response.body?.cancel();
       throw new BoatProofError("privacy-snapshot-unavailable");
     }
-    const snapshot = z
-      .object({
-        snapshot: z.object({
-          visibility: z.string().optional(),
-          isPublic: z.boolean().optional(),
-          public: z.boolean().optional(),
+    const snapshot = Schema.decodeUnknownSync(
+      Schema.Struct({
+        snapshot: Schema.Struct({
+          visibility: Schema.optional(Schema.String),
+          isPublic: Schema.optional(Schema.Boolean),
+          public: Schema.optional(Schema.Boolean),
         }),
-      })
-      .parse(await response.json()).snapshot;
+      }),
+    )(await response.json()).snapshot;
     return {
       observations,
       apiVisibility: snapshot,

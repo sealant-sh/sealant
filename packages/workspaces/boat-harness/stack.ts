@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import { Sealant } from "@sealant/sdk";
-import { z } from "zod";
+import { Schema } from "effect";
 
 import {
   CACHE_LABEL,
@@ -645,21 +645,21 @@ export const startStack = async (options: StackOptions = {}): Promise<HarnessSta
       "-e",
       `import("esbuild").then((esbuild) => esbuild.build({ entryPoints: [${JSON.stringify(join(here, "capture-server.ts"))}], bundle: true, platform: "node", format: "esm", target: "node22", outfile: ${JSON.stringify(captureBundle)} }))`,
     ]);
-    const captureSchema = z.object({
-      endpoint: z.string(),
-      head: z.object({ n: z.number(), capture_id: z.string() }).nullable(),
-      planRequests: z.number(),
-      objects: z.number(),
-      errors: z.array(z.string()),
-      registers: z.array(
-        z.object({
-          at: z.number(),
-          n: z.number().nullable(),
-          final: z.boolean(),
-          sealRecorded: z.boolean(),
+    const captureSchema = Schema.Struct({
+      endpoint: Schema.String,
+      head: Schema.NullOr(Schema.Struct({ n: Schema.Finite, capture_id: Schema.String })),
+      planRequests: Schema.Finite,
+      objects: Schema.Finite,
+      errors: Schema.Array(Schema.String),
+      registers: Schema.Array(
+        Schema.Struct({
+          at: Schema.Finite,
+          n: Schema.NullOr(Schema.Finite),
+          final: Schema.Boolean,
+          sealRecorded: Schema.Boolean,
         }),
       ),
-      refused: z.array(z.number()),
+      refused: Schema.Array(Schema.Finite),
     });
     const openCapture = async (worktreeId: string): Promise<CaptureSession> => {
       const token = randomBytes(24).toString("hex");
@@ -688,7 +688,9 @@ export const startStack = async (options: StackOptions = {}): Promise<HarnessSta
       await dockerOk(["cp", captureBundle, `${container}:/capture-server.mjs`]);
       await dockerOk(["start", container]);
       const state = async () =>
-        captureSchema.parse(await (await fetch(`http://${ip}:9000/harness/state`)).json());
+        Schema.decodeUnknownSync(captureSchema)(
+          await (await fetch(`http://${ip}:9000/harness/state`)).json(),
+        );
       const endpoint = await waitFor(
         "the capture channel",
         async () => (await state()).endpoint,

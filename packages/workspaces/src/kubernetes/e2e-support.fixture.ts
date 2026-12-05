@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
 import type { WorkspaceBlueprint } from "@sealant/validators";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { processImagePlatform } from "../buildkit/platform.js";
 import type { BuildAndPublishResult } from "../images/image-builder.js";
@@ -155,7 +155,7 @@ export const buildWorkspaceImage = async (input: {
     baseUrl: `http://127.0.0.1:${String(input.registryPort)}`,
     pushRegistry: REGISTRY_PUSH,
   });
-  const buildConfig = kubernetesBuildConfigSchema.parse({
+  const buildConfig = Schema.decodeUnknownSync(kubernetesBuildConfigSchema)({
     namespace: NAMESPACE,
     pushRegistry: REGISTRY_PUSH,
     registryInsecure: true,

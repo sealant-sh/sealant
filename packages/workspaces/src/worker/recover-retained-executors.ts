@@ -55,8 +55,8 @@ import {
   type WorkspaceCaptureDrain,
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
-import { Effect, Option } from "effect";
-import { z } from "zod";
+import { NonEmpty } from "@sealant/validators/schema";
+import { Effect, Option, Result, Schema } from "effect";
 
 import {
   executorClaimEvidence,
@@ -179,7 +179,7 @@ export interface RecoverRetainedExecutorsOptions {
   readonly launchMaterialStager?: LaunchMaterialStager;
 }
 
-const sealedCaptureTokenSchema = z.object({ [CAPTURE_TOKEN_SECRET_ENV_NAME]: z.string().min(1) });
+const sealedCaptureTokenSchema = Schema.Struct({ [CAPTURE_TOKEN_SECRET_ENV_NAME]: NonEmpty });
 
 /**
  * The capture token the executor was launched with, unsealed; `undefined` when none was kept,
@@ -194,8 +194,12 @@ const recoverCaptureToken = (
     : cipher.decrypt(sealed).pipe(
         Effect.map((plaintext) => {
           try {
-            const parsed = sealedCaptureTokenSchema.safeParse(JSON.parse(plaintext));
-            return parsed.success ? parsed.data[CAPTURE_TOKEN_SECRET_ENV_NAME] : undefined;
+            const parsed = Schema.decodeUnknownResult(sealedCaptureTokenSchema)(
+              JSON.parse(plaintext),
+            );
+            return Result.isSuccess(parsed)
+              ? parsed.success[CAPTURE_TOKEN_SECRET_ENV_NAME]
+              : undefined;
           } catch {
             return undefined;
           }
@@ -323,12 +327,16 @@ const recoveryAttempt = (options: RecoverRetainedExecutorsOptions, row: Workspac
   });
 
 /** A stored blueprint names a worktree (`sources.workspace.worktreeId`); undefined: unreadable. */
-const blueprintWorktreeSchema = z.object({
-  sources: z.object({ workspace: z.object({ worktreeId: z.string().optional() }) }),
+const blueprintWorktreeSchema = Schema.Struct({
+  sources: Schema.Struct({
+    workspace: Schema.Struct({ worktreeId: Schema.optional(Schema.String) }),
+  }),
 });
 const blueprintNamesWorktree = (payload: unknown): boolean | undefined => {
-  const parsed = blueprintWorktreeSchema.safeParse(payload);
-  return parsed.success ? parsed.data.sources.workspace.worktreeId !== undefined : undefined;
+  const parsed = Schema.decodeUnknownResult(blueprintWorktreeSchema)(payload);
+  return Result.isSuccess(parsed)
+    ? parsed.success.sources.workspace.worktreeId !== undefined
+    : undefined;
 };
 
 /**

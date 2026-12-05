@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Arbitrary, Effect, Schema } from "effect";
+import { Arbitrary, Effect, Result, Schema } from "effect";
 
 import { BoatApiError, boatProviderFailureSchema } from "../../runtime/boat/config.js";
 import { toWorkspaceBuildJobProcessingError } from "../../worker/errors.js";
@@ -70,7 +70,9 @@ describe("native command failure diagnostics", () => {
     Effect.gen(function* () {
       const checked = yield* Arbitrary.checkEffect(Arbitrary.schema(Schema.String), (value) => {
         const diagnostic = nativeCommandFailure("install-recipe", output(value.repeat(1000)), []);
-        const roundTrip = nativeCommandFailureSchema.parse(JSON.parse(JSON.stringify(diagnostic)));
+        const roundTrip = Schema.decodeUnknownSync(nativeCommandFailureSchema)(
+          JSON.parse(JSON.stringify(diagnostic)),
+        );
         for (const tail of [diagnostic.stdoutTail, diagnostic.stderrTail]) {
           expect(Buffer.byteLength(tail)).toBeLessThanOrEqual(4096);
           expect(Buffer.from(tail).toString("utf8")).toBe(tail);
@@ -110,7 +112,9 @@ describe("native provider failure diagnostics", () => {
             message: privateText,
             cause: { name: privateText, code: "UND_ERR_BODY_TIMEOUT", message: privateText },
           });
-          expect(boatProviderFailureSchema.parse(JSON.parse(JSON.stringify(error)))).toEqual({
+          expect(
+            Schema.decodeUnknownSync(boatProviderFailureSchema)(JSON.parse(JSON.stringify(error))),
+          ).toEqual({
             operation: "execute",
             status: 200,
             causeClass: "UND_ERR_BODY_TIMEOUT",
@@ -124,7 +128,9 @@ describe("native provider failure diagnostics", () => {
             name: privateText,
             code: privateText,
           });
-          expect(boatProviderFailureSchema.safeParse(unknown).success).toBe(true);
+          expect(
+            Result.isSuccess(Schema.decodeUnknownResult(boatProviderFailureSchema)(unknown)),
+          ).toBe(true);
           expect(Object.hasOwn(unknown, "cause")).toBe(false);
           return true;
         },

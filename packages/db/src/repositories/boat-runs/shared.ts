@@ -4,7 +4,7 @@
  */
 import { boatRunSchema, type BoatRun } from "@sealant/validators";
 import { and, eq, exists, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { SealantDB } from "../../client/service.js";
 import { boatRuns, type BoatRunRow } from "../../schema/boat-runs.js";
@@ -54,7 +54,7 @@ export const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
 // The wallet a run was made in is the account's to read (`boat-wallets.ts`), not the run's.
 export const parsed = ({ boatWallet: _wallet, boatWalletState: _state, ...row }: BoatRunRow) =>
   Effect.try({
-    try: () => boatRunSchema.parse(row),
+    try: () => Schema.decodeUnknownSync(boatRunSchema)(row),
     catch: () => new BoatRunStoreError("invalid-record"),
   });
 

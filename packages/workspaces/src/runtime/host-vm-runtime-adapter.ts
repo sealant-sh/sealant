@@ -43,7 +43,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
-import { z } from "zod";
+import { Result, Schema } from "effect";
 
 import {
   hostVmBaseImageKey,
@@ -133,23 +133,23 @@ export const HOST_VM_DATA_TARGET = "/var/lib/sealant/data";
 export const HOST_VM_CONTROL_TARGET = "/run/sealant";
 const HOST_VM_MAC_VMD_TOKEN_TARGET = "/run/sealant-vmd/token";
 
-const macVmdHealthSchema = z.object({
-  protocolVersion: z.number().int(),
-  version: z.string(),
-  instanceNonce: z.string(),
-  hostIps: z.object({
-    ipv4: z.array(z.string()),
-    ipv6: z.array(z.string()),
+const macVmdHealthSchema = Schema.Struct({
+  protocolVersion: Schema.Int,
+  version: Schema.String,
+  instanceNonce: Schema.String,
+  hostIps: Schema.Struct({
+    ipv4: Schema.Array(Schema.String),
+    ipv6: Schema.Array(Schema.String),
   }),
-  memoryBytes: z.number().nonnegative(),
-  availableMemoryBytes: z.number().nonnegative(),
-  memoryPressure: z.enum(["normal", "warning", "critical"]),
-  diskAvailableImportantBytes: z.number().nonnegative(),
-  workersRunning: z.number().int().nonnegative(),
+  memoryBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  availableMemoryBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  memoryPressure: Schema.Literals(["normal", "warning", "critical"]),
+  diskAvailableImportantBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
+  workersRunning: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 
 /** Health snapshot returned by macOS `sealant-vmd`'s `GET /v1/health`. */
-export type HostVmMacVmdHealth = z.infer<typeof macVmdHealthSchema>;
+export type HostVmMacVmdHealth = typeof macVmdHealthSchema.Type;
 
 /** Configuration for `--vmm-backend mac-vmd` (native Apple Silicon `Virtualization.framework`). */
 export interface HostVmMacVmdOptions {
@@ -190,7 +190,7 @@ export const probeMacVmdHealth = async (options: {
       `macOS sealant-vmd health check failed at ${url} (HTTP ${String(response.status)}).`,
     );
   }
-  return macVmdHealthSchema.parse(await response.json());
+  return Schema.decodeUnknownSync(macVmdHealthSchema)(await response.json());
 };
 
 const mergeHostPublicIps = (
@@ -253,11 +253,11 @@ export interface HostVmStagedLaunch {
   readonly telemetry?: DaemonTelemetry;
 }
 
-const stagedLaunchSchema = z.object({
-  mode: z.enum(["normal", "recover"]),
-  bootEnv: z.record(z.string(), z.string()),
-  secretEnv: z.record(z.string(), z.string()),
-  dockerd: z.boolean(),
+const stagedLaunchSchema = Schema.Struct({
+  mode: Schema.Literals(["normal", "recover"]),
+  bootEnv: Schema.Record(Schema.String, Schema.String),
+  secretEnv: Schema.Record(Schema.String, Schema.String),
+  dockerd: Schema.Boolean,
 });
 
 /** A `host-vm` executor's disks as the run's row records them (`recordHostVmDisk`). */
@@ -550,11 +550,11 @@ type ContainerState =
       readonly error: string;
     };
 
-const containerStateSchema = z.object({
-  Status: z.string(),
-  Running: z.boolean(),
-  ExitCode: z.number().int(),
-  Error: z.string().optional(),
+const containerStateSchema = Schema.Struct({
+  Status: Schema.String,
+  Running: Schema.Boolean,
+  ExitCode: Schema.Int,
+  Error: Schema.optional(Schema.String),
 });
 
 /** Inputs for launching a `sealant-vm-runner` container. */
@@ -673,7 +673,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   async #containerState(name: string): Promise<ContainerState> {
     try {
       const result = await this.#run("docker", ["inspect", "--format", "{{json .State}}", name]);
-      const state = containerStateSchema.parse(JSON.parse(result.stdout));
+      const state = Schema.decodeUnknownSync(containerStateSchema)(JSON.parse(result.stdout));
       return {
         kind: "present",
         running: state.Running,
@@ -1355,7 +1355,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
       }
       throw error;
     }
-    const parsed = stagedLaunchSchema.parse(JSON.parse(text));
+    const parsed = Schema.decodeUnknownSync(stagedLaunchSchema)(JSON.parse(text));
     return { ...parsed, mode: "recover", secretEnv: {}, dockerd: false };
   }
 
@@ -1530,10 +1530,13 @@ export class HostVmRunnerEnded extends Error {
   }
 }
 
-const dieEventSchema = z.object({
-  Action: z.literal("die"),
-  Actor: z.object({
-    Attributes: z.object({ name: z.string(), exitCode: z.string().optional() }).loose(),
+const dieEventSchema = Schema.Struct({
+  Action: Schema.Literal("die"),
+  Actor: Schema.Struct({
+    Attributes: Schema.StructWithRest(
+      Schema.Struct({ name: Schema.String, exitCode: Schema.optional(Schema.String) }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
   }),
 });
 
@@ -1547,9 +1550,9 @@ const parseRunnerDie = (
   } catch {
     return undefined;
   }
-  const parsed = dieEventSchema.safeParse(value);
-  if (!parsed.success) return undefined;
-  const { name, exitCode } = parsed.data.Actor.Attributes;
+  const parsed = Schema.decodeUnknownResult(dieEventSchema)(value);
+  if (Result.isFailure(parsed)) return undefined;
+  const { name, exitCode } = parsed.success.Actor.Attributes;
   if (!name.startsWith(prefix)) return undefined;
   return exitCode !== undefined && /^\d+$/.test(exitCode)
     ? { name, exitCode: Number(exitCode) }
@@ -1560,7 +1563,7 @@ const parseRunnerDie = (
 const readSecretEnv = async (directory: string | undefined): Promise<Record<string, string>> => {
   if (directory === undefined) return {};
   const text = await readFile(joinPath(directory, "env.json"), "utf8");
-  return z.record(z.string(), z.string()).parse(JSON.parse(text));
+  return Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(JSON.parse(text));
 };
 
 /** The worker-staged dotfiles archives (`manifest.json` + `*.tar.gz`), inline, by file name. */

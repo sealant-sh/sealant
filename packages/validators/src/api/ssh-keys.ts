@@ -1,34 +1,36 @@
-import { z } from "zod";
+import { Schema } from "effect";
+
+import { TrimmedNonEmpty } from "../schema.js";
 
 /*
-Browser-safe zod mirrors of the ssh-keys sealant API contract (packages/api-contracts). Used by the
+Browser-safe mirrors of the ssh-keys sealant API contract (packages/api-contracts). Used by the
 web tRPC router + settings UI. Key parsing/fingerprinting itself lives in the Node-only subpath
 `@sealant/validators/ssh-public-key` — the API is the authoritative parser; these schemas only
 shape requests/responses.
 */
 
-export const createSshKeyRequestSchema = z.object({
-  ownerUserId: z.string().trim().min(1),
-  name: z.string().trim().min(1).max(120).optional(),
-  publicKey: z.string().trim().min(1).max(16_384),
+export const createSshKeyRequestSchema = Schema.Struct({
+  ownerUserId: TrimmedNonEmpty,
+  name: Schema.optional(Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  publicKey: Schema.Trim.check(Schema.isMinLength(1), Schema.isMaxLength(16_384)),
 });
 
-export const sshKeyIdParamsSchema = z.object({
-  sshKeyId: z.string().trim().min(1),
+export const sshKeyIdParamsSchema = Schema.Struct({
+  sshKeyId: TrimmedNonEmpty,
 });
 
-export const sshKeySummarySchema = z.object({
-  sshKeyId: z.string(),
-  ownerUserId: z.string(),
-  name: z.string(),
-  algorithm: z.string(),
-  fingerprint: z.string(),
-  createdAt: z.string(),
+export const sshKeySummarySchema = Schema.Struct({
+  sshKeyId: Schema.String,
+  ownerUserId: Schema.String,
+  name: Schema.String,
+  algorithm: Schema.String,
+  fingerprint: Schema.String,
+  createdAt: Schema.String,
 });
 
-export const listSshKeysResponseSchema = z.object({
-  items: z.array(sshKeySummarySchema),
+export const listSshKeysResponseSchema = Schema.Struct({
+  items: Schema.Array(sshKeySummarySchema),
 });
 
-export type SshKeySummary = z.infer<typeof sshKeySummarySchema>;
-export type ListSshKeysResponse = z.infer<typeof listSshKeysResponseSchema>;
+export type SshKeySummary = typeof sshKeySummarySchema.Type;
+export type ListSshKeysResponse = typeof listSshKeysResponseSchema.Type;

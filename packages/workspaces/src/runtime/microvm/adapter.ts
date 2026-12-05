@@ -31,6 +31,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { MicrovmPublication } from "@sealant/validators";
+import { Result, Schema } from "effect";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
@@ -811,7 +812,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           `The agent of MicroVM ${microvmId} refused to restart sealantd in recovery mode (HTTP ${String(response.status)}).`,
         );
       }
-      const answer = agentRecoverResponseSchema.parse(await response.json());
+      const answer = Schema.decodeUnknownSync(agentRecoverResponseSchema)(await response.json());
       if (answer.outcome === "running") {
         return { outcome: "running" };
       }
@@ -1018,7 +1019,9 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       }
       if (response !== undefined) {
         if (response.ok) {
-          const outcome = agentLaunchResponseSchema.parse(await response.json()).outcome;
+          const outcome = Schema.decodeUnknownSync(agentLaunchResponseSchema)(
+            await response.json(),
+          ).outcome;
           void outcome; // "booting" and "already-booted" both continue to readiness.
           return;
         }
@@ -1071,9 +1074,9 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
     if ([200, 503].includes(response.status)) {
       const payload: unknown = await response.json().catch(() => undefined);
-      const parsed = agentHealthResponseSchema.safeParse(payload);
-      if (parsed.success) {
-        return parsed.data;
+      const parsed = Schema.decodeUnknownResult(agentHealthResponseSchema)(payload);
+      if (Result.isSuccess(parsed)) {
+        return parsed.success;
       }
       // A proxy 503 may carry HTML or its own JSON. Without a valid agent body there is no
       // authenticated guest state to fail on. Keep the error sanitized and let readiness retry;

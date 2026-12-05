@@ -7,6 +7,7 @@
 import { randomUUID } from "node:crypto";
 
 import { BOAT_FAILURE_KINDS, type BoatFailureKind } from "@sealant/api-contracts";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { nativeProviderFailureSchema } from "../src/images/boat/command-diagnostics.js";
@@ -74,8 +75,8 @@ const refused = async (
   };
   const result = snapshot
     ? await api.saveSnapshot(
-        boatSandboxIdSchema.parse("bx_23456789"),
-        boatSnapshotNameSchema.parse("sealant-kinds"),
+        Schema.decodeUnknownSync(boatSandboxIdSchema)("bx_23456789"),
+        Schema.decodeUnknownSync(boatSnapshotNameSchema)("sealant-kinds"),
       )
     : await create(api);
   if (result.ok) throw new Error("Boat accepted the call");
@@ -94,7 +95,7 @@ const throughBuild = (error: BoatApiError) =>
       `native-provider-${error.code}`,
       undefined,
       undefined,
-      nativeProviderFailureSchema.parse(error),
+      Schema.decodeUnknownSync(nativeProviderFailureSchema)(error),
     ).message,
   );
 

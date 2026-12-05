@@ -7,7 +7,7 @@ import {
   type BoatExecutionTarget,
   type BoatRunIsolation,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted, Result, Schema } from "effect";
 
 import { AGENT_HEALTH_ROUTE, agentLaunchResponseSchema } from "../../../microvm/agent-contract.js";
 import {
@@ -80,7 +80,7 @@ export const make: Effect.Effect<
       return yield* Effect.fail(new BoatExecutionError("invalid-input"));
     if (phase !== "control") return;
     const material = yield* attempt("invalid-input", () => {
-      const value = envelopeSchema.parse(Redacted.value(payload));
+      const value = Schema.decodeUnknownSync(envelopeSchema)(Redacted.value(payload));
       if (
         new Set(value.pins.credentialVersions.map((pin) => pin.id)).size !==
           value.pins.credentialVersions.length ||
@@ -124,10 +124,12 @@ export const make: Effect.Effect<
       // The agent's "already booted" is this launch, accepted by an earlier push whose reply was
       // lost: adopted, never pushed again. A `{reason}` is no such answer (today's agent refuses
       // no launch that way), so it is never adopted as one.
-      if (boatAgentRefusalSchema.safeParse(reply.body).success)
+      if (Result.isSuccess(Schema.decodeUnknownResult(boatAgentRefusalSchema)(reply.body)))
         return yield* Effect.fail(new BoatExecutionError("invalid-reply"));
     } else {
-      yield* attempt("invalid-reply", () => agentLaunchResponseSchema.parse(reply.body));
+      yield* attempt("invalid-reply", () =>
+        Schema.decodeUnknownSync(agentLaunchResponseSchema)(reply.body),
+      );
     }
     yield* launches.acceptLaunch(id);
     return "running" as const;
@@ -212,7 +214,7 @@ export const make: Effect.Effect<
     // 2. The tunnel: the gateway shook hands and its resolver answers over UDP and TCP.
     const network = yield* guest.call(connection, "network-status");
     const tunnel = yield* attempt("invalid-reply", () =>
-      boatAgentNetworkStatusSchema.parse(network.body),
+      Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(network.body),
     );
     if (!tunnel.configured)
       return yield* Effect.fail(notReady(BOAT_AGENT_NETWORK_ROUTE, "network"));

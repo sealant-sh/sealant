@@ -1,5 +1,6 @@
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 
+import { StrictStruct, TrimmedNonEmpty, Url } from "../schema.js";
 import {
   concreteWorkspaceTargetOsFamilySchema,
   osBuilderCompileInputSchema,
@@ -9,7 +10,7 @@ import {
 } from "./builder.js";
 import { workspaceBlueprintSchema, workspaceCustomizationSchema } from "./workspace-blueprint.js";
 
-const nonEmptyStringSchema = z.string().trim().min(1);
+const nonEmptyStringSchema = TrimmedNonEmpty;
 
 export const buildkitTargetOsFamilySchema = concreteWorkspaceTargetOsFamilySchema;
 
@@ -18,128 +19,152 @@ export const buildkitTargetOsFamilySchema = concreteWorkspaceTargetOsFamilySchem
  * (base image + package manager + package map). "custom" is deliberately NOT here: a custom
  * base image skips distro package installs entirely.
  */
-export const buildkitDistroOsFamilySchema = concreteWorkspaceTargetOsFamilySchema.exclude([
-  "custom",
+export const buildkitDistroOsFamilySchema = concreteWorkspaceTargetOsFamilySchema.pick([
+  "nix",
+  "fedora",
+  "arch",
+  "ubuntu",
 ]);
 
 // "none" is the custom-base mode: no distro package manager — requested packages install through
 // the base image's own detected package manager (apt/apk/dnf/pacman) or fail readable.
-export const buildkitPackageManagerSchema = z.enum(["dnf", "pacman", "nix", "apt", "none"]);
+export const buildkitPackageManagerSchema = Schema.Literals([
+  "dnf",
+  "pacman",
+  "nix",
+  "apt",
+  "none",
+]);
 
-export const buildkitSecretUsePhaseSchema = z.enum(["build", "runtime"]);
-export const buildkitSecretKindSchema = z.enum(["secret", "ssh-key", "ssh-known-hosts"]);
+export const buildkitSecretUsePhaseSchema = Schema.Literals(["build", "runtime"]);
+export const buildkitSecretKindSchema = Schema.Literals(["secret", "ssh-key", "ssh-known-hosts"]);
 
-export const buildkitSecretSchema = z.strictObject({
+export const buildkitSecretSchema = StrictStruct({
   id: nonEmptyStringSchema,
-  kind: buildkitSecretKindSchema.default("secret"),
+  kind: buildkitSecretKindSchema.pipe(Schema.withDecodingDefault(Effect.succeed("secret"))),
   phase: buildkitSecretUsePhaseSchema,
   sourceRef: nonEmptyStringSchema,
 });
 
-export const resolvedImagePackageSchema = z.strictObject({
+export const resolvedImagePackageSchema = StrictStruct({
   requestId: nonEmptyStringSchema,
-  requestedVersion: nonEmptyStringSchema.optional(),
+  requestedVersion: Schema.optional(nonEmptyStringSchema),
   // Empty for a package the catalog installs from a pinned upstream release instead of the
   // family's repositories (mise on Fedora, for one).
-  installPackages: z.array(nonEmptyStringSchema),
+  installPackages: Schema.Array(nonEmptyStringSchema),
 });
 
-export const resolvedDotfilesPlanSchema = z.strictObject({
+export const resolvedDotfilesPlanSchema = StrictStruct({
   sourceId: nonEmptyStringSchema,
-  manager: z.enum(["auto", "chezmoi", "stow", "copy"]),
-  url: z.string().url(),
+  manager: Schema.Literals(["auto", "chezmoi", "stow", "copy"]),
+  url: Url,
   // Absent means the remote's default branch — the clone omits `--branch`.
-  ref: nonEmptyStringSchema.optional(),
-  target: z.enum(["home", "config"]).default("home"),
-  bootstrap: z.boolean().default(true),
-  bootstrapCommand: nonEmptyStringSchema.optional(),
-  applyAt: z.enum(["build", "runtime"]).default("build"),
-  authSecretId: nonEmptyStringSchema.optional(),
-  githubInstallationRepositoryId: nonEmptyStringSchema.optional(),
+  ref: Schema.optional(nonEmptyStringSchema),
+  target: Schema.Literals(["home", "config"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("home")),
+  ),
+  bootstrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  bootstrapCommand: Schema.optional(nonEmptyStringSchema),
+  applyAt: Schema.Literals(["build", "runtime"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("build")),
+  ),
+  authSecretId: Schema.optional(nonEmptyStringSchema),
+  githubInstallationRepositoryId: Schema.optional(nonEmptyStringSchema),
 });
 
-export const resolvedImagePlanSchema = z.strictObject({
+export const resolvedImagePlanSchema = StrictStruct({
   blueprint: workspaceBlueprintSchema,
   osFamily: buildkitTargetOsFamilySchema,
   baseImage: nonEmptyStringSchema,
   packageManager: buildkitPackageManagerSchema,
-  packages: z.array(resolvedImagePackageSchema).default([]),
+  packages: Schema.Array(resolvedImagePackageSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   customization: workspaceCustomizationSchema,
-  dotfiles: resolvedDotfilesPlanSchema.optional(),
-  buildSecrets: z.array(buildkitSecretSchema).default([]),
-  runtimeSecrets: z.array(buildkitSecretSchema).default([]),
-  imageEnv: z.record(z.string(), z.string()).default({}),
-  runtimeEnv: z.record(z.string(), z.string()).default({}),
+  dotfiles: Schema.optional(resolvedDotfilesPlanSchema),
+  buildSecrets: Schema.Array(buildkitSecretSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  runtimeSecrets: Schema.Array(buildkitSecretSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  imageEnv: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  runtimeEnv: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 });
 
-export const buildkitBuildSpecSchema = z.strictObject({
+export const buildkitBuildSpecSchema = StrictStruct({
   contextDirectory: nonEmptyStringSchema,
   containerfilePath: nonEmptyStringSchema,
   imageReference: nonEmptyStringSchema,
-  push: z.boolean().default(true),
-  secrets: z
-    .array(
-      z.strictObject({
-        id: nonEmptyStringSchema,
-        sourceRef: nonEmptyStringSchema,
-      }),
-    )
-    .default([]),
-  buildArgs: z.record(z.string(), z.string()).default({}),
+  push: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  secrets: Schema.Array(
+    StrictStruct({
+      id: nonEmptyStringSchema,
+      sourceRef: nonEmptyStringSchema,
+    }),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  buildArgs: Schema.Record(Schema.String, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 });
 
 export const buildkitOsBuilderCompileInputSchema = osBuilderCompileInputSchema;
 
-export const buildkitOsBuilderCompileResultSchema = osBuilderCompileResultSchema.extend({
-  buildkit: z.strictObject({
+export const buildkitOsBuilderCompileResultSchema = StrictStruct({
+  ...osBuilderCompileResultSchema.fields,
+  buildkit: StrictStruct({
     imagePlan: resolvedImagePlanSchema,
     spec: buildkitBuildSpecSchema,
   }),
 });
 
 export const parseBuildkitBuildSpec = (input: unknown): BuildkitBuildSpec => {
-  return buildkitBuildSpecSchema.parse(input);
+  return Schema.decodeUnknownSync(buildkitBuildSpecSchema)(input);
 };
 
 export const parseResolvedImagePlan = (input: unknown): ResolvedImagePlan => {
-  return resolvedImagePlanSchema.parse(input);
+  return Schema.decodeUnknownSync(resolvedImagePlanSchema)(input);
 };
 
 export const parseBuildkitOsBuilderCompileInput = (
   input: unknown,
 ): BuildkitOsBuilderCompileInput => {
-  return buildkitOsBuilderCompileInputSchema.parse(input);
+  return Schema.decodeUnknownSync(buildkitOsBuilderCompileInputSchema)(input);
 };
 
 export const parseBuildkitOsBuilderCompileResult = (
   input: unknown,
 ): BuildkitOsBuilderCompileResult => {
-  return buildkitOsBuilderCompileResultSchema.parse(input);
+  return Schema.decodeUnknownSync(buildkitOsBuilderCompileResultSchema)(input);
 };
 
-export type BuildkitTargetOsFamily = z.infer<typeof buildkitTargetOsFamilySchema>;
+export type BuildkitTargetOsFamily = typeof buildkitTargetOsFamilySchema.Type;
 
-export type BuildkitDistroOsFamily = z.infer<typeof buildkitDistroOsFamilySchema>;
+export type BuildkitDistroOsFamily = typeof buildkitDistroOsFamilySchema.Type;
 
-export type BuildkitPackageManager = z.infer<typeof buildkitPackageManagerSchema>;
+export type BuildkitPackageManager = typeof buildkitPackageManagerSchema.Type;
 
-export type BuildkitSecretUsePhase = z.infer<typeof buildkitSecretUsePhaseSchema>;
+export type BuildkitSecretUsePhase = typeof buildkitSecretUsePhaseSchema.Type;
 
-export type BuildkitSecretKind = z.infer<typeof buildkitSecretKindSchema>;
+export type BuildkitSecretKind = typeof buildkitSecretKindSchema.Type;
 
-export type BuildkitSecret = z.infer<typeof buildkitSecretSchema>;
+export type BuildkitSecret = typeof buildkitSecretSchema.Type;
 
-export type ResolvedImagePackage = z.infer<typeof resolvedImagePackageSchema>;
+export type ResolvedImagePackage = typeof resolvedImagePackageSchema.Type;
 
-export type ResolvedDotfilesPlan = z.infer<typeof resolvedDotfilesPlanSchema>;
+export type ResolvedDotfilesPlan = typeof resolvedDotfilesPlanSchema.Type;
 
-export type ResolvedImagePlan = z.infer<typeof resolvedImagePlanSchema>;
+export type ResolvedImagePlan = typeof resolvedImagePlanSchema.Type;
 
-export type BuildkitBuildSpec = z.infer<typeof buildkitBuildSpecSchema>;
+export type BuildkitBuildSpec = typeof buildkitBuildSpecSchema.Type;
 
-export type BuildkitOsBuilderCompileInput = z.infer<typeof buildkitOsBuilderCompileInputSchema>;
+export type BuildkitOsBuilderCompileInput = typeof buildkitOsBuilderCompileInputSchema.Type;
 
-export type BuildkitOsBuilderCompileResult = z.infer<typeof buildkitOsBuilderCompileResultSchema>;
+export type BuildkitOsBuilderCompileResult = typeof buildkitOsBuilderCompileResultSchema.Type;
 
 export interface BuildkitOsBuilder extends OsBuilder {
   readonly buildTool: "buildkit";

@@ -14,7 +14,8 @@ import {
   type NativePublicationEvidence,
   type WorkspaceBlueprint,
 } from "@sealant/validators";
-import { z } from "zod";
+import { IsoDateTime, Uuid } from "@sealant/validators/schema";
+import { Effect, Result, Schema, type Types } from "effect";
 
 import { IMAGE_PROBE_PATH, imagePersonLayoutSupport } from "../../buildkit/person-layout.js";
 import { BOAT_AGENT_MANIFEST_FILE } from "../../runtime/boat/agent-contract.js";
@@ -48,77 +49,78 @@ import {
   type VerifiedRuntimeBundle,
 } from "./runtime-bundle.js";
 
-const hashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+const hashSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 /** The agent the image carries, as the receipt records it: the digest every bind request names. */
-const agentEvidenceSchema = z.object({ manifestDigest: hashSchema });
-const identitySchema = z.object({
+const agentEvidenceSchema = Schema.Struct({ manifestDigest: hashSchema });
+const identitySchema = Schema.Struct({
   name: boatSnapshotNameSchema,
   sourceSandboxId: boatSandboxIdSchema,
-  createdAt: z.iso.datetime(),
-  snapshotId: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,256}$/)
-    .optional(),
+  createdAt: IsoDateTime,
+  snapshotId: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,256}$/))),
 });
 const artifactSchema = nativeSnapshotArtifactSchema;
 /** Exact owned saved artifact. Source-and-creation fallback is a checked handle, never a disk digest. */
-export type NativeSnapshotArtifact = z.infer<typeof artifactSchema>;
+export type NativeSnapshotArtifact = typeof artifactSchema.Type;
 
-const allocationIntent = z.object({
-  key: z.uuid(),
-  requestedAt: z.iso.datetime(),
-  requestVersion: z.union([z.literal(1), z.literal(2), z.literal(3)]).default(1),
+const allocationIntent = Schema.Struct({
+  key: Uuid,
+  requestedAt: IsoDateTime,
+  requestVersion: Schema.Union([Schema.Literal(1), Schema.Literal(2), Schema.Literal(3)]).pipe(
+    Schema.withDecodingDefault(Effect.succeed(1)),
+  ),
 });
-const allocationSchema = z.discriminatedUnion("state", [
-  allocationIntent.extend({ state: z.literal("intent") }),
-  allocationIntent.extend({
-    state: z.literal("known"),
+const allocationSchema = Schema.Union([
+  Schema.Struct({ ...allocationIntent.fields, state: Schema.Literal("intent") }),
+  Schema.Struct({
+    ...allocationIntent.fields,
+    state: Schema.Literal("known"),
     id: boatSandboxIdSchema,
-    deletion: boatDeletionIdSchema.optional(),
+    // Written in place once Boat accepts the delete, before the journal is persisted.
+    deletion: Schema.mutableKey(Schema.optional(boatDeletionIdSchema)),
   }),
-  allocationIntent.extend({
-    state: z.literal("deleting"),
+  Schema.Struct({
+    ...allocationIntent.fields,
+    state: Schema.Literal("deleting"),
     id: boatSandboxIdSchema,
-    deletion: boatDeletionIdSchema.optional(),
+    deletion: Schema.mutableKey(Schema.optional(boatDeletionIdSchema)),
   }),
-  allocationIntent.extend({
-    state: z.literal("deleted"),
+  Schema.Struct({
+    ...allocationIntent.fields,
+    state: Schema.Literal("deleted"),
     id: boatSandboxIdSchema,
     deletion: boatDeletionIdSchema,
   }),
 ]);
-const saveIntent = z.object({
+const saveIntent = Schema.Struct({
   name: boatSnapshotNameSchema,
   sourceSandboxId: boatSandboxIdSchema,
-  requestedAt: z.iso.datetime(),
+  requestedAt: IsoDateTime,
 });
-const saveSchema = z.discriminatedUnion("state", [
-  z.object({ state: z.literal("none") }),
-  saveIntent.extend({ state: z.literal("intent") }),
-  saveIntent.extend({ state: z.literal("known"), identity: identitySchema }),
-  saveIntent.extend({ state: z.literal("removed") }),
+const saveSchema = Schema.Union([
+  Schema.Struct({ state: Schema.Literal("none") }),
+  Schema.Struct({ ...saveIntent.fields, state: Schema.Literal("intent") }),
+  Schema.Struct({ ...saveIntent.fields, state: Schema.Literal("known"), identity: identitySchema }),
+  Schema.Struct({ ...saveIntent.fields, state: Schema.Literal("removed") }),
 ]);
-const journalSchema = z.object({
-  version: z.literal(1),
-  owner: z.uuid(),
-  build: z.uuid(),
+const journalSchema = Schema.Struct({
+  version: Schema.Literal(1),
+  owner: Uuid,
+  build: Uuid,
   recipeHash: hashSchema,
   runtime: nativeRuntimeIdentitySchema,
-  receiptHash: hashSchema.optional(),
-  ownership: nativeBuildOwnershipSchema.optional(),
-  evidence: nativePublicationEvidenceSchema.optional(),
-  removal: z.enum(["intent", "complete"]).optional(),
-  failureCode: z
-    .string()
-    .regex(/^native-[a-z_-]+$/)
-    .optional(),
-  commandFailure: nativeCommandFailureSchema.optional(),
-  providerFailure: nativeProviderFailureSchema.optional(),
-  phase: z.enum(["running", "cleanup", "published", "complete"]),
+  receiptHash: Schema.optional(hashSchema),
+  ownership: Schema.optional(nativeBuildOwnershipSchema),
+  evidence: Schema.optional(nativePublicationEvidenceSchema),
+  removal: Schema.optional(Schema.Literals(["intent", "complete"])),
+  failureCode: Schema.optional(Schema.String.check(Schema.isPattern(/^native-[a-z_-]+$/))),
+  commandFailure: Schema.optional(nativeCommandFailureSchema),
+  providerFailure: Schema.optional(nativeProviderFailureSchema),
+  phase: Schema.Literals(["running", "cleanup", "published", "complete"]),
   allocation: allocationSchema,
   save: saveSchema,
 });
-type Journal = z.infer<typeof journalSchema>;
+/** The journal of one build, updated in place as the build moves and persisted after each step. */
+type Journal = Types.Mutable<typeof journalSchema.Type>;
 
 /** One cohesive owner of install, publication, reuse, removal, and interrupted-attempt cleanup. */
 export interface IBoatSnapshotBuilder {
@@ -251,7 +253,7 @@ const awaitProviderResponse = async <T>(
             providerFailureCode(r.error),
             undefined,
             undefined,
-            nativeProviderFailureSchema.parse(r.error),
+            Schema.decodeUnknownSync(nativeProviderFailureSchema)(r.error),
           );
         return r.value;
       }),
@@ -283,10 +285,7 @@ const pause = async (ms: number, signal: AbortSignal) => {
   });
 };
 
-const sameIdentity = (
-  expected: z.infer<typeof identitySchema>,
-  actual: BoatSavedSnapshot,
-): boolean =>
+const sameIdentity = (expected: typeof identitySchema.Type, actual: BoatSavedSnapshot): boolean =>
   expected.name === actual.name &&
   expected.sourceSandboxId === actual.sourceSandboxId &&
   expected.createdAt === actual.createdAt &&
@@ -302,7 +301,7 @@ const identityMismatch = (
   boat: { readonly [F in IdentityField]?: string | undefined },
 ) => {
   const fields = ["name", "sourceSandboxId", "createdAt", "snapshotId"] as const;
-  const differences = nativeIdentityMismatchSchema.safeParse(
+  const differences = Schema.decodeUnknownResult(nativeIdentityMismatchSchema)(
     fields
       .filter((field) => recorded[field] !== boat[field])
       .map((field) => ({ field, recorded: recorded[field] ?? null, boat: boat[field] ?? null })),
@@ -312,7 +311,7 @@ const identityMismatch = (
     undefined,
     undefined,
     undefined,
-    differences.success ? differences.data : undefined,
+    Result.isSuccess(differences) ? differences.success : undefined,
   );
 };
 
@@ -388,7 +387,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   }
 
   async #directoryReady(): Promise<void> {
-    if (!z.uuid().safeParse(this.#options.owner).success)
+    if (!Result.isSuccess(Schema.decodeUnknownResult(Uuid)(this.#options.owner)))
       throw new NativeBuildError("native-invalid-owner");
     await mkdir(this.#directory, { recursive: true, mode: 0o700 });
     const info = await lstat(this.#directory);
@@ -539,7 +538,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   }
 
   async #getSnapshot(
-    name: z.infer<typeof boatSnapshotNameSchema>,
+    name: typeof boatSnapshotNameSchema.Type,
     signal: AbortSignal,
   ): Promise<BoatSavedSnapshot | null> {
     const result = await awaitProviderResponse<BoatSavedSnapshot | null>(async () => {
@@ -580,7 +579,11 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       save.state === "intent" ||
       (save.identity.snapshotId === undefined && found.snapshotId !== undefined)
     ) {
-      journal.save = { ...save, state: "known", identity: identitySchema.parse(found) };
+      journal.save = {
+        ...save,
+        state: "known",
+        identity: Schema.decodeUnknownSync(identitySchema)(found),
+      };
       await persist(path, journal);
     }
     return found;
@@ -605,7 +608,11 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     )
       throw new NativeBuildError("native-snapshot-identity-mismatch");
     if (journal.save.state === "intent") {
-      journal.save = { ...save, state: "known", identity: identitySchema.parse(saved) };
+      journal.save = {
+        ...save,
+        state: "known",
+        identity: Schema.decodeUnknownSync(identitySchema)(saved),
+      };
       await persist(path, journal);
     }
   }
@@ -719,16 +726,16 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       throw new NativeBuildError("native-person-capabilities-unsupported");
     // The manifest the installed image carries is the one the recipe planned: what the bind CLI
     // will compare every bind request against.
-    const manifest = z
-      .object({ digest: hashSchema })
-      .parse(
-        JSON.parse(
-          await command("read-agent-manifest", `/usr/bin/sudo cat ${BOAT_AGENT_MANIFEST_FILE}`),
-        ),
-      );
+    const manifest = Schema.decodeUnknownSync(Schema.Struct({ digest: hashSchema }))(
+      JSON.parse(
+        await command("read-agent-manifest", `/usr/bin/sudo cat ${BOAT_AGENT_MANIFEST_FILE}`),
+      ),
+    );
     if (manifest.digest !== recipe.agentManifestDigest)
       throw new NativeBuildError("native-agent-manifest-mismatch");
-    const agent = agentEvidenceSchema.parse({ manifestDigest: manifest.digest });
+    const agent = Schema.decodeUnknownSync(agentEvidenceSchema)({
+      manifestDigest: manifest.digest,
+    });
     const receipt =
       JSON.stringify({
         version: 4,
@@ -752,9 +759,12 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       "install-receipt",
       `/usr/bin/sudo install -D -m600 ${quote(stage + "/receipt.json")} /etc/sealant/native-receipt.json\necho '${receiptHash}  /etc/sealant/native-receipt.json' | /usr/bin/sudo sha256sum -c - >/dev/null\nls -d ${quote(stage)}\nrm -rf ${quote(stage)}`,
     );
-    const capabilities = z
-      .object({ supports: z.array(z.string()), daemonVersion: z.string().optional() })
-      .safeParse(probe.sealantd);
+    const capabilities = Schema.decodeUnknownResult(
+      Schema.Struct({
+        supports: Schema.Array(Schema.String),
+        daemonVersion: Schema.optional(Schema.String),
+      }),
+    )(probe.sealantd);
     return {
       receiptHash,
       receipt,
@@ -762,7 +772,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       runtime: recipe.runtime,
       recipeHash: recipe.hash,
       assetsHash: recipe.assetsHash,
-      daemonRecovery: capabilities.success
+      daemonRecovery: Result.isSuccess(capabilities)
         ? sealantdHasRecoveryBoot(recipe.runtime.source, []) === true
           ? "supported"
           : "unsupported"
@@ -801,13 +811,15 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     const ownership =
       input.ownership === undefined
         ? undefined
-        : nativeBuildOwnershipSchema.safeParse(input.ownership);
+        : Result.getOrUndefined(
+            Schema.decodeUnknownResult(nativeBuildOwnershipSchema)(input.ownership),
+          );
     if (
-      ownership !== undefined &&
-      (!ownership.success ||
-        ownership.data.key.recipeHash !== recipe.hash ||
-        ownership.data.key.assetsHash !== recipe.assetsHash ||
-        !isDeepStrictEqual(ownership.data.key.runtime, recipe.runtime))
+      input.ownership !== undefined &&
+      (ownership === undefined ||
+        ownership.key.recipeHash !== recipe.hash ||
+        ownership.key.assetsHash !== recipe.assetsHash ||
+        !isDeepStrictEqual(ownership.key.runtime, recipe.runtime))
     )
       return { ok: false, error: new NativeBuildError("native-build-ownership-mismatch") };
     if (input.previous !== undefined) {
@@ -830,7 +842,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         }
       }
     }
-    const build = ownership?.success ? ownership.data.buildId : randomUUID();
+    const build = ownership === undefined ? randomUUID() : ownership.buildId;
     const path = join(this.#directory, build + ".json");
     let unlock: (() => Promise<void>) | undefined;
     let journal: Journal | undefined;
@@ -874,13 +886,13 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         build,
         recipeHash: recipe.hash,
         runtime: recipe.runtime,
-        ...(ownership?.success ? { ownership: ownership.data } : {}),
+        ...(ownership === undefined ? {} : { ownership }),
         phase: "running",
         allocation: {
           state: "intent",
           key: randomUUID(),
           requestedAt: new Date().toISOString(),
-          requestVersion: ownership?.success ? 3 : 2,
+          requestVersion: ownership === undefined ? 2 : 3,
         },
         save: { state: "none" },
       };
@@ -905,7 +917,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       ]);
       attempt.receiptHash = installed.receiptHash;
       attempt.evidence = installed;
-      const name = boatSnapshotNameSchema.parse(
+      const name = Schema.decodeUnknownSync(boatSnapshotNameSchema)(
         `sealant-dev-boat-stream-${build.replaceAll("-", "")}`,
       );
       attempt.save = {
@@ -925,7 +937,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       input.onProgress?.("cleaning");
       await this.#deleteScratch(attempt, path, this.#signal(true));
       if (signal.aborted) throw new NativeBuildError("native-interrupted");
-      const artifact = artifactSchema.parse({
+      const artifact = Schema.decodeUnknownSync(artifactSchema)({
         kind: "boat-saved-snapshot",
         owner: attempt.owner,
         build,
@@ -1014,19 +1026,19 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
       !isDeepStrictEqual(evidence.runtime, journal.runtime)
     )
       throw new NativeBuildError("native-publication-evidence-mismatch");
-    const receipt = z
-      .object({
-        version: z.literal(4),
+    const receipt = Schema.decodeUnknownSync(
+      Schema.Struct({
+        version: Schema.Literal(4),
         agent: agentEvidenceSchema,
-        owner: z.uuid(),
-        build: z.uuid(),
+        owner: Uuid,
+        build: Uuid,
         recipeHash: hashSchema,
         assetsHash: hashSchema,
         runtime: nativeRuntimeIdentitySchema,
-        probe: z.unknown(),
-        ownership: nativeBuildOwnershipSchema.optional(),
-      })
-      .parse(JSON.parse(evidence.receipt));
+        probe: Schema.Unknown,
+        ownership: Schema.optional(nativeBuildOwnershipSchema),
+      }),
+    )(JSON.parse(evidence.receipt));
     if (
       receipt.owner !== journal.owner ||
       receipt.build !== journal.build ||
@@ -1044,7 +1056,12 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     try {
       file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     } catch (error) {
-      if (missing && z.object({ code: z.literal("ENOENT") }).safeParse(error).success)
+      if (
+        missing &&
+        Result.isSuccess(
+          Schema.decodeUnknownResult(Schema.Struct({ code: Schema.Literal("ENOENT") }))(error),
+        )
+      )
         return undefined;
       throw error;
     }
@@ -1058,7 +1075,9 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         (info.mode & 0o077) !== 0
       )
         throw new NativeBuildError("native-unsafe-journal");
-      const journal = journalSchema.parse(JSON.parse(await file.readFile("utf8")));
+      const journal = Schema.decodeUnknownSync(journalSchema)(
+        JSON.parse(await file.readFile("utf8")),
+      );
       if (
         journal.owner !== this.#options.owner ||
         path !== join(this.#directory, journal.build + ".json")
@@ -1087,7 +1106,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
         journal.evidence === undefined
       )
         throw new NativeBuildError("native-publication-incomplete");
-      const artifact = artifactSchema.parse({
+      const artifact = Schema.decodeUnknownSync(artifactSchema)({
         kind: "boat-saved-snapshot",
         owner: journal.owner,
         build: journal.build,
@@ -1120,7 +1139,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   ): Promise<NativeResult<NativeBuildRecovery>> {
     let unlock: (() => Promise<void>) | undefined;
     try {
-      const parsed = nativeBuildOwnershipSchema.parse(ownership);
+      const parsed = Schema.decodeUnknownSync(nativeBuildOwnershipSchema)(ownership);
       await this.#directoryReady();
       const path = join(this.#directory, parsed.buildId + ".json");
       unlock = await lockAttempt(path);
@@ -1199,7 +1218,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
     try {
       if (this.#options.runtimeBundle === undefined)
         throw new NativeBuildError("native-runtime-bundle-required");
-      const artifact = artifactSchema.parse(input.previous);
+      const artifact = Schema.decodeUnknownSync(artifactSchema)(input.previous);
       if (artifact.owner !== this.#options.owner)
         throw new NativeBuildError("native-owner-mismatch");
       await this.#ownedArtifact(artifact);
@@ -1228,7 +1247,7 @@ export class BoatSnapshotBuilder implements IBoatSnapshotBuilder {
   async remove(input: NativeSnapshotArtifact): Promise<NativeResult<"deleted" | "absent">> {
     let unlock: (() => Promise<void>) | undefined;
     try {
-      const artifact = artifactSchema.parse(input);
+      const artifact = Schema.decodeUnknownSync(artifactSchema)(input);
       if (artifact.owner !== this.#options.owner)
         throw new NativeBuildError("native-owner-mismatch");
       await this.#directoryReady();

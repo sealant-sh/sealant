@@ -51,7 +51,7 @@ const spec = (overrides: Partial<Record<keyof ResourceInstanceSpec, unknown>> = 
 
 /** The spec a create stores: `resources` is its `runtime.resources`, `family` its runtime. */
 const storedSpec = (options: { resources?: "none"; family?: "boat" | "docker" } = {}) =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: {
       workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
     },

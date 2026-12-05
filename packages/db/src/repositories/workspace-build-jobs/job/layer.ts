@@ -1,6 +1,6 @@
 import { nativeImageScopeSchema } from "@sealant/validators";
 import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import {
@@ -37,7 +37,11 @@ export const make: Effect.Effect<WorkspaceBuildJobRepo["Service"], never, Sealan
                 requestPayload: input.requestPayload,
                 ...(input.imageScope === undefined
                   ? {}
-                  : { imageScope: nativeImageScopeSchema.parse(input.imageScope) }),
+                  : {
+                      imageScope: Schema.decodeUnknownSync(nativeImageScopeSchema)(
+                        input.imageScope,
+                      ),
+                    }),
                 ...(input.secretEnvSealed === undefined
                   ? {}
                   : { secretEnvSealed: input.secretEnvSealed }),

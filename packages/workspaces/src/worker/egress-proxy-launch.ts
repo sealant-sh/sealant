@@ -14,7 +14,7 @@ import {
   workspaceNetworkPolicySchema,
   type WorkspaceBlueprint,
 } from "@sealant/validators";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 
 import type { EffectRunner } from "../effect-runner.js";
 import type { EgressProxyLaunch } from "../runtime/egress-proxy-orchestrator.js";
@@ -37,10 +37,18 @@ export const withPinnedEgressPolicy = (
     // Parsed like any spec: a stored row that no longer meets the rules fails the launch.
     ...(pinned.networkPolicy === null
       ? {}
-      : { networkPolicy: workspaceNetworkPolicySchema.parse(pinned.networkPolicy) }),
+      : {
+          networkPolicy: Schema.decodeUnknownSync(workspaceNetworkPolicySchema)(
+            pinned.networkPolicy,
+          ),
+        }),
     ...(pinned.brokeredSecrets.length === 0
       ? {}
-      : { brokeredSecrets: workspaceBrokeredSecretsSchema.parse(pinned.brokeredSecrets) }),
+      : {
+          brokeredSecrets: Schema.decodeUnknownSync(workspaceBrokeredSecretsSchema)(
+            pinned.brokeredSecrets,
+          ),
+        }),
   };
 };
 

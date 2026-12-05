@@ -16,7 +16,7 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import { vi } from "vitest";
 
 import {
@@ -72,13 +72,13 @@ const provideAccounts = (
     Layer.succeed(ConnectedAccountBindingRepo, fakeService(stub)),
   );
 
-const codexBlueprint: NewWorkspace = newWorkspaceSchema.parse({
+const codexBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
   sources: { workspace: { url: "https://github.com/example/repo.git" } },
   harness: { id: "opencode" },
   runtime: { credentialRefs: [{ provider: "codex", ref: "connected-account:cacc_codex" }] },
 });
 
-const noCodexBlueprint: NewWorkspace = newWorkspaceSchema.parse({
+const noCodexBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
   sources: { workspace: { url: "https://github.com/example/repo.git" } },
   harness: { id: "opencode" },
 });

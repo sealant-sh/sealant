@@ -7,7 +7,7 @@ import {
   type PackageResolutionStatus,
   type PackageTargetOs,
 } from "@sealant/validators";
-import { Effect, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 import {
   CATALOG_OS_FAMILIES,
@@ -244,7 +244,7 @@ const buildCatalogResolution = (input: {
 }): PackageResolution => {
   const expiresAt = new Date(input.now.getTime() + 1000 * 60 * 60 * 24 * 30);
 
-  return packageResolutionSchema.parse({
+  return Schema.decodeUnknownSync(packageResolutionSchema)({
     requested: input.requested,
     normalized: input.normalized,
     status: Object.keys(input.entry.targets).length === 0 ? "unsupported" : "resolved",
@@ -384,7 +384,7 @@ const buildRepologyResolution = (input: {
       (status === "resolved" || isResolvedAcrossAllTargets ? defaultTtlMs : shortTtlMs),
   );
 
-  return packageResolutionSchema.parse({
+  return Schema.decodeUnknownSync(packageResolutionSchema)({
     requested: input.requested,
     normalized: input.normalized,
     status,
@@ -591,7 +591,7 @@ const repologyError = (operation: string, target: string, cause: unknown): Packa
 const invalidResolution = (requested: string, normalized: string, now: Date): PackageResolution => {
   const expiresAt = new Date(now.getTime() + 1000 * 60 * 60);
 
-  return packageResolutionSchema.parse({
+  return Schema.decodeUnknownSync(packageResolutionSchema)({
     requested,
     normalized,
     status: "invalid",
@@ -607,8 +607,8 @@ const invalidResolution = (requested: string, normalized: string, now: Date): Pa
  * Parses cache payloads and returns typed resolutions when payload data is valid.
  */
 const parseCachedResolution = (payload: unknown): PackageResolution | null => {
-  const parsed = packageResolutionSchema.safeParse(payload);
-  return parsed.success ? parsed.data : null;
+  const parsed = Schema.decodeUnknownResult(packageResolutionSchema)(payload);
+  return Result.isSuccess(parsed) ? parsed.success : null;
 };
 
 export const createPackageStandardizer = (
@@ -712,5 +712,5 @@ export const createPackageStandardizer = (
 };
 
 export const parsePackageResolution = (input: unknown): PackageResolution => {
-  return packageResolutionSchema.parse(input);
+  return Schema.decodeUnknownSync(packageResolutionSchema)(input);
 };

@@ -18,7 +18,7 @@ import {
   BoatTunnelRepoLayer,
 } from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
-import { Clock, Effect, Exit, Layer, Ref, Result } from "effect";
+import { Clock, Effect, Exit, Layer, Ref, Result, Schema } from "effect";
 
 import { BoatResourcesHost } from "../../../worker/boat-resources/service.js";
 import type { BoatDeletion } from "../api.js";
@@ -387,9 +387,9 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           const recorded = saved.deletionOperationId;
           yield* Ref.set(progress, "recorded");
           return yield* Effect.gen(function* () {
-            const id = boatDeletionIdSchema.safeParse(recorded);
-            if (!id.success) return yield* Effect.fail("held" as const);
-            const operation = yield* call(() => provider.api.getDeletion(id.data));
+            const id = Schema.decodeUnknownResult(boatDeletionIdSchema)(recorded);
+            if (Result.isFailure(id)) return yield* Effect.fail("held" as const);
+            const operation = yield* call(() => provider.api.getDeletion(id.success));
             if (operation.id !== recorded) return yield* Effect.fail("held" as const);
             return yield* follow(saved, operation, progress);
           }).pipe(orAbsent(saved));
@@ -401,8 +401,8 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           return yield* Effect.fail(
             presence.reason === "foreign" ? ("held" as const) : ("unavailable" as const),
           );
-        const sandbox = boatSandboxIdSchema.safeParse(presence.sandbox.id);
-        if (!sandbox.success || sandbox.data !== saved.sandboxId)
+        const sandbox = Schema.decodeUnknownResult(boatSandboxIdSchema)(presence.sandbox.id);
+        if (Result.isFailure(sandbox) || sandbox.success !== saved.sandboxId)
           return yield* Effect.fail("held" as const);
         // 4. Authorize, before any fence is written: a run that is not stopping is never touched,
         // and a VM a daemon may have run on is deleted only for a caller that holds what
@@ -426,7 +426,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         if (claimed === undefined) return yield* awaitClaimant(saved);
         // 7. DELETE. The operation id is recorded before waiting, so a crash mid-wait polls it.
         // From here on another observer may commit Boat's 404 at any point.
-        return yield* call(() => provider.api.deleteSandbox(sandbox.data)).pipe(
+        return yield* call(() => provider.api.deleteSandbox(sandbox.success)).pipe(
           // The request ended without Boat's answer: the next call may ask again at once, after
           // reading the exact owned VM from Boat. A claim that could not be given up lapses.
           // On any end without an answer, a defect or an interruption too.
@@ -526,7 +526,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           "publication",
           catalog
             .release(
-              nativeArtifactConsumerSchema.parse({
+              Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
                 runId: run.runId,
                 runtimeInstanceId: run.runId,
               }),

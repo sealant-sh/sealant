@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 import { newWorkspaceSchema } from "@sealant/validators";
+import { Schema } from "effect";
 import { expect, it } from "vitest";
 
 import { nativeWorkspaceInstallation } from "../../buildkit/buildkit-builder.js";
@@ -72,7 +73,7 @@ it("resolves the project's Ubuntu catalog packages inside the actual native boot
   if (sources.length > 0)
     await annotate(`Ubuntu archive unreachable; resolved from ${archive.url}`);
   const base = createWorkspaceBuildSpec();
-  const spec = newWorkspaceSchema.parse({
+  const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
     ...base,
     target: {
       os: { family: "ubuntu", mode: "prefer" },

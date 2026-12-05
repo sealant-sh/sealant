@@ -35,7 +35,6 @@ import {
 } from "@sealant/validators";
 import { Arbitrary, Effect, Layer, Logger, Result, Schema } from "effect";
 import { beforeAll, describe, expect } from "vitest";
-import { z } from "zod";
 
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { boatFailureInMessage } from "../../runtime/boat/failure.js";
@@ -87,7 +86,10 @@ const consumer = (db: DB, owner: string) =>
   Effect.gen(function* () {
     const runId = randomUUID();
     yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: owner });
-    return nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId });
+    return Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+      runId,
+      runtimeInstanceId: runId,
+    });
   });
 const prepare = (db: DB) =>
   Effect.gen(function* () {
@@ -977,7 +979,7 @@ describe.skipIf(!enabled)("native publication ownership in migrated disposable P
           const f = yield* prepare(db);
           const entries: Array<{
             id: string;
-            pin: ReturnType<typeof nativeArtifactConsumerSchema.parse>;
+            pin: typeof nativeArtifactConsumerSchema.Type;
           }> = [];
           for (let index = 0; index < 12; index++) {
             const spec = {
@@ -1276,10 +1278,11 @@ describe.skipIf(!enabled)("native publication ownership in migrated disposable P
               const path = join(f.root, ready.snapshot.build + ".json");
               const journal = yield* Effect.promise(async () => {
                 const contents: unknown = JSON.parse(await readFile(path, "utf8"));
-                return z
-                  .object({ ownership: nativeBuildOwnershipSchema })
-                  .passthrough()
-                  .parse(contents);
+                return Schema.decodeUnknownSync(
+                  Schema.StructWithRest(Schema.Struct({ ownership: nativeBuildOwnershipSchema }), [
+                    Schema.Record(Schema.String, Schema.Unknown),
+                  ]),
+                )(contents);
               });
               yield* Effect.promise(() =>
                 writeFile(path, JSON.stringify({ ...journal, phase: "running" })),

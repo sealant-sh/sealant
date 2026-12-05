@@ -15,8 +15,8 @@ import {
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
-import { Effect } from "effect";
-import { z } from "zod";
+import { NonEmpty } from "@sealant/validators/schema";
+import { Effect, Result, Schema } from "effect";
 
 import type { CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
@@ -29,69 +29,71 @@ import {
   type IssuedDeletionSettlement,
 } from "./capture-drain.js";
 
-const storedStatusSchema = z.object({
-  epoch: z.number(),
-  worktreeId: z.string(),
-  headN: z.number().optional(),
-  pending: z.number(),
-  stagedBytes: z.number(),
-  uploadedObjects: z.number(),
-  uploadedBytes: z.number(),
-  registered: z.number(),
-  fenced: z.boolean(),
-  paused: z.boolean(),
-  lastSnapUnixMs: z.number().optional(),
-  refused: z.array(z.enum(["small", "bulk"])).default([]),
-  complete: z.boolean().optional(),
-  incompleteReason: z.string().optional(),
-  pendingBytes: z.number().optional(),
-  pendingBulk: z.number().optional(),
-  unreadable: z.number().optional(),
-  carried: z.number().optional(),
-  unreadablePaths: z.array(z.string()).optional(),
-  registerRefused: z.string().optional(),
-  registerRefusedN: z.number().optional(),
-  registerMissing: z.array(z.string()).optional(),
-  registerRefusals: z.number().optional(),
-  repairing: z.boolean().optional(),
-  bulkBuilding: z.boolean().optional(),
-  snaps: z
-    .array(
-      z.object({
-        class: z.enum(["small", "bulk"]),
-        snapsFailed: z.number(),
-        lastSnapError: z.string().optional(),
-        snapFailingSinceUnixMs: z.number().optional(),
+const storedStatusSchema = Schema.Struct({
+  epoch: Schema.Finite,
+  worktreeId: Schema.String,
+  headN: Schema.optional(Schema.Finite),
+  pending: Schema.Finite,
+  stagedBytes: Schema.Finite,
+  uploadedObjects: Schema.Finite,
+  uploadedBytes: Schema.Finite,
+  registered: Schema.Finite,
+  fenced: Schema.Boolean,
+  paused: Schema.Boolean,
+  lastSnapUnixMs: Schema.optional(Schema.Finite),
+  refused: Schema.Array(Schema.Literals(["small", "bulk"])).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  complete: Schema.optional(Schema.Boolean),
+  incompleteReason: Schema.optional(Schema.String),
+  pendingBytes: Schema.optional(Schema.Finite),
+  pendingBulk: Schema.optional(Schema.Finite),
+  unreadable: Schema.optional(Schema.Finite),
+  carried: Schema.optional(Schema.Finite),
+  unreadablePaths: Schema.optional(Schema.Array(Schema.String)),
+  registerRefused: Schema.optional(Schema.String),
+  registerRefusedN: Schema.optional(Schema.Finite),
+  registerMissing: Schema.optional(Schema.Array(Schema.String)),
+  registerRefusals: Schema.optional(Schema.Finite),
+  repairing: Schema.optional(Schema.Boolean),
+  bulkBuilding: Schema.optional(Schema.Boolean),
+  snaps: Schema.optional(
+    Schema.Array(
+      Schema.Struct({
+        class: Schema.Literals(["small", "bulk"]),
+        snapsFailed: Schema.Finite,
+        lastSnapError: Schema.optional(Schema.String),
+        snapFailingSinceUnixMs: Schema.optional(Schema.Finite),
       }),
-    )
-    .optional(),
-  lastSnapError: z.string().optional(),
-  snapFailingSinceUnixMs: z.number().optional(),
-  snapsFailed: z.number().optional(),
-  origin: z
-    .object({
-      epoch: z.number(),
-      launch: z.string().min(1),
-      bootId: z.string().min(1),
-      bootGeneration: z.number(),
-      observation: z.number(),
-      headN: z.number().optional(),
-    })
-    .optional(),
-  overdue: z
-    .object({
-      step: z.string().min(1),
-      startedUnixMs: z.number(),
-      runningMs: z.number(),
-      boundMs: z.number(),
-    })
-    .optional(),
+    ),
+  ),
+  lastSnapError: Schema.optional(Schema.String),
+  snapFailingSinceUnixMs: Schema.optional(Schema.Finite),
+  snapsFailed: Schema.optional(Schema.Finite),
+  origin: Schema.optional(
+    Schema.Struct({
+      epoch: Schema.Finite,
+      launch: NonEmpty,
+      bootId: NonEmpty,
+      bootGeneration: Schema.Finite,
+      observation: Schema.Finite,
+      headN: Schema.optional(Schema.Finite),
+    }),
+  ),
+  overdue: Schema.optional(
+    Schema.Struct({
+      step: NonEmpty,
+      startedUnixMs: Schema.Finite,
+      runningMs: Schema.Finite,
+      boundMs: Schema.Finite,
+    }),
+  ),
 });
 
 /** A stored status back into a report; a row of an unknown shape reads as none. */
 export const captureStatusFromStored = (stored: unknown): CaptureFlushReport | undefined => {
-  const parsed = storedStatusSchema.safeParse(stored);
-  return parsed.success ? parsed.data : undefined;
+  const parsed = Schema.decodeUnknownResult(storedStatusSchema)(stored);
+  return Result.isSuccess(parsed) ? parsed.success : undefined;
 };
 
 /** The unsaved answers no later one covers (review 9 #4); one that cannot be read is flagged. */

@@ -1,6 +1,6 @@
 import { workspacePublicationSchema } from "@sealant/validators";
 import { and, asc, eq, gte, inArray, lte, or, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { workspaceBuildJobs } from "../../../schema.js";
@@ -144,7 +144,9 @@ export const make: Effect.Effect<WorkspaceBuildJobStateRepo["Service"], never, S
                 ...(input.publication === undefined
                   ? {}
                   : {
-                      publication: workspacePublicationSchema.parse(input.publication),
+                      publication: Schema.decodeUnknownSync(workspacePublicationSchema)(
+                        input.publication,
+                      ),
                       publicationId: input.publication.publicationId,
                     }),
                 publishedReference:

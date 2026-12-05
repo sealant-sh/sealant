@@ -4,6 +4,7 @@
  * against the real row, so a new column cannot be missed.
  */
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
+import { Schema } from "effect";
 
 import type {
   AccessToken,
@@ -26,7 +27,7 @@ import type {
 
 /** The smallest valid spec whose workspace comes from a git repository or a capture session. */
 export const sourceSpec = (kind: "git" | "capture"): NewWorkspace =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: {
       workspace:
         kind === "capture"

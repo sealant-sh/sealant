@@ -20,8 +20,7 @@
     "@sealant/workspaces": "workspace:*",
     "effect": "catalog:",
     "ssh2": "^1.17.0",
-    "ws": "catalog:",
-    "zod": "catalog:"
+    "ws": "catalog:"
   },
   "devDependencies": {
     "@bufbuild/protobuf": "^2.12.0",

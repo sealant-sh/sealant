@@ -3,8 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 
 import type { ResourceInstanceRecord, ResourceWorkspaceLink } from "@sealant/db";
 import { boatExecutionTargetSchema, type BoatExecutionTarget } from "@sealant/validators";
-import { Effect, Redacted } from "effect";
-import { z } from "zod";
+import { Ipv4, StrictStruct } from "@sealant/validators/schema";
+import { Effect, Redacted, Schema } from "effect";
 
 import {
   createDockerCommandRunner,
@@ -17,79 +17,87 @@ import { desiredAttachments } from "./reach.js";
 const OWNER = "sealant.boat-tunnel";
 const CONFIG = "sealant.boat-tunnel-config";
 const PROGRAM = "/usr/local/lib/sealant/gateway.py";
-const key = z
-  .string()
-  .regex(/^[A-Za-z0-9+/]{43}=$/)
-  .refine((value) => {
+const key = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9+/]{43}=$/),
+  Schema.makeFilter((value) => {
     const bytes = Buffer.from(value, "base64");
     return (
-      bytes.length === 32 && bytes.some((byte) => byte !== 0) && bytes.toString("base64") === value
+      (bytes.length === 32 &&
+        bytes.some((byte) => byte !== 0) &&
+        bytes.toString("base64") === value) ||
+      "Invalid input"
     );
-  });
-const image = z.string().regex(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/);
-const port = z.number().int().min(1).max(65535);
+  }),
+);
+const image = Schema.String.check(Schema.isPattern(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/));
+const port = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65535));
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 /** What labels a gateway and its networks as one execution's: a digest of its whole target. */
 export const boatTunnelBinding = (target: BoatExecutionTarget) =>
-  hash(JSON.stringify(boatExecutionTargetSchema.parse(target)));
+  hash(JSON.stringify(Schema.decodeUnknownSync(boatExecutionTargetSchema)(target)));
 const bindingOf = boatTunnelBinding;
-const networkSchema = z.object({
-  Driver: z.literal("bridge"),
-  Internal: z.boolean(),
-  Labels: z.record(z.string(), z.string()),
-  IPAM: z.object({
-    Config: z.array(z.object({ Subnet: z.string(), Gateway: z.string() })).length(1),
-  }),
-  Containers: z.record(z.string(), z.object({ Name: z.string() })).default({}),
-});
-const containerSchema = z.object({
-  Id: z.string().regex(/^[a-f0-9]{64}$/),
-  Image: z.string(),
-  Config: z.object({
-    Labels: z.record(z.string(), z.string()),
-    User: z.string(),
-    Entrypoint: z.array(z.string()),
-    Cmd: z.array(z.string()),
-  }),
-  State: z.object({ Running: z.boolean(), StartedAt: z.string() }),
-  HostConfig: z.object({
-    Privileged: z.boolean(),
-    ReadonlyRootfs: z.boolean(),
-    CapAdd: z.array(z.string()),
-    CapDrop: z.array(z.string()),
-    SecurityOpt: z.array(z.string()),
-    Memory: z.number(),
-    NanoCpus: z.number(),
-    PidsLimit: z.number(),
-    RestartPolicy: z.object({ Name: z.string() }),
-    Tmpfs: z.record(z.string(), z.string()),
-    PortBindings: z.record(
-      z.string(),
-      z.array(z.object({ HostIp: z.string(), HostPort: z.string() })),
+const networkSchema = Schema.Struct({
+  Driver: Schema.Literal("bridge"),
+  Internal: Schema.Boolean,
+  Labels: Schema.Record(Schema.String, Schema.String),
+  IPAM: Schema.Struct({
+    Config: Schema.Array(Schema.Struct({ Subnet: Schema.String, Gateway: Schema.String })).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(1),
     ),
-    Sysctls: z.record(z.string(), z.string()),
-    Binds: z.array(z.string()).nullable(),
-    NetworkMode: z.string(),
-    PidMode: z.string(),
-    IpcMode: z.string(),
   }),
-  Mounts: z.array(z.object({ Type: z.string(), Destination: z.string() })),
-  NetworkSettings: z.object({ Networks: z.record(z.string(), z.unknown()) }),
+  Containers: Schema.Record(Schema.String, Schema.Struct({ Name: Schema.String })).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
 });
-const statusSchema = z.strictObject({
-  format: z.literal("sealant-resource-gateway-status-v1"),
-  config: z.strictObject({
-    format: z.literal("sealant-resource-tunnel-v1"),
-    binding: z.string().regex(/^[a-f0-9]{64}$/),
+const containerSchema = Schema.Struct({
+  Id: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  Image: Schema.String,
+  Config: Schema.Struct({
+    Labels: Schema.Record(Schema.String, Schema.String),
+    User: Schema.String,
+    Entrypoint: Schema.Array(Schema.String),
+    Cmd: Schema.Array(Schema.String),
+  }),
+  State: Schema.Struct({ Running: Schema.Boolean, StartedAt: Schema.String }),
+  HostConfig: Schema.Struct({
+    Privileged: Schema.Boolean,
+    ReadonlyRootfs: Schema.Boolean,
+    CapAdd: Schema.Array(Schema.String),
+    CapDrop: Schema.Array(Schema.String),
+    SecurityOpt: Schema.Array(Schema.String),
+    Memory: Schema.Finite,
+    NanoCpus: Schema.Finite,
+    PidsLimit: Schema.Finite,
+    RestartPolicy: Schema.Struct({ Name: Schema.String }),
+    Tmpfs: Schema.Record(Schema.String, Schema.String),
+    PortBindings: Schema.Record(
+      Schema.String,
+      Schema.Array(Schema.Struct({ HostIp: Schema.String, HostPort: Schema.String })),
+    ),
+    Sysctls: Schema.Record(Schema.String, Schema.String),
+    Binds: Schema.NullOr(Schema.Array(Schema.String)),
+    NetworkMode: Schema.String,
+    PidMode: Schema.String,
+    IpcMode: Schema.String,
+  }),
+  Mounts: Schema.Array(Schema.Struct({ Type: Schema.String, Destination: Schema.String })),
+  NetworkSettings: Schema.Struct({ Networks: Schema.Record(Schema.String, Schema.Unknown) }),
+});
+const statusSchema = StrictStruct({
+  format: Schema.Literal("sealant-resource-gateway-status-v1"),
+  config: StrictStruct({
+    format: Schema.Literal("sealant-resource-tunnel-v1"),
+    binding: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
     publicKey: key,
     peerKey: key,
-    subnet: z.string(),
-    bridge: z.string(),
+    subnet: Schema.String,
+    bridge: Schema.String,
   }),
-  gateway: z.literal("100.127.255.253"),
-  client: z.literal("100.127.255.254"),
-  dns: z.literal("udp-and-tcp"),
-  peerHandshake: z.literal("unverified"),
+  gateway: Schema.Literal("100.127.255.253"),
+  client: Schema.Literal("100.127.255.254"),
+  dns: Schema.Literal("udp-and-tcp"),
+  peerHandshake: Schema.Literal("unverified"),
 });
 
 /** Safe failure codes never contain Docker argv, request bodies or WireGuard key material. */
@@ -135,7 +143,7 @@ export interface BoatTunnel {
 
 /** One stable Docker gateway name per deployment and run, outside the workspace exit watcher. */
 export const boatTunnelName = (target: BoatExecutionTarget): string => {
-  const parsed = boatExecutionTargetSchema.parse(target);
+  const parsed = Schema.decodeUnknownSync(boatExecutionTargetSchema)(target);
   return `boat-tunnel-${hash(JSON.stringify([parsed.deploymentId, parsed.runId])).slice(0, 32)}`;
 };
 
@@ -247,7 +255,7 @@ export class DockerBoatTunnel implements BoatTunnel {
     return result.stdout.split("\n").includes(name);
   }
   private async network(name: string) {
-    return networkSchema.parse(
+    return Schema.decodeUnknownSync(networkSchema)(
       JSON.parse((await this.run(["network", "inspect", "--format", "{{json .}}", name])).stdout),
     );
   }
@@ -256,12 +264,16 @@ export class DockerBoatTunnel implements BoatTunnel {
     const raw: unknown = JSON.parse(
       (await this.run(["inspect", "--format", "{{json .}}", name])).stdout,
     );
-    const identity = z
-      .object({ Config: z.object({ Labels: z.record(z.string(), z.string()).nullable() }) })
-      .parse(raw);
+    const identity = Schema.decodeUnknownSync(
+      Schema.Struct({
+        Config: Schema.Struct({
+          Labels: Schema.NullOr(Schema.Record(Schema.String, Schema.String)),
+        }),
+      }),
+    )(raw);
     if (identity.Config.Labels?.[OWNER] !== binding)
       throw new BoatTunnelError("ownership-conflict");
-    return containerSchema.parse(raw);
+    return Schema.decodeUnknownSync(containerSchema)(raw);
   }
   private async ensureNetwork(
     name: string,
@@ -270,9 +282,9 @@ export class DockerBoatTunnel implements BoatTunnel {
     binding: string,
   ): Promise<void> {
     const subnet = await this.options.subnets.allocate({ name, kind, owner });
-    const [address, prefix] = z
-      .tuple([z.ipv4(), z.literal(kind === "reach" ? "27" : "28")])
-      .parse(subnet.split("/"));
+    const [address, prefix] = Schema.decodeUnknownSync(
+      Schema.Tuple([Ipv4, Schema.Literal(kind === "reach" ? "27" : "28")]),
+    )(subnet.split("/"));
     const octets = address.split(".");
     const lastOctet = Number(octets.pop());
     if (lastOctet % 2 ** (32 - Number(prefix)) !== 0) throw new BoatTunnelError("invalid-input");
@@ -320,13 +332,13 @@ export class DockerBoatTunnel implements BoatTunnel {
         let listenPort: number;
         let gatewayImage: string;
         try {
-          target = boatExecutionTargetSchema.parse(input.target);
+          target = Schema.decodeUnknownSync(boatExecutionTargetSchema)(input.target);
           if (input.link !== undefined && target.workspaceId !== input.link.workspaceId)
             throw new Error();
-          privateKey = key.parse(Redacted.value(input.privateKey));
-          peerKey = key.parse(input.peerKey);
-          listenPort = port.parse(input.listenPort);
-          gatewayImage = image.parse(this.options.gatewayImage);
+          privateKey = Schema.decodeUnknownSync(key)(Redacted.value(input.privateKey));
+          peerKey = Schema.decodeUnknownSync(key)(input.peerKey);
+          listenPort = Schema.decodeUnknownSync(port)(input.listenPort);
+          gatewayImage = Schema.decodeUnknownSync(image)(this.options.gatewayImage);
           const privateObject = createPrivateKey({
             key: Buffer.concat([
               Buffer.from("302e020100300506032b656e04220420", "hex"),
@@ -351,14 +363,11 @@ export class DockerBoatTunnel implements BoatTunnel {
           publishHost,
         );
         const egress = `${name}-egress`;
-        const imageId = z
-          .string()
-          .regex(/^sha256:[a-f0-9]{64}$/)
-          .parse(
-            (
-              await this.run(["image", "inspect", "--format", "{{.Id}}", gatewayImage])
-            ).stdout.trim(),
-          );
+        const imageId = Schema.decodeUnknownSync(
+          Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
+        )(
+          (await this.run(["image", "inspect", "--format", "{{.Id}}", gatewayImage])).stdout.trim(),
+        );
         await this.ensureNetwork(egress, "egress", name, binding);
         await this.ensureNetwork(reachNetworkName(name), "reach", name, binding);
         const owned = async () => {
@@ -471,13 +480,13 @@ export class DockerBoatTunnel implements BoatTunnel {
           ["exec", "-i", name, "python3", "-I", "-B", PROGRAM, "configure"],
           JSON.stringify({ ...config, privateKey }),
         );
-        let observed: z.infer<typeof statusSchema> | undefined;
+        let observed: typeof statusSchema.Type | undefined;
         // Container start is not service readiness. Status proves the exact configuration,
         // policy and both DNS transports; bounded polling tolerates a late dnsmasq startup.
         const readyBy = Date.now() + 30_000;
         while (Date.now() < readyBy) {
           try {
-            observed = statusSchema.parse(
+            observed = Schema.decodeUnknownSync(statusSchema)(
               JSON.parse(
                 (
                   await this.run(

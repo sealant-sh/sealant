@@ -1,9 +1,11 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
-export const messageResponseSchema = z.object({
-  message: z.string(),
+import { TrimmedNonEmpty } from "../schema.js";
+
+export const messageResponseSchema = Schema.Struct({
+  message: Schema.String,
 });
 
-export const registryIdParamsSchema = z.object({
-  registryId: z.string().trim().min(1),
+export const registryIdParamsSchema = Schema.Struct({
+  registryId: TrimmedNonEmpty,
 });

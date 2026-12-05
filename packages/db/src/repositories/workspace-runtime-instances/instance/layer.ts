@@ -1,6 +1,6 @@
 import { workspacePublicationSchema, nativeImageScopeSchema } from "@sealant/validators";
 import { and, desc, eq, inArray, isNull, ne, or, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { workspaceRuntimeInstances } from "../../../schema.js";
@@ -26,12 +26,16 @@ export const make: Effect.Effect<WorkspaceRuntimeInstanceRepo["Service"], never,
               ...(input.publication === undefined
                 ? {}
                 : {
-                    publication: workspacePublicationSchema.parse(input.publication),
+                    publication: Schema.decodeUnknownSync(workspacePublicationSchema)(
+                      input.publication,
+                    ),
                     publicationId: input.publication.publicationId,
                   }),
               ...(input.imageScope === undefined
                 ? {}
-                : { imageScope: nativeImageScopeSchema.parse(input.imageScope) }),
+                : {
+                    imageScope: Schema.decodeUnknownSync(nativeImageScopeSchema)(input.imageScope),
+                  }),
               ...(input.adapter === undefined ? {} : { adapter: input.adapter }),
               ...(input.resourceId === undefined ? {} : { resourceId: input.resourceId }),
               ...(input.reference === undefined ? {} : { reference: input.reference }),

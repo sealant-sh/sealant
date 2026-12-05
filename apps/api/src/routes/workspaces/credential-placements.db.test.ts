@@ -180,7 +180,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
             .insert(user)
             .values({ id: owner, name: "fake person", email: `${owner}@example.test` });
           yield* db.insert(workspaceAttempts).values({ id: runId, ownerUserId: owner });
-          const spec = newWorkspaceSchema.parse({
+          const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
             sources: { workspace: { url: "https://github.com/example/repo.git" } },
             harness: { id: "claude-code" },
           });
@@ -693,7 +693,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
           const f = yield* fixture();
           const ex = executor();
           const key = yield* keyAccount(f, "claude", "key", CLAUDE_KEY);
-          const spec = newWorkspaceSchema.parse({
+          const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
             sources: { workspace: { url: "https://github.com/example/repo.git" } },
             harness: { id: "claude-code" },
             runtime: { workingDirectory: "/home" },

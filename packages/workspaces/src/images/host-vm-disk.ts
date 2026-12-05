@@ -26,7 +26,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, rm, stat, statfs, utimes, writeFile } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
-import { z } from "zod";
+import { Schema } from "effect";
 
 import { childProcessEnv } from "../child-process-env.js";
 import type { DockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
@@ -243,18 +243,20 @@ export const createDockerPipeRunner =
   };
 
 /** What `docker image inspect` says of a workspace image, the fields the guest applies. */
-const inspectedImageSchema = z.object({
-  Size: z.number().int().nonnegative(),
-  Config: z
-    .object({
-      Env: z.array(z.string()).nullish(),
-      User: z.string().nullish(),
-      WorkingDir: z.string().nullish(),
-      Entrypoint: z.array(z.string()).nullish(),
-      Cmd: z.array(z.string()).nullish(),
-      Labels: z.record(z.string(), z.string()).nullish(),
-    })
-    .nullish(),
+const inspectedImageSchema = Schema.Struct({
+  Size: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  Config: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        Env: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        User: Schema.optional(Schema.NullOr(Schema.String)),
+        WorkingDir: Schema.optional(Schema.NullOr(Schema.String)),
+        Entrypoint: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        Cmd: Schema.optional(Schema.NullOr(Schema.Array(Schema.String))),
+        Labels: Schema.optional(Schema.NullOr(Schema.Record(Schema.String, Schema.String))),
+      }),
+    ),
+  ),
 });
 
 /**
@@ -275,7 +277,7 @@ export interface HostVmImageConfig {
 export const parseInspectedImage = (
   stdout: string,
 ): { readonly config: HostVmImageConfig; readonly sizeBytes: number } => {
-  const parsed = inspectedImageSchema.parse(JSON.parse(stdout));
+  const parsed = Schema.decodeUnknownSync(inspectedImageSchema)(JSON.parse(stdout));
   const config = parsed.Config ?? {};
   return {
     sizeBytes: parsed.Size,

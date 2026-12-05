@@ -1,11 +1,12 @@
 import { runtimeAdapterIdSchema } from "@sealant/validators";
+import { TrimmedNonEmpty } from "@sealant/validators/schema";
 import {
   describeUnaddressableRuntimeInstance,
   sealantTargetForRuntimeInstance,
   type SealantTarget,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 
 /*
 Routing + per-workspace authorization resolution (gateway-spec §3.4).
@@ -22,34 +23,34 @@ runtime family is added there once and the gateway follows for free.
 
 // Exact response contract from API route GET /v1/workspaces/{workspaceId}/ssh-target.
 // Keeping this local schema means the gateway fails loudly if the API shape drifts.
-const workspaceSshTargetSchema = z.object({
-  workspaceId: z.string().trim().min(1),
-  attemptId: z.string().trim().min(1),
-  runtime: z.object({
+const workspaceSshTargetSchema = Schema.Struct({
+  workspaceId: TrimmedNonEmpty,
+  attemptId: TrimmedNonEmpty,
+  runtime: Schema.Struct({
     adapter: runtimeAdapterIdSchema,
-    resourceId: z.string().trim().min(1),
-    reference: z.string().trim().min(1),
-    status: z.enum(["pending", "running", "ready", "failed", "stopped"]),
-    endpoint: z.string().trim().min(1),
+    resourceId: TrimmedNonEmpty,
+    reference: TrimmedNonEmpty,
+    status: Schema.Literals(["pending", "running", "ready", "failed", "stopped"]),
+    endpoint: TrimmedNonEmpty,
   }),
   // Who every session of this workspace runs as, always stated: a Linux user, or null for root. An
   // API that does not state it (one from before SSH users) fails this parse, and the session is
   // refused: silence is never read as root.
-  sessionUser: z.string().trim().min(1).nullable(),
+  sessionUser: Schema.NullOr(TrimmedNonEmpty),
   // The key fingerprint the gateway named, echoed once the API found it still registered.
-  sshKeyFingerprint: z.string().trim().min(1).optional(),
+  sshKeyFingerprint: Schema.optional(TrimmedNonEmpty),
 });
 
-const messageResponseSchema = z.object({
-  message: z.string().trim().min(1),
+const messageResponseSchema = Schema.Struct({
+  message: TrimmedNonEmpty,
 });
 
 // The API's refusal for a key no longer registered to the principal: the one that ends a connection.
-const keyNoLongerRegisteredSchema = z.object({
-  _tag: z.literal("WorkspaceSshKeyNoLongerRegisteredError"),
+const keyNoLongerRegisteredSchema = Schema.Struct({
+  _tag: Schema.Literal("WorkspaceSshKeyNoLongerRegisteredError"),
 });
 
-export type WorkspaceSshTarget = z.infer<typeof workspaceSshTargetSchema>;
+export type WorkspaceSshTarget = typeof workspaceSshTargetSchema.Type;
 
 /** How long one target lookup may take before the channel that asked is refused. */
 const TARGET_TIMEOUT_MS = 10_000;
@@ -127,16 +128,16 @@ export const resolveWorkspaceControlTarget = async (input: {
 
   if (!response.ok) {
     // Prefer API-provided human-readable error messages to simplify operator debugging.
-    const parsedError = messageResponseSchema.safeParse(payload);
-    const message = parsedError.success
-      ? parsedError.data.message
+    const parsedError = Schema.decodeUnknownResult(messageResponseSchema)(payload);
+    const message = Result.isSuccess(parsedError)
+      ? parsedError.success.message
       : `Control target resolution failed with status ${response.status}.`;
-    throw response.status === 401 && keyNoLongerRegisteredSchema.safeParse(payload).success
+    throw response.status === 401 && Schema.is(keyNoLongerRegisteredSchema)(payload)
       ? new SshKeyNoLongerRegisteredError(message)
       : new Error(message);
   }
 
-  const target = workspaceSshTargetSchema.parse(payload);
+  const target = Schema.decodeUnknownSync(workspaceSshTargetSchema)(payload);
   if (input.keyFingerprint !== undefined && target.sshKeyFingerprint !== input.keyFingerprint) {
     // An API from before key checks answers without looking at the key: a removed key would keep
     // opening channels, so its answer is refused.

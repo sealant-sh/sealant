@@ -26,7 +26,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
 import { parseWorkspaceBlueprint } from "@sealant/validators";
-import { Effect, Option, Stream } from "effect";
+import { Effect, Option, Schema, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
@@ -136,7 +136,7 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes cross-node workspace", () => {
     const pointer = await inStore(`cat ${WORKTREE}/.git`);
     expect(pointer.trim()).toBe(`gitdir: ${COMMON_DIR}/worktrees/${SESSION}`);
 
-    const config = kubernetesRuntimeConfigSchema.parse({
+    const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
       namespace: NAMESPACE,
       volumeMappings: [{ logicalRoot: STORE_ROOT, claimName: "mend-store" }],
       resources: {

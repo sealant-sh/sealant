@@ -6,7 +6,7 @@ import {
   type NativeConsumerState,
 } from "@sealant/validators";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { boatRuns } from "../../../schema/boat-runs.js";
@@ -39,7 +39,7 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
       db.transaction(() =>
         Effect.gen(function* () {
           const consumer = yield* Effect.try({
-            try: () => nativeArtifactConsumerSchema.parse(consumerInput),
+            try: () => Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
             catch: () => new NativeCatalogStoreError("consumer", "invalid-input"),
           });
           const [owner] = yield* lock(publicationId);
@@ -54,7 +54,7 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
           if (
             pin === undefined ||
             pin.publicationId !== publicationId ||
-            !nativeConsumerStateSchema.safeParse(pin.state).success
+            !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
           )
             return yield* Effect.fail(new NativeCatalogStoreError("consumer", "consumer-conflict"));
           if (pin.state === "released") {
@@ -76,7 +76,9 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
                 .select()
                 .from(boatTunnels)
                 .where(eq(boatTunnels.runtimeInstanceId, consumer.runtimeInstanceId));
-              const reservation = boatTunnelReservationSchema.safeParse(tunnel?.record);
+              const reservation = Schema.decodeUnknownResult(boatTunnelReservationSchema)(
+                tunnel?.record,
+              );
               // The pin of a run that has a Boat row goes on one thing only: Boat's own word, on
               // that row, that it holds no VM for the run (its typed 404 for a VM seen past
               // creation, its completed deletion, or a create that was never issued or was
@@ -88,8 +90,8 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
                 run.publicationId !== publicationId ||
                 (tunnel !== undefined &&
                   !(
-                    reservation.success &&
-                    reservation.data.released === true &&
+                    Result.isSuccess(reservation) &&
+                    reservation.success.released === true &&
                     tunnel.releasedAt !== null
                   )) ||
                 runtime?.adapter !== "boat" ||
@@ -148,12 +150,12 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
             .pipe(
               Effect.map((rows) =>
                 rows.flatMap((row) => {
-                  const consumer = nativeArtifactConsumerSchema.safeParse({
+                  const consumer = Schema.decodeUnknownResult(nativeArtifactConsumerSchema)({
                     runId: row.runId,
                     runtimeInstanceId: row.runtimeInstanceId,
                   });
-                  return consumer.success
-                    ? [{ consumer: consumer.data, publicationId: row.publicationId }]
+                  return Result.isSuccess(consumer)
+                    ? [{ consumer: consumer.success, publicationId: row.publicationId }]
                     : [];
                 }),
               ),

@@ -13,8 +13,7 @@ import {
   nativeImageScopeSchema,
   type NativePublication,
 } from "@sealant/validators";
-import { Cause, Effect, Option, Redacted, Result } from "effect";
-import { z } from "zod";
+import { Cause, Effect, Option, Redacted, Result, Schema } from "effect";
 
 import type { EffectRunner } from "../../effect-runner.js";
 import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
@@ -239,7 +238,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     try {
       // Before the first await: the launching fiber is still current (`withLaunchTelemetry`).
       const input = withLaunchTelemetry(
-        boatLaunchInputSchema.parse(raw),
+        Schema.decodeUnknownSync(boatLaunchInputSchema)(raw),
         this.options.daemonTelemetry,
       );
       const { runId, workspaceId, principalId } = input;
@@ -259,14 +258,12 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         input.admissionPins === undefined
       )
         throw new BoatAdapterError("admission-refused");
-      const secretEnv = z
-        .record(z.string(), z.string())
-        .parse(
-          input.secretEnv ??
-            (input.secretEnvDir === undefined
-              ? {}
-              : JSON.parse(await readFile(join(input.secretEnvDir, "env.json"), "utf8"))),
-        );
+      const secretEnv = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(
+        input.secretEnv ??
+          (input.secretEnvDir === undefined
+            ? {}
+            : JSON.parse(await readFile(join(input.secretEnvDir, "env.json"), "utf8"))),
+      );
       const binds = bindsEnv(input.binds);
       const bootEnv = {
         // The image's own `PATH` on Nix: sealantd and every session it starts find the profile.
@@ -299,16 +296,20 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
             instance.stopReason !== null
           )
             return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
-          const scope = nativeImageScopeSchema.safeParse(instance.imageScope);
-          if (!scope.success) return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
+          const scope = Schema.decodeUnknownResult(nativeImageScopeSchema)(instance.imageScope);
+          if (Result.isFailure(scope))
+            return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
           return yield* (yield* BoatVmLaunch).prepare({
             deploymentId,
             ...(accountId === undefined ? {} : { accountId }),
             workspaceId,
-            consumer: nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId }),
+            consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+              runId,
+              runtimeInstanceId: runId,
+            }),
             launchAttemptId: input.launchId ?? runId,
             publication: input.publication,
-            scope: scope.data,
+            scope: scope.success,
             sourceKind: "capture",
             // Read once from the run's stored spec and frozen on the run's row: readiness, the
             // removal and every sweep read it from there.

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { boatExecutionTargetSchema, type BoatExecutionTarget } from "@sealant/validators";
 import { eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import type { DB } from "../client/service.js";
 import { boatRuns } from "../schema/boat-runs.js";
@@ -41,7 +41,7 @@ interface BoatRunSeed {
 export const boatRunSeedRows = (input: BoatRunSeed) => {
   const publicationId = input.publicationId ?? randomUUID();
   const deploymentId = input.deploymentId ?? "test";
-  const target: BoatExecutionTarget = boatExecutionTargetSchema.parse({
+  const target: BoatExecutionTarget = Schema.decodeUnknownSync(boatExecutionTargetSchema)({
     deploymentId,
     workspaceId: input.workspaceId ?? "workspace",
     runId: input.runId,

@@ -42,8 +42,18 @@ import {
   type WorkspaceCredentialsHome,
   type WorkspaceImageProbe,
 } from "@sealant/validators";
-import { Cause, Clock, Deferred, Effect, Exit, FiberSet, Option, Result, Schedule } from "effect";
-import { z } from "zod";
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Effect,
+  Exit,
+  FiberSet,
+  Option,
+  Result,
+  Schedule,
+  Schema,
+} from "effect";
 
 import { nativeWorkspaceInstallation } from "../buildkit/buildkit-builder.js";
 import {
@@ -331,15 +341,17 @@ const unsealSecretEnv = (
       try: (): unknown => JSON.parse(plaintext),
       catch: () => toWorkspaceBuildJobProcessingError(new Error("Sealed secretEnv is not JSON.")),
     });
-    const record = z.record(z.string(), z.string()).safeParse(parsedJson);
-    if (!record.success) {
+    const record = Schema.decodeUnknownResult(Schema.Record(Schema.String, Schema.String))(
+      parsedJson,
+    );
+    if (Result.isFailure(record)) {
       return yield* toWorkspaceBuildJobProcessingError(
         new Error("Sealed secretEnv is not a string map."),
       );
     }
     // The control plane seals its own platform-owned entries (the capture token) beside the
     // caller's map; the caller policy re-applies to the caller's lane only.
-    const { callerEnv, platformEnv } = splitPlatformSecretEnv(record.data);
+    const { callerEnv, platformEnv } = splitPlatformSecretEnv(record.success);
     const policy = parseWorkspaceSecretEnv(callerEnv);
     if (!policy.ok) {
       return yield* toWorkspaceBuildJobProcessingError(
@@ -624,14 +636,14 @@ const attemptPlanHashReuse = (input: {
       `sealant-workspace-${planned.osFamily}`;
     // The image is the one the prior build probed, so its answer is this build's too: without it a
     // client would see "unknown" for every create but the first of a plan.
-    const priorProbe = workspaceImageProbeSchema.safeParse(
+    const priorProbe = Schema.decodeUnknownResult(workspaceImageProbeSchema)(
       priorJob.resultPayload?.metadata?.imageProbe,
     );
     // A per-person launch is refused without a probe: read it from the image, else build again.
     const source = input.spec.sources.workspace;
     const readProbe = input.readProbe;
     const ownerMapWithoutProbe =
-      !priorProbe.success && source.kind === "capture" && source.ownerMap !== undefined;
+      Result.isFailure(priorProbe) && source.kind === "capture" && source.ownerMap !== undefined;
     if (ownerMapWithoutProbe && readProbe === undefined) return null;
     const readback =
       ownerMapWithoutProbe && readProbe !== undefined
@@ -642,8 +654,8 @@ const attemptPlanHashReuse = (input: {
             })),
           )
         : undefined;
-    const imageProbe = priorProbe.success
-      ? priorProbe.data
+    const imageProbe = Result.isSuccess(priorProbe)
+      ? priorProbe.success
       : readback?.kind === "read"
         ? readback.probe
         : undefined;
@@ -902,7 +914,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     }
 
     const createdSpec = yield* Effect.try({
-      try: () => newWorkspaceSchema.parse(job.requestPayload),
+      try: () => Schema.decodeUnknownSync(newWorkspaceSchema)(job.requestPayload),
       catch: toWorkspaceBuildJobProcessingError,
     });
     // The workspace's pinned network policy ("Apply updated policy" replaces it), so runtime
@@ -953,7 +965,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         });
       const consumer = yield* Effect.try({
         try: () =>
-          nativeArtifactConsumerSchema.parse({ runId: job.runId, runtimeInstanceId: job.runId }),
+          Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+            runId: job.runId,
+            runtimeInstanceId: job.runId,
+          }),
         catch: toWorkspaceBuildJobProcessingError,
       });
       const renew = jobStates

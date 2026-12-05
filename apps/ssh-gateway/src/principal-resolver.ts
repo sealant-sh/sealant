@@ -1,4 +1,5 @@
-import { z } from "zod";
+import { TrimmedNonEmpty } from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 /*
 Key -> principal resolution against the API (POST /v1/ssh-keys/resolve-principal). This is how a
@@ -9,10 +10,10 @@ the gateway; the API recomputes the fingerprint from the offered key blob server
 
 // Exact response contract from the API. Keeping this local schema means the gateway fails loudly
 // if the API shape drifts.
-const resolveSshPrincipalResponseSchema = z.object({
-  principalId: z.string().trim().min(1),
-  sshKeyId: z.string().trim().min(1),
-  fingerprint: z.string().trim().min(1),
+const resolveSshPrincipalResponseSchema = Schema.Struct({
+  principalId: TrimmedNonEmpty,
+  sshKeyId: TrimmedNonEmpty,
+  fingerprint: TrimmedNonEmpty,
 });
 
 /**
@@ -65,7 +66,9 @@ export const createPrincipalResolver = (input: {
         };
       }
 
-      const payload = resolveSshPrincipalResponseSchema.parse(await response.json());
+      const payload = Schema.decodeUnknownSync(resolveSshPrincipalResponseSchema)(
+        await response.json(),
+      );
       return { kind: "found", principalId: payload.principalId };
     } catch (error) {
       return {

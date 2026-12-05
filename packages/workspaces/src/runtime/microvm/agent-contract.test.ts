@@ -1,3 +1,4 @@
+import { Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -22,15 +23,19 @@ const launchFields = {
 
 describe("MicroVM agent contract", () => {
   it("keeps the v1 non-Docker wire shapes unchanged", () => {
-    expect(runHookPayloadSchema.parse({ version: 1, ...runFields })).toEqual({
+    expect(Schema.decodeUnknownSync(runHookPayloadSchema)({ version: 1, ...runFields })).toEqual({
       version: 1,
       ...runFields,
     });
-    expect(agentLaunchRequestSchema.parse({ version: 1, ...launchFields })).toEqual({
+    expect(
+      Schema.decodeUnknownSync(agentLaunchRequestSchema)({ version: 1, ...launchFields }),
+    ).toEqual({
       version: 1,
       ...launchFields,
     });
-    expect(agentHealthResponseSchema.parse({ booted: true, controlSocket: true })).toEqual({
+    expect(
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({ booted: true, controlSocket: true }),
+    ).toEqual({
       booted: true,
       controlSocket: true,
     });
@@ -39,46 +44,55 @@ describe("MicroVM agent contract", () => {
   it("carries a bounded tail of the daemon's output with its exit, and still reads an exit without one", () => {
     const exit = { code: 1, signal: null };
     expect(
-      agentHealthResponseSchema.parse({ booted: true, controlSocket: false, daemonExit: exit }),
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
+        booted: true,
+        controlSocket: false,
+        daemonExit: exit,
+      }),
     ).toEqual({ booted: true, controlSocket: false, daemonExit: exit });
     const withOutput = { ...exit, output: "dotfiles: stow failed" };
     expect(
-      agentHealthResponseSchema.parse({
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
         booted: true,
         controlSocket: false,
         daemonExit: withOutput,
       }),
     ).toEqual({ booted: true, controlSocket: false, daemonExit: withOutput });
     expect(
-      agentHealthResponseSchema.safeParse({
-        booted: true,
-        controlSocket: false,
-        daemonExit: { ...exit, output: "x".repeat(4097) },
-      }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(agentHealthResponseSchema)({
+          booted: true,
+          controlSocket: false,
+          daemonExit: { ...exit, output: "x".repeat(4097) },
+        }),
+      ),
     ).toBe(false);
   });
 
   it("requires Docker explicitly in both v2 launch phases", () => {
     const services = { docker: "required" } as const;
     expect(
-      runHookPayloadSchema.parse({
+      Schema.decodeUnknownSync(runHookPayloadSchema)({
         version: DOCKER_AGENT_CONTRACT_VERSION,
         ...runFields,
         services,
       }),
     ).toEqual({ version: 2, ...runFields, services });
     expect(
-      agentLaunchRequestSchema.parse({
+      Schema.decodeUnknownSync(agentLaunchRequestSchema)({
         version: DOCKER_AGENT_CONTRACT_VERSION,
         ...launchFields,
         services,
       }),
     ).toEqual({ version: 2, ...launchFields, services });
     expect(() =>
-      runHookPayloadSchema.parse({ version: DOCKER_AGENT_CONTRACT_VERSION, ...runFields }),
+      Schema.decodeUnknownSync(runHookPayloadSchema)({
+        version: DOCKER_AGENT_CONTRACT_VERSION,
+        ...runFields,
+      }),
     ).toThrow();
     expect(() =>
-      agentLaunchRequestSchema.parse({ version: 1, ...launchFields, services }),
+      Schema.decodeUnknownSync(agentLaunchRequestSchema)({ version: 1, ...launchFields, services }),
     ).toThrow();
   });
 
@@ -89,20 +103,20 @@ describe("MicroVM agent contract", () => {
       controlSocket: false,
     } as const;
     expect(
-      agentHealthResponseSchema.parse({
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
         ...base,
         services: { docker: { status: "starting" } },
       }),
     ).toEqual({ ...base, services: { docker: { status: "starting" } } });
     expect(
-      agentHealthResponseSchema.parse({
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
         ...base,
         controlSocket: true,
         services: { docker: { status: "ready", socket: DOCKER_SOCKET_PATH } },
       }),
     ).toMatchObject({ services: { docker: { status: "ready" } } });
     expect(
-      agentHealthResponseSchema.parse({
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
         ...base,
         services: {
           docker: {
@@ -124,7 +138,7 @@ describe("MicroVM agent contract", () => {
       },
     });
     expect(
-      agentHealthResponseSchema.parse({
+      Schema.decodeUnknownSync(agentHealthResponseSchema)({
         ...base,
         services: {
           docker: {
@@ -153,10 +167,14 @@ describe("MicroVM agent contract", () => {
       },
     });
     expect(
-      agentHealthResponseSchema.parse(failedWith("containerd: /usr/local/bin/containerd v2")),
+      Schema.decodeUnknownSync(agentHealthResponseSchema)(
+        failedWith("containerd: /usr/local/bin/containerd v2"),
+      ),
     ).toMatchObject({
       services: { docker: { reason: "container-probe-failed" } },
     });
-    expect(() => agentHealthResponseSchema.parse(failedWith("x".repeat(4097)))).toThrow();
+    expect(() =>
+      Schema.decodeUnknownSync(agentHealthResponseSchema)(failedWith("x".repeat(4097))),
+    ).toThrow();
   });
 });

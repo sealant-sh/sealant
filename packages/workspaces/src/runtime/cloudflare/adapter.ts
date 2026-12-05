@@ -1,3 +1,5 @@
+import { Schema } from "effect";
+
 /**
  * Cloudflare runtime adapter: `supports` / `launch` / `stop` against the bridge Worker's
  * authenticated HTTP API (deploy/cloudflare). Sandboxes can only be driven from inside a Worker,
@@ -217,7 +219,7 @@ export class CloudflareRuntimeAdapter implements RuntimeAdapter {
     };
 
     const response = await this.#bridge("POST", "/v1/workspaces", request);
-    const body = bridgeLaunchResponseSchema.parse(await response.json());
+    const body = Schema.decodeUnknownSync(bridgeLaunchResponseSchema)(await response.json());
     return {
       adapter: this.id,
       resourceId: body.resourceId,
@@ -242,7 +244,7 @@ export class CloudflareRuntimeAdapter implements RuntimeAdapter {
     if (response.status === 404) {
       return { adapter: this.id, resourceId: parsed.resourceId, outcome: "not-found" };
     }
-    const body = bridgeStopResponseSchema.parse(await response.json());
+    const body = Schema.decodeUnknownSync(bridgeStopResponseSchema)(await response.json());
     return { adapter: this.id, resourceId: parsed.resourceId, outcome: body.outcome };
   }
 
@@ -263,7 +265,7 @@ export class CloudflareRuntimeAdapter implements RuntimeAdapter {
     if (!response.ok && !allowedStatuses.includes(response.status)) {
       const message = await response
         .json()
-        .then((payload) => bridgeErrorResponseSchema.parse(payload).message)
+        .then((payload) => Schema.decodeUnknownSync(bridgeErrorResponseSchema)(payload).message)
         .catch(() => `the bridge answered ${response.status} with no readable message`);
       throw new Error(`cloudflare bridge ${method} ${route} failed: ${message}`);
     }

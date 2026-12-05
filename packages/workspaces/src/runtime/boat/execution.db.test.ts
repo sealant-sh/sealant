@@ -20,9 +20,8 @@ import {
   boatRunLaunchPhase,
   type BoatExecutionTarget,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted, Result } from "effect";
+import { Effect, Layer, Redacted, Result, Schema } from "effect";
 import * as TestClock from "effect/testing/TestClock";
-import { z } from "zod";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { GuestFixture } from "./allocation.fixture.js";
@@ -601,7 +600,14 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
             return args[2] === "network"
               ? {
                   status: 200,
-                  body: { ...z.object({}).passthrough().parse(reply.body), binding: {} },
+                  body: {
+                    ...Schema.decodeUnknownSync(
+                      Schema.StructWithRest(Schema.Struct({}), [
+                        Schema.Record(Schema.String, Schema.Unknown),
+                      ]),
+                    )(reply.body),
+                    binding: {},
+                  },
                 }
               : reply;
           };
@@ -634,7 +640,9 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           };
           const bodies = () =>
             guest.networkBodies.map((raw) =>
-              z.record(z.string(), z.unknown()).parse(JSON.parse(raw)),
+              Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+                JSON.parse(raw),
+              ),
             );
           // The one body there is: the keys, the subnet and the carrier. No address or port to dial.
           yield* executor.network.isolate(target, input);
@@ -701,7 +709,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
             // The table gives a deployment one run per VM and a disk lineage one run: the second
             // run gets no row, so nothing can be exchanged for it.
             yield* Effect.flip(seedBoatRun(db, { runId, ...changed }));
-            const next = boatExecutionTargetSchema.parse({
+            const next = Schema.decodeUnknownSync(boatExecutionTargetSchema)({
               ...target,
               ...changed,
               runId,
@@ -821,7 +829,11 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
             return {
               ...reply,
               identity: {
-                ...z.object({}).passthrough().parse(reply.identity),
+                ...Schema.decodeUnknownSync(
+                  Schema.StructWithRest(Schema.Struct({}), [
+                    Schema.Record(Schema.String, Schema.Unknown),
+                  ]),
+                )(reply.identity),
                 instance_id: "bx_other",
               },
             };

@@ -16,7 +16,7 @@ import {
   type NativePublicationKey,
 } from "@sealant/validators";
 import { and, eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { SealantDB } from "../../client/service.js";
 import {
@@ -91,7 +91,7 @@ export const parseRow = (
 ): Effect.Effect<NativeCatalogRecord, NativeCatalogStoreError> =>
   Effect.try({
     try: () => {
-      const record = nativeCatalogRecordSchema.parse({
+      const record = Schema.decodeUnknownSync(nativeCatalogRecordSchema)({
         ownership: { publicationId: row.id, buildId: row.buildId, key: row.keyPayload },
         state: row.state,
         generation: row.generation,
@@ -133,7 +133,7 @@ export const checkPublication = (
   ownership: NativeBuildOwnership,
   input: NativePublication,
 ): void => {
-  const publication = nativePublicationSchema.parse(input);
+  const publication = Schema.decodeUnknownSync(nativePublicationSchema)(input);
   const { snapshot, evidence } = publication;
   const receipt: unknown = JSON.parse(evidence.receipt);
   if (

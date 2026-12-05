@@ -31,7 +31,7 @@ import {
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { processWorkspaceBuildJob } from "./build-job.fixture.js";
@@ -70,7 +70,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               registryId: "claim",
               repository: "claim",
               tag: "test",
-              requestPayload: newWorkspaceSchema.parse({
+              requestPayload: Schema.decodeUnknownSync(newWorkspaceSchema)({
                 sources: {
                   workspace: {
                     kind: "git",
@@ -175,7 +175,7 @@ describe.skipIf(DATABASE_URL === undefined)(
                 registryId: "fence",
                 repository: "fence",
                 tag: "fence",
-                requestPayload: newWorkspaceSchema.parse({
+                requestPayload: Schema.decodeUnknownSync(newWorkspaceSchema)({
                   sources: {
                     workspace: { kind: "capture", endpoint: "https://mend.example.test/s" },
                   },
@@ -337,7 +337,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             registryId: "attempts",
             repository: "attempts",
             tag: "attempts",
-            requestPayload: newWorkspaceSchema.parse({
+            requestPayload: Schema.decodeUnknownSync(newWorkspaceSchema)({
               sources: {
                 workspace: { kind: "git", provider: "generic", url: "https://example.test/r.git" },
               },

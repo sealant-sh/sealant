@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
+import { IsoDateTime, IsoDateTimeWithOffset, NonEmpty, Uuid } from "@sealant/validators/schema";
+import { Effect, Option, Result, Schema, SchemaGetter } from "effect";
 import { fetch as undiciFetch, getGlobalDispatcher, type RequestInit } from "undici";
-import { z } from "zod";
 
 import {
   BoatApiError,
@@ -24,97 +25,111 @@ import { parseBoatHostedControl, type BoatHostedControl } from "./connection.js"
 import { classifyBoatRefusal } from "./failure.js";
 
 /** Only an explicit null deadline without a contradictory TTL verifies disabled auto-stop. */
-export type BoatAutoStop =
-  | { readonly kind: "disabled" }
-  | { readonly kind: "scheduled"; readonly at: string }
-  | { readonly kind: "unverified" };
+const autoStopSchema = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("disabled") }),
+  Schema.Struct({ kind: Schema.Literal("scheduled"), at: Schema.String }),
+  Schema.Struct({ kind: Schema.Literal("unverified") }),
+]);
+export type BoatAutoStop = typeof autoStopSchema.Type;
 
 /**
  * Boat's progress copying a snapshot onto a VM, while `hydrated` is false (GET only; null in lists,
  * once done, or when the VM is slow to answer). A shape Boat changes is read as no progress, never
  * as a failed read of the VM.
  */
-const hydrationSchema = z
-  .object({
-    phase: z.string().regex(/^[a-z][a-z-]{0,31}$/),
-    entriesDone: z.number().int().nonnegative(),
-    entriesTotal: z.number().int().nonnegative().nullable(),
-    percent: z.number().int().min(0).max(100).nullable(),
-  })
-  .nullable()
-  .optional()
-  .catch(undefined);
+const hydrationSchema = Schema.optional(
+  Schema.UndefinedOr(
+    Schema.NullOr(
+      Schema.Struct({
+        phase: Schema.String.check(Schema.isPattern(/^[a-z][a-z-]{0,31}$/)),
+        entriesDone: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+        entriesTotal: Schema.NullOr(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+        percent: Schema.NullOr(
+          Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100)),
+        ),
+      }),
+    ),
+  ).pipe(Schema.catchDecoding(() => Effect.succeed(Option.some(undefined)))),
+);
 
-const sandboxSchema = z
-  .object({
-    hydrated: z.boolean().optional(),
-    hydration: hydrationSchema,
-    labels: z.record(z.string(), z.string()).optional(),
-    id: boatSandboxIdSchema,
-    state: z.enum([
-      "init",
-      "provisioning",
-      "provisioned",
-      "cloning",
-      "ready",
-      "idle",
-      "running",
-      "archiving",
-      "archived",
-      "error",
-      "cancelled",
-    ]),
-    archiveAfter: z.iso.datetime({ offset: true }).nullable().optional(),
-    ttlSeconds: z.number().int().min(1).max(2592000).nullable().optional(),
-    snapshots: z.boolean().optional(),
-    monitoring: z.boolean().optional(),
-    dataExpiredAt: z.iso.datetime({ offset: true }).nullable().optional(),
-    stoppedAt: z.iso.datetime({ offset: true }).nullable().optional(),
-    stop: z
-      .object({ status: z.enum(["pending", "failing", "completed", "superseded"]) })
-      .nullable()
-      .optional(),
-  })
-  .transform((sandbox) => {
-    const autoStop: BoatAutoStop =
-      sandbox.archiveAfter === null &&
-      (sandbox.ttlSeconds === undefined || sandbox.ttlSeconds === null)
-        ? { kind: "disabled" }
-        : typeof sandbox.archiveAfter === "string" && sandbox.ttlSeconds !== null
-          ? { kind: "scheduled", at: sandbox.archiveAfter }
-          : { kind: "unverified" };
-    return { ...sandbox, autoStop };
-  });
+const sandboxSchema = Schema.Struct({
+  hydrated: Schema.optional(Schema.Boolean),
+  hydration: hydrationSchema,
+  labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+  id: boatSandboxIdSchema,
+  state: Schema.Literals([
+    "init",
+    "provisioning",
+    "provisioned",
+    "cloning",
+    "ready",
+    "idle",
+    "running",
+    "archiving",
+    "archived",
+    "error",
+    "cancelled",
+  ]),
+  archiveAfter: Schema.optional(Schema.NullOr(IsoDateTimeWithOffset)),
+  ttlSeconds: Schema.optional(
+    Schema.NullOr(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(2592000)),
+    ),
+  ),
+  snapshots: Schema.optional(Schema.Boolean),
+  monitoring: Schema.optional(Schema.Boolean),
+  dataExpiredAt: Schema.optional(Schema.NullOr(IsoDateTimeWithOffset)),
+  stoppedAt: Schema.optional(Schema.NullOr(IsoDateTimeWithOffset)),
+  stop: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        status: Schema.Literals(["pending", "failing", "completed", "superseded"]),
+      }),
+    ),
+  ),
+}).pipe(
+  Schema.extendTo(
+    { autoStop: autoStopSchema },
+    {
+      autoStop: (sandbox) =>
+        Option.some<BoatAutoStop>(
+          sandbox.archiveAfter === null &&
+            (sandbox.ttlSeconds === undefined || sandbox.ttlSeconds === null)
+            ? { kind: "disabled" }
+            : typeof sandbox.archiveAfter === "string" && sandbox.ttlSeconds !== null
+              ? { kind: "scheduled", at: sandbox.archiveAfter }
+              : { kind: "unverified" },
+        ),
+    },
+  ),
+);
 /** Creation success preserves allocation identity even when auto-stop is unverified. No provider state fences writers. */
-export type BoatSandbox = z.infer<typeof sandboxSchema>;
+export type BoatSandbox = typeof sandboxSchema.Type;
 
-const deletionSchema = z.object({
+const deletionSchema = Schema.Struct({
   id: boatDeletionIdSchema,
-  kind: z.literal("sandbox"),
+  kind: Schema.Literal("sandbox"),
   targetId: boatSandboxIdSchema,
-  status: z.enum(["pending", "processing", "blocked", "completed"]),
+  status: Schema.Literals(["pending", "processing", "blocked", "completed"]),
 });
-export type BoatDeletion = z.infer<typeof deletionSchema>;
+export type BoatDeletion = typeof deletionSchema.Type;
 
-const snapshotSchema = z.object({
+const snapshotSchema = Schema.Struct({
   name: boatSnapshotNameSchema,
-  status: z.enum(["saving", "ready", "failed"]),
+  status: Schema.Literals(["saving", "ready", "failed"]),
   sourceSandboxId: boatSandboxIdSchema,
-  snapshotId: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,256}$/)
-    .optional(),
-  createdAt: z.iso.datetime(),
+  snapshotId: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,256}$/))),
+  createdAt: IsoDateTime,
 });
-export type BoatSavedSnapshot = z.infer<typeof snapshotSchema>;
+export type BoatSavedSnapshot = typeof snapshotSchema.Type;
 
-const commandSchema = z.object({
-  exitCode: z.number().int().nullable(),
-  timedOut: z.boolean(),
-  stdout: z.string(),
-  stderr: z.string(),
+const commandSchema = Schema.Struct({
+  exitCode: Schema.NullOr(Schema.Int),
+  timedOut: Schema.Boolean,
+  stdout: Schema.String,
+  stderr: Schema.String,
 });
-export type BoatCommand = z.infer<typeof commandSchema>;
+export type BoatCommand = typeof commandSchema.Type;
 
 // Undici's transport timers must not preempt the request budget. Borrow the pool
 // without changing any other caller's timers.
@@ -134,16 +149,26 @@ const boatFetch = (url: string | URL, options: RequestInit, timeoutMs: number) =
     ),
   });
 
-const successSchema = z.object({ ok: z.literal(true) });
-const sandboxResponse = successSchema
-  .extend({ sandbox: sandboxSchema })
-  .transform((value) => value.sandbox);
-const snapshotResponse = successSchema
-  .extend({ snapshot: snapshotSchema })
-  .transform((value) => value.snapshot);
-const deletionResponse = successSchema
-  .extend({ operation: deletionSchema })
-  .transform((value) => value.operation);
+const successSchema = Schema.Struct({ ok: Schema.Literal(true) });
+/** Boat's `{ ok: true, <key>: value }` answer, read as the value alone. */
+const sandboxResponse = Schema.Struct({ ...successSchema.fields, sandbox: sandboxSchema }).pipe(
+  Schema.decodeTo(Schema.toType(sandboxSchema), {
+    decode: SchemaGetter.transform((value) => value.sandbox),
+    encode: SchemaGetter.transform((sandbox) => ({ ok: true as const, sandbox })),
+  }),
+);
+const snapshotResponse = Schema.Struct({ ...successSchema.fields, snapshot: snapshotSchema }).pipe(
+  Schema.decodeTo(Schema.toType(snapshotSchema), {
+    decode: SchemaGetter.transform((value) => value.snapshot),
+    encode: SchemaGetter.transform((snapshot) => ({ ok: true as const, snapshot })),
+  }),
+);
+const deletionResponse = Schema.Struct({ ...successSchema.fields, operation: deletionSchema }).pipe(
+  Schema.decodeTo(Schema.toType(deletionSchema), {
+    decode: SchemaGetter.transform((value) => value.operation),
+    encode: SchemaGetter.transform((operation) => ({ ok: true as const, operation })),
+  }),
+);
 /**
  * The Boat permission (key action) each of sealant's calls needs, by the operation name its errors
  * carry. The list of permissions sealant requires of a key is derived from this, so it cannot drift
@@ -179,10 +204,12 @@ export const BOAT_OPERATION_PERMISSIONS = {
 export type BoatOperation = keyof typeof BOAT_OPERATION_PERMISSIONS;
 const permissionFor = (operation: string): string | undefined =>
   Object.entries(BOAT_OPERATION_PERMISSIONS).find(([name]) => name === operation)?.[1];
-const stagingPathSchema = z
-  .string()
-  .regex(/^\/home\/user\/sealant-dev-boat-stream-[a-f0-9-]{36}\/[A-Za-z0-9._/-]+$/)
-  .refine((value) => !value.split("/").some((part) => part === "." || part === ".."));
+const stagingPathSchema = Schema.String.check(
+  Schema.isPattern(/^\/home\/user\/sealant-dev-boat-stream-[a-f0-9-]{36}\/[A-Za-z0-9._/-]+$/),
+  Schema.makeFilter(
+    (value) => !value.split("/").some((part) => part === "." || part === "..") || "Invalid input",
+  ),
+);
 
 /** Production allocations require full identity. Build and proof allocations remain bounded. */
 export type BoatCreateInput = {
@@ -256,15 +283,16 @@ export const boatBuildOwnershipLabels = (
     "sealant-platform": key.platform,
   };
 };
-const inventoryResponse = successSchema.extend({
-  sandboxes: z.array(sandboxSchema),
-  pageInfo: z
-    .object({
-      nextCursor: z.string().min(1).nullable(),
-      hasMore: z.boolean(),
-      limit: z.number().int().min(1).max(200),
-    })
-    .refine((page) => page.hasMore === (page.nextCursor !== null)),
+const inventoryResponse = Schema.Struct({
+  ...successSchema.fields,
+  sandboxes: Schema.Array(sandboxSchema),
+  pageInfo: Schema.Struct({
+    nextCursor: Schema.NullOr(NonEmpty),
+    hasMore: Schema.Boolean,
+    limit: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
+  }).check(
+    Schema.makeFilter((page) => page.hasMore === (page.nextCursor !== null) || "Invalid input"),
+  ),
 });
 
 export interface BoatApi {
@@ -314,10 +342,10 @@ export interface BoatApiOptions {
 }
 
 /** A Boat organization as `X-Boat-Org` takes it: an id (`team_…`), a name, or `personal`. */
-export const boatOrganizationSchema = z
-  .string()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/)
-  .refine((value) => value.trim() === value);
+export const boatOrganizationSchema = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9 _.-]{0,127}$/),
+  Schema.makeFilter((value) => value.trim() === value || "Invalid input"),
+);
 
 /**
  * The permissions sealant requires of every Boat key: one for each of the client's calls
@@ -327,74 +355,83 @@ export const BOAT_REQUIRED_PERMISSIONS: readonly string[] = [
   ...new Set(Object.values(BOAT_OPERATION_PERMISSIONS)),
 ].toSorted();
 
-const looseObject = <S extends z.ZodRawShape>(shape: S) => z.object(shape).loose();
+const looseObject = <S extends Schema.Struct.Fields>(shape: S) =>
+  Schema.StructWithRest(Schema.Struct(shape), [Schema.Record(Schema.String, Schema.Unknown)]);
 const meResponse = looseObject({
   user: looseObject({
-    id: z.string().optional(),
-    login: z.string().optional(),
-    displayName: z.string().nullable().optional(),
-    serviceAccount: z.boolean().optional(),
-    accountStatus: z.string().optional(),
-    suspended: z.boolean().optional(),
-    closed: z.boolean().optional(),
+    id: Schema.optional(Schema.String),
+    login: Schema.optional(Schema.String),
+    displayName: Schema.optional(Schema.NullOr(Schema.String)),
+    serviceAccount: Schema.optional(Schema.Boolean),
+    accountStatus: Schema.optional(Schema.String),
+    suspended: Schema.optional(Schema.Boolean),
+    closed: Schema.optional(Schema.Boolean),
   }),
 });
-export type BoatMe = z.infer<typeof meResponse>["user"];
+export type BoatMe = (typeof meResponse.Type)["user"];
 const orgsResponse = looseObject({
-  orgs: z.array(
+  orgs: Schema.Array(
     looseObject({
-      id: z.string(),
-      name: z.string().optional(),
-      type: z.string().optional(),
-      role: z.string().optional(),
-      active: z.boolean().optional(),
+      id: Schema.String,
+      name: Schema.optional(Schema.String),
+      type: Schema.optional(Schema.String),
+      role: Schema.optional(Schema.String),
+      active: Schema.optional(Schema.Boolean),
     }),
   ),
 });
-export type BoatOrg = z.infer<typeof orgsResponse>["orgs"][number];
+export type BoatOrg = (typeof orgsResponse.Type)["orgs"][number];
 const limitsResponse = looseObject({
-  canStart: z.boolean(),
-  blockedReason: z.string().nullable().optional(),
-  startBlockedReason: z.string().nullable().optional(),
-  billingStatus: z.string().optional(),
-  activeSandboxes: z.number().int().nonnegative(),
-  maxActiveSandboxes: z.number().int().nonnegative(),
-  teamId: z.string().optional(),
-  teamRole: z.string().optional(),
+  canStart: Schema.Boolean,
+  blockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+  startBlockedReason: Schema.optional(Schema.NullOr(Schema.String)),
+  billingStatus: Schema.optional(Schema.String),
+  activeSandboxes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  maxActiveSandboxes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  teamId: Schema.optional(Schema.String),
+  teamRole: Schema.optional(Schema.String),
 });
-export type BoatLimits = z.infer<typeof limitsResponse>;
+export type BoatLimits = typeof limitsResponse.Type;
 const apiKeysResponse = looseObject({
-  apiKeys: z.array(
+  apiKeys: Schema.Array(
     looseObject({
-      id: z.string(),
-      name: z.string().optional(),
-      keyPrefix: z.string(),
-      keyLastFour: z.string(),
-      teamId: z.string().nullable().optional(),
-      expiresAt: z.string().nullable().optional(),
-      neverExpires: z.boolean().optional(),
-      expired: z.boolean().optional(),
-      expiringSoon: z.boolean().optional(),
-      scope: looseObject({
-        expiresAt: z.string().nullable().optional(),
-        actions: z.array(z.string()).optional(),
-        sandboxes: z.union([z.literal("*"), z.array(z.string())]).optional(),
-        environments: z.union([z.literal("*"), z.array(z.string())]).optional(),
-      }).optional(),
+      id: Schema.String,
+      name: Schema.optional(Schema.String),
+      keyPrefix: Schema.String,
+      keyLastFour: Schema.String,
+      teamId: Schema.optional(Schema.NullOr(Schema.String)),
+      expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
+      neverExpires: Schema.optional(Schema.Boolean),
+      expired: Schema.optional(Schema.Boolean),
+      expiringSoon: Schema.optional(Schema.Boolean),
+      scope: Schema.optional(
+        looseObject({
+          expiresAt: Schema.optional(Schema.NullOr(Schema.String)),
+          actions: Schema.optional(Schema.Array(Schema.String)),
+          sandboxes: Schema.optional(
+            Schema.Union([Schema.Literal("*"), Schema.Array(Schema.String)]),
+          ),
+          environments: Schema.optional(
+            Schema.Union([Schema.Literal("*"), Schema.Array(Schema.String)]),
+          ),
+        }),
+      ),
     }),
   ),
-  catalog: looseObject({
-    presets: z.record(z.string(), z.array(z.string())).optional(),
-  }).optional(),
+  catalog: Schema.optional(
+    looseObject({
+      presets: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.String))),
+    }),
+  ),
 });
-export type BoatApiKeys = z.infer<typeof apiKeysResponse>;
+export type BoatApiKeys = typeof apiKeysResponse.Type;
 const snapshotsResponse = looseObject({
   allowance: looseObject({
-    included: z.number().int().nonnegative(),
-    used: z.number().int().nonnegative(),
+    included: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+    used: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   }),
 });
-export type BoatSnapshotAllowance = z.infer<typeof snapshotsResponse>["allowance"];
+export type BoatSnapshotAllowance = (typeof snapshotsResponse.Type)["allowance"];
 
 export class HttpBoatApi implements BoatApi {
   readonly #credential: BoatSecret;
@@ -423,7 +460,7 @@ export class HttpBoatApi implements BoatApi {
         !Number.isInteger(options.timeoutMs ?? 90_000) ||
         (options.timeoutMs ?? 90_000) <= 0 ||
         (options.organization !== undefined &&
-          !boatOrganizationSchema.safeParse(options.organization).success)
+          !Schema.is(boatOrganizationSchema)(options.organization))
       ) {
         return { ok: false, error: new BoatApiError("config", null, "invalid_config") };
       }
@@ -440,7 +477,7 @@ export class HttpBoatApi implements BoatApi {
     const production = "ownership" in input;
     const build = "buildOwnership" in input;
     if (
-      !z.uuid().safeParse(input.idempotencyKey).success ||
+      !Result.isSuccess(Schema.decodeUnknownResult(Uuid)(input.idempotencyKey)) ||
       (production
         ? !(input.ownership instanceof BoatOwnership) ||
           input.lifetime.kind !== "production-session"
@@ -448,7 +485,7 @@ export class HttpBoatApi implements BoatApi {
           ? !(input.buildOwnership instanceof BoatBuildOwnership) ||
             input.requestVersion !== 3 ||
             input.lifetime.kind !== "bounded"
-          : !z.uuid().safeParse(input.marker).success ||
+          : !Result.isSuccess(Schema.decodeUnknownResult(Uuid)(input.marker)) ||
             input.lifetime.kind !== "bounded" ||
             (input.requestVersion !== 1 && input.requestVersion !== 2))
     ) {
@@ -617,7 +654,7 @@ export class HttpBoatApi implements BoatApi {
       "get",
       "GET",
       `/sandboxes/${id}`,
-      sandboxResponse.refine((value) => value.id === id),
+      sandboxResponse.check(Schema.makeFilter((value) => value.id === id || "Invalid input")),
     );
   }
 
@@ -642,7 +679,7 @@ export class HttpBoatApi implements BoatApi {
       "execute",
       "POST",
       `/sandboxes/${id}/commands`,
-      successSchema.extend(commandSchema.shape),
+      Schema.Struct({ ...successSchema.fields, ...commandSchema.fields }),
       { command, timeoutSeconds: seconds },
       undefined,
       {
@@ -665,7 +702,10 @@ export class HttpBoatApi implements BoatApi {
       "execute",
       "POST",
       `/sandboxes/${id}/commands`,
-      successSchema.extend({ processId: z.number().int().positive().safe() }),
+      Schema.Struct({
+        ...successSchema.fields,
+        processId: Schema.Int.check(Schema.isGreaterThan(0)),
+      }),
       { command, detached: true, timeoutSeconds: seconds },
       undefined,
       { timeoutMs: this.#timeout, signal },
@@ -674,17 +714,20 @@ export class HttpBoatApi implements BoatApi {
     if (!started.ok) return started;
     const processId = started.value.processId;
     const path = `/sandboxes/${id}/commands/${processId}`;
-    const output = z.string().refine((value) => Buffer.byteLength(value) <= 8 * 1024 ** 2);
-    const statusSchema = successSchema.extend({
-      processId: z.literal(processId),
-      status: z.enum(["running", "exited", "lost"]),
-      known: z.boolean().optional(),
-      running: z.boolean(),
-      exitCode: z.number().int().nullable(),
+    const output = Schema.String.check(
+      Schema.makeFilter((value) => Buffer.byteLength(value) <= 8 * 1024 ** 2 || "Invalid input"),
+    );
+    const statusSchema = Schema.Struct({
+      ...successSchema.fields,
+      processId: Schema.Literal(processId),
+      status: Schema.Literals(["running", "exited", "lost"]),
+      known: Schema.optional(Schema.Boolean),
+      running: Schema.Boolean,
+      exitCode: Schema.NullOr(Schema.Int),
       stdout: output,
       stderr: output,
-      stdoutTruncated: z.literal(false).optional(),
-      stderrTruncated: z.literal(false).optional(),
+      stdoutTruncated: Schema.optional(Schema.Literal(false)),
+      stderrTruncated: Schema.optional(Schema.Literal(false)),
     });
     let finished = false;
     let tracked = true;
@@ -733,10 +776,11 @@ export class HttpBoatApi implements BoatApi {
           "stopCommand",
           "DELETE",
           path,
-          successSchema.extend({
-            processId: z.literal(processId),
-            running: z.literal(false),
-            signaled: z.boolean(),
+          Schema.Struct({
+            ...successSchema.fields,
+            processId: Schema.Literal(processId),
+            running: Schema.Literal(false),
+            signaled: Schema.Boolean,
           }),
           undefined,
           undefined,
@@ -751,7 +795,7 @@ export class HttpBoatApi implements BoatApi {
     path: string,
     content: BoatSecret | string,
   ): Promise<BoatResult<void>> {
-    if (!stagingPathSchema.safeParse(path).success)
+    if (!Schema.is(stagingPathSchema)(path))
       return { ok: false, error: new BoatApiError("writeFile", null, "invalid_path") };
     const result = await this.#request(
       "writeFile",
@@ -768,13 +812,18 @@ export class HttpBoatApi implements BoatApi {
   }
 
   async uploadFile(id: BoatSandboxId, path: string, bytes: Uint8Array): Promise<BoatResult<void>> {
-    if (!stagingPathSchema.safeParse(path).success)
+    if (!Schema.is(stagingPathSchema)(path))
       return { ok: false, error: new BoatApiError("uploadFile", null, "invalid_path") };
     const signed = await this.#request(
       "uploadUrl",
       "POST",
       `/sandboxes/${id}/files/upload-url`,
-      successSchema.extend({ url: z.string(), method: z.literal("PUT"), path: z.string() }),
+      Schema.Struct({
+        ...successSchema.fields,
+        url: Schema.String,
+        method: Schema.Literal("PUT"),
+        path: Schema.String,
+      }),
       { path, ttlSeconds: 60 },
     );
     if (!signed.ok) return signed;
@@ -808,7 +857,11 @@ export class HttpBoatApi implements BoatApi {
       "host",
       "POST",
       `/sandboxes/${id}/host`,
-      successSchema.extend({ url: z.string(), isProtected: z.literal(true) }),
+      Schema.Struct({
+        ...successSchema.fields,
+        url: Schema.String,
+        isProtected: Schema.Literal(true),
+      }),
       { port: 8080, public: false, localhost: false },
     );
     return result.ok ? parseBoatHostedControl(result.value.url) : result;
@@ -863,7 +916,11 @@ export class HttpBoatApi implements BoatApi {
       "deleteSnapshot",
       "DELETE",
       `/saved-snapshots/${name}`,
-      successSchema.extend({ name: z.literal(name), status: z.literal("deleted") }),
+      Schema.Struct({
+        ...successSchema.fields,
+        name: Schema.Literal(name),
+        status: Schema.Literal("deleted"),
+      }),
     );
     return result.ok ? { ok: true, value: undefined } : result;
   }
@@ -872,7 +929,7 @@ export class HttpBoatApi implements BoatApi {
     operation: string,
     method: string,
     path: string,
-    schema: z.ZodType<T>,
+    schema: Schema.Decoder<T>,
     body?: unknown,
     extra?: Record<string, string>,
     options?: {
@@ -925,9 +982,9 @@ export class HttpBoatApi implements BoatApi {
           ),
         };
       }
-      const parsed = schema.safeParse(data);
-      return parsed.success
-        ? { ok: true, value: parsed.data }
+      const parsed = Schema.decodeUnknownResult(schema)(data);
+      return Result.isSuccess(parsed)
+        ? { ok: true, value: parsed.success }
         : { ok: false, error: new BoatApiError(operation, status, "invalid_response") };
     } catch (error) {
       const transport = new BoatApiError(operation, status, "transport_error", error);

@@ -10,7 +10,7 @@ import {
   type BoatRunInput,
 } from "@sealant/validators";
 import { and, eq, isNotNull, isNull, or, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { boatAccounts } from "../../../schema/boat-accounts.js";
@@ -31,7 +31,7 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
 
     const reserve = Effect.fnUntraced(function* (raw: BoatRunInput, manifestDigest: string) {
       const input = yield* Effect.try({
-        try: () => boatRunInputSchema.parse(raw),
+        try: () => Schema.decodeUnknownSync(boatRunInputSchema)(raw),
         catch: () => new BoatRunStoreError("invalid-record"),
       });
       const { consumer, publication, scope } = input;
@@ -95,16 +95,20 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
             owner === undefined ||
             pin === undefined ||
             owner.state !== "ready" ||
-            !nativeConsumerStateSchema.safeParse(pin.state).success ||
+            !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state)) ||
             pin.state === "released" ||
             pin.publicationId !== publication.publicationId ||
             owner.deploymentId !== input.deploymentId ||
             !isDeepStrictEqual(
-              nativePublicationSchema.safeParse(owner.publication).data,
+              Result.getOrUndefined(
+                Schema.decodeUnknownResult(nativePublicationSchema)(owner.publication),
+              ),
               publication,
             ) ||
             !isDeepStrictEqual(
-              nativePublicationKeySchema.safeParse(owner.keyPayload).data?.scope,
+              Result.getOrUndefined(
+                Schema.decodeUnknownResult(nativePublicationKeySchema)(owner.keyPayload),
+              )?.scope,
               scope,
             )
           )
@@ -224,8 +228,9 @@ export const make: Effect.Effect<BoatRunCreateRepo["Service"], never, SealantDB>
           if (
             source === undefined ||
             source.state !== "ready" ||
-            nativePublicationSchema.safeParse(source.publication).data?.snapshot.identity.name !==
-              before.snapshotName
+            Result.getOrUndefined(
+              Schema.decodeUnknownResult(nativePublicationSchema)(source.publication),
+            )?.snapshot.identity.name !== before.snapshotName
           )
             return yield* Effect.fail(new BoatRunStoreError("pin-unavailable"));
           const issued = yield* one(

@@ -14,7 +14,7 @@ import {
   boatRunLaunchPhase,
   type BoatExecutionTarget,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 import { boatAgentBindReplySchema, type BoatAgentBindRequest } from "../../agent-contract.js";
 import { BoatSecret } from "../../config.js";
@@ -47,7 +47,9 @@ export const make: Effect.Effect<
   const exchange = Effect.fn("sealant.boat.exchange_binding")(function* (
     input: BoatExecutionTarget,
   ) {
-    const target = yield* attempt("invalid-input", () => boatExecutionTargetSchema.parse(input));
+    const target = yield* attempt("invalid-input", () =>
+      Schema.decodeUnknownSync(boatExecutionTargetSchema)(input),
+    );
     let stored = yield* runs.get(target.runId);
     if (stored === undefined) return yield* Effect.fail(new BoatExecutionError("invalid-input"));
     if (!isDeepStrictEqual(stored.target, target))
@@ -89,7 +91,7 @@ export const make: Effect.Effect<
     };
     const raw = yield* io(() => transport.bind(target, request), "bind-exchange");
     const reply = yield* attempt("invalid-reply", () => {
-      const parsed = boatAgentBindReplySchema.parse(raw);
+      const parsed = Schema.decodeUnknownSync(boatAgentBindReplySchema)(raw);
       if (
         !isDeepStrictEqual(parsed.identity, request.identity) ||
         parsed.boot_id !== target.bootId ||

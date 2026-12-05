@@ -18,21 +18,22 @@
  *   the guest.
  */
 import { callingFiberTraceCarrier } from "@sealant/observability";
-import { z } from "zod";
+import { StrictStruct, TrimmedNonEmpty } from "@sealant/validators/schema";
+import { Schema } from "effect";
 
 /** The daemon's telemetry for one launch. */
-export const daemonTelemetrySchema = z.strictObject({
+export const daemonTelemetrySchema = StrictStruct({
   /** The W3C `traceparent` of the span that launched this executor. */
-  traceparent: z.string().trim().min(1).optional(),
-  tracestate: z.string().trim().min(1).optional(),
+  traceparent: Schema.optional(TrimmedNonEmpty),
+  tracestate: Schema.optional(TrimmedNonEmpty),
   /** The sealantd Sentry project's DSN; absent, the daemon exports nothing. */
-  sentryDsn: z.string().trim().min(1).optional(),
-  environment: z.string().trim().min(1).optional(),
+  sentryDsn: Schema.optional(TrimmedNonEmpty),
+  environment: Schema.optional(TrimmedNonEmpty),
   /** `sealantd@<version>`; absent, the daemon reports the release its image was built as. */
-  release: z.string().trim().min(1).optional(),
+  release: Schema.optional(TrimmedNonEmpty),
 });
 
-export type DaemonTelemetry = z.infer<typeof daemonTelemetrySchema>;
+export type DaemonTelemetry = typeof daemonTelemetrySchema.Type;
 
 /** Where the deployment's workspace daemons report: what the worker was configured with. */
 export interface DaemonSentryConfig {

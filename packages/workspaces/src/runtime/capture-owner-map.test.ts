@@ -11,6 +11,7 @@ import {
   type CaptureOwnerMap,
 } from "@sealant/api-contracts/capture-owner-map";
 import { parseWorkspaceBlueprint, type WorkspaceImageProbe } from "@sealant/validators";
+import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
@@ -70,7 +71,7 @@ const captureSourceOf = (launch: RuntimeAdapterLaunchInput) => {
 const ownerMapEntries = (entries: ReadonlyArray<readonly [string, string]>) =>
   entries.filter(([key]) => key === "SEALANT_CAPTURE_OWNER_MAP");
 
-const k8sConfig = kubernetesRuntimeConfigSchema.parse({
+const k8sConfig = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
   namespace: "sealant-workspaces",
   volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
   resources: { requests: { cpu: "500m", memory: "1Gi" }, limits: { cpu: "4", memory: "8Gi" } },

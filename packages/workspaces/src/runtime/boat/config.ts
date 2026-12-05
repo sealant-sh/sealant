@@ -1,11 +1,12 @@
 import { inspect } from "node:util";
 
 import { nativeBuildOwnershipSchema, type NativeBuildOwnership } from "@sealant/validators";
-import { z } from "zod";
+import { StrictStruct, Uuid } from "@sealant/validators/schema";
+import { Effect, Option, Result, Schema } from "effect";
 
 import { boatFailureSchema, boatNoAnswer, type BoatFailure } from "./failure.js";
 
-const causeClassSchema = z.enum([
+const causeClassSchema = Schema.Literals([
   "UND_ERR_HEADERS_TIMEOUT",
   "UND_ERR_BODY_TIMEOUT",
   "UND_ERR_CONNECT_TIMEOUT",
@@ -24,62 +25,66 @@ const causeClassSchema = z.enum([
   "Error",
   "unknown",
 ]);
-const providerCauseClass = (error: unknown): z.infer<typeof causeClassSchema> => {
+const providerCauseClass = (error: unknown): typeof causeClassSchema.Type => {
   let current = error;
-  let name: z.infer<typeof causeClassSchema> = "unknown";
+  let name: typeof causeClassSchema.Type = "unknown";
   for (let depth = 0; depth < 8 && current !== undefined; depth++) {
-    const parsed = z
-      .object({
-        code: z.unknown().optional(),
-        name: z.unknown().optional(),
-        cause: z.unknown().optional(),
-      })
-      .safeParse(current);
-    if (!parsed.success) break;
-    const code = causeClassSchema.safeParse(parsed.data.code);
-    if (code.success) return code.data;
-    const classified = causeClassSchema.safeParse(parsed.data.name);
-    if (classified.success) name = classified.data;
-    current = parsed.data.cause;
+    const parsed = Schema.decodeUnknownResult(
+      Schema.Struct({
+        code: Schema.optional(Schema.Unknown),
+        name: Schema.optional(Schema.Unknown),
+        cause: Schema.optional(Schema.Unknown),
+      }),
+    )(current);
+    if (Result.isFailure(parsed)) break;
+    const code = Schema.decodeUnknownResult(causeClassSchema)(parsed.success.code);
+    if (Result.isSuccess(code)) return code.success;
+    const classified = Schema.decodeUnknownResult(causeClassSchema)(parsed.success.name);
+    if (Result.isSuccess(classified)) name = classified.success;
+    current = parsed.success.cause;
   }
   return name;
 };
 
 /** Only approved operation/status/class fields may leave the HTTP boundary, never exception text. */
-export const boatProviderFailureSchema = z.object({
-  operation: z
-    .enum([
-      "create",
-      "discover",
-      "get",
-      "execute",
-      "commandStatus",
-      "stopCommand",
-      "writeFile",
-      "uploadUrl",
-      "uploadFile",
-      "host",
-      "stop",
-      "resume",
-      "deleteSandbox",
-      "getDeletion",
-      "saveSnapshot",
-      "getSnapshot",
-      "deleteSnapshot",
-      "agent-launch",
-      "agent-health",
-      "agent-network",
-      "agent-network-status",
-      "agent-recover",
-      "unknown",
-    ])
-    .catch("unknown"),
-  status: z.number().int().min(100).max(599).nullable(),
-  causeClass: causeClassSchema.nullable(),
+export const boatProviderFailureSchema = Schema.Struct({
+  operation: Schema.Literals([
+    "create",
+    "discover",
+    "get",
+    "execute",
+    "commandStatus",
+    "stopCommand",
+    "writeFile",
+    "uploadUrl",
+    "uploadFile",
+    "host",
+    "stop",
+    "resume",
+    "deleteSandbox",
+    "getDeletion",
+    "saveSnapshot",
+    "getSnapshot",
+    "deleteSnapshot",
+    "agent-launch",
+    "agent-health",
+    "agent-network",
+    "agent-network-status",
+    "agent-recover",
+    "unknown",
+  ]).pipe(
+    // An operation this build does not know reads as `unknown`, never as a refusal of the failure.
+    Schema.catchDecoding(() => Effect.succeed(Option.some("unknown" as const))),
+    Schema.withDecodingDefault(Effect.succeed("unknown" as const)),
+  ),
+  status: Schema.NullOr(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(100), Schema.isLessThanOrEqualTo(599)),
+  ),
+  causeClass: Schema.NullOr(causeClassSchema),
   /** Why Boat refused, or did not answer: the kind and Boat's own code, message and request id. */
-  boat: boatFailureSchema.optional(),
+  boat: Schema.optional(boatFailureSchema),
 });
-export type BoatProviderFailure = z.infer<typeof boatProviderFailureSchema>;
+export type BoatProviderFailure = typeof boatProviderFailureSchema.Type;
 
 /** Codes for a call Boat did not answer, or answered with a reply sealant cannot read. */
 const NO_ANSWER_CODES = new Set(["transport_error", "invalid_response"]);
@@ -146,36 +151,33 @@ export class BoatSecret {
   }
 }
 
-export const boatSandboxIdSchema = z
-  .string()
-  .regex(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/)
-  .brand<"BoatSandboxId">();
-export type BoatSandboxId = z.infer<typeof boatSandboxIdSchema>;
-export const boatDeletionIdSchema = z
-  .string()
-  .regex(/^bdop_[a-f0-9]{32}$/)
-  .brand<"BoatDeletionId">();
-export type BoatDeletionId = z.infer<typeof boatDeletionIdSchema>;
+export const boatSandboxIdSchema = Schema.String.check(
+  Schema.isPattern(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/),
+).pipe(Schema.brand("BoatSandboxId"));
+export type BoatSandboxId = typeof boatSandboxIdSchema.Type;
+export const boatDeletionIdSchema = Schema.String.check(
+  Schema.isPattern(/^bdop_[a-f0-9]{32}$/),
+).pipe(Schema.brand("BoatDeletionId"));
+export type BoatDeletionId = typeof boatDeletionIdSchema.Type;
 /** Snapshot names are provider handles, independent of source sandbox lifetime. */
-export const boatSnapshotNameSchema = z
-  .string()
-  .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
-  .brand<"BoatSnapshotName">();
-export type BoatSnapshotName = z.infer<typeof boatSnapshotNameSchema>;
+export const boatSnapshotNameSchema = Schema.String.check(
+  Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/),
+).pipe(Schema.brand("BoatSnapshotName"));
+export type BoatSnapshotName = typeof boatSnapshotNameSchema.Type;
 
-const ownershipValueSchema = z
-  .string()
-  .min(1)
-  .max(256)
-  .regex(/^[^\p{Cc}]+$/u)
-  .refine((value) => Buffer.byteLength(value, "utf8") <= 256);
-const ownershipSchema = z.object({
-  deploymentId: ownershipValueSchema.brand<"BoatDeploymentId">(),
-  workspaceId: ownershipValueSchema.brand<"BoatWorkspaceId">(),
-  runId: ownershipValueSchema.brand<"BoatRunId">(),
-  runtimeInstanceId: ownershipValueSchema.brand<"BoatRuntimeInstanceId">(),
-  launchAttemptId: ownershipValueSchema.brand<"BoatLaunchAttemptId">(),
-  sourceId: ownershipValueSchema.brand<"BoatSourceId">(),
+const ownershipValueSchema = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(256),
+  Schema.isPattern(/^[^\p{Cc}]+$/u),
+  Schema.makeFilter((value) => Buffer.byteLength(value, "utf8") <= 256 || "Invalid input"),
+);
+const ownershipSchema = Schema.Struct({
+  deploymentId: ownershipValueSchema.pipe(Schema.brand("BoatDeploymentId")),
+  workspaceId: ownershipValueSchema.pipe(Schema.brand("BoatWorkspaceId")),
+  runId: ownershipValueSchema.pipe(Schema.brand("BoatRunId")),
+  runtimeInstanceId: ownershipValueSchema.pipe(Schema.brand("BoatRuntimeInstanceId")),
+  launchAttemptId: ownershipValueSchema.pipe(Schema.brand("BoatLaunchAttemptId")),
+  sourceId: ownershipValueSchema.pipe(Schema.brand("BoatSourceId")),
 });
 
 /** Exact allocation identity. Parsing enforces Boat's 256-byte label value limit. */
@@ -193,7 +195,7 @@ export class BoatOwnership {
   /** Exact source artifact identity recorded by the executor owner. */
   readonly sourceId;
 
-  private constructor(identity: z.infer<typeof ownershipSchema>) {
+  private constructor(identity: typeof ownershipSchema.Type) {
     this.deploymentId = identity.deploymentId;
     this.workspaceId = identity.workspaceId;
     this.runId = identity.runId;
@@ -205,9 +207,9 @@ export class BoatOwnership {
 
   /** Invalid identities fail before any provider request. */
   static parse(input: unknown): BoatResult<BoatOwnership> {
-    const parsed = ownershipSchema.safeParse(input);
-    return parsed.success
-      ? { ok: true, value: new BoatOwnership(parsed.data) }
+    const parsed = Schema.decodeUnknownResult(ownershipSchema)(input);
+    return Result.isSuccess(parsed)
+      ? { ok: true, value: new BoatOwnership(parsed.success) }
       : { ok: false, error: new BoatApiError("ownership", null, "invalid_ownership") };
   }
 }
@@ -221,43 +223,44 @@ export class BoatBuildOwnership {
 
   /** Parse durable ownership before creating or discovering scratch allocations. */
   static parse(input: unknown): BoatResult<BoatBuildOwnership> {
-    const parsed = z
-      .object({ owner: z.uuid(), reservation: nativeBuildOwnershipSchema })
-      .safeParse(input);
-    return parsed.success
-      ? { ok: true, value: new BoatBuildOwnership(parsed.data.owner, parsed.data.reservation) }
+    const parsed = Schema.decodeUnknownResult(
+      Schema.Struct({ owner: Uuid, reservation: nativeBuildOwnershipSchema }),
+    )(input);
+    return Result.isSuccess(parsed)
+      ? {
+          ok: true,
+          value: new BoatBuildOwnership(parsed.success.owner, parsed.success.reservation),
+        }
       : { ok: false, error: new BoatApiError("ownership", null, "invalid_build_ownership") };
   }
 }
 
-const lifetimeSchema = z
-  .discriminatedUnion("kind", [
-    z.object({ kind: z.literal("production-session") }).strict(),
-    z
-      .object({
-        kind: z.literal("bounded"),
-        ttlSeconds: z.number().int().min(60).max(1800).optional(),
-      })
-      .strict(),
-  ])
-  .readonly();
+const lifetimeSchema = Schema.Union([
+  StrictStruct({ kind: Schema.Literal("production-session") }),
+  StrictStruct({
+    kind: Schema.Literal("bounded"),
+    ttlSeconds: Schema.optional(
+      Schema.Int.check(Schema.isGreaterThanOrEqualTo(60), Schema.isLessThanOrEqualTo(1800)),
+    ),
+  }),
+]);
 
 /** Production never inherits the bounded caller's default of 900 seconds. */
-export type BoatLifetime = z.infer<typeof lifetimeSchema>;
+export type BoatLifetime = typeof lifetimeSchema.Type;
 
 /** Bounded TTL limits are local build/proof policy, not Boat API limits. */
 export function parseBoatLifetime(input: unknown): BoatResult<number | null> {
-  const parsed = lifetimeSchema.safeParse(input);
-  if (!parsed.success)
+  const parsed = Schema.decodeUnknownResult(lifetimeSchema)(input);
+  if (Result.isFailure(parsed))
     return { ok: false, error: new BoatApiError("lifetime", null, "invalid_lifetime") };
   return {
     ok: true,
     value:
-      parsed.data.kind === "production-session"
+      parsed.success.kind === "production-session"
         ? null
-        : parsed.data.ttlSeconds === undefined
+        : parsed.success.ttlSeconds === undefined
           ? 900
-          : parsed.data.ttlSeconds,
+          : parsed.success.ttlSeconds,
   };
 }
 

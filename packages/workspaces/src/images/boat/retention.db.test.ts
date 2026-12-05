@@ -36,7 +36,7 @@ import {
   type NativePublicationKey,
   type NewWorkspace,
 } from "@sealant/validators";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer, ManagedRuntime, Result, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
@@ -289,7 +289,10 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         await Effect.runPromise(
           db.insert(schema.workspaceAttempts).values({ id: runId, ownerUserId: ownerOf(scope) }),
         );
-        return nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId });
+        return Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+          runId,
+          runtimeInstanceId: runId,
+        });
       };
       const pages = async (at: Date, on: Catalog) => {
         const entries: { id: string; outcome: string; code: string }[] = [];
@@ -614,7 +617,7 @@ describe.skipIf(databaseUrl === undefined || bundleDirectory === undefined)(
           },
         };
         for (const spec of [customImage, arch, hostDirectories]) {
-          expect(newWorkspaceSchema.safeParse(spec).success).toBe(true);
+          expect(Result.isSuccess(Schema.decodeUnknownResult(newWorkspaceSchema)(spec))).toBe(true);
           expect(boatLaunchSupport(spec).supported).toBe(false);
         }
         // Boat's planner refuses the first two: counted, either would stop the whole pass.

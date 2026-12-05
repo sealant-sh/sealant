@@ -75,8 +75,7 @@ import {
   planWorkspaceImageBuild,
   type PackageStandardizer,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result } from "effect";
-import { z } from "zod";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
@@ -1434,7 +1433,7 @@ describe("Boat runtime selection", () => {
       payload: {
         ...payload,
         spec: {
-          ...z.record(z.string(), z.unknown()).parse(payload.spec),
+          ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(payload.spec),
           ...(explicit === undefined
             ? {}
             : {
@@ -1624,12 +1623,14 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
   const createOn = (runtime: RuntimeAdapterId, extra: Record<string, unknown>) => {
     const state: RecordingState = {};
     const { captureToken, ...uncaptured } = capturePayload(harnessHome);
-    const spec = z.record(z.string(), z.unknown()).parse(uncaptured.spec);
+    const spec = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+      uncaptured.spec,
+    );
     const target = extra["target"] ?? { runtime: { family: runtime, mode: "require" } };
-    const sources = z
-      .object({ workspace: z.object({ kind: z.string() }) })
-      .safeParse(extra["sources"]);
-    const kind = sources.success ? sources.data.workspace.kind : "capture";
+    const sources = Schema.decodeUnknownResult(
+      Schema.Struct({ workspace: Schema.Struct({ kind: Schema.String }) }),
+    )(extra["sources"]);
+    const kind = Result.isSuccess(sources) ? sources.success.workspace.kind : "capture";
     return createWorkspace({
       payload: {
         ...uncaptured,
@@ -1692,7 +1693,9 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
               installationRepositoryId: "r",
             },
             spec: {
-              ...z.record(z.string(), z.unknown()).parse(payload.spec),
+              ...Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Unknown))(
+                payload.spec,
+              ),
               target: { runtime: { family: "boat", mode: "require" } },
             },
           },

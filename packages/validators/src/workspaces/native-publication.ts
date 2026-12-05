@@ -1,130 +1,126 @@
 import type { BoatFailureKind } from "@sealant/api-contracts";
-import { z } from "zod";
+import { Effect, Schema } from "effect";
 
+import { IsoDateTime, TrimmedNonEmpty, Uuid } from "../schema.js";
 import { workspaceImageProbeSchema } from "./workspace-image-probe.js";
 
 /** Content hashes are lowercase SHA-256, without an OCI prefix. */
-export const nativeHashSchema = z.string().regex(/^[a-f0-9]{64}$/);
+export const nativeHashSchema = Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/));
 
 /** Historical facts remain readable after a trusted runtime pin changes. */
-export const nativeRuntimeIdentitySchema = z.object({
-  source: z
-    .string()
-    .regex(/^ghcr\.io\/sealant-sh\/sealantd-next:[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$/),
-  platform: z.literal("linux/amd64"),
+export const nativeRuntimeIdentitySchema = Schema.Struct({
+  source: Schema.String.check(
+    Schema.isPattern(/^ghcr\.io\/sealant-sh\/sealantd-next:[A-Za-z0-9._-]+@sha256:[a-f0-9]{64}$/),
+  ),
+  platform: Schema.Literal("linux/amd64"),
   manifest: nativeHashSchema,
   sealantd: nativeHashSchema,
   sealantctl: nativeHashSchema,
 });
 
 /** Scope is supplied by the authorized caller; parsing alone grants no authorization. */
-export const nativeImageScopeSchema = z.discriminatedUnion("kind", [
-  z.object({
-    kind: z.literal("owner"),
-    ownerUserId: z
-      .string()
-      .trim()
-      .min(1)
-      .max(256)
-      .refine((id) => !id.startsWith("rdm:")),
+export const nativeImageScopeSchema = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("owner"),
+    ownerUserId: TrimmedNonEmpty.check(
+      Schema.isMaxLength(256),
+      Schema.makeFilter((id) => !id.startsWith("rdm:") || "Invalid input"),
+    ),
   }),
-  z.object({
-    kind: z.literal("resource-domain"),
-    domainId: z
-      .string()
-      .regex(/^rdm:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/),
+  Schema.Struct({
+    kind: Schema.Literal("resource-domain"),
+    domainId: Schema.String.check(
+      Schema.isPattern(/^rdm:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/),
+    ),
   }),
 ]);
 
 /** All immutable inputs participating in native publication coalescing. */
-export const nativePublicationKeySchema = z.object({
-  deploymentId: z
-    .string()
-    .min(1)
-    .max(256)
-    .regex(/^[^\p{Cc}]+$/u)
-    .refine((s) => Buffer.byteLength(s, "utf8") <= 256),
+export const nativePublicationKeySchema = Schema.Struct({
+  deploymentId: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(256),
+    Schema.isPattern(/^[^\p{Cc}]+$/u),
+    Schema.makeFilter((s) => Buffer.byteLength(s, "utf8") <= 256 || "Invalid input"),
+  ),
   scope: nativeImageScopeSchema,
   recipeHash: nativeHashSchema,
   runtime: nativeRuntimeIdentitySchema,
   assetsHash: nativeHashSchema,
-  platform: z.literal("linux/amd64"),
+  platform: Schema.Literal("linux/amd64"),
 });
 
 /** Reserved before provider work, independent of a temporary worker claim. */
-export const nativeBuildOwnershipSchema = z.object({
-  publicationId: z.uuid(),
-  buildId: z.uuid(),
+export const nativeBuildOwnershipSchema = Schema.Struct({
+  publicationId: Uuid,
+  buildId: Uuid,
   key: nativePublicationKeySchema,
 });
 
 /** Provider snapshot handle with independently checked source and creation facts. */
-export const nativeSnapshotArtifactSchema = z.object({
-  kind: z.literal("boat-saved-snapshot"),
-  owner: z.uuid(),
-  build: z.uuid(),
+export const nativeSnapshotArtifactSchema = Schema.Struct({
+  kind: Schema.Literal("boat-saved-snapshot"),
+  owner: Uuid,
+  build: Uuid,
   recipeHash: nativeHashSchema,
   receiptHash: nativeHashSchema,
   runtime: nativeRuntimeIdentitySchema,
-  identity: z.object({
-    name: z
-      .string()
-      .regex(/^[a-z0-9][a-z0-9-]{0,62}$/)
-      .brand<"BoatSnapshotName">(),
-    sourceSandboxId: z
-      .string()
-      .regex(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/)
-      .brand<"BoatSandboxId">(),
-    createdAt: z.iso.datetime(),
-    snapshotId: z
-      .string()
-      .regex(/^[A-Za-z0-9_-]{1,256}$/)
-      .optional(),
+  identity: Schema.Struct({
+    name: Schema.String.check(Schema.isPattern(/^[a-z0-9][a-z0-9-]{0,62}$/)).pipe(
+      Schema.brand("BoatSnapshotName"),
+    ),
+    sourceSandboxId: Schema.String.check(
+      Schema.isPattern(/^bx_[23456789abcdefghjkmnpqrstuvwxyz]{8}$/),
+    ).pipe(Schema.brand("BoatSandboxId")),
+    createdAt: IsoDateTime,
+    snapshotId: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{1,256}$/))),
   }),
 });
 
 /** Factual daemon support does not establish executor recovery integration. */
-export const nativePublicationEvidenceSchema = z.object({
+export const nativePublicationEvidenceSchema = Schema.Struct({
   imageProbe: workspaceImageProbeSchema,
   receiptHash: nativeHashSchema,
-  receipt: z.string().min(1).max(262144),
+  receipt: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(262144)),
   runtime: nativeRuntimeIdentitySchema,
   assetsHash: nativeHashSchema,
   recipeHash: nativeHashSchema,
-  daemonRecovery: z.enum(["supported", "unsupported", "unknown"]),
-  executorRecovery: z.literal("unverified"),
+  daemonRecovery: Schema.Literals(["supported", "unsupported", "unknown"]),
+  executorRecovery: Schema.Literal("unverified"),
 });
 
 /** Exact owned publication; this is never an OCI image. */
-export const nativePublicationSchema = z.object({
-  kind: z.literal("boat-native"),
-  publicationId: z.uuid(),
+export const nativePublicationSchema = Schema.Struct({
+  kind: Schema.Literal("boat-native"),
+  publicationId: Uuid,
   snapshot: nativeSnapshotArtifactSchema,
   evidence: nativePublicationEvidenceSchema,
 });
 
 /** Immutable build reservation handed to the native mechanism. */
-export type NativeBuildOwnership = z.infer<typeof nativeBuildOwnershipSchema>;
+export type NativeBuildOwnership = typeof nativeBuildOwnershipSchema.Type;
 /** Complete internal publication key, with explicit caller-authorized scope. */
-export type NativePublicationKey = z.infer<typeof nativePublicationKeySchema>;
+export type NativePublicationKey = typeof nativePublicationKeySchema.Type;
 /** Parsed native publication and its original installation evidence. */
-export type NativePublication = z.infer<typeof nativePublicationSchema>;
+export type NativePublication = typeof nativePublicationSchema.Type;
 /** Probe, receipt and measured runtime provenance preserved through reuse. */
-export type NativePublicationEvidence = z.infer<typeof nativePublicationEvidenceSchema>;
+export type NativePublicationEvidence = typeof nativePublicationEvidenceSchema.Type;
 
 /**
  * runId is the workspace_attempts UUID, not a runs-table conversation key.
  * The initial runtime-instance row uses that same attempt UUID; keep the equality fence.
  */
-export const nativeArtifactConsumerSchema = z
-  .object({
-    runId: z.uuid().brand<"NativeConsumerAttemptId">(),
-    runtimeInstanceId: z.uuid().brand<"NativeConsumerRuntimeInstanceId">(),
-  })
-  .refine((consumer) => String(consumer.runId) === String(consumer.runtimeInstanceId));
+export const nativeArtifactConsumerSchema = Schema.Struct({
+  runId: Uuid.pipe(Schema.brand("NativeConsumerAttemptId")),
+  runtimeInstanceId: Uuid.pipe(Schema.brand("NativeConsumerRuntimeInstanceId")),
+}).check(
+  Schema.makeFilter(
+    (consumer) => String(consumer.runId) === String(consumer.runtimeInstanceId) || "Invalid input",
+  ),
+);
 
 /** A consumer remains pinned in every state except canonical explicit release. */
-export const nativeConsumerStateSchema = z.enum([
+export const nativeConsumerStateSchema = Schema.Literals([
   "pending",
   "live",
   "retained",
@@ -133,12 +129,12 @@ export const nativeConsumerStateSchema = z.enum([
 ]);
 
 /** A generation and token fence each external operation's completion. */
-export const nativeCatalogClaimSchema = z.object({
-  publicationId: z.uuid(),
-  generation: z.number().int().min(1),
-  token: z.uuid(),
-  purpose: z.enum(["build", "reconcile", "remove"]),
-  expiresAt: z.date(),
+export const nativeCatalogClaimSchema = Schema.Struct({
+  publicationId: Uuid,
+  generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  token: Uuid,
+  purpose: Schema.Literals(["build", "reconcile", "remove"]),
+  expiresAt: Schema.Date,
 });
 /**
  * The Boat failure kinds after which a build may pass on a later try with the same key and
@@ -176,11 +172,11 @@ export const NATIVE_REOPEN_BOAT_FAILURES = [
   "native-boat-trial-restricted",
   "native-boat-snapshot-allowance-full",
 ] as const satisfies readonly `native-boat-${BoatFailureKind}`[];
-export const nativeReopenReasonSchema = z.enum(NATIVE_REOPEN_BOAT_FAILURES);
+export const nativeReopenReasonSchema = Schema.Literals(NATIVE_REOPEN_BOAT_FAILURES);
 export type NativeReopenReason = (typeof NATIVE_REOPEN_BOAT_FAILURES)[number];
 
 /** Only completed construction failures may spend one fresh reservation. Integrity and cleanup stay closed. */
-export const nativeBuildRetryReasonSchema = z.enum([
+export const nativeBuildRetryReasonSchema = Schema.Literals([
   "native-provider-transport_error",
   "native-provider-provider_error",
   "native-guest-command-failed",
@@ -189,55 +185,82 @@ export const nativeBuildRetryReasonSchema = z.enum([
   "native-interrupted",
   ...NATIVE_REBUILD_BOAT_FAILURES,
 ]);
-const reservation = z.object({
-  buildAttempt: z.number().int().min(1).max(2).default(1),
-  replacesPublicationId: z.uuid().nullable().default(null),
+const reservation = Schema.Struct({
+  buildAttempt: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(2),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(1))),
+  replacesPublicationId: Schema.NullOr(Uuid).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   ownership: nativeBuildOwnershipSchema,
-  generation: z.number().int().nonnegative(),
-  claim: nativeCatalogClaimSchema.nullable(),
-  createdAt: z.date(),
-  readyAt: z.date().nullable(),
-  reason: z.string().nullable(),
+  generation: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  claim: Schema.NullOr(nativeCatalogClaimSchema),
+  createdAt: Schema.Date,
+  readyAt: Schema.NullOr(Schema.Date),
+  reason: Schema.NullOr(Schema.String),
   /** When a quarantine a person may have fixed was reopened (`NATIVE_REOPEN_BOAT_FAILURES`). */
-  reopenedAt: z.date().nullable().default(null),
+  reopenedAt: Schema.NullOr(Schema.Date).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
 });
 /** Parsed lifecycle states keep incomplete publications out of ready/removal paths. */
-export const nativeCatalogRecordSchema = z
-  .discriminatedUnion("state", [
-    reservation.extend({ state: z.literal("reserved"), publication: z.null() }),
-    reservation.extend({ state: z.literal("building"), publication: z.null() }),
-    // Replaced by the next launch's build: a first build that failed for a retryable reason, or a
-    // quarantine a person may have fixed, reopened (either attempt).
-    reservation.extend({
-      state: z.literal("superseded"),
-      publication: z.null(),
-      claim: z.null(),
-      reason: z.union([nativeBuildRetryReasonSchema, nativeReopenReasonSchema]),
-    }),
-    reservation.extend({ state: z.literal("ready"), publication: nativePublicationSchema }),
-    reservation.extend({ state: z.literal("retiring"), publication: nativePublicationSchema }),
-    reservation.extend({ state: z.literal("removed"), publication: nativePublicationSchema }),
-    reservation.extend({
-      state: z.literal("quarantined"),
-      publication: nativePublicationSchema.nullable(),
-    }),
-  ])
-  .refine((record) => (record.buildAttempt === 1) === (record.replacesPublicationId === null), {
-    message: "Replacement builds require their exact predecessor",
-  })
-  .refine(
+export const nativeCatalogRecordSchema = Schema.Union([
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("reserved"),
+    publication: Schema.Null,
+  }),
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("building"),
+    publication: Schema.Null,
+  }),
+  // Replaced by the next launch's build: a first build that failed for a retryable reason, or a
+  // quarantine a person may have fixed, reopened (either attempt).
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("superseded"),
+    publication: Schema.Null,
+    claim: Schema.Null,
+    reason: Schema.Union([nativeBuildRetryReasonSchema, nativeReopenReasonSchema]),
+  }),
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("ready"),
+    publication: nativePublicationSchema,
+  }),
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("retiring"),
+    publication: nativePublicationSchema,
+  }),
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("removed"),
+    publication: nativePublicationSchema,
+  }),
+  Schema.Struct({
+    ...reservation.fields,
+    state: Schema.Literal("quarantined"),
+    publication: Schema.NullOr(nativePublicationSchema),
+  }),
+]).check(
+  Schema.makeFilter(
+    (record) =>
+      (record.buildAttempt === 1) === (record.replacesPublicationId === null) ||
+      "Replacement builds require their exact predecessor",
+  ),
+  Schema.makeFilter(
     (record) =>
       record.state !== "superseded" ||
-      (nativeReopenReasonSchema.safeParse(record.reason).success
+      (Schema.is(nativeReopenReasonSchema)(record.reason)
         ? record.reopenedAt !== null
-        : record.buildAttempt === 1),
-    { message: "Only a first build, or a reopened quarantine, is superseded" },
-  );
+        : record.buildAttempt === 1) ||
+      "Only a first build, or a reopened quarantine, is superseded",
+  ),
+);
 /** Exact durable consumer binding, unchanged by retries. */
-export type NativeArtifactConsumer = z.infer<typeof nativeArtifactConsumerSchema>;
+export type NativeArtifactConsumer = typeof nativeArtifactConsumerSchema.Type;
 /** Parsed reservation; editable ORM rows never leave the repository. */
-export type NativeCatalogRecord = z.infer<typeof nativeCatalogRecordSchema>;
+export type NativeCatalogRecord = typeof nativeCatalogRecordSchema.Type;
 /** Claim ownership is temporary; expiration never releases a consumer. */
-export type NativeCatalogClaim = z.infer<typeof nativeCatalogClaimSchema>;
+export type NativeCatalogClaim = typeof nativeCatalogClaimSchema.Type;
 /** A released consumer is a permanent tombstone for that binding. */
-export type NativeConsumerState = z.infer<typeof nativeConsumerStateSchema>;
+export type NativeConsumerState = typeof nativeConsumerStateSchema.Type;

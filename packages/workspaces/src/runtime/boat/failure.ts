@@ -10,15 +10,16 @@ import {
   BOAT_RETRYABLE_FAILURE_KINDS,
   type BoatFailureKind,
 } from "@sealant/api-contracts";
-import { z } from "zod";
+import { IsoDateTimeWithOffset } from "@sealant/validators/schema";
+import { Result, Schema, SchemaTransformation } from "effect";
 
 /** A Boat error code as Boat sends them: `api_key_expired`, `IP_RATE_LIMIT_EXCEEDED`. */
-export const boatCodeSchema = z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/);
-const requestIdSchema = z.string().regex(/^req_[A-Za-z0-9_-]{1,128}$/);
+export const boatCodeSchema = Schema.String.check(Schema.isPattern(/^[A-Za-z][A-Za-z0-9_]{0,63}$/));
+const requestIdSchema = Schema.String.check(Schema.isPattern(/^req_[A-Za-z0-9_-]{1,128}$/));
 /** A Boat permission (action) name: `sandbox.create`, `sandbox.delete-own`, `*`. */
-export const boatPermissionSchema = z
-  .string()
-  .regex(/^(?:\*|[a-z][a-z-]{0,31}(?:\.[a-z-]{1,32})?)$/);
+export const boatPermissionSchema = Schema.String.check(
+  Schema.isPattern(/^(?:\*|[a-z][a-z-]{0,31}(?:\.[a-z-]{1,32})?)$/),
+);
 const MESSAGE_CHARS = 300;
 
 /**
@@ -115,48 +116,57 @@ const kindByCode: ReadonlyMap<string, BoatFailureKind> = new Map(
 );
 
 /** The zod mirror of the contract's `boatFailureSchema`; it bounds every field again on parse. */
-export const boatFailureSchema = z.object({
-  kind: z.enum(BOAT_FAILURE_KINDS),
-  retryable: z.boolean(),
-  operation: z
-    .string()
-    .regex(/^[A-Za-z-]{1,32}$/)
-    .optional(),
-  code: boatCodeSchema.optional(),
-  message: z
-    .string()
-    .transform((value) => safeBoatMessage(value) ?? "")
-    .optional(),
-  requestId: requestIdSchema.optional(),
-  status: z.number().int().min(100).max(599).optional(),
-  permission: boatPermissionSchema.optional(),
-  retryAfterSeconds: z.number().int().min(0).max(31_536_000).optional(),
-  retryAt: z.iso.datetime({ offset: true }).optional(),
-  billingUrl: z
-    .string()
-    .refine((value) => safeBoatBillingUrl(value) === value)
-    .optional(),
+export const boatFailureSchema = Schema.Struct({
+  kind: Schema.Literals(BOAT_FAILURE_KINDS),
+  retryable: Schema.Boolean,
+  operation: Schema.optional(Schema.String.check(Schema.isPattern(/^[A-Za-z-]{1,32}$/))),
+  code: Schema.optional(boatCodeSchema),
+  message: Schema.optional(
+    Schema.String.pipe(
+      Schema.decode(
+        SchemaTransformation.transform({
+          decode: (value) => safeBoatMessage(value) ?? "",
+          encode: (value) => value,
+        }),
+      ),
+    ),
+  ),
+  requestId: Schema.optional(requestIdSchema),
+  status: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(100), Schema.isLessThanOrEqualTo(599)),
+  ),
+  permission: Schema.optional(boatPermissionSchema),
+  retryAfterSeconds: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(31_536_000)),
+  ),
+  retryAt: Schema.optional(IsoDateTimeWithOffset),
+  billingUrl: Schema.optional(
+    Schema.String.check(
+      Schema.makeFilter((value) => safeBoatBillingUrl(value) === value || "Invalid input"),
+    ),
+  ),
 });
-export type BoatFailure = z.infer<typeof boatFailureSchema>;
+export type BoatFailure = typeof boatFailureSchema.Type;
 
-const fieldsSchema = z
-  .object({
-    code: z.unknown(),
-    message: z.unknown(),
-    requestId: z.unknown(),
-    retryAfterSeconds: z.unknown(),
-    retryAfter: z.unknown(),
-    nextStartAt: z.unknown(),
-    billingUrl: z.unknown(),
-    action: z.unknown(),
-    requiredAction: z.unknown(),
-    missingAction: z.unknown(),
-    permission: z.unknown(),
-  })
-  .partial();
-const envelopeSchema = fieldsSchema.extend({
-  error: fieldsSchema.extend({ details: fieldsSchema.optional() }).optional(),
-  details: fieldsSchema.optional(),
+const fieldsSchema = Schema.Struct({
+  code: Schema.optional(Schema.Unknown),
+  message: Schema.optional(Schema.Unknown),
+  requestId: Schema.optional(Schema.Unknown),
+  retryAfterSeconds: Schema.optional(Schema.Unknown),
+  retryAfter: Schema.optional(Schema.Unknown),
+  nextStartAt: Schema.optional(Schema.Unknown),
+  billingUrl: Schema.optional(Schema.Unknown),
+  action: Schema.optional(Schema.Unknown),
+  requiredAction: Schema.optional(Schema.Unknown),
+  missingAction: Schema.optional(Schema.Unknown),
+  permission: Schema.optional(Schema.Unknown),
+});
+const envelopeSchema = Schema.Struct({
+  ...fieldsSchema.fields,
+  error: Schema.optional(
+    Schema.Struct({ ...fieldsSchema.fields, details: Schema.optional(fieldsSchema) }),
+  ),
+  details: Schema.optional(fieldsSchema),
 });
 
 const seconds = (...values: unknown[]): number | undefined => {
@@ -173,10 +183,10 @@ const seconds = (...values: unknown[]): number | undefined => {
   }
   return undefined;
 };
-const first = <T>(schema: z.ZodType<T>, ...values: unknown[]): T | undefined => {
+const first = <T>(schema: Schema.Decoder<T>, ...values: unknown[]): T | undefined => {
   for (const value of values) {
-    const parsed = schema.safeParse(value);
-    if (parsed.success) return parsed.data;
+    const parsed = Schema.decodeUnknownResult(schema)(value);
+    if (Result.isSuccess(parsed)) return parsed.success;
   }
   return undefined;
 };
@@ -201,8 +211,8 @@ export const classifyBoatRefusal = (input: {
   readonly permission?: string;
   readonly secrets?: readonly string[];
 }): BoatFailure => {
-  const parsed = envelopeSchema.safeParse(input.body);
-  const body = parsed.success ? parsed.data : {};
+  const parsed = Schema.decodeUnknownResult(envelopeSchema)(input.body);
+  const body = Result.isSuccess(parsed) ? parsed.success : {};
   const error = body.error ?? {};
   const details = { ...body.details, ...error.details };
   const code = first(boatCodeSchema, body.code, error.code);
@@ -250,14 +260,14 @@ export const classifyBoatRefusal = (input: {
     details.retryAfter,
     input.retryAfterHeader ?? undefined,
   );
-  const retryAt = first(z.iso.datetime({ offset: true }), body.nextStartAt, details.nextStartAt);
+  const retryAt = first(IsoDateTimeWithOffset, body.nextStartAt, details.nextStartAt);
   const billingUrl = safeBoatBillingUrl(body.billingUrl) ?? safeBoatBillingUrl(details.billingUrl);
   const message = safeBoatMessage(
     typeof body.message === "string" ? body.message : error.message,
     input.secrets,
   );
   const requestId = first(requestIdSchema, body.requestId);
-  return boatFailureSchema.parse({
+  return Schema.decodeUnknownSync(boatFailureSchema)({
     kind,
     retryable: BOAT_RETRYABLE_FAILURE_KINDS.has(kind),
     ...(/^[A-Za-z-]{1,32}$/.test(input.operation) ? { operation: input.operation } : {}),
@@ -294,9 +304,9 @@ const objectAt = (text: string, start: number): unknown => {
   return undefined;
 };
 
-const carrierSchema = z.object({
-  provider: z.object({ boat: z.unknown() }).partial().optional(),
-  boat: z.unknown().optional(),
+const carrierSchema = Schema.Struct({
+  provider: Schema.optional(Schema.Struct({ boat: Schema.optional(Schema.Unknown) })),
+  boat: Schema.optional(Schema.Unknown),
 });
 
 /**
@@ -312,12 +322,14 @@ export const boatFailureInMessage = (message: unknown): BoatFailure | undefined 
   for (const marker of ["; diagnostic {", "; provider {"]) {
     let at = message.indexOf(marker);
     while (at !== -1) {
-      const carrier = carrierSchema.safeParse(objectAt(message, at + marker.length - 1));
-      if (carrier.success) {
-        const failure = boatFailureSchema.safeParse(
-          carrier.data.provider?.boat ?? carrier.data.boat,
+      const carrier = Schema.decodeUnknownResult(carrierSchema)(
+        objectAt(message, at + marker.length - 1),
+      );
+      if (Result.isSuccess(carrier)) {
+        const failure = Schema.decodeUnknownResult(boatFailureSchema)(
+          carrier.success.provider?.boat ?? carrier.success.boat,
         );
-        if (failure.success) found = failure.data;
+        if (Result.isSuccess(failure)) found = failure.success;
       }
       at = message.indexOf(marker, at + marker.length);
     }

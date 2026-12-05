@@ -2,7 +2,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import http from "node:http";
 
 import { boatExecutionTargetSchema, boatNetworkIntentSchema } from "@sealant/validators";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Result, Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { SealantRuntimeService } from "../../sealantd/runtime/service.js";
@@ -12,7 +12,7 @@ import { BoatExecutionError, boatLaunchRequest, type BoatAgentRoute } from "./ex
 import { createBoatGuestTransport } from "./execution/transport.js";
 import { boatLaunchDiagnostic } from "./launch-diagnostics.js";
 
-const target = boatExecutionTargetSchema.parse({
+const target = Schema.decodeUnknownSync(boatExecutionTargetSchema)({
   deploymentId: "deployment",
   workspaceId: "workspace",
   runId: "run",
@@ -63,7 +63,7 @@ const bindRequest = () => {
 const found = async () => ({
   ok: true as const,
   value: {
-    id: boatSandboxIdSchema.parse(target.sandboxId),
+    id: Schema.decodeUnknownSync(boatSandboxIdSchema)(target.sandboxId),
     state: "running" as const,
     labels,
     autoStop: { kind: "disabled" as const },
@@ -79,7 +79,11 @@ describe("Boat network intent boundary", () => {
       subnet: "10.98.0.32/27",
     };
     for (const subnet of ["10.0.0.0/27", "172.16.0.32/27", "172.31.255.224/27", "192.168.4.64/27"])
-      expect(boatNetworkIntentSchema.safeParse({ ...intent, subnet }).success).toBe(true);
+      expect(
+        Result.isSuccess(
+          Schema.decodeUnknownResult(boatNetworkIntentSchema)({ ...intent, subnet }),
+        ),
+      ).toBe(true);
     for (const subnet of [
       "8.8.8.0/27",
       "172.15.0.32/27",
@@ -89,7 +93,11 @@ describe("Boat network intent boundary", () => {
       "10.0.0.0/27/extra",
       "10.0.0.0/27\n",
     ])
-      expect(boatNetworkIntentSchema.safeParse({ ...intent, subnet }).success).toBe(false);
+      expect(
+        Result.isSuccess(
+          Schema.decodeUnknownResult(boatNetworkIntentSchema)({ ...intent, subnet }),
+        ),
+      ).toBe(false);
   });
 });
 
@@ -119,7 +127,7 @@ describe("Boat worker public bootstrap transport", () => {
   it("checks every provider target label before issuing a command", async () => {
     for (const key of Object.keys(labels)) {
       const actual: BoatSandbox = {
-        id: boatSandboxIdSchema.parse(target.sandboxId),
+        id: Schema.decodeUnknownSync(boatSandboxIdSchema)(target.sandboxId),
         state: "running",
         labels: { ...labels, [key]: "foreign" },
         autoStop: { kind: "disabled" },

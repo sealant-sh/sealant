@@ -9,8 +9,8 @@ import { createServer } from "node:net";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
 
-import { Effect, ManagedRuntime } from "effect";
-import { z } from "zod";
+import { NonEmpty, StrictStruct } from "@sealant/validators/schema";
+import { Effect, ManagedRuntime, Schema } from "effect";
 
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
@@ -45,22 +45,22 @@ const SECRET_ENV_DIR = `${STAGING_ROOT}/secrets/primary`;
 const SESSION_SOCKET = `${SESSION_DIR}/mend.sock`;
 const CHANNEL_CANARY_VALUE = "volume-e2e-canary";
 
-const dockerMountSchema = z.strictObject({
-  Type: z.literal("volume"),
-  Source: z.string().min(1),
-  Target: z.string().startsWith("/"),
-  ReadOnly: z.boolean().default(false),
-  Consistency: z.string().optional(),
-  VolumeOptions: z.strictObject({
-    NoCopy: z.boolean(),
-    Subpath: z.string().min(1),
-    Labels: z.record(z.string(), z.string()).optional(),
-    DriverConfig: z.unknown().nullable().optional(),
+const dockerMountSchema = StrictStruct({
+  Type: Schema.Literal("volume"),
+  Source: NonEmpty,
+  Target: Schema.String.check(Schema.isStartingWith("/")),
+  ReadOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  Consistency: Schema.optional(Schema.String),
+  VolumeOptions: StrictStruct({
+    NoCopy: Schema.Boolean,
+    Subpath: NonEmpty,
+    Labels: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+    DriverConfig: Schema.optional(Schema.NullOr(Schema.Unknown)),
   }),
 });
 
-const dockerMountsSchema = z.array(dockerMountSchema);
-const phaseSchema = z.enum(["phase1", "phase2"]);
+const dockerMountsSchema = Schema.Array(dockerMountSchema);
+const phaseSchema = Schema.Literals(["phase1", "phase2"]);
 
 interface ExpectedMount {
   readonly target: string;
@@ -168,9 +168,11 @@ const parseDockerJson = (value: string, description: string): unknown => {
 
 const inspectMounts = async (
   containerId: string,
-): Promise<readonly z.infer<typeof dockerMountSchema>[]> => {
+): Promise<readonly (typeof dockerMountSchema.Type)[]> => {
   const raw = await docker(["inspect", "--format", "{{json .HostConfig.Mounts}}", containerId]);
-  return dockerMountsSchema.parse(parseDockerJson(raw, `mounts for ${containerId}`));
+  return Schema.decodeUnknownSync(dockerMountsSchema)(
+    parseDockerJson(raw, `mounts for ${containerId}`),
+  );
 };
 
 const assertVolumeMounts = async (
@@ -398,7 +400,7 @@ const stopIgnoringFailure = async (
 };
 
 const main = async (): Promise<void> => {
-  const phase = phaseSchema.parse(process.argv[2]);
+  const phase = Schema.decodeUnknownSync(phaseSchema)(process.argv[2]);
   const image = requiredEnv("SEALANT_E2E_WORKSPACE_IMAGE");
   const containerPrefix = requiredEnv("SEALANT_E2E_CONTAINER_PREFIX");
   const volumeMappings = parseDockerVolumeMappings(requiredEnv("SEALANT_DOCKER_VOLUME_MAPPINGS"));

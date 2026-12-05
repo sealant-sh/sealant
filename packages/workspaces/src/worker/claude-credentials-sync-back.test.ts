@@ -16,7 +16,7 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import {
   persistClaudeCredentialsIfNewer,
@@ -86,13 +86,13 @@ const provideAccounts = (
     Layer.succeed(ConnectedAccountBindingRepo, fakeService(stub)),
   );
 
-const claudeBlueprint: NewWorkspace = newWorkspaceSchema.parse({
+const claudeBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
   sources: { workspace: { url: "https://github.com/example/repo.git" } },
   harness: { id: "opencode" },
   runtime: { credentialRefs: [{ provider: "claude", ref: "connected-account:cacc_claude" }] },
 });
 
-const noClaudeBlueprint: NewWorkspace = newWorkspaceSchema.parse({
+const noClaudeBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
   sources: { workspace: { url: "https://github.com/example/repo.git" } },
   harness: { id: "opencode" },
 });

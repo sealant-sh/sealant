@@ -36,10 +36,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
-import { z } from "zod";
 
 import { MICROVM_AGENT_FILES } from "../../images/microvm/recipe.js";
 import {
@@ -585,7 +584,7 @@ const bindVm = async (vm: Vm, operationId = "op-1"): Promise<string> => {
   const request = await bindRequest(vm, { operation_id: operationId });
   const result = await runBind(vm, request);
   expect(result, result.stderr).toMatchObject({ code: 0 });
-  const reply = boatAgentBindReplySchema.parse(JSON.parse(result.stdout));
+  const reply = Schema.decodeUnknownSync(boatAgentBindReplySchema)(JSON.parse(result.stdout));
   const bearer = decryptBearer(request, reply.ciphertext);
   expect(bearer).toMatch(/^[a-f0-9]{64}$/);
   return bearer;
@@ -611,11 +610,11 @@ const recoverBody = {
   secretEnvJson: JSON.stringify({ SEALANT_CAPTURE_TOKEN: "mst_recovery_token" }),
 };
 
-const daemonRecordSchema = z.object({
-  argv: z.array(z.string()),
-  env: z.record(z.string(), z.string()),
-  pid: z.number().int(),
-  launchRecordPresent: z.boolean(),
+const daemonRecordSchema = Schema.Struct({
+  argv: Schema.Array(Schema.String),
+  env: Schema.Record(Schema.String, Schema.String),
+  pid: Schema.Int,
+  launchRecordPresent: Schema.Boolean,
 });
 
 const readDaemonRecord = async (vm: Vm) => {
@@ -629,7 +628,9 @@ const readDaemonRecord = async (vm: Vm) => {
       return false;
     }
   });
-  return daemonRecordSchema.parse(JSON.parse(await readFile(vm.recordFile, "utf8")));
+  return Schema.decodeUnknownSync(daemonRecordSchema)(
+    JSON.parse(await readFile(vm.recordFile, "utf8")),
+  );
 };
 
 const launched = async (vm: Vm, extraEnv: Record<string, string> = {}) => {
@@ -654,8 +655,10 @@ const alive = (pid: number): boolean => {
 
 const daemonExitCode = async (agent: Agent, bearer: string): Promise<number | null> => {
   const health = await call(agent, "GET", AGENT_HEALTH_ROUTE, { bearer });
-  const parsed = z.object({ daemonExit: z.object({ code: z.number().nullable() }).optional() });
-  return parsed.parse(health.body).daemonExit?.code ?? null;
+  const parsed = Schema.Struct({
+    daemonExit: Schema.optional(Schema.Struct({ code: Schema.NullOr(Schema.Finite) })),
+  });
+  return Schema.decodeUnknownSync(parsed)(health.body).daemonExit?.code ?? null;
 };
 
 describe("boat agent · host mode", () => {
@@ -701,7 +704,7 @@ describe("boat agent · bind", () => {
     const request = await bindRequest(vm);
     const result = await runBind(vm, request);
     expect(result, result.stderr).toMatchObject({ code: 0 });
-    const reply = boatAgentBindReplySchema.parse(JSON.parse(result.stdout));
+    const reply = Schema.decodeUnknownSync(boatAgentBindReplySchema)(JSON.parse(result.stdout));
     expect(reply).toMatchObject({
       identity: IDENTITY,
       boot_id: request.boot_id,
@@ -713,7 +716,7 @@ describe("boat agent · bind", () => {
     expect(bearer).toMatch(/^[a-f0-9]{64}$/);
     // The bearer never appears in the reply, the public record or the CLI's output.
     expect(result.stdout).not.toContain(bearer);
-    const record = boatAgentBindRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(boatAgentBindRecordSchema)(
       JSON.parse(await readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
     );
     expect(record).toEqual({
@@ -747,8 +750,10 @@ describe("boat agent · bind", () => {
     const second = await runBind(vm, request);
     expect(first.code).toBe(0);
     expect(second.code).toBe(0);
-    const firstReply = boatAgentBindReplySchema.parse(JSON.parse(first.stdout));
-    const secondReply = boatAgentBindReplySchema.parse(JSON.parse(second.stdout));
+    const firstReply = Schema.decodeUnknownSync(boatAgentBindReplySchema)(JSON.parse(first.stdout));
+    const secondReply = Schema.decodeUnknownSync(boatAgentBindReplySchema)(
+      JSON.parse(second.stdout),
+    );
     expect(decryptBearer(request, secondReply.ciphertext)).toBe(
       decryptBearer(request, firstReply.ciphertext),
     );
@@ -799,7 +804,7 @@ describe("boat agent · bind", () => {
     expect(otherIdentity.stderr.trim()).toBe("bind-identity-conflict");
     const second = await bindVm(vm, "op-2");
     expect(second).not.toBe(first);
-    const record = boatAgentBindRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(boatAgentBindRecordSchema)(
       JSON.parse(await readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
     );
     expect(record.boot_id).toBe(await vm.bootId());
@@ -833,7 +838,7 @@ describe("boat agent · a disk keeps its identity", () => {
     expect(refused.stderr.trim()).toBe("bind-identity-conflict");
     // The identity the disk was bound to binds afresh on the new boot, as before.
     await bindVm(vm, "op-2");
-    const record = boatAgentBindRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(boatAgentBindRecordSchema)(
       JSON.parse(await readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
     );
     expect(record.identity).toEqual(IDENTITY);
@@ -866,7 +871,7 @@ describe("boat agent · launch", () => {
       bearer,
     });
     expect(accepted).toMatchObject({ status: 200, body: { outcome: "booting" } });
-    const launchRecord = boatAgentLaunchRecordSchema.parse(
+    const launchRecord = Schema.decodeUnknownSync(boatAgentLaunchRecordSchema)(
       JSON.parse(await readFile(path.join(vm.dataDir, "launch.json"), "utf8")),
     );
     expect(launchRecord).toMatchObject({ boot_id: await vm.bootId(), run_id: "run_abc-1" });
@@ -929,7 +934,7 @@ describe("boat agent · launch", () => {
       await new Promise<string>((resolve) => {
         forwarder.once("connect", () => resolve("listening"));
         forwarder.once("error", (error) =>
-          resolve(z.object({ code: z.string() }).parse(error).code),
+          resolve(Schema.decodeUnknownSync(Schema.Struct({ code: Schema.String }))(error).code),
         );
       }),
     ).toBe("ECONNREFUSED");
@@ -954,7 +959,9 @@ describe("boat agent · launch", () => {
     carrier.terminate();
     // The close's recovery still answers for it: its daemon is running.
     const running = await call(agent, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
-    expect(boatAgentRecoverResponseSchema.parse(running.body)).toEqual({ outcome: "running" });
+    expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(running.body)).toEqual({
+      outcome: "running",
+    });
     // An agent restarted on this boot adopts the launch and still configures nothing.
     await stopAgent(agent);
     const restarted = await startAgent(vm);
@@ -992,13 +999,15 @@ describe("boat agent · recover", () => {
     ).toBe(401);
     const running = await call(agent, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
     expect(running.status).toBe(200);
-    expect(boatAgentRecoverResponseSchema.parse(running.body)).toEqual({ outcome: "running" });
+    expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(running.body)).toEqual({
+      outcome: "running",
+    });
     const conflict = await call(agent, "POST", AGENT_RECOVER_ROUTE, {
       body: { ...recoverBody, runId: "run_other" },
       bearer,
     });
     expect(conflict.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(conflict.body)).toEqual({
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(conflict.body)).toEqual({
       reason: "recover-binding-conflict",
     });
   });
@@ -1009,7 +1018,9 @@ describe("boat agent · recover", () => {
     await waitFor(async () => (await daemonExitCode(agent, bearer)) === 75);
     const recovered = await call(agent, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
     expect(recovered.status).toBe(200);
-    expect(boatAgentRecoverResponseSchema.parse(recovered.body)).toEqual({ outcome: "restarted" });
+    expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(recovered.body)).toEqual({
+      outcome: "restarted",
+    });
     await waitFor(async () => {
       const record = await readDaemonRecord(vm);
       return record.argv.includes("--recovery");
@@ -1031,7 +1042,7 @@ describe("boat agent · recover", () => {
     await waitFor(async () => (await daemonExitCode(agent, bearer)) === 75);
     const recovered = await call(agent, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
     expect(recovered.status).toBe(200);
-    expect(boatAgentRecoverResponseSchema.parse(recovered.body)).toEqual({
+    expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(recovered.body)).toEqual({
       outcome: "nothing-to-save",
       basis: "daemon",
       detail: "sealantd boot: nothing to save: never materialized (/workspace/repo)",
@@ -1045,7 +1056,7 @@ describe("boat agent · recover", () => {
       bearer: idleBearer,
     });
     expect(noLaunch.status).toBe(200);
-    expect(boatAgentRecoverResponseSchema.parse(noLaunch.body)).toEqual({
+    expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(noLaunch.body)).toEqual({
       outcome: "nothing-to-save",
       basis: "no-launch",
     });
@@ -1058,7 +1069,9 @@ describe("boat agent · recover", () => {
     await vm.reboot();
     const refused = await call(agent, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
     expect(refused.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(refused.body)).toEqual({ reason: "recover-new-boot" });
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(refused.body)).toEqual({
+      reason: "recover-new-boot",
+    });
     expect(await readDaemonRecord(vm)).toMatchObject({ argv: ["boot"] });
   });
 
@@ -1073,7 +1086,9 @@ describe("boat agent · recover", () => {
     const fresh = await startAgent(vm);
     const refused = await call(fresh, "POST", AGENT_RECOVER_ROUTE, { body: recoverBody, bearer });
     expect(refused.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(refused.body)).toEqual({ reason: "recover-new-boot" });
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(refused.body)).toEqual({
+      reason: "recover-new-boot",
+    });
     const wrong = await call(fresh, "POST", AGENT_RECOVER_ROUTE, {
       body: recoverBody,
       bearer: "b".repeat(64),
@@ -1094,7 +1109,7 @@ describe("boat agent · recover", () => {
       bearer,
     });
     expect(refused.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(refused.body)).toEqual({
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(refused.body)).toEqual({
       reason: "recover-state-unknown",
     });
   });
@@ -1365,7 +1380,7 @@ describe("boat agent · network", () => {
     const refusal = async (body: unknown) => {
       const result = await call(agent, "POST", BOAT_AGENT_NETWORK_ROUTE, { body, bearer });
       expect(result.status).toBe(400);
-      return boatAgentRefusalSchema.parse(result.body).reason;
+      return Schema.decodeUnknownSync(boatAgentRefusalSchema)(result.body).reason;
     };
     expect(
       (await call(agent, "POST", BOAT_AGENT_NETWORK_ROUTE, { body: networkBody(), bearer: "no" }))
@@ -1410,12 +1425,12 @@ describe("boat agent · network", () => {
     const bearer = await bindVm(vm);
     const agent = await startAgent(vm);
     const body = networkBody();
-    const privateKey = z.string().parse(body["private_key"]);
-    const gatewayKey = z.string().parse(body["gateway_key"]);
+    const privateKey = Schema.decodeUnknownSync(Schema.String)(body["private_key"]);
+    const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
 
     const configured = await call(agent, "POST", BOAT_AGENT_NETWORK_ROUTE, { body, bearer });
     expect(configured.status).toBe(200);
-    const status = boatAgentNetworkResponseSchema.parse(configured.body);
+    const status = Schema.decodeUnknownSync(boatAgentNetworkResponseSchema)(configured.body);
     const recordBytes = await readFile(path.join(vm.dataDir, "network.json"));
     expect(status).toEqual({
       format: "sealant-guest-network-status-v1",
@@ -1485,7 +1500,7 @@ describe("boat agent · network", () => {
       bearer,
     });
     expect(conflict.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(conflict.body)).toEqual({
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(conflict.body)).toEqual({
       reason: "network-binding-conflict",
     });
 
@@ -1562,7 +1577,9 @@ describe("boat agent · network", () => {
     const agent = await startAgent(vm, env);
     // Before any config: the agent says it can carry the tunnel, and has nothing to carry yet.
     const before = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-    expect(boatAgentNetworkStatusSchema.parse(before.body).carriers).toEqual(["websocket"]);
+    expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(before.body).carriers).toEqual([
+      "websocket",
+    ]);
     await expect(openCarrier(agent, bearer)).rejects.toThrow("carrier refused: 409");
     // The config names no endpoint, and an endpoint beside the carrier is refused.
     const body = networkBody();
@@ -1574,7 +1591,7 @@ describe("boat agent · network", () => {
     expect((await call(agent, "POST", BOAT_AGENT_NETWORK_ROUTE, { body, bearer })).status).toBe(
       200,
     );
-    const gatewayKey = z.string().parse(body["gateway_key"]);
+    const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
     const set = (await netLines(vm)).find((line) => line.startsWith("wg set "));
     const relayPort = Number(/endpoint 127\.0\.0\.1:(\d+) /.exec(set ?? "")?.[1] ?? Number.NaN);
     expect(set).toMatch(
@@ -1591,14 +1608,14 @@ describe("boat agent · network", () => {
     wireguard.on("message", (message) => toWireguard.push(message));
     try {
       expect(
-        boatAgentNetworkStatusSchema.parse(
+        Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
           (await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer })).body,
         ).carrier_attached,
       ).toBe(false);
       await expect(openCarrier(agent, "f".repeat(64))).rejects.toThrow("carrier refused: 401");
       const core = await openCarrier(agent, bearer);
       expect(
-        boatAgentNetworkStatusSchema.parse(
+        Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
           (await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer })).body,
         ).carrier_attached,
       ).toBe(true);
@@ -1731,7 +1748,7 @@ describe("boat agent · network", () => {
       );
       await waitFor(async () =>
         Boolean(
-          boatAgentNetworkStatusSchema.parse(
+          Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(
             (await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer })).body,
           ).carrier_attached,
         ),
@@ -1799,9 +1816,13 @@ describe("boat agent · network", () => {
       expect(own.asked).not.toContain("db");
       expect(own.asked).toContain("mend-boat-preview.tailnet.example");
       // Readiness asks the VM's resolver, the way the VM asks: it reaches the gateway.
-      await vm.setHandshake(`${z.string().parse(body["gateway_key"])}\t1760000000`);
+      await vm.setHandshake(
+        `${Schema.decodeUnknownSync(Schema.String)(body["gateway_key"])}\t1760000000`,
+      );
       const status = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(status.body)).toMatchObject({ dns: "udp-and-tcp" });
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(status.body)).toMatchObject({
+        dns: "udp-and-tcp",
+      });
       // An agent restarted on the same boot answers again on the same address.
       await stopAgent(agent);
       await startAgent(vm, env);
@@ -1821,7 +1842,7 @@ describe("boat agent · network", () => {
       const vm = await createVm();
       const bearer = await bindVm(vm);
       const body = networkBody();
-      const gatewayKey = z.string().parse(body["gateway_key"]);
+      const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
       const agent = await startAgent(vm, {
         SEALANT_AGENT_DNS_PROBE_HOST: "127.0.0.1",
         SEALANT_AGENT_DNS_PROBE_PORT: String(dns.port),
@@ -1833,7 +1854,7 @@ describe("boat agent · network", () => {
       await vm.setHandshake(`${gatewayKey}\t0`);
       await vm.setTransfer(`${"o".repeat(43)}=\t9\t9\n${gatewayKey}\t0\t444`);
       const silent = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(silent.body)).toMatchObject({
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(silent.body)).toMatchObject({
         handshake: "unverified",
         transfer: { sent: 444, received: 0 },
       });
@@ -1841,7 +1862,9 @@ describe("boat agent · network", () => {
       await rm(path.join(vm.dir, "wg-handshake.transfer"), { force: true });
       await writeFile(`${vm.netLog}.fail-wg`, "");
       const unread = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(unread.body)).not.toHaveProperty("transfer");
+      expect(
+        Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(unread.body),
+      ).not.toHaveProperty("transfer");
     } finally {
       await dns.close();
     }
@@ -1853,7 +1876,7 @@ describe("boat agent · network", () => {
       const vm = await createVm();
       const bearer = await bindVm(vm);
       const body = networkBody();
-      const gatewayKey = z.string().parse(body["gateway_key"]);
+      const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
       await vm.setHandshake(`${gatewayKey}\t1760000000`);
       await vm.setTransfer(`${gatewayKey}\t148\t296`);
       const agent = await startAgent(vm, {
@@ -1864,7 +1887,7 @@ describe("boat agent · network", () => {
         200,
       );
       const status = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(status.body)).toEqual({
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(status.body)).toEqual({
         configured: true,
         handshake: "verified",
         dns: "unavailable",
@@ -1907,7 +1930,7 @@ describe("boat agent · network", () => {
       const vm = await createVm();
       const bearer = await bindVm(vm);
       const body = networkBody();
-      const gatewayKey = z.string().parse(body["gateway_key"]);
+      const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
       await vm.setHandshake(`${gatewayKey}\t1760000000`);
       const agent = await startAgent(vm, {
         SEALANT_AGENT_DNS_PROBE_HOST: "127.0.0.1",
@@ -1918,7 +1941,7 @@ describe("boat agent · network", () => {
       );
       const before = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
       expect(before.status).toBe(200);
-      expect(boatAgentNetworkStatusSchema.parse(before.body)).toEqual({
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(before.body)).toEqual({
         configured: false,
         handshake: "unverified",
         dns: "unavailable",
@@ -1928,7 +1951,7 @@ describe("boat agent · network", () => {
         200,
       );
       const verified = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(verified.body)).toEqual({
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(verified.body)).toEqual({
         configured: true,
         handshake: "verified",
         dns: "udp-and-tcp",
@@ -1952,7 +1975,7 @@ describe("boat agent · network", () => {
           SEALANT_AGENT_DNS_PROBE_PORT: String(wrong.port),
         });
         const result = await call(unverified, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-        expect(boatAgentNetworkStatusSchema.parse(result.body)).toEqual({
+        expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(result.body)).toEqual({
           configured: true,
           handshake: "unverified",
           dns: "unavailable",
@@ -1996,14 +2019,14 @@ describe("boat agent · network", () => {
         PATH: `${vm.bin}:${process.env["PATH"] ?? ""}`,
       });
       const body = networkBody();
-      const gatewayKey = z.string().parse(body["gateway_key"]);
+      const gatewayKey = Schema.decodeUnknownSync(Schema.String)(body["gateway_key"]);
       await vm.setHandshake(`${gatewayKey}\t1760000000`);
       for (let replay = 0; replay < 2; replay++)
         expect((await call(agent, "POST", BOAT_AGENT_NETWORK_ROUTE, { body, bearer })).status).toBe(
           200,
         );
       const status = await call(agent, "GET", BOAT_AGENT_NETWORK_ROUTE, { bearer });
-      expect(boatAgentNetworkStatusSchema.parse(status.body)).toMatchObject({
+      expect(Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(status.body)).toMatchObject({
         configured: true,
         handshake: "verified",
       });
@@ -2369,13 +2392,13 @@ describe("boat agent · restarted on the same boot", () => {
     const reply = await call(agent, "GET", AGENT_HEALTH_ROUTE, { bearer });
     return {
       status: reply.status,
-      body: z
-        .object({
-          booted: z.boolean(),
-          controlSocket: z.boolean(),
-          daemonExit: z.object({ code: z.number().nullable() }).optional(),
-        })
-        .parse(reply.body),
+      body: Schema.decodeUnknownSync(
+        Schema.Struct({
+          booted: Schema.Boolean,
+          controlSocket: Schema.Boolean,
+          daemonExit: Schema.optional(Schema.Struct({ code: Schema.NullOr(Schema.Finite) })),
+        }),
+      )(reply.body),
     };
   };
 
@@ -2385,7 +2408,11 @@ describe("boat agent · restarted on the same boot", () => {
     await waitFor(() => exists(vm.socketPath));
     const file = launchEnvFile(vm);
     expect((await stat(file)).mode & 0o777).toBe(0o600);
-    expect(boatAgentLaunchEnvRecordSchema.parse(JSON.parse(await readFile(file, "utf8")))).toEqual({
+    expect(
+      Schema.decodeUnknownSync(boatAgentLaunchEnvRecordSchema)(
+        JSON.parse(await readFile(file, "utf8")),
+      ),
+    ).toEqual({
       format: "sealant-agent-launch-env-v1",
       boot_id: await vm.bootId(),
       run_id: "run_abc-1",
@@ -2467,7 +2494,9 @@ describe("boat agent · restarted on the same boot", () => {
         bearer,
       });
       expect(running.status).toBe(200);
-      expect(boatAgentRecoverResponseSchema.parse(running.body)).toEqual({ outcome: "running" });
+      expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(running.body)).toEqual({
+        outcome: "running",
+      });
       expect((await readDaemonRecord(vm)).pid).toBe(first.pid);
       expect(await health(restarted, bearer)).toMatchObject({
         body: { booted: true, controlSocket: false },
@@ -2480,7 +2509,7 @@ describe("boat agent · restarted on the same boot", () => {
         bearer,
       });
       expect(recovered.status).toBe(200);
-      expect(boatAgentRecoverResponseSchema.parse(recovered.body)).toEqual({
+      expect(Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(recovered.body)).toEqual({
         outcome: "restarted",
       });
       await waitFor(async () => (await readDaemonRecord(vm)).argv.includes("--recovery"));
@@ -2530,7 +2559,9 @@ describe("boat agent · restarted on the same boot", () => {
       bearer,
     });
     expect(refused.status).toBe(409);
-    expect(boatAgentRefusalSchema.parse(refused.body)).toEqual({ reason: "recover-new-boot" });
+    expect(Schema.decodeUnknownSync(boatAgentRefusalSchema)(refused.body)).toEqual({
+      reason: "recover-new-boot",
+    });
     expect((await readDaemonRecord(vm)).pid).toBe(first.pid);
   });
 

@@ -2,7 +2,7 @@
  * Adapter behavior against an in-memory bridge: support gating, launch payload shape, endpoint
  * pass-through, idempotent stop, and readable failures. No network — fetch is injected.
  */
-import { Predicate } from "effect";
+import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { cases, publishedImage } from "../docker-runtime-adapter.golden-fixture.js";
@@ -10,7 +10,7 @@ import { CloudflareRuntimeAdapter, supportForCloudflare } from "./adapter.js";
 import { bridgeLaunchRequestSchema } from "./bridge-contract.js";
 import { cloudflareRuntimeConfigSchema } from "./config.js";
 
-const config = cloudflareRuntimeConfigSchema.parse({
+const config = Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
   bridgeUrl: "https://bridge.example.com/",
   bridgeToken: "bridge-token",
 });
@@ -146,7 +146,7 @@ describe("CloudflareRuntimeAdapter.launch", () => {
     expect(request?.url).toBe("https://bridge.example.com/v1/workspaces");
     expect(request?.method).toBe("POST");
     expect(request?.authorization).toBe("Bearer bridge-token");
-    const payload = bridgeLaunchRequestSchema.parse(request?.body);
+    const payload = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)(request?.body);
     expect(payload.runId).toBe("run-golden-1");
     // `kind` is the contract's parse-time default; the wire body carries none (asserted below).
     expect(payload.source).toEqual({
@@ -178,7 +178,7 @@ describe("CloudflareRuntimeAdapter.launch", () => {
 
     await adapter.launch({ ...cases.capture, secretEnvDir: undefined });
 
-    const payload = bridgeLaunchRequestSchema.parse(bridge.requests[0]?.body);
+    const payload = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)(bridge.requests[0]?.body);
     expect(payload.source).toEqual({
       kind: "capture",
       endpoint: "https://mend.example.com/session/s1",

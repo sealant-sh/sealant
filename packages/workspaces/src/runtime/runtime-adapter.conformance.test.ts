@@ -22,7 +22,7 @@ import path from "node:path";
 
 import type { V1Secret } from "@kubernetes/client-node";
 import type { NewWorkspace } from "@sealant/validators";
-import { Predicate } from "effect";
+import { Predicate, Schema } from "effect";
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { planWorkspaceImageBuild } from "../buildkit/index.js";
@@ -84,7 +84,7 @@ const customisedBlueprint: NewWorkspace = {
 const launchInput = { ...cases.gitSource, blueprint: customisedBlueprint };
 
 const kubernetesBootedImage = (adapter: "k8s" | "k3s"): string => {
-  const config = kubernetesRuntimeConfigSchema.parse({
+  const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
     namespace: "sealant-workspaces",
     volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
     resources: { requests: { cpu: "500m", memory: "1Gi" }, limits: { cpu: "4", memory: "8Gi" } },
@@ -238,7 +238,7 @@ const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
   cloudflare: async () => {
     const bodies: unknown[] = [];
     const adapter = new CloudflareRuntimeAdapter({
-      config: cloudflareRuntimeConfigSchema.parse({
+      config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
         bridgeUrl: "https://bridge.example.com/",
         bridgeToken: "bridge-token",
       }),
@@ -357,11 +357,11 @@ describe("runtime adapter conformance: a blueprint's image customisation", () =>
 
   it("has a case for every registered adapter family", () => {
     expect(Object.keys(bootedImage).toSorted()).toEqual(
-      runtimeAdapterIdSchema.options.filter(hasConformanceCase).toSorted(),
+      runtimeAdapterIdSchema.literals.filter(hasConformanceCase).toSorted(),
     );
   });
 
-  for (const adapterId of runtimeAdapterIdSchema.options.filter(hasConformanceCase)) {
+  for (const adapterId of runtimeAdapterIdSchema.literals.filter(hasConformanceCase)) {
     it(`${adapterId} boots the image the build published`, async () => {
       const { published, booted } = await bootedImage[adapterId]();
       expect(published).not.toBe("");
@@ -448,7 +448,7 @@ const readInline = (inline: {
 };
 
 const kubernetesCarriedDotfiles = async (adapter: "k8s" | "k3s"): Promise<CarriedDotfiles> => {
-  const config = kubernetesRuntimeConfigSchema.parse({
+  const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
     namespace: "sealant-workspaces",
     volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
     resources: { requests: { cpu: "500m", memory: "1Gi" }, limits: { cpu: "4", memory: "8Gi" } },
@@ -572,7 +572,7 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
     const dir = await stageOnHost();
     const bodies: unknown[] = [];
     const adapter = new CloudflareRuntimeAdapter({
-      config: cloudflareRuntimeConfigSchema.parse({
+      config: Schema.decodeUnknownSync(cloudflareRuntimeConfigSchema)({
         bridgeUrl: "https://bridge.example.com/",
         bridgeToken: "bridge-token",
       }),
@@ -597,7 +597,7 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
       runId: DOTFILES_RUN_ID,
       dotfilesArchiveDir: dir,
     });
-    const launch = bridgeLaunchRequestSchema.parse(bodies[0]);
+    const launch = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)(bodies[0]);
     if (launch.dotfiles === undefined) throw new Error("the bridge request carried no dotfiles");
     // The bridge stages the inline material and points the daemon at it itself.
     return { archiveDir: undefined, ...readInline(launch.dotfiles) };
@@ -661,7 +661,7 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
         },
       })
       .catch(() => undefined);
-    const push = agentLaunchRequestSchema.parse(pushes[0]);
+    const push = Schema.decodeUnknownSync(agentLaunchRequestSchema)(pushes[0]);
     if (push.dotfiles === undefined) throw new Error("the launch push carried no dotfiles");
     return {
       archiveDir: push.bootEnv["SEALANT_DOTFILES_ARCHIVE_DIR"],
@@ -701,11 +701,11 @@ describe("runtime adapter conformance: a blueprint's dotfiles", () => {
 
   it("has a case for every registered adapter family", () => {
     expect(Object.keys(carriedDotfiles).toSorted()).toEqual(
-      runtimeAdapterIdSchema.options.filter(hasConformanceCase).toSorted(),
+      runtimeAdapterIdSchema.literals.filter(hasConformanceCase).toSorted(),
     );
   });
 
-  for (const adapterId of runtimeAdapterIdSchema.options.filter(hasConformanceCase)) {
+  for (const adapterId of runtimeAdapterIdSchema.literals.filter(hasConformanceCase)) {
     it(`${adapterId} carries every archive, in order, with its manager, to the daemon`, async () => {
       const carried = await carriedDotfiles[adapterId]();
       expect(carried.manifest).toEqual({

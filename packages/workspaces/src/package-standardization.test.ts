@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 import { vi } from "vitest";
 
 import {
@@ -31,7 +31,7 @@ const fakeCacheStore = (
 });
 
 const validResolution = (selectedProject: string) =>
-  packageResolutionSchema.parse({
+  Schema.decodeUnknownSync(packageResolutionSchema)({
     requested: selectedProject,
     normalized: selectedProject,
     status: "resolved",

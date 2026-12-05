@@ -9,7 +9,7 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { githubInstallationRepositoryRow, githubInstallationRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { validateClientSuppliedAuthRefs } from "./client-authrefs.js";
@@ -22,7 +22,7 @@ import { validateClientSuppliedAuthRefs } from "./client-authrefs.js";
  */
 
 const specWithDotfilesAuthRef = (authRef: string, url = "https://github.com/o/dots.git") =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: {
       workspace: { kind: "mount", hostPath: "/srv/store/worktrees/session-1" },
       inputs: [
@@ -173,7 +173,7 @@ describe("client-supplied authRefs", () => {
 
   it.effect("accepts a spec with no authRefs without touching the repositories", () =>
     Effect.gen(function* () {
-      const spec = newWorkspaceSchema.parse({
+      const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
         sources: { workspace: { kind: "mount", hostPath: "/srv/store/worktrees/session-1" } },
         harness: { id: "claude-code" },
       });
@@ -192,7 +192,7 @@ describe("client-supplied authRefs", () => {
 
   it.effect("validates the workspace source authRef too", () =>
     Effect.gen(function* () {
-      const spec = newWorkspaceSchema.parse({
+      const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
         sources: {
           workspace: {
             kind: "git",

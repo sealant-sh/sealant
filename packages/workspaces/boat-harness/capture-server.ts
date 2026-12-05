@@ -12,7 +12,7 @@
  */
 import http from "node:http";
 
-import { z } from "zod";
+import { Result, Schema } from "effect";
 
 import { startCaptureChannel } from "../src/runtime/capture-channel.fixture.js";
 
@@ -37,24 +37,43 @@ const endpoint = `http://${advertiseHost}:${PROXY_PORT}`;
 const registers: Array<{ at: number; n: number | null; final: boolean; sealRecorded: boolean }> =
   [];
 
-const finalSeal = z.looseObject({
-  manifest: z.looseObject({
-    final_seal: z.looseObject({ complete: z.boolean() }).optional(),
+const finalSeal = Schema.StructWithRest(
+  Schema.Struct({
+    manifest: Schema.StructWithRest(
+      Schema.Struct({
+        final_seal: Schema.optional(
+          Schema.StructWithRest(Schema.Struct({ complete: Schema.Boolean }), [
+            Schema.Record(Schema.String, Schema.Unknown),
+          ]),
+        ),
+      }),
+      [Schema.Record(Schema.String, Schema.Unknown)],
+    ),
+    n: Schema.optional(Schema.Finite),
   }),
-  n: z.number().optional(),
-});
-const sealAnswer = z.looseObject({ seal: z.looseObject({ state: z.string() }).optional() });
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
+const sealAnswer = Schema.StructWithRest(
+  Schema.Struct({
+    seal: Schema.optional(
+      Schema.StructWithRest(Schema.Struct({ state: Schema.String }), [
+        Schema.Record(Schema.String, Schema.Unknown),
+      ]),
+    ),
+  }),
+  [Schema.Record(Schema.String, Schema.Unknown)],
+);
 
 /**
  * The fault every `capture.register` meets until changed: `delayMs` holds it before it is
  * forwarded; `refuse` answers it 409 `byte-quota` (sealantd's terminal refusal for that capture)
  * without forwarding it.
  */
-const registerFault = z.object({
-  delayMs: z.number().int().nonnegative().optional(),
-  refuse: z.boolean().optional(),
+const registerFault = Schema.Struct({
+  delayMs: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  refuse: Schema.optional(Schema.Boolean),
 });
-let fault: z.infer<typeof registerFault> = {};
+let fault: typeof registerFault.Type = {};
 /** Every register refused under the fault, as `at`. */
 const refused: number[] = [];
 
@@ -102,13 +121,13 @@ http
         answer.on("end", () => {
           response.end();
           if (answer.statusCode !== 200) return;
-          const asked = finalSeal.safeParse(parseJson(Buffer.concat(sent)));
-          const told = sealAnswer.safeParse(parseJson(Buffer.concat(received)));
+          const asked = Schema.decodeUnknownResult(finalSeal)(parseJson(Buffer.concat(sent)));
+          const told = Schema.decodeUnknownResult(sealAnswer)(parseJson(Buffer.concat(received)));
           registers.push({
             at: Date.now(),
-            n: asked.success ? (asked.data.n ?? null) : null,
-            final: asked.success && asked.data.manifest.final_seal?.complete === true,
-            sealRecorded: told.success && told.data.seal?.state === "recorded",
+            n: Result.isSuccess(asked) ? (asked.success.n ?? null) : null,
+            final: Result.isSuccess(asked) && asked.success.manifest.final_seal?.complete === true,
+            sealRecorded: Result.isSuccess(told) && told.success.seal?.state === "recorded",
           });
         });
       },
@@ -137,13 +156,13 @@ http
       const body: Buffer[] = [];
       request.on("data", (chunk: Buffer) => body.push(chunk));
       request.on("end", () => {
-        const parsed = registerFault.safeParse(parseJson(Buffer.concat(body)));
-        if (!parsed.success) {
+        const parsed = Schema.decodeUnknownResult(registerFault)(parseJson(Buffer.concat(body)));
+        if (Result.isFailure(parsed)) {
           response.writeHead(400);
           response.end();
           return;
         }
-        fault = parsed.data;
+        fault = parsed.success;
         response.writeHead(204);
         response.end();
       });

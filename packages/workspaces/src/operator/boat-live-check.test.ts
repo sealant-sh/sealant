@@ -6,6 +6,7 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Schema } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocketServer } from "ws";
 
@@ -120,8 +121,10 @@ const fixture = async (
         chunks.length === 0 ? null : JSON.parse(Buffer.concat(chunks).toString());
       let result: unknown = {};
       if (path === "/api/projects/project_test/sessions") {
-        const { z } = await import("zod");
-        const payload = z.object({ name: z.string(), harness: z.literal("codex") }).parse(body);
+        const { Schema } = await import("effect");
+        const payload = Schema.decodeUnknownSync(
+          Schema.Struct({ name: Schema.String, harness: Schema.Literal("codex") }),
+        )(body);
         name = payload.name;
         projectId = "project_test";
         result = options.malformedCreate
@@ -206,7 +209,7 @@ const fixture = async (
   });
   const origin = `http://127.0.0.1:${await listen(server)}`;
   disposals.push(() => new Promise<void>((done) => ws.close(() => done())));
-  const config = boatProofConfigSchema.parse({
+  const config = Schema.decodeUnknownSync(boatProofConfigSchema)({
     origin,
     projectId,
     ownerId: "usr_test",

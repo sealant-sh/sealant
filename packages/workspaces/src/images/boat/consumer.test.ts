@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { nativeArtifactConsumerSchema } from "@sealant/validators";
+import { Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 describe("native publication workspace-attempt consumer", () => {
@@ -8,7 +9,7 @@ describe("native publication workspace-attempt consumer", () => {
     "reads the attempt UUID and its runtime-instance key, including serialized ledger data: %s",
     (runId) => {
       const stored: unknown = JSON.parse(JSON.stringify({ runId, runtimeInstanceId: runId }));
-      expect(nativeArtifactConsumerSchema.parse(stored)).toEqual({
+      expect(Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(stored)).toEqual({
         runId,
         runtimeInstanceId: runId,
       });
@@ -17,10 +18,12 @@ describe("native publication workspace-attempt consumer", () => {
 
   it("refuses a different instance even when both IDs are valid attempt UUIDs", () => {
     expect(
-      nativeArtifactConsumerSchema.safeParse({
-        runId: randomUUID(),
-        runtimeInstanceId: randomUUID(),
-      }).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(nativeArtifactConsumerSchema)({
+          runId: randomUUID(),
+          runtimeInstanceId: randomUUID(),
+        }),
+      ),
     ).toBe(false);
   });
 
@@ -28,7 +31,12 @@ describe("native publication workspace-attempt consumer", () => {
     "refuses a conversation run key or malformed attempt key: %s",
     (runId) => {
       expect(
-        nativeArtifactConsumerSchema.safeParse({ runId, runtimeInstanceId: runId }).success,
+        Result.isSuccess(
+          Schema.decodeUnknownResult(nativeArtifactConsumerSchema)({
+            runId,
+            runtimeInstanceId: runId,
+          }),
+        ),
       ).toBe(false);
     },
   );

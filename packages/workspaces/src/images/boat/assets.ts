@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { z } from "zod";
+import { Schema } from "effect";
 
 import assetLock from "../../../boat-image/asset-lock.json" with { type: "json" };
 import {
@@ -12,16 +12,16 @@ import {
   type NativeResult,
 } from "./runtime-bundle.js";
 
-const assetSchema = z.object({
+const assetSchema = Schema.Struct({
   /** The file's name in a staged `boat-assets` directory. */
-  name: z.string().regex(/^[a-z0-9_.-]+$/),
+  name: Schema.String.check(Schema.isPattern(/^[a-z0-9_.-]+$/)),
   /** Where the file lives in the package source (`microvm-image/…`, `boat-image/…`). */
-  source: z.string().regex(/^(microvm-image|boat-image)\/[a-z0-9_.-]+$/),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  source: Schema.String.check(Schema.isPattern(/^(microvm-image|boat-image)\/[a-z0-9_.-]+$/)),
+  sha256: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
 });
-const lockSchema = z.object({
-  format: z.literal("sealant-native-assets-v2"),
-  files: z.array(assetSchema).min(1),
+const lockSchema = Schema.Struct({
+  format: Schema.Literal("sealant-native-assets-v2"),
+  files: Schema.Array(assetSchema).check(Schema.isMinLength(1)),
 });
 
 /**
@@ -39,7 +39,7 @@ export const nativeAssetDirectory = (): NativeAssetDirectory =>
     ? { root: fileURLToPath(new URL("../../../", import.meta.url)), layout: "source" }
     : { root: fileURLToPath(new URL("../boat-assets/", import.meta.url)), layout: "staged" };
 
-const assetPath = (directory: NativeAssetDirectory, file: z.infer<typeof assetSchema>) =>
+const assetPath = (directory: NativeAssetDirectory, file: typeof assetSchema.Type) =>
   join(directory.root, directory.layout === "staged" ? file.name : file.source);
 
 /** Exact packaged bytes, by staged name. A missing, changed or replaced manifest fails before recipe planning. */
@@ -47,13 +47,13 @@ export const readNativeAssets = async (
   directory = nativeAssetDirectory(),
 ): Promise<NativeResult<ReadonlyMap<string, Uint8Array>>> => {
   try {
-    const expected = lockSchema.parse(assetLock);
+    const expected = Schema.decodeUnknownSync(lockSchema)(assetLock);
     const lockFile =
       directory.layout === "staged"
         ? join(directory.root, "asset-lock.json")
         : join(directory.root, "boat-image", "asset-lock.json");
     const manifest = JSON.parse(await readFile(lockFile, "utf8"));
-    if (JSON.stringify(lockSchema.parse(manifest)) !== JSON.stringify(expected))
+    if (JSON.stringify(Schema.decodeUnknownSync(lockSchema)(manifest)) !== JSON.stringify(expected))
       throw new NativeBuildError("native-asset-manifest-mismatch");
     const entries = await Promise.all(
       expected.files.map(async (file): Promise<readonly [string, Uint8Array]> => {

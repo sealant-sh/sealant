@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
-import { z } from "zod";
 
 const BOAT_HOST = fileURLToPath(new URL("../../../microvm-image/boat-host.mjs", import.meta.url));
 
 /** The command the Boat host starts sealantd with, as the agent spawns it. */
 const daemonCommand = (env: Record<string, string>) =>
-  z.array(z.string()).parse(
+  Schema.decodeUnknownSync(Schema.Array(Schema.String))(
     JSON.parse(
       execFileSync(
         process.execPath,

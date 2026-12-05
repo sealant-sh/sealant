@@ -8,15 +8,16 @@ import {
   parseWorkspaceEnv,
   WORKSPACE_ENV_NAME_PATTERN,
 } from "@sealant/api-contracts/workspace-environment";
-import { z } from "zod";
+import { Effect, Option, Schema } from "effect";
 
+import { NonEmpty, StrictStruct, TrimmedNonEmpty, Url, Uuid } from "../schema.js";
 import { runtimeAdapterIds } from "./runtime-adapter-ids.js";
 
 export const workspaceBlueprintVersion = "1" as const;
 
-export const workspaceSourceProviderSchema = z.enum(["github", "gitlab", "generic"]);
+export const workspaceSourceProviderSchema = Schema.Literals(["github", "gitlab", "generic"]);
 
-export const workspaceHarnessIdSchema = z.enum([
+export const workspaceHarnessIdSchema = Schema.Literals([
   "opencode",
   "codex",
   "claude-code",
@@ -24,20 +25,20 @@ export const workspaceHarnessIdSchema = z.enum([
   "antigravity",
 ]);
 
-export const workspaceInputPurposeSchema = z.enum(["config", "dotfiles", "bootstrap"]);
+export const workspaceInputPurposeSchema = Schema.Literals(["config", "dotfiles", "bootstrap"]);
 
-export const workspaceShellSchema = z.enum(["sh", "bash"]);
+export const workspaceShellSchema = Schema.Literals(["sh", "bash"]);
 
-export const workspaceLoginShellSchema = z.enum(["bash", "zsh", "fish"]);
+export const workspaceLoginShellSchema = Schema.Literals(["bash", "zsh", "fish"]);
 
-export const workspaceDotfilesManagerSchema = z.enum(["auto", "chezmoi", "stow", "copy"]);
+export const workspaceDotfilesManagerSchema = Schema.Literals(["auto", "chezmoi", "stow", "copy"]);
 
-export const workspaceDotfilesTargetSchema = z.enum(["home", "config"]);
+export const workspaceDotfilesTargetSchema = Schema.Literals(["home", "config"]);
 
-export const workspacePersistenceSchema = z.enum(["ephemeral", "persistent"]);
-export const workspaceOciRuntimeSchema = z.enum(["runc", "runsc"]);
+export const workspacePersistenceSchema = Schema.Literals(["ephemeral", "persistent"]);
+export const workspaceOciRuntimeSchema = Schema.Literals(["runc", "runsc"]);
 
-export const workspaceTargetOsFamilySchema = z.enum([
+export const workspaceTargetOsFamilySchema = Schema.Literals([
   "auto",
   "nix",
   "fedora",
@@ -46,34 +47,41 @@ export const workspaceTargetOsFamilySchema = z.enum([
   // A caller-supplied base image instead of a managed distro family; requires target.os.baseImage.
   "custom",
 ]);
-export const workspaceTargetOsModeSchema = z.enum(["prefer", "require"]);
-export const workspaceTargetRuntimeFamilySchema = z.enum(["auto", ...runtimeAdapterIds]);
-export const workspaceTargetRuntimeModeSchema = z.enum(["prefer", "require"]);
+export const workspaceTargetOsModeSchema = Schema.Literals(["prefer", "require"]);
+export const workspaceTargetRuntimeFamilySchema = Schema.Literals(["auto", ...runtimeAdapterIds]);
+export const workspaceTargetRuntimeModeSchema = Schema.Literals(["prefer", "require"]);
 
-const nonEmptyStringSchema = z.string().trim().min(1);
+const nonEmptyStringSchema = TrimmedNonEmpty;
 
-export const workspaceGitSourceSchema = z.strictObject({
-  kind: z.literal("git").default("git"),
-  provider: workspaceSourceProviderSchema.default("generic"),
-  url: z.string().url(),
+export const workspaceGitSourceSchema = StrictStruct({
+  kind: Schema.Literal("git").pipe(Schema.withDecodingDefault(Effect.succeed("git"))),
+  provider: workspaceSourceProviderSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("generic")),
+  ),
+  url: Url,
   // Absent means the remote's default branch — never assume `main`; sealantd clones HEAD.
-  ref: nonEmptyStringSchema.optional(),
-  authRef: nonEmptyStringSchema.optional(),
+  ref: Schema.optional(nonEmptyStringSchema),
+  authRef: Schema.optional(nonEmptyStringSchema),
 });
 
 // An absolute, normalized path: no relative segments, no trailing slash tricks. This is a SHAPE
 // check only — allowlist policy (which roots are mountable) is enforced by the control plane, not
 // here, because policy is deployment configuration.
 const absoluteNormalizedPathSchema = (label: string) =>
-  nonEmptyStringSchema
-    .refine((value) => value.startsWith("/"), { message: `${label} must be absolute` })
-    .refine((value) => value.split("/").every((segment) => segment !== "." && segment !== ".."), {
-      message: `${label} must not contain '.' or '..' segments`,
-    })
-    .refine((value) => !value.includes("//") && (value === "/" ? true : !value.endsWith("/")), {
-      message: `${label} must be normalized (no '//', no trailing slash)`,
-    })
-    .refine((value) => value !== "/", { message: `${label} must not be the filesystem root` });
+  nonEmptyStringSchema.check(
+    Schema.makeFilter((value) => value.startsWith("/") || `${label} must be absolute`),
+    Schema.makeFilter(
+      (value) =>
+        value.split("/").every((segment) => segment !== "." && segment !== "..") ||
+        `${label} must not contain '.' or '..' segments`,
+    ),
+    Schema.makeFilter(
+      (value) =>
+        (!value.includes("//") && (value === "/" ? true : !value.endsWith("/"))) ||
+        `${label} must be normalized (no '//', no trailing slash)`,
+    ),
+    Schema.makeFilter((value) => value !== "/" || `${label} must not be the filesystem root`),
+  );
 
 export const workspaceHostPathSchema = absoluteNormalizedPathSchema("host path");
 export const workspaceMountPathSchema = absoluteNormalizedPathSchema("mount path");
@@ -82,34 +90,34 @@ export const workspaceMountPathSchema = absoluteNormalizedPathSchema("mount path
  * Executor-local harness state root for capture workspaces. Unlike legacy host-path schemas, this
  * rejects surrounding whitespace and control characters instead of trimming the caller's value.
  */
-export const workspaceCaptureHarnessHomeSchema = z
-  .string()
-  .min(1, { message: "capture harness home must not be empty" })
-  .refine((value) => value.trim() === value, {
-    message: "capture harness home must not have leading or trailing whitespace",
-  })
-  .refine(
+export const workspaceCaptureHarnessHomeSchema = Schema.String.check(
+  Schema.isMinLength(1, { message: "capture harness home must not be empty" }),
+  Schema.makeFilter(
+    (value) =>
+      value.trim() === value || "capture harness home must not have leading or trailing whitespace",
+  ),
+  Schema.makeFilter(
     (value) =>
       Array.from(value).every((character) => {
         const codePoint = character.codePointAt(0);
         return codePoint !== undefined && codePoint > 0x1f && codePoint !== 0x7f;
-      }),
-    {
-      message: "capture harness home must not contain control characters",
-    },
-  )
-  .refine((value) => value.startsWith("/"), {
-    message: "capture harness home must be absolute",
-  })
-  .refine((value) => value.split("/").every((segment) => segment !== "." && segment !== ".."), {
-    message: "capture harness home must not contain '.' or '..' segments",
-  })
-  .refine((value) => !value.includes("//") && (value === "/" ? true : !value.endsWith("/")), {
-    message: "capture harness home must be normalized (no '//', no trailing slash)",
-  })
-  .refine((value) => value !== "/", {
-    message: "capture harness home must not be the filesystem root",
-  });
+      }) || "capture harness home must not contain control characters",
+  ),
+  Schema.makeFilter((value) => value.startsWith("/") || "capture harness home must be absolute"),
+  Schema.makeFilter(
+    (value) =>
+      value.split("/").every((segment) => segment !== "." && segment !== "..") ||
+      "capture harness home must not contain '.' or '..' segments",
+  ),
+  Schema.makeFilter(
+    (value) =>
+      (!value.includes("//") && (value === "/" ? true : !value.endsWith("/"))) ||
+      "capture harness home must be normalized (no '//', no trailing slash)",
+  ),
+  Schema.makeFilter(
+    (value) => value !== "/" || "capture harness home must not be the filesystem root",
+  ),
+);
 
 /**
  * A workspace sourced from a CALLER-OWNED host directory bind-mounted at the runtime working
@@ -117,8 +125,8 @@ export const workspaceCaptureHarnessHomeSchema = z
  * across workspace stop/restart/expiry and the path is never reprovisioned or deleted. The daemon
  * boots with `SEALANT_WORKSPACE_SOURCE=mount` and skips its clone-or-reset path entirely.
  */
-export const workspaceMountSourceSchema = z.strictObject({
-  kind: z.literal("mount"),
+export const workspaceMountSourceSchema = StrictStruct({
+  kind: Schema.Literal("mount"),
   hostPath: workspaceHostPathSchema,
 });
 
@@ -129,8 +137,8 @@ export const workspaceMountSourceSchema = z.strictObject({
  * running. Neither Docker nor Kubernetes can add a mount to a running container; this is what lets
  * a pool of ready workspaces serve ANY worktree of a project. Same allowlist as a mount source.
  */
-export const workspaceStandbySourceSchema = z.strictObject({
-  kind: z.literal("standby"),
+export const workspaceStandbySourceSchema = StrictStruct({
+  kind: Schema.Literal("standby"),
   rootPath: workspaceHostPathSchema,
 });
 
@@ -148,12 +156,14 @@ export const workspaceStandbySourceSchema = z.strictObject({
  * when the source names none.
  */
 /** One or more PEM `CERTIFICATE` blocks; bounded so a blueprint stays a small document. */
-const pemBundleSchema = z
-  .string()
-  .max(64 * 1024, { message: "CA bundle must be at most 64 KiB" })
-  .refine((value) => value.includes("-----BEGIN CERTIFICATE-----"), {
-    message: "CA bundle must hold at least one PEM CERTIFICATE block",
-  });
+const pemBundleSchema = Schema.String.check(
+  Schema.isMaxLength(64 * 1024, { message: "CA bundle must be at most 64 KiB" }),
+  Schema.makeFilter(
+    (value) =>
+      value.includes("-----BEGIN CERTIFICATE-----") ||
+      "CA bundle must hold at least one PEM CERTIFICATE block",
+  ),
+);
 
 /**
  * How the executor dials the session channel and its object URLs (sealantd ADR-0015
@@ -162,10 +172,10 @@ const pemBundleSchema = z
  * executor and the channel is private; the two bundles replace the roots for the channel and for
  * object URLs. Certificates are public material, so they travel in the blueprint.
  */
-export const workspaceCaptureTransportSchema = z.strictObject({
-  plaintext: z.boolean().optional(),
-  channelCaPem: pemBundleSchema.optional(),
-  objectCaPem: pemBundleSchema.optional(),
+export const workspaceCaptureTransportSchema = StrictStruct({
+  plaintext: Schema.optional(Schema.Boolean),
+  channelCaPem: Schema.optional(pemBundleSchema),
+  objectCaPem: Schema.optional(pemBundleSchema),
 });
 
 /**
@@ -176,49 +186,43 @@ export const workspaceCaptureTransportSchema = z.strictObject({
  * every person's `sudo` works. Checked on every parse by `captureOwnerMapProblems`: gid 40000, uids
  * in 40001–49999, ids that are directory names, no id or uid twice, at most 256 people.
  */
-export const workspaceCaptureOwnerMapSchema = z
-  .strictObject({
-    gid: z.number().int(),
-    worktreeUid: z.number().int(),
-    people: z.array(
-      z.strictObject({
-        id: z.string(),
-        uid: z.number().int(),
-      }),
-    ),
-  })
-  .superRefine((value, ctx) => {
-    for (const problem of captureOwnerMapProblems(value)) {
-      ctx.addIssue({ code: "custom", message: problem });
-    }
-  });
+export const workspaceCaptureOwnerMapSchema = StrictStruct({
+  gid: Schema.Int,
+  worktreeUid: Schema.Int,
+  people: Schema.Array(
+    StrictStruct({
+      id: Schema.String,
+      uid: Schema.Int,
+    }),
+  ),
+}).check(Schema.makeFilter((value) => captureOwnerMapProblems(value)));
 
-export type WorkspaceCaptureOwnerMap = z.infer<typeof workspaceCaptureOwnerMapSchema>;
+export type WorkspaceCaptureOwnerMap = typeof workspaceCaptureOwnerMapSchema.Type;
 
-export const workspaceCaptureSourceSchema = z.strictObject({
-  kind: z.literal("capture"),
+export const workspaceCaptureSourceSchema = StrictStruct({
+  kind: Schema.Literal("capture"),
   /** The session channel the daemon registers with (`SEALANT_CAPTURE_ENDPOINT`). */
-  endpoint: z.string().url(),
+  endpoint: Url,
   /**
    * The worktree whose captures this workspace materialises and extends. Absent for a standby
    * executor: the channel's plan answer names the worktree the executor is bound to at claim.
    */
-  worktreeId: nonEmptyStringSchema.optional(),
+  worktreeId: Schema.optional(nonEmptyStringSchema),
   /** Executor-local directory captured and restored under the daemon's `harness/` subtree. */
-  harnessHome: workspaceCaptureHarnessHomeSchema.optional(),
-  platform: nonEmptyStringSchema.optional(),
-  transport: workspaceCaptureTransportSchema.optional(),
+  harnessHome: Schema.optional(workspaceCaptureHarnessHomeSchema),
+  platform: Schema.optional(nonEmptyStringSchema),
+  transport: Schema.optional(workspaceCaptureTransportSchema),
   /**
    * Who owns what the restore writes; absent, everything is restored root's as before and the
    * executor keeps no-new-privileges. Fixed for the executor's life: the daemon reads it at boot,
    * so a standby's claim (`capture.replan`) and a recovery restore under the map it booted with.
    */
-  ownerMap: workspaceCaptureOwnerMapSchema.optional(),
+  ownerMap: Schema.optional(workspaceCaptureOwnerMapSchema),
 });
 
 // Order matters: git first, so legacy payloads that omit `kind` (relying on the default) still
 // resolve as git; a mount payload fails the git shape (no `url`) and falls through to mount.
-export const workspaceSourceSchema = z.union([
+export const workspaceSourceSchema = Schema.Union([
   workspaceGitSourceSchema,
   workspaceMountSourceSchema,
   workspaceStandbySourceSchema,
@@ -233,148 +237,145 @@ export const workspaceSourceSchema = z.union([
  * enforces allowlist policy plus overlap rules against the resolved working directory (which only
  * it can see, because runtime defaults resolve at parse time).
  */
-export const workspaceExtraMountSchema = z.strictObject({
+export const workspaceExtraMountSchema = StrictStruct({
   hostPath: workspaceHostPathSchema,
   mountPath: workspaceMountPathSchema,
-  readOnly: z.boolean().default(true),
+  readOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /**
    * Bindable (sealantd ADR-0014): `hostPath` is a ROOT mounted at a hidden path, and `mountPath`
    * becomes a symlink the caller points at one of the root's subdirectories after launch. A
    * sibling repository's worktrees directory, bound to one worktree at first use.
    */
-  bindable: z.boolean().default(false),
+  bindable: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 
 /** One live binding on a standby or bindable mount: `mountPath` points at `<root>/<subpath>`. */
-export const workspaceBindSchema = z.strictObject({
+export const workspaceBindSchema = StrictStruct({
   mountPath: workspaceMountPathSchema,
-  subpath: z
-    .string()
-    .trim()
-    .min(1)
-    .refine((value) => !value.startsWith("/"), { message: "subpath must be relative" })
-    .refine((value) => value.split("/").every((s) => s !== "" && s !== "." && s !== ".."), {
-      message: "subpath must not contain empty, '.' or '..' segments",
-    }),
+  subpath: TrimmedNonEmpty.check(
+    Schema.makeFilter((value) => !value.startsWith("/") || "subpath must be relative"),
+    Schema.makeFilter(
+      (value) =>
+        value.split("/").every((s) => s !== "" && s !== "." && s !== "..") ||
+        "subpath must not contain empty, '.' or '..' segments",
+    ),
+  ),
 });
-export type WorkspaceBind = z.infer<typeof workspaceBindSchema>;
+export type WorkspaceBind = typeof workspaceBindSchema.Type;
 
-export const workspaceInputSourceSchema = z.strictObject({
+export const workspaceInputSourceSchema = StrictStruct({
   id: nonEmptyStringSchema,
-  kind: z.literal("git").default("git"),
+  kind: Schema.Literal("git").pipe(Schema.withDecodingDefault(Effect.succeed("git"))),
   purpose: workspaceInputPurposeSchema,
-  provider: workspaceSourceProviderSchema.default("generic"),
-  url: z.string().url(),
+  provider: workspaceSourceProviderSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("generic")),
+  ),
+  url: Url,
   // Absent means the remote's default branch — never assume `main`, same as the workspace source.
-  ref: nonEmptyStringSchema.optional(),
-  authRef: nonEmptyStringSchema.optional(),
-  mountPath: nonEmptyStringSchema.optional(),
+  ref: Schema.optional(nonEmptyStringSchema),
+  authRef: Schema.optional(nonEmptyStringSchema),
+  mountPath: Schema.optional(nonEmptyStringSchema),
 });
 
-export const workspaceHarnessSchema = z.strictObject({
+export const workspaceHarnessSchema = StrictStruct({
   id: workspaceHarnessIdSchema,
-  profile: nonEmptyStringSchema.optional(),
+  profile: Schema.optional(nonEmptyStringSchema),
 });
 
-export const workspaceSshAccessSchema = z
-  .strictObject({
-    enabled: z.boolean().default(false),
-    listenPort: z.number().int().min(1).max(65535).default(2222),
-    authorizedKeysRef: nonEmptyStringSchema.optional(),
-  })
-  .prefault({});
+export const workspaceSshAccessSchema = StrictStruct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  listenPort: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(65535),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(2222))),
+  authorizedKeysRef: Schema.optional(nonEmptyStringSchema),
+});
 
-export const workspaceAccessSchema = z
-  .strictObject({
-    ssh: workspaceSshAccessSchema.prefault({}),
-  })
-  .prefault({});
+export const workspaceAccessSchema = StrictStruct({
+  ssh: workspaceSshAccessSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
 
-export const workspacePackageRequestSchema = z.strictObject({
+export const workspacePackageRequestSchema = StrictStruct({
   id: nonEmptyStringSchema,
-  version: nonEmptyStringSchema.optional(),
+  version: Schema.optional(nonEmptyStringSchema),
 });
 
-export const workspaceDockerServiceSchema = z
-  .strictObject({
-    enabled: z.boolean().default(false),
-  })
-  .prefault({});
-
-export const workspaceServicesSchema = z.strictObject({
-  docker: workspaceDockerServiceSchema.optional(),
+export const workspaceDockerServiceSchema = StrictStruct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 
-export const workspaceToolingSchema = z
-  .strictObject({
-    packages: z.array(workspacePackageRequestSchema).default([]),
-    services: workspaceServicesSchema.optional(),
-  })
-  .prefault({});
+export const workspaceServicesSchema = StrictStruct({
+  docker: Schema.optional(workspaceDockerServiceSchema),
+});
 
-export const workspaceCustomizationSchema = z
-  .strictObject({
-    defaultShell: workspaceLoginShellSchema.default("bash"),
-    dotfilesManager: workspaceDotfilesManagerSchema.default("auto"),
-    dotfilesTarget: workspaceDotfilesTargetSchema.default("home"),
-    applyDotfiles: z.boolean().default(true),
-    dotfilesBootstrap: z.boolean().default(true),
-    dotfilesBootstrapCommand: nonEmptyStringSchema.optional(),
-    // Bakes + launches the sealantd runtime daemon. Optional and defaults to disabled when absent,
-    // so existing blueprints/callers stay source-compatible and the disabled build path renders
-    // byte-identically to before.
-    enableSealantd: z.boolean().optional(),
-  })
-  .prefault({});
+export const workspaceToolingSchema = StrictStruct({
+  packages: Schema.Array(workspacePackageRequestSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  services: Schema.optional(workspaceServicesSchema),
+});
 
-export const workspaceCommandStepSchema = z.strictObject({
-  id: nonEmptyStringSchema.optional(),
+export const workspaceCustomizationSchema = StrictStruct({
+  defaultShell: workspaceLoginShellSchema.pipe(Schema.withDecodingDefault(Effect.succeed("bash"))),
+  dotfilesManager: workspaceDotfilesManagerSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto")),
+  ),
+  dotfilesTarget: workspaceDotfilesTargetSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("home")),
+  ),
+  applyDotfiles: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  dotfilesBootstrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  dotfilesBootstrapCommand: Schema.optional(nonEmptyStringSchema),
+  // Bakes + launches the sealantd runtime daemon. Optional and defaults to disabled when absent,
+  // so existing blueprints/callers stay source-compatible and the disabled build path renders
+  // byte-identically to before.
+  enableSealantd: Schema.optional(Schema.Boolean),
+});
+
+export const workspaceCommandStepSchema = StrictStruct({
+  id: Schema.optional(nonEmptyStringSchema),
   run: nonEmptyStringSchema,
-  shell: workspaceShellSchema.default("bash"),
-  workingDirectory: nonEmptyStringSchema.optional(),
+  shell: workspaceShellSchema.pipe(Schema.withDecodingDefault(Effect.succeed("bash"))),
+  workingDirectory: Schema.optional(nonEmptyStringSchema),
 });
 
-export const workspaceStartupForegroundSchema = z
-  .discriminatedUnion("kind", [
-    z.strictObject({
-      kind: z.literal("harness"),
-    }),
-    z.strictObject({
-      kind: z.literal("command"),
-      run: nonEmptyStringSchema,
-      shell: workspaceShellSchema.default("bash"),
-      workingDirectory: nonEmptyStringSchema.optional(),
-    }),
-  ])
-  .default({ kind: "harness" });
+export const workspaceStartupForegroundSchema = Schema.Union([
+  StrictStruct({
+    kind: Schema.Literal("harness"),
+  }),
+  StrictStruct({
+    kind: Schema.Literal("command"),
+    run: nonEmptyStringSchema,
+    shell: workspaceShellSchema.pipe(Schema.withDecodingDefault(Effect.succeed("bash"))),
+    workingDirectory: Schema.optional(nonEmptyStringSchema),
+  }),
+]).pipe(Schema.withDecodingDefault(Effect.succeed({ kind: "harness" as const })));
 
-export const workspaceLifecycleSchema = z
-  .strictObject({
-    setup: z.array(workspaceCommandStepSchema).default([]),
-    startup: z
-      .strictObject({
-        steps: z.array(workspaceCommandStepSchema).default([]),
-        foreground: workspaceStartupForegroundSchema.default({ kind: "harness" }),
-      })
-      .prefault({}),
-  })
-  .prefault({});
+export const workspaceLifecycleSchema = StrictStruct({
+  setup: Schema.Array(workspaceCommandStepSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  startup: StrictStruct({
+    steps: Schema.Array(workspaceCommandStepSchema).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+    ),
+    foreground: workspaceStartupForegroundSchema,
+  }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
 
-export const workspaceSpecNetworkSchema = z
-  .strictObject({
-    outbound: z.boolean().default(true),
-    /**
-     * Whether the workspace may reach the cloud instance metadata address (169.254.169.254, and
-     * fd00:ec2::254 over IPv6). Off by default: on a cloud host it hands out the instance's
-     * credentials, so the Docker runtime refuses a connection to it at once, from the workspace
-     * and from its Docker service, and drops the workspace's `NET_RAW`. True only for a workspace
-     * that genuinely needs it.
-     */
-    cloudMetadata: z.boolean().default(false),
-  })
-  .prefault({});
+export const workspaceSpecNetworkSchema = StrictStruct({
+  outbound: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  /**
+   * Whether the workspace may reach the cloud instance metadata address (169.254.169.254, and
+   * fd00:ec2::254 over IPv6). Off by default: on a cloud host it hands out the instance's
+   * credentials, so the Docker runtime refuses a connection to it at once, from the workspace
+   * and from its Docker service, and drops the workspace's `NET_RAW`. True only for a workspace
+   * that genuinely needs it.
+   */
+  cloudMetadata: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+});
 
-export const workspaceCredentialProviderSchema = z.enum([
+export const workspaceCredentialProviderSchema = Schema.Literals([
   "claude",
   "codex",
   "github",
@@ -383,7 +384,7 @@ export const workspaceCredentialProviderSchema = z.enum([
 
 // Opaque connected-account pointer (`connected-account:<id>`), resolved and decrypted by the
 // worker just before launch. Blueprints never carry credential material itself.
-export const workspaceCredentialRefSchema = z.strictObject({
+export const workspaceCredentialRefSchema = StrictStruct({
   provider: workspaceCredentialProviderSchema,
   ref: nonEmptyStringSchema,
 });
@@ -395,18 +396,18 @@ export const workspaceCredentialRefSchema = z.strictObject({
  * selection of home files) instead of handing the workspace a URL plus credentials. Applied in
  * order, after any repo-based dotfiles.
  */
-export const workspaceDotfilesArchiveSchema = z.strictObject({
+export const workspaceDotfilesArchiveSchema = StrictStruct({
   // base64 of a .tar.gz; ~5.6MB of base64 ≈ 4MB decoded. Dotfiles are text — anything larger
   // is almost certainly a mistake (bundled binaries, a .git directory) and deserves a loud no.
-  data: z
-    .string()
-    .min(1)
-    .max(6 * 1024 * 1024)
-    .regex(/^[A-Za-z0-9+/]+={0,2}$/, "data must be base64"),
-  manager: workspaceDotfilesManagerSchema.optional(),
-  target: workspaceDotfilesTargetSchema.optional(),
-  bootstrap: z.boolean().default(true),
-  bootstrapCommand: nonEmptyStringSchema.optional(),
+  data: Schema.String.check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(6 * 1024 * 1024),
+    Schema.isPattern(/^[A-Za-z0-9+/]+={0,2}$/, { message: "data must be base64" }),
+  ),
+  manager: Schema.optional(workspaceDotfilesManagerSchema),
+  target: Schema.optional(workspaceDotfilesTargetSchema),
+  bootstrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  bootstrapCommand: Schema.optional(nonEmptyStringSchema),
 });
 
 /**
@@ -416,29 +417,26 @@ export const workspaceDotfilesArchiveSchema = z.strictObject({
  * legacy `env` field below, which predates the policy and keeps its unrestricted semantics for
  * stored-spec compatibility; new callers and the fluent SDK use only `userEnv`.
  */
-export const workspaceUserEnvSchema = z
-  .record(z.string(), z.string())
-  .default({})
-  .superRefine((value, ctx) => {
-    const result = parseWorkspaceEnv(value);
-    if (!result.ok) {
-      for (const issue of result.issues) {
-        ctx.addIssue({ code: "custom", message: formatWorkspaceEnvIssue(issue) });
-      }
-    }
-  });
+export const workspaceUserEnvSchema = Schema.Record(Schema.String, Schema.String)
+  .check(
+    Schema.makeFilter((value) => {
+      const result = parseWorkspaceEnv(value);
+      return result.ok || result.issues.map(formatWorkspaceEnvIssue);
+    }),
+  )
+  .pipe(Schema.withDecodingDefault(Effect.succeed({})));
 
 /**
  * A Kubernetes object name (DNS-1123 subdomain). These are OBJECT names, not env names — a
  * cluster env source points at a whole Secret/ConfigMap; the platform worker resolves its keys
  * at workspace creation (cluster-env-sources design).
  */
-const clusterObjectNameSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(253)
-  .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/, "must be a DNS-1123 subdomain name");
+const clusterObjectNameSchema = TrimmedNonEmpty.check(
+  Schema.isMaxLength(253),
+  Schema.isPattern(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/, {
+    message: "must be a DNS-1123 subdomain name",
+  }),
+);
 
 /**
  * One cluster env source: a Kubernetes Secret or ConfigMap in the platform's workspaces
@@ -449,22 +447,20 @@ const clusterObjectNameSchema = z
  * platform/channel names always win, and secret values seed the output redactor. Kubernetes
  * runtimes only: every other runtime refuses at create time (`runtime-env-references-unsupported`).
  */
-export const workspaceEnvFromSourceSchema = z.strictObject({
-  kind: z.enum(["secret", "configmap"]),
+export const workspaceEnvFromSourceSchema = StrictStruct({
+  kind: Schema.Literals(["secret", "configmap"]),
   name: clusterObjectNameSchema,
 });
 
-export const workspaceSpecKubernetesSchema = z
-  .strictObject({
-    /**
-     * ServiceAccount the workspace Pod runs under — an explicit TRUST GRANT (IRSA/Workload
-     * Identity hands the session agent that role for the whole session). Honored only against
-     * the install's allowlist (`SEALANT_K8S_ALLOWED_WORKSPACE_SERVICE_ACCOUNTS`); names outside
-     * it fail the launch readable. `automountServiceAccountToken` stays false regardless.
-     */
-    serviceAccountName: clusterObjectNameSchema.optional(),
-  })
-  .prefault({});
+export const workspaceSpecKubernetesSchema = StrictStruct({
+  /**
+   * ServiceAccount the workspace Pod runs under — an explicit TRUST GRANT (IRSA/Workload
+   * Identity hands the session agent that role for the whole session). Honored only against
+   * the install's allowlist (`SEALANT_K8S_ALLOWED_WORKSPACE_SERVICE_ACCOUNTS`); names outside
+   * it fail the launch readable. `automountServiceAccountToken` stays false regardless.
+   */
+  serviceAccountName: Schema.optional(clusterObjectNameSchema),
+});
 
 /**
  * The home a launch writes its logins into, instead of `$HOME` and the environment
@@ -473,13 +469,13 @@ export const workspaceSpecKubernetesSchema = z
  * login there owned by them, GitHub as `.config/gh/hosts.yml`. An absolute, normalised path outside
  * `/workspace`; the control plane checks it at create.
  */
-export const workspaceCredentialsHomeSchema = z.strictObject({
+export const workspaceCredentialsHomeSchema = StrictStruct({
   path: nonEmptyStringSchema,
-  uid: z.number().int().min(0),
-  gid: z.number().int().min(0),
+  uid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  gid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 
-export type WorkspaceCredentialsHome = z.infer<typeof workspaceCredentialsHomeSchema>;
+export type WorkspaceCredentialsHome = typeof workspaceCredentialsHomeSchema.Type;
 
 /**
  * The LEGACY `runtime.env`: unrestricted values and names (platform names included) for stored
@@ -487,18 +483,17 @@ export type WorkspaceCredentialsHome = z.infer<typeof workspaceCredentialsHomeSc
  * runtime's side (`docker run -e NAME=VALUE`) into another variable than the one checked, so it
  * is refused on every parse, without echoing the name.
  */
-export const workspaceLegacyEnvSchema = z
-  .record(z.string(), z.string())
-  .default({})
-  .superRefine((value, ctx) => {
-    const invalid = Object.keys(value).filter((name) => !WORKSPACE_ENV_NAME_PATTERN.test(name));
-    if (invalid.length > 0) {
-      ctx.addIssue({
-        code: "custom",
-        message: `runtime.env names must match [A-Za-z_][A-Za-z0-9_]* (${invalid.length} do not)`,
-      });
-    }
-  });
+export const workspaceLegacyEnvSchema = Schema.Record(Schema.String, Schema.String)
+  .check(
+    Schema.makeFilter((value) => {
+      const invalid = Object.keys(value).filter((name) => !WORKSPACE_ENV_NAME_PATTERN.test(name));
+      return (
+        invalid.length === 0 ||
+        `runtime.env names must match [A-Za-z_][A-Za-z0-9_]* (${invalid.length} do not)`
+      );
+    }),
+  )
+  .pipe(Schema.withDecodingDefault(Effect.succeed({})));
 
 /**
  * `"none"`: the caller's statement, made at create and kept for the workspace's life (a restart
@@ -510,8 +505,8 @@ export const workspaceLegacyEnvSchema = z
  * workspace, so they do not enforce it: a later link works as it does without the option. Absent:
  * the workspace may be linked, as before the option existed.
  */
-export const workspaceResourcesSchema = z.literal("none");
-export type WorkspaceResources = z.infer<typeof workspaceResourcesSchema>;
+export const workspaceResourcesSchema = Schema.Literal("none");
+export type WorkspaceResources = typeof workspaceResourcesSchema.Type;
 
 /**
  * The channels the caller serves the executor in its control scope (`controlScope`, mounted at
@@ -529,198 +524,216 @@ export type WorkspaceResources = z.infer<typeof workspaceResourcesSchema>;
  * Refused on a runtime with no control directory. Kept for the workspace's life (a restart reads
  * the same spec).
  */
-export const workspaceExecutorSocketsSchema = z.strictObject({
-  capture: z.boolean().default(false),
-  session: z.boolean().default(false),
+export const workspaceExecutorSocketsSchema = StrictStruct({
+  capture: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  session: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
-export type WorkspaceExecutorSockets = z.infer<typeof workspaceExecutorSocketsSchema>;
+export type WorkspaceExecutorSockets = typeof workspaceExecutorSocketsSchema.Type;
 
 /** Whether a spec asks for any channel in the executor's control scope (`executorSockets`). */
 export const wantsExecutorSockets = (sockets: WorkspaceExecutorSockets | undefined): boolean =>
   sockets?.capture === true || sockets?.session === true;
 
-export const workspaceSpecRuntimeSchema = z
-  .strictObject({
-    env: workspaceLegacyEnvSchema,
-    userEnv: workspaceUserEnvSchema,
-    credentialRefs: z.array(workspaceCredentialRefSchema).default([]),
-    credentialsHome: workspaceCredentialsHomeSchema.optional(),
-    dotfilesArchives: z.array(workspaceDotfilesArchiveSchema).max(4).default([]),
-    workspaceRoot: nonEmptyStringSchema.default("/workspace"),
-    workingDirectory: nonEmptyStringSchema.default("/workspace/repo"),
-    persistence: workspacePersistenceSchema.default("ephemeral"),
-    ociRuntime: workspaceOciRuntimeSchema.default("runc"),
-    network: workspaceSpecNetworkSchema.prefault({}),
-    envFrom: z.array(workspaceEnvFromSourceSchema).max(16).default([]),
-    kubernetes: workspaceSpecKubernetesSchema,
-    resources: workspaceResourcesSchema.optional(),
-    executorSockets: workspaceExecutorSocketsSchema.optional(),
-    /**
-     * The stored Boat account (`POST /v1/boat-accounts`) the workspace's VMs run in and are billed
-     * to. Only for a workspace that requires the Boat runtime. Absent: the install's default Boat
-     * account, the env key. Kept for the workspace's life, so a restart runs in the same account.
-     */
-    boatAccountId: z.uuid().optional(),
-  })
-  .prefault({});
+export const workspaceSpecRuntimeSchema = StrictStruct({
+  env: workspaceLegacyEnvSchema,
+  userEnv: workspaceUserEnvSchema,
+  credentialRefs: Schema.Array(workspaceCredentialRefSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
+  credentialsHome: Schema.optional(workspaceCredentialsHomeSchema),
+  dotfilesArchives: Schema.Array(workspaceDotfilesArchiveSchema)
+    .check(Schema.isMaxLength(4))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  workspaceRoot: nonEmptyStringSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("/workspace")),
+  ),
+  workingDirectory: nonEmptyStringSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("/workspace/repo")),
+  ),
+  persistence: workspacePersistenceSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("ephemeral")),
+  ),
+  ociRuntime: workspaceOciRuntimeSchema.pipe(Schema.withDecodingDefault(Effect.succeed("runc"))),
+  network: workspaceSpecNetworkSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  envFrom: Schema.Array(workspaceEnvFromSourceSchema)
+    .check(Schema.isMaxLength(16))
+    .pipe(Schema.withDecodingDefault(Effect.succeed([]))),
+  kubernetes: workspaceSpecKubernetesSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  resources: Schema.optional(workspaceResourcesSchema),
+  executorSockets: Schema.optional(workspaceExecutorSocketsSchema),
+  /**
+   * The stored Boat account (`POST /v1/boat-accounts`) the workspace's VMs run in and are billed
+   * to. Only for a workspace that requires the Boat runtime. Absent: the install's default Boat
+   * account, the env key. Kept for the workspace's life, so a restart runs in the same account.
+   */
+  boatAccountId: Schema.optional(Uuid),
+});
 
-export type WorkspaceEnvFromSource = z.infer<typeof workspaceEnvFromSourceSchema>;
+export type WorkspaceEnvFromSource = typeof workspaceEnvFromSourceSchema.Type;
 
-export const workspaceTargetOsSchema = z
-  .strictObject({
-    family: workspaceTargetOsFamilySchema.default("auto"),
-    mode: workspaceTargetOsModeSchema.default("prefer"),
-    /**
-     * Arbitrary OCI image reference the workspace image is built FROM instead of a managed
-     * distro base. Only meaningful (and required) with family "custom": distro package installs
-     * are skipped and the build overlays only sealantd + the harness CLIs + the static socat
-     * relay. Contract: any Linux base (amd64/arm64) with a POSIX shell; node >= the harness
-     * floor for node-based harness CLIs; git for clone/mount sources.
-     */
-    baseImage: z.string().trim().min(1).optional(),
-  })
-  .prefault({})
-  .refine((os) => (os.family === "custom") === (os.baseImage !== undefined), {
-    message: 'target.os.baseImage is required when family is "custom" (and only then).',
-  });
+export const workspaceTargetOsSchema = StrictStruct({
+  family: workspaceTargetOsFamilySchema.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
+  mode: workspaceTargetOsModeSchema.pipe(Schema.withDecodingDefault(Effect.succeed("prefer"))),
+  /**
+   * Arbitrary OCI image reference the workspace image is built FROM instead of a managed
+   * distro base. Only meaningful (and required) with family "custom": distro package installs
+   * are skipped and the build overlays only sealantd + the harness CLIs + the static socat
+   * relay. Contract: any Linux base (amd64/arm64) with a POSIX shell; node >= the harness
+   * floor for node-based harness CLIs; git for clone/mount sources.
+   */
+  baseImage: Schema.optional(TrimmedNonEmpty),
+}).check(
+  Schema.makeFilter(
+    (os) =>
+      (os.family === "custom") === (os.baseImage !== undefined) ||
+      'target.os.baseImage is required when family is "custom" (and only then).',
+  ),
+);
 
-export const workspaceTargetRuntimeSchema = z
-  .strictObject({
-    family: workspaceTargetRuntimeFamilySchema.default("auto"),
-    mode: workspaceTargetRuntimeModeSchema.default("prefer"),
-  })
-  .prefault({});
+export const workspaceTargetRuntimeSchema = StrictStruct({
+  family: workspaceTargetRuntimeFamilySchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("auto")),
+  ),
+  mode: workspaceTargetRuntimeModeSchema.pipe(Schema.withDecodingDefault(Effect.succeed("prefer"))),
+});
 
-export const workspaceTargetSchema = z
-  .strictObject({
-    os: workspaceTargetOsSchema.prefault({}),
-    runtime: workspaceTargetRuntimeSchema.prefault({}),
-  })
-  .prefault({});
+export const workspaceTargetSchema = StrictStruct({
+  os: workspaceTargetOsSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  runtime: workspaceTargetRuntimeSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+});
 
-const portSchema = z.number().int().min(1).max(65_535);
+const portSchema = Schema.Int.check(
+  Schema.isGreaterThanOrEqualTo(1),
+  Schema.isLessThanOrEqualTo(65_535),
+);
 
 /**
  * The workspace's network policy (workspace isolation architecture §8.4): `standard` (public
  * internet less private, metadata and host addresses) or `restricted` (only what it lists). Its
  * rules are the shared `networkPolicyProblems`', checked on every parse.
  */
-export const workspaceNetworkPolicySchema = z
-  .strictObject({
-    mode: z.enum(["standard", "restricted"]),
-    policyHash: nonEmptyStringSchema,
-    sourcePolicyId: nonEmptyStringSchema.optional(),
-    sourcePolicyRevision: z.number().int().min(0).optional(),
-    requireVmIsolation: z.boolean().optional(),
-    allowHosts: z
-      .array(
-        z.strictObject({
-          host: nonEmptyStringSchema,
-          ports: z.array(portSchema).optional(),
-          inspectTls: z.boolean().optional(),
-          methods: z.array(nonEmptyStringSchema).optional(),
-          pathPrefixes: z.array(nonEmptyStringSchema).optional(),
-        }),
-      )
-      .optional(),
-    allowMirrors: z
-      .array(
-        z.strictObject({
-          name: z.enum(["npm", "docker"]),
-          host: nonEmptyStringSchema,
-          port: portSchema,
-        }),
-      )
-      .optional(),
-    allowResources: z
-      .array(
-        z.strictObject({
-          name: nonEmptyStringSchema,
-          host: nonEmptyStringSchema,
-          port: portSchema,
-          guestIp: nonEmptyStringSchema,
-        }),
-      )
-      .optional(),
-  })
-  .superRefine((value, ctx) => {
-    for (const problem of networkPolicyProblems(value)) {
-      ctx.addIssue({ code: "custom", message: problem });
-    }
-  });
+export const workspaceNetworkPolicySchema = StrictStruct({
+  mode: Schema.Literals(["standard", "restricted"]),
+  policyHash: nonEmptyStringSchema,
+  sourcePolicyId: Schema.optional(nonEmptyStringSchema),
+  sourcePolicyRevision: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  requireVmIsolation: Schema.optional(Schema.Boolean),
+  allowHosts: Schema.optional(
+    Schema.Array(
+      StrictStruct({
+        host: nonEmptyStringSchema,
+        ports: Schema.optional(Schema.Array(portSchema)),
+        inspectTls: Schema.optional(Schema.Boolean),
+        methods: Schema.optional(Schema.Array(nonEmptyStringSchema)),
+        pathPrefixes: Schema.optional(Schema.Array(nonEmptyStringSchema)),
+      }),
+    ),
+  ),
+  allowMirrors: Schema.optional(
+    Schema.Array(
+      StrictStruct({
+        name: Schema.Literals(["npm", "docker"]),
+        host: nonEmptyStringSchema,
+        port: portSchema,
+      }),
+    ),
+  ),
+  allowResources: Schema.optional(
+    Schema.Array(
+      StrictStruct({
+        name: nonEmptyStringSchema,
+        host: nonEmptyStringSchema,
+        port: portSchema,
+        guestIp: nonEmptyStringSchema,
+      }),
+    ),
+  ),
+}).check(Schema.makeFilter((value) => networkPolicyProblems(value)));
 
-export type WorkspaceNetworkPolicy = z.infer<typeof workspaceNetworkPolicySchema>;
+export type WorkspaceNetworkPolicy = typeof workspaceNetworkPolicySchema.Type;
 
 /**
  * Project secrets the workspace never holds: it reads `placeholder` from `name`, and its egress
  * proxy puts the real value (resolved by `secretRef`, never in the blueprint) into `headerName`
  * only on HTTPS to one of `bindHosts`. Rules: the shared `brokeredSecretsProblems`.
  */
-export const workspaceBrokeredSecretsSchema = z
-  .array(
-    z.strictObject({
-      secretId: nonEmptyStringSchema,
-      name: nonEmptyStringSchema,
-      placeholder: z.string().min(1),
-      secretRef: nonEmptyStringSchema,
-      headerName: z.string().min(1),
-      bindHosts: z.array(z.string().min(1)),
-      methods: z.array(nonEmptyStringSchema).optional(),
-      pathPrefixes: z.array(nonEmptyStringSchema).optional(),
+export const workspaceBrokeredSecretsSchema = Schema.Array(
+  StrictStruct({
+    secretId: nonEmptyStringSchema,
+    name: nonEmptyStringSchema,
+    placeholder: NonEmpty,
+    secretRef: nonEmptyStringSchema,
+    headerName: NonEmpty,
+    bindHosts: Schema.Array(NonEmpty),
+    methods: Schema.optional(Schema.Array(nonEmptyStringSchema)),
+    pathPrefixes: Schema.optional(Schema.Array(nonEmptyStringSchema)),
+  }),
+).check(Schema.makeFilter((value) => brokeredSecretsProblems(value)));
+
+type WorkspaceBrokeredSecretList = typeof workspaceBrokeredSecretsSchema.Type;
+export type WorkspaceBrokeredSecret = WorkspaceBrokeredSecretList[number];
+
+/** The blueprint's fields, for a contract that is a blueprint with more beside it. */
+export const workspaceBlueprintFields = {
+  version: Schema.Literal(workspaceBlueprintVersion).pipe(
+    Schema.withDecodingDefault(Effect.succeed(workspaceBlueprintVersion)),
+  ),
+  sources: StrictStruct({
+    workspace: workspaceSourceSchema,
+    inputs: Schema.Array(workspaceInputSourceSchema).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+    ),
+    mounts: Schema.Array(workspaceExtraMountSchema).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+    ),
+  }),
+  harness: workspaceHarnessSchema,
+  access: workspaceAccessSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  tooling: workspaceToolingSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  customization: workspaceCustomizationSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  lifecycle: workspaceLifecycleSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  runtime: workspaceSpecRuntimeSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  target: workspaceTargetSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  networkPolicy: Schema.optional(workspaceNetworkPolicySchema),
+  brokeredSecrets: Schema.optional(workspaceBrokeredSecretsSchema),
+};
+
+/** A brokered secret's variable must not also be set by the spec's env. */
+export const brokeredSecretsNotInEnv = Schema.makeFilter<{
+  readonly runtime: {
+    readonly env: Readonly<Record<string, string>>;
+    readonly userEnv: Readonly<Record<string, string>>;
+  };
+  readonly brokeredSecrets?: WorkspaceBrokeredSecretList | undefined;
+}>((blueprint) => {
+  // The workspace reads each placeholder from its variable: a variable the spec also sets would
+  // be ambiguous, and whichever value won, one of them would be lost.
+  const setByEnv = new Set([
+    ...Object.keys(blueprint.runtime.env),
+    ...Object.keys(blueprint.runtime.userEnv),
+  ]);
+  return (blueprint.brokeredSecrets ?? [])
+    .filter((secret) => setByEnv.has(secret.name))
+    .map(
+      (secret) =>
+        `brokeredSecrets \`${secret.secretId}\`: ${secret.name} is also set in runtime.env or runtime.userEnv`,
+    );
+});
+
+export const workspaceBlueprintSchema =
+  StrictStruct(workspaceBlueprintFields).check(brokeredSecretsNotInEnv);
+
+export type WorkspaceBlueprint = typeof workspaceBlueprintSchema.Type;
+
+const storedResourcesSchema = Schema.Struct({
+  runtime: Schema.optional(Schema.Struct({ resources: Schema.optional(workspaceResourcesSchema) })),
+  target: Schema.optional(
+    Schema.Struct({
+      runtime: Schema.optional(
+        Schema.Struct({ family: Schema.optional(workspaceTargetRuntimeFamilySchema) }),
+      ),
     }),
-  )
-  .superRefine((value, ctx) => {
-    for (const problem of brokeredSecretsProblems(value)) {
-      ctx.addIssue({ code: "custom", message: problem });
-    }
-  });
-
-export type WorkspaceBrokeredSecret = z.infer<typeof workspaceBrokeredSecretsSchema>[number];
-
-export const workspaceBlueprintSchema = z
-  .strictObject({
-    version: z.literal(workspaceBlueprintVersion).default(workspaceBlueprintVersion),
-    sources: z.strictObject({
-      workspace: workspaceSourceSchema,
-      inputs: z.array(workspaceInputSourceSchema).default([]),
-      mounts: z.array(workspaceExtraMountSchema).default([]),
-    }),
-    harness: workspaceHarnessSchema,
-    access: workspaceAccessSchema.prefault({}),
-    tooling: workspaceToolingSchema.prefault({}),
-    customization: workspaceCustomizationSchema.prefault({}),
-    lifecycle: workspaceLifecycleSchema.prefault({}),
-    runtime: workspaceSpecRuntimeSchema.prefault({}),
-    target: workspaceTargetSchema.prefault({}),
-    networkPolicy: workspaceNetworkPolicySchema.optional(),
-    brokeredSecrets: workspaceBrokeredSecretsSchema.optional(),
-  })
-  .superRefine((blueprint, ctx) => {
-    // The workspace reads each placeholder from its variable: a variable the spec also sets would
-    // be ambiguous, and whichever value won, one of them would be lost.
-    const setByEnv = new Set([
-      ...Object.keys(blueprint.runtime.env),
-      ...Object.keys(blueprint.runtime.userEnv),
-    ]);
-    for (const secret of blueprint.brokeredSecrets ?? []) {
-      if (setByEnv.has(secret.name)) {
-        ctx.addIssue({
-          code: "custom",
-          message: `brokeredSecrets \`${secret.secretId}\`: ${secret.name} is also set in runtime.env or runtime.userEnv`,
-        });
-      }
-    }
-  });
-
-export type WorkspaceBlueprint = z.infer<typeof workspaceBlueprintSchema>;
-
-const storedResourcesSchema = z.object({
-  runtime: z.object({ resources: workspaceResourcesSchema.optional() }).optional(),
-  target: z
-    .object({
-      runtime: z.object({ family: workspaceTargetRuntimeFamilySchema.optional() }).optional(),
-    })
-    .optional(),
+  ),
 });
 
 /**
@@ -734,18 +747,20 @@ export const storedWorkspaceResources = (
 ):
   | {
       readonly resources: WorkspaceResources | undefined;
-      readonly family: z.infer<typeof workspaceTargetRuntimeFamilySchema>;
+      readonly family: typeof workspaceTargetRuntimeFamilySchema.Type;
     }
   | undefined => {
-  const parsed = storedResourcesSchema.safeParse(spec);
-  return parsed.success
+  const parsed = decodeStoredResources(spec);
+  return Option.isSome(parsed)
     ? {
-        resources: parsed.data.runtime?.resources,
-        family: parsed.data.target?.runtime?.family ?? "auto",
+        resources: parsed.value.runtime?.resources,
+        family: parsed.value.target?.runtime?.family ?? "auto",
       }
     : undefined;
 };
 
-export const parseWorkspaceBlueprint = (input: unknown): WorkspaceBlueprint => {
-  return workspaceBlueprintSchema.parse(input);
-};
+const decodeStoredResources = Schema.decodeUnknownOption(storedResourcesSchema);
+
+/** The blueprint `input` describes, with every default filled in; throws the `SchemaError`. */
+export const parseWorkspaceBlueprint: (input: unknown) => WorkspaceBlueprint =
+  Schema.decodeUnknownSync(workspaceBlueprintSchema);

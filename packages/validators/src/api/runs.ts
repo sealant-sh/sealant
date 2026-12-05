@@ -1,4 +1,6 @@
-import { z } from "zod";
+import { Schema } from "effect";
+
+import { TrimmedNonEmpty } from "../schema.js";
 
 /**
  * Run + execution-record schemas — the web app's view of the sealant API run wire contract
@@ -7,41 +9,43 @@ import { z } from "zod";
  */
 
 export const runStatusValues = ["queued", "running", "completed", "failed", "cancelled"] as const;
-export const runStatusSchema = z.enum(runStatusValues);
+export const runStatusSchema = Schema.Literals(runStatusValues);
 
-export const runModeSchema = z.enum(["one-shot", "interactive"]);
+export const runModeSchema = Schema.Literals(["one-shot", "interactive"]);
 
-export const runIdParamsSchema = z.object({
-  runId: z.string().trim().min(1),
+export const runIdParamsSchema = Schema.Struct({
+  runId: TrimmedNonEmpty,
 });
 
-export const runSchema = z.object({
-  runId: z.string(),
-  workspaceId: z.string(),
-  attemptId: z.string().optional(),
-  ownerUserId: z.string(),
-  harnessId: z.string(),
+export const runSchema = Schema.Struct({
+  runId: Schema.String,
+  workspaceId: Schema.String,
+  attemptId: Schema.optional(Schema.String),
+  ownerUserId: Schema.String,
+  harnessId: Schema.String,
   mode: runModeSchema,
   status: runStatusSchema,
-  prompt: z.string().optional(),
-  exitCode: z.number().optional(),
-  exitSignal: z.number().optional(),
-  errorMessage: z.string().optional(),
-  startedAt: z.string().optional(),
-  finishedAt: z.string().optional(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  prompt: Schema.optional(Schema.String),
+  exitCode: Schema.optional(Schema.Finite),
+  exitSignal: Schema.optional(Schema.Finite),
+  errorMessage: Schema.optional(Schema.String),
+  startedAt: Schema.optional(Schema.String),
+  finishedAt: Schema.optional(Schema.String),
+  createdAt: Schema.String,
+  updatedAt: Schema.String,
 });
-export type Run = z.infer<typeof runSchema>;
+export type Run = typeof runSchema.Type;
 
-export const listRunsQuerySchema = z.object({
-  workspaceId: z.string().trim().min(1).optional(),
-  status: runStatusSchema.optional(),
-  limit: z.number().int().min(1).max(200).optional(),
+export const listRunsQuerySchema = Schema.Struct({
+  workspaceId: Schema.optional(TrimmedNonEmpty),
+  status: Schema.optional(runStatusSchema),
+  limit: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(200)),
+  ),
 });
 
-export const listRunsResponseSchema = z.object({
-  items: z.array(runSchema),
+export const listRunsResponseSchema = Schema.Struct({
+  items: Schema.Array(runSchema),
 });
 
 // ---------------------------------------------------------------------------------------------
@@ -64,120 +68,122 @@ export const runTimelineKindValues = [
   "networkSourceObserved",
   "unknown",
 ] as const;
-export const runTimelineKindSchema = z.enum(runTimelineKindValues);
-export type RunTimelineKind = z.infer<typeof runTimelineKindSchema>;
+export const runTimelineKindSchema = Schema.Literals(runTimelineKindValues);
+export type RunTimelineKind = typeof runTimelineKindSchema.Type;
 
-export const runTimelineEntrySchema = z.object({
-  eventId: z.string(),
-  sequence: z.string(), // decimal-string uint64
-  kind: z.string(),
-  occurredAt: z.string(), // decimal-string monotonic timestamp
-  summary: z.string(),
-  ref: z.unknown().optional(),
-  processId: z.string().optional(),
-  executionId: z.string().optional(),
-  captureMethod: z.number(),
-  confidence: z.number(),
+export const runTimelineEntrySchema = Schema.Struct({
+  eventId: Schema.String,
+  sequence: Schema.String, // decimal-string uint64
+  kind: Schema.String,
+  occurredAt: Schema.String, // decimal-string monotonic timestamp
+  summary: Schema.String,
+  ref: Schema.optional(Schema.Unknown),
+  processId: Schema.optional(Schema.String),
+  executionId: Schema.optional(Schema.String),
+  captureMethod: Schema.Finite,
+  confidence: Schema.Finite,
 });
-export type RunTimelineEntry = z.infer<typeof runTimelineEntrySchema>;
+export type RunTimelineEntry = typeof runTimelineEntrySchema.Type;
 
-export const runTimelineQuerySchema = z.object({
-  fromSequence: z.string().trim().min(1).optional(),
-  toSequence: z.string().trim().min(1).optional(),
-  limit: z.number().int().min(1).max(5000).optional(),
-  kinds: z.array(runTimelineKindSchema).min(1).optional(),
+export const runTimelineQuerySchema = Schema.Struct({
+  fromSequence: Schema.optional(TrimmedNonEmpty),
+  toSequence: Schema.optional(TrimmedNonEmpty),
+  limit: Schema.optional(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(5000)),
+  ),
+  kinds: Schema.optional(Schema.Array(runTimelineKindSchema).check(Schema.isMinLength(1))),
 });
 
-export const runTimelineResponseSchema = z.object({
-  items: z.array(runTimelineEntrySchema),
+export const runTimelineResponseSchema = Schema.Struct({
+  items: Schema.Array(runTimelineEntrySchema),
 });
 
 // ---------------------------------------------------------------------------------------------
 // Execution record — single raw event (full envelope + provenance)
 // ---------------------------------------------------------------------------------------------
 
-export const runEventParamsSchema = z.object({
-  runId: z.string().trim().min(1),
-  sequence: z.string().trim().min(1),
+export const runEventParamsSchema = Schema.Struct({
+  runId: TrimmedNonEmpty,
+  sequence: TrimmedNonEmpty,
 });
 
-export const runEventSchema = z.object({
-  eventId: z.string(),
-  runId: z.string(),
-  runtimeId: z.string(),
-  executionId: z.string().optional(),
-  sessionId: z.string().optional(),
-  processId: z.string().optional(),
-  requestId: z.string().optional(),
-  schemaVersion: z.number(),
-  sequence: z.string(),
-  observedAt: z.string(),
-  monotonicTimestamp: z.string(),
-  captureMethod: z.number(),
-  confidence: z.number(),
-  payloadCase: z.string(),
-  payload: z.unknown(),
-  ingestedAt: z.string(),
+export const runEventSchema = Schema.Struct({
+  eventId: Schema.String,
+  runId: Schema.String,
+  runtimeId: Schema.String,
+  executionId: Schema.optional(Schema.String),
+  sessionId: Schema.optional(Schema.String),
+  processId: Schema.optional(Schema.String),
+  requestId: Schema.optional(Schema.String),
+  schemaVersion: Schema.Finite,
+  sequence: Schema.String,
+  observedAt: Schema.String,
+  monotonicTimestamp: Schema.String,
+  captureMethod: Schema.Finite,
+  confidence: Schema.Finite,
+  payloadCase: Schema.String,
+  payload: Schema.Unknown,
+  ingestedAt: Schema.String,
 });
-export type RunEvent = z.infer<typeof runEventSchema>;
+export type RunEvent = typeof runEventSchema.Type;
 
 // ---------------------------------------------------------------------------------------------
 // Execution record — scrollback (byte-exact terminal output)
 // ---------------------------------------------------------------------------------------------
 
-export const runIoStreamSchema = z.enum(["stdout", "stderr"]);
+export const runIoStreamSchema = Schema.Literals(["stdout", "stderr"]);
 
-export const runScrollbackQuerySchema = z.object({
-  processId: z.string().trim().min(1),
+export const runScrollbackQuerySchema = Schema.Struct({
+  processId: TrimmedNonEmpty,
   stream: runIoStreamSchema,
-  atSequence: z.string().trim().min(1).optional(),
+  atSequence: Schema.optional(TrimmedNonEmpty),
 });
 
-export const runScrollbackResponseSchema = z.object({
-  processId: z.string(),
+export const runScrollbackResponseSchema = Schema.Struct({
+  processId: Schema.String,
   stream: runIoStreamSchema,
-  byteCount: z.number(),
-  contentBase64: z.string(),
+  byteCount: Schema.Finite,
+  contentBase64: Schema.String,
 });
-export type RunScrollback = z.infer<typeof runScrollbackResponseSchema>;
+export type RunScrollback = typeof runScrollbackResponseSchema.Type;
 
 // ---------------------------------------------------------------------------------------------
 // Execution record — loss report
 // ---------------------------------------------------------------------------------------------
 
-export const runLossSpanSchema = z.object({
-  kind: z.enum(["dropped_event", "sequence_gap", "watch_overflow", "early_close"]),
-  fromSequence: z.string().optional(),
-  toSequence: z.string().optional(),
-  droppedCount: z.string().optional(),
-  detectedVia: z.enum(["marker", "gap"]),
-  reason: z.string().optional(),
+export const runLossSpanSchema = Schema.Struct({
+  kind: Schema.Literals(["dropped_event", "sequence_gap", "watch_overflow", "early_close"]),
+  fromSequence: Schema.optional(Schema.String),
+  toSequence: Schema.optional(Schema.String),
+  droppedCount: Schema.optional(Schema.String),
+  detectedVia: Schema.Literals(["marker", "gap"]),
+  reason: Schema.optional(Schema.String),
 });
-export type RunLossSpan = z.infer<typeof runLossSpanSchema>;
+export type RunLossSpan = typeof runLossSpanSchema.Type;
 
-export const runLossReportSchema = z.object({
-  runId: z.string(),
-  droppedEventCount: z.string(), // decimal-string uint64
-  sequenceGapCount: z.number(),
-  watchOverflowCount: z.number(),
-  earlyClose: z.boolean(),
-  spans: z.array(runLossSpanSchema),
+export const runLossReportSchema = Schema.Struct({
+  runId: Schema.String,
+  droppedEventCount: Schema.String, // decimal-string uint64
+  sequenceGapCount: Schema.Finite,
+  watchOverflowCount: Schema.Finite,
+  earlyClose: Schema.Boolean,
+  spans: Schema.Array(runLossSpanSchema),
 });
-export type RunLossReport = z.infer<typeof runLossReportSchema>;
+export type RunLossReport = typeof runLossReportSchema.Type;
 
 // ---------------------------------------------------------------------------------------------
 // Run changes — the diff the run produced
 // ---------------------------------------------------------------------------------------------
 
-export const runFileChangeSchema = z.object({
-  path: z.string(),
-  change: z.enum(["added", "modified", "deleted", "renamed"]),
-  oldPath: z.string().optional(),
+export const runFileChangeSchema = Schema.Struct({
+  path: Schema.String,
+  change: Schema.Literals(["added", "modified", "deleted", "renamed"]),
+  oldPath: Schema.optional(Schema.String),
 });
-export type RunFileChange = z.infer<typeof runFileChangeSchema>;
+export type RunFileChange = typeof runFileChangeSchema.Type;
 
-export const runChangesResponseSchema = z.object({
-  files: z.array(runFileChangeSchema),
-  diff: z.string(),
+export const runChangesResponseSchema = Schema.Struct({
+  files: Schema.Array(runFileChangeSchema),
+  diff: Schema.String,
 });
-export type RunChanges = z.infer<typeof runChangesResponseSchema>;
+export type RunChanges = typeof runChangesResponseSchema.Type;

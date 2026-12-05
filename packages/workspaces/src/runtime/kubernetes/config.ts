@@ -6,104 +6,106 @@
  * built when the worker is configured for Kubernetes.
  */
 import { workspaceImagePlatformSchema, type WorkspaceImagePlatform } from "@sealant/validators";
-import { z } from "zod";
+import { NonEmpty, StrictStruct, TrimmedNonEmpty, schemaIssues } from "@sealant/validators/schema";
+import { Effect, Result, Schema } from "effect";
 
 import { processImagePlatform, workspaceImagePlatformOf } from "../../buildkit/platform.js";
 import { parseDockerRegistryMirrors } from "../docker-registry-mirrors.js";
 
 /** RFC 1123 label: what namespaces, names and most identifiers must satisfy. */
-const dnsLabelSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(63)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "must be a DNS-1123 label");
+const dnsLabelSchema = TrimmedNonEmpty.check(
+  Schema.isMaxLength(63),
+  Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, { message: "must be a DNS-1123 label" }),
+);
 
 /** RFC 1123 subdomain (Secret/PriorityClass/RuntimeClass names allow dots). */
-const dnsSubdomainSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(253)
-  .regex(
-    /^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/,
-    "must be a DNS-1123 subdomain",
-  );
+const dnsSubdomainSchema = TrimmedNonEmpty.check(
+  Schema.isMaxLength(253),
+  Schema.isPattern(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$/, {
+    message: "must be a DNS-1123 subdomain",
+  }),
+);
 
 /** Kubernetes resource quantity (`500m`, `2`, `4Gi`, `1.5G`, `512Mi`). */
-const quantitySchema = z
-  .string()
-  .trim()
-  .regex(/^[0-9]+(\.[0-9]+)?(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$/, "must be a Kubernetes quantity");
+const quantitySchema = Schema.Trim.check(
+  Schema.isPattern(/^[0-9]+(\.[0-9]+)?(m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei)?$/, {
+    message: "must be a Kubernetes quantity",
+  }),
+);
 
-const absoluteNormalizedPath = z
-  .string()
-  .trim()
-  .min(2)
-  .refine((value) => value.startsWith("/"), "must be absolute")
-  .refine(
-    (value) => value.split("/").every((segment) => segment !== "." && segment !== ".."),
-    "must not contain '.' or '..' segments",
-  )
-  .refine((value) => !value.includes("//") && !value.endsWith("/"), "must be normalized");
+const absoluteNormalizedPath = Schema.Trim.check(
+  Schema.isMinLength(2),
+  Schema.makeFilter((value) => value.startsWith("/") || "must be absolute"),
+  Schema.makeFilter(
+    (value) =>
+      value.split("/").every((segment) => segment !== "." && segment !== "..") ||
+      "must not contain '.' or '..' segments",
+  ),
+  Schema.makeFilter(
+    (value) => (!value.includes("//") && !value.endsWith("/")) || "must be normalized",
+  ),
+);
 
 /** One entry of `SEALANT_K8S_VOLUME_MAPPINGS`. */
-export const volumeMappingSchema = z.strictObject({
+export const volumeMappingSchema = StrictStruct({
   /** Canonical absolute root in the runtime-neutral path namespace (e.g. the Mend store root). */
   logicalRoot: absoluteNormalizedPath,
   /** The RWX claim that holds everything under `logicalRoot`. */
   claimName: dnsSubdomainSchema,
   /** Force read-only at the volume level regardless of what intents ask for. Default false. */
-  readOnly: z.boolean().default(false),
+  readOnly: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 });
 
-export type VolumeMapping = z.infer<typeof volumeMappingSchema>;
+export type VolumeMapping = typeof volumeMappingSchema.Type;
 
 const isDescendant = (candidate: string, root: string): boolean => candidate.startsWith(`${root}/`);
 
 /** Mappings must be unambiguous: no root equal to or nested in another, no claim reused. */
-export const volumeMappingsSchema = z
-  .array(volumeMappingSchema)
-  .min(1)
-  .superRefine((mappings, ctx) => {
+export const volumeMappingsSchema = Schema.Array(volumeMappingSchema).check(
+  Schema.isMinLength(1),
+  Schema.makeFilter((mappings) => {
+    const issues: Array<Schema.FilterIssue> = [];
+
     for (const [index, mapping] of mappings.entries()) {
       for (const [otherIndex, other] of mappings.entries()) {
         if (index === otherIndex) {
           continue;
         }
         if (mapping.logicalRoot === other.logicalRoot) {
-          ctx.addIssue({
-            code: "custom",
-            message: `logicalRoot '${mapping.logicalRoot}' is listed more than once`,
+          issues.push({
             path: [index, "logicalRoot"],
+            issue: `logicalRoot '${mapping.logicalRoot}' is listed more than once`,
           });
         } else if (isDescendant(mapping.logicalRoot, other.logicalRoot)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `logicalRoot '${mapping.logicalRoot}' overlaps '${other.logicalRoot}'`,
+          issues.push({
             path: [index, "logicalRoot"],
+            issue: `logicalRoot '${mapping.logicalRoot}' overlaps '${other.logicalRoot}'`,
           });
         }
         if (index < otherIndex && mapping.claimName === other.claimName) {
-          ctx.addIssue({
-            code: "custom",
-            message: `claimName '${mapping.claimName}' is mapped to more than one root`,
+          issues.push({
             path: [otherIndex, "claimName"],
+            issue: `claimName '${mapping.claimName}' is mapped to more than one root`,
           });
         }
       }
     }
-  });
 
-export const certManagerIssuerSchema = z.strictObject({
+    return issues;
+  }),
+);
+
+export const certManagerIssuerSchema = StrictStruct({
   name: dnsSubdomainSchema,
-  kind: z.enum(["Issuer", "ClusterIssuer"]).default("Issuer"),
-  group: z.string().trim().min(1).default("cert-manager.io"),
+  kind: Schema.Literals(["Issuer", "ClusterIssuer"]).pipe(
+    Schema.withDecodingDefault(Effect.succeed("Issuer")),
+  ),
+  group: TrimmedNonEmpty.pipe(Schema.withDecodingDefault(Effect.succeed("cert-manager.io"))),
 });
 
-export const resourceRequirementsSchema = z.strictObject({
-  requests: z.strictObject({ cpu: quantitySchema, memory: quantitySchema }),
-  limits: z.strictObject({ cpu: quantitySchema, memory: quantitySchema }),
+export const resourceRequirementsSchema = StrictStruct({
+  requests: StrictStruct({ cpu: quantitySchema, memory: quantitySchema }),
+  limits: StrictStruct({ cpu: quantitySchema, memory: quantitySchema }),
 });
 
 /**
@@ -119,32 +121,40 @@ export const DEFAULT_DOCKER_SERVICE_IMAGE = "docker:28.5.2-dind-rootless";
  * `privileged` rootless-dind sidecar, which the operator must consent to — the same framing as
  * `allowedWorkspaceServiceAccounts`.
  */
-export const dockerServiceConfigSchema = z.strictObject({
-  enabled: z.boolean().default(false),
-  image: z.string().trim().min(1).default(DEFAULT_DOCKER_SERVICE_IMAGE),
+export const dockerServiceConfigSchema = StrictStruct({
+  enabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  image: TrimmedNonEmpty.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_DOCKER_SERVICE_IMAGE)),
+  ),
   /** `sizeLimit` of the emptyDir holding the daemon's image graph; the kubelet evicts past it. */
-  graphSize: quantitySchema.default("20Gi"),
+  graphSize: quantitySchema.pipe(Schema.withDecodingDefault(Effect.succeed("20Gi"))),
   /** Applied to the sidecar container; the workspace container keeps `resources`. */
-  resources: resourceRequirementsSchema.default({
-    requests: { cpu: "100m", memory: "256Mi" },
-    limits: { cpu: "2", memory: "2Gi" },
-  }),
+  resources: resourceRequirementsSchema.pipe(
+    Schema.withDecodingDefault(
+      Effect.succeed({
+        requests: { cpu: "100m", memory: "256Mi" },
+        limits: { cpu: "2", memory: "2Gi" },
+      }),
+    ),
+  ),
   /**
    * Origins the daemon asks first for a Docker Hub image (`SEALANT_DOCKER_REGISTRY_MIRRORS`), as
    * `parseDockerRegistryMirrors` returns them; it falls back to Docker Hub when a mirror fails.
    * The sidecar shares the Pod's network, so a cluster Service name resolves as it does for the
    * workspace, subject to the namespace's egress policy.
    */
-  registryMirrors: z.array(z.string()).default([]),
+  registryMirrors: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
 
-export type DockerServiceConfig = z.infer<typeof dockerServiceConfigSchema>;
+export type DockerServiceConfig = typeof dockerServiceConfigSchema.Type;
 
-export const kubernetesRuntimeConfigSchema = z.strictObject({
+export const kubernetesRuntimeConfigSchema = StrictStruct({
   /** Where workspace Pods live. The worker's RBAC is scoped to this namespace. */
   namespace: dnsLabelSchema,
   /** ServiceAccount for workspace Pods (token never mounted; see manifests). */
-  workspaceServiceAccount: dnsSubdomainSchema.default("sealant-workspace"),
+  workspaceServiceAccount: dnsSubdomainSchema.pipe(
+    Schema.withDecodingDefault(Effect.succeed("sealant-workspace")),
+  ),
   /**
    * ServiceAccount names a blueprint may explicitly request via
    * `runtime.kubernetes.serviceAccountName` (cluster-env-sources design). Each entry is a trust
@@ -152,72 +162,83 @@ export const kubernetesRuntimeConfigSchema = z.strictObject({
    * default) means explicit requests are refused; `automountServiceAccountToken` stays false
    * either way.
    */
-  allowedWorkspaceServiceAccounts: z.array(dnsSubdomainSchema).default([]),
+  allowedWorkspaceServiceAccounts: Schema.Array(dnsSubdomainSchema).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Logical root → RWX claim. Every mount-sourced path must fall under exactly one root. */
   volumeMappings: volumeMappingsSchema,
   /** Port sealantd's WSS frontend listens on inside the Pod and the Service exposes. */
-  controlPort: z.number().int().min(1).max(65535).default(7443),
+  controlPort: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(65535),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(7443))),
   /** Optional imagePullSecret for the workspace image registry. */
-  imagePullSecret: dnsSubdomainSchema.optional(),
-  workspacePriorityClass: dnsSubdomainSchema.optional(),
-  hotPoolPriorityClass: dnsSubdomainSchema.optional(),
+  imagePullSecret: Schema.optional(dnsSubdomainSchema),
+  workspacePriorityClass: Schema.optional(dnsSubdomainSchema),
+  hotPoolPriorityClass: Schema.optional(dnsSubdomainSchema),
   /** Applied to every workspace container. */
   resources: resourceRequirementsSchema,
   /** cert-manager issuer that signs per-workspace server certificates. */
   certManagerIssuer: certManagerIssuerSchema,
   /** Only set `runtimeClassName` when the operator enabled a gVisor RuntimeClass. */
-  gvisorRuntimeClass: dnsSubdomainSchema.optional(),
+  gvisorRuntimeClass: Schema.optional(dnsSubdomainSchema),
   /** Workspace-scoped Docker (rootless dind sidecar); refused unless `enabled`. */
-  docker: dockerServiceConfigSchema.prefault({}),
+  docker: dockerServiceConfigSchema.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   /**
    * Optional RWX claim for launch material too large for a Secret (dotfiles archives). The
    * worker must have the claim mounted at `stagingMountPath`; its logical root must appear in
    * `volumeMappings` so the Pod can mount the per-run subdirectory.
    */
-  staging: z
-    .strictObject({
+  staging: Schema.optional(
+    StrictStruct({
       logicalRoot: absoluteNormalizedPath,
       /** Where the worker Pod sees that same claim (usually identical to logicalRoot). */
       mountPath: absoluteNormalizedPath,
-    })
-    .optional(),
+    }),
+  ),
   /** Soft budget for the launch Secret; Kubernetes enforces 1 MiB, we stay well under. */
-  launchSecretBudgetBytes: z
-    .number()
-    .int()
-    .min(64 * 1024)
-    .max(1024 * 1024)
-    .default(768 * 1024),
-  readinessTimeoutMs: z.number().int().min(1000).default(300_000),
+  launchSecretBudgetBytes: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(64 * 1024),
+    Schema.isLessThanOrEqualTo(1024 * 1024),
+  ).pipe(Schema.withDecodingDefault(Effect.succeed(768 * 1024))),
+  readinessTimeoutMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1000)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(300_000)),
+  ),
   /**
    * The workspace Pod's `terminationGracePeriodSeconds`: how long a planned stop waits after
    * SIGTERM before the kubelet kills it. sealantd flushes its capture queue on SIGTERM, and a
    * capture-sourced workspace's unsaved work lives in that queue, so the default is generous
    * (Kubernetes' own is 30 s). A fenced stop overrides it per delete.
    */
-  terminationGracePeriodSeconds: z.number().int().min(1).default(120),
+  terminationGracePeriodSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(120)),
+  ),
   /**
    * The same window for a capture-sourced workspace Pod: its daemon's final flush ships until
    * everything is registered, bulk included, so it gets far longer. A fenced stop overrides it.
    */
-  captureTerminationGracePeriodSeconds: z.number().int().min(1).default(3600),
+  captureTerminationGracePeriodSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)).pipe(
+    Schema.withDecodingDefault(Effect.succeed(3600)),
+  ),
   /** Spread Pods across nodes; `k3s` defaults this off (single-node is common). */
-  topologySpread: z.boolean().default(true),
+  topologySpread: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Pin workspace Pods to a node pool (e.g. `{ "sealant.sh/pool": "workspaces" }`). */
-  nodeSelector: z.record(z.string().min(1), z.string()).default({}),
+  nodeSelector: Schema.Record(NonEmpty, Schema.String).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
   /**
    * What workspace images are built for (`kubernetesImagePlatform`). Workspace Pods and build Jobs
    * select nodes of its architecture (`kubernetes.io/arch`) beside `nodeSelector`, so an image
    * never lands on a node that cannot run it. Absent: no architecture is selected.
    */
-  imagePlatform: workspaceImagePlatformSchema.optional(),
+  imagePlatform: Schema.optional(workspaceImagePlatformSchema),
   /** Development/test only: path to a kubeconfig instead of in-cluster configuration. */
-  kubeconfigPath: z.string().trim().min(1).optional(),
+  kubeconfigPath: Schema.optional(TrimmedNonEmpty),
   /** Stamped on every object; lets operators see which worker created a resource. */
-  managedBy: dnsLabelSchema.default("sealant"),
+  managedBy: dnsLabelSchema.pipe(Schema.withDecodingDefault(Effect.succeed("sealant"))),
 });
 
-export type KubernetesRuntimeConfig = z.infer<typeof kubernetesRuntimeConfigSchema>;
+export type KubernetesRuntimeConfig = typeof kubernetesRuntimeConfigSchema.Type;
 
 /** Label keys (documented; NetworkPolicies and operators select on them). */
 export const LABEL_MANAGED_BY = "app.kubernetes.io/managed-by";
@@ -459,19 +480,19 @@ export const kubernetesRuntimeConfigFromEnv = (
           }),
     },
   };
-  const parsed = kubernetesRuntimeConfigSchema.safeParse(candidate);
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(kubernetesRuntimeConfigSchema)(candidate);
+  if (Result.isFailure(parsed)) {
     throw new KubernetesRuntimeConfigError(
-      `Kubernetes runtime configuration is invalid: ${parsed.error.issues
+      `Kubernetes runtime configuration is invalid: ${schemaIssues(parsed.failure)
         .map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`)
         .join("; ")}`,
     );
   }
   const config = {
-    ...parsed.data,
+    ...parsed.success,
     imagePlatform: kubernetesImagePlatform(
       env.SEALANT_WORKSPACE_IMAGE_PLATFORM,
-      parsed.data.nodeSelector,
+      parsed.success.nodeSelector,
     ),
   };
   if (

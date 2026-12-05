@@ -14,8 +14,8 @@ import {
   boatRunInputSchema,
   type BoatRunInput,
 } from "@sealant/validators";
-import { Cause, Clock, Effect, Exit, Layer, Schedule } from "effect";
-import { z } from "zod";
+import { Uuid } from "@sealant/validators/schema";
+import { Cause, Clock, Effect, Exit, Layer, Schedule, Schema } from "effect";
 
 import { safeCommandTail } from "../../../../images/boat/command-diagnostics.js";
 import { boatSandboxIdSchema } from "../../config.js";
@@ -92,12 +92,14 @@ const describeAttempt = (entry: PrepareAttempt, index: number) =>
 /** The agent manifest digest the installation receipt recorded: what every bind request names. */
 const manifestOf = (input: BoatRunInput) => {
   const publication = input.publication;
-  const receipt = z
-    .object({
-      version: z.literal(4),
-      agent: z.object({ manifestDigest: z.string().regex(/^[a-f0-9]{64}$/) }),
-    })
-    .parse(JSON.parse(publication.evidence.receipt));
+  const receipt = Schema.decodeUnknownSync(
+    Schema.Struct({
+      version: Schema.Literal(4),
+      agent: Schema.Struct({
+        manifestDigest: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+      }),
+    }),
+  )(JSON.parse(publication.evidence.receipt));
   if (
     hash(publication.evidence.receipt) !== publication.evidence.receiptHash ||
     publication.snapshot.receiptHash !== publication.evidence.receiptHash
@@ -132,7 +134,7 @@ export const make: Effect.Effect<
     let run = yield* creating.resolve(input.consumer.runId, input);
     if (run.sandboxId === null)
       return yield* Effect.fail(new BoatAllocationError("allocation-pending"));
-    const sandboxId = boatSandboxIdSchema.parse(run.sandboxId);
+    const sandboxId = Schema.decodeUnknownSync(boatSandboxIdSchema)(run.sandboxId);
     // Read through `observe`: it records what Boat said, the one source of presence.
     const presence = yield* presences
       .observe(run)
@@ -225,7 +227,7 @@ export const make: Effect.Effect<
           reply.stderr !== ""
         )
           throw new Error();
-        return z.uuid().parse(reply.stdout.trim());
+        return Schema.decodeUnknownSync(Uuid)(reply.stdout.trim());
       },
       catch: (error) =>
         new BoatAllocationError("invalid-input", {
@@ -243,7 +245,7 @@ export const make: Effect.Effect<
     if (run.target === null)
       run = yield* launches.bind(
         run.runId,
-        boatExecutionTargetSchema.parse({
+        Schema.decodeUnknownSync(boatExecutionTargetSchema)({
           deploymentId,
           workspaceId: run.workspaceId,
           runId: run.runId,
@@ -399,7 +401,7 @@ export const make: Effect.Effect<
       );
     });
   const prepare = Effect.fn("sealant.boat.prepare_vm")(function* (raw: BoatRunInput) {
-    const input = yield* attempt(() => boatRunInputSchema.parse(raw));
+    const input = yield* attempt(() => Schema.decodeUnknownSync(boatRunInputSchema)(raw));
     if (!ours({ deploymentId: input.deploymentId, accountId: input.accountId ?? null }))
       return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
     const manifestDigest = yield* attempt(() => manifestOf(input));

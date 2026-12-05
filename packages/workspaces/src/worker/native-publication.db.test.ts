@@ -47,7 +47,7 @@ import {
   type NativePublicationKey,
   type NativePublication,
 } from "@sealant/validators";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Schema, type Types } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { resolveWorkspacePublication, resolveWorkspacePublishedImage } from "../api/workspace.js";
@@ -164,7 +164,7 @@ const setup = async (
       };
     }).pipe(Effect.provide(repoLayer)),
   );
-  const spec = newWorkspaceSchema.parse({
+  const spec = Schema.decodeUnknownSync(newWorkspaceSchema)({
     ...fixture.spec,
     target: { ...fixture.spec.target, runtime: { family: "boat", mode: "require" } },
   });
@@ -214,7 +214,8 @@ const setup = async (
       id,
       runId,
       scope,
-      consumer: () => nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId }),
+      consumer: () =>
+        Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({ runId, runtimeInstanceId: runId }),
     };
   };
   const options = (id: string) => ({
@@ -289,7 +290,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
       const publication = s.launches[0];
       if (publication === undefined) throw new Error("missing ready publication");
       const core = testBoatProofCore({
-        config: boatProofConfigSchema.parse({
+        config: Schema.decodeUnknownSync(boatProofConfigSchema)({
           origin: "https://mend.example.invalid",
           projectId: "proof",
           ownerId: s.owner,
@@ -483,10 +484,10 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
           metadata: {},
         }),
       );
-      s.spec.runtime.credentialsHome = home;
-      s.spec.runtime.credentialRefs = [
-        { provider: "github", ref: `connected-account:${accountId}` },
-      ];
+      // The fixture's spec is shared by the steps below, so the test writes the home into it.
+      const runtime: Types.Mutable<typeof s.spec.runtime> = s.spec.runtime;
+      runtime.credentialsHome = home;
+      runtime.credentialRefs = [{ provider: "github", ref: `connected-account:${accountId}` }];
       const later = await s.enqueue(scope, new Date(Date.now() + 3600000));
       const job = await s.enqueue(scope);
       const next = await s.enqueue(scope);

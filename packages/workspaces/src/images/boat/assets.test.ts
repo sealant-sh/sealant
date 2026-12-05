@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseWorkspaceBlueprint } from "@sealant/validators";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "zod";
 
 import lock from "../../../boat-image/asset-lock.json" with { type: "json" };
 import fixture from "../../../boat-image/fixtures/mend-screens.json" with { type: "json" };
@@ -78,13 +78,13 @@ describe("native packaged assets", () => {
         .trim()
         .split("\n")
         .map((line: string) =>
-          z
-            .object({
-              family: z.enum(["ubuntu", "nix"]),
-              hash: z.string().regex(/^[a-f0-9]{64}$/),
-              assetsHash: z.string().regex(/^[a-f0-9]{64}$/),
-            })
-            .parse(JSON.parse(line)),
+          Schema.decodeUnknownSync(
+            Schema.Struct({
+              family: Schema.Literals(["ubuntu", "nix"]),
+              hash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+              assetsHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+            }),
+          )(JSON.parse(line)),
         );
       expect(lines.map((line) => line.family)).toEqual(["ubuntu", "nix"]);
       const staged = { root: assets, layout: "staged" } as const;

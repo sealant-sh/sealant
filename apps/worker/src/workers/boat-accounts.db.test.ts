@@ -73,7 +73,7 @@ import {
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
 import { boatAccountReposRunner } from "@sealant/workspaces/testing/repo-runners";
-import { Context, Effect, Exit, Layer, Result, Scope } from "effect";
+import { Context, Effect, Exit, Layer, Result, Schema, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { assembleBoatFor, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
@@ -154,7 +154,7 @@ const builtImage = (owner: string, buildId: string, ownership?: NativeBuildOwner
     probe: imageProbe,
   });
   return {
-    artifact: nativeSnapshotArtifactSchema.parse({
+    artifact: Schema.decodeUnknownSync(nativeSnapshotArtifactSchema)({
       kind: "boat-saved-snapshot",
       owner,
       build: buildId,
@@ -167,7 +167,7 @@ const builtImage = (owner: string, buildId: string, ownership?: NativeBuildOwner
         createdAt: new Date().toISOString(),
       },
     }),
-    evidence: nativePublicationEvidenceSchema.parse({
+    evidence: Schema.decodeUnknownSync(nativePublicationEvidenceSchema)({
       imageProbe,
       receiptHash: sha256(receipt),
       receipt,
@@ -235,7 +235,7 @@ const recordingBuilders =
 
 /** A Boat workspace as a create stores it, in the account it names. */
 const boatWorkspace = (boatAccountId?: string) =>
-  newWorkspaceSchema.parse({
+  Schema.decodeUnknownSync(newWorkspaceSchema)({
     sources: { workspace: { kind: "capture", endpoint: "https://mend.example.com/session/s1" } },
     harness: { id: "claude-code" },
     target: {
@@ -414,7 +414,7 @@ const withAccounts = async (
           input.image ??
           (() => {
             const image = builtImage(randomUUID(), randomUUID());
-            return nativePublicationSchema.parse({
+            return Schema.decodeUnknownSync(nativePublicationSchema)({
               kind: "boat-native",
               publicationId: seeded.publication.id,
               snapshot: image.artifact,
@@ -520,7 +520,10 @@ describe.skipIf(DATABASE_URL === undefined)(
             return yield* registration.artifacts.acquire({
               spec: boatWorkspace(boatAccountId),
               scope: { kind: "owner", ownerUserId: c.owner },
-              consumer: nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId }),
+              consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+                runId,
+                runtimeInstanceId: runId,
+              }),
             });
           });
         const inA = await Effect.runPromise(acquire(c.accounts.a));
@@ -679,7 +682,10 @@ describe.skipIf(DATABASE_URL === undefined)(
         await Effect.runPromise(
           c.db.insert(workspaceAttempts).values({ id: runId, ownerUserId: c.owner }),
         );
-        const consumer = nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId });
+        const consumer = Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+          runId,
+          runtimeInstanceId: runId,
+        });
         const image = await Effect.runPromise(
           registration.artifacts.acquire({
             spec: boatWorkspace(c.accounts.a),
@@ -779,7 +785,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           revisionCheckMs: 60_000,
         });
         const provider = await directory.provider(c.accounts.a);
-        const id = boatSandboxIdSchema.parse(run.sandboxId);
+        const id = Schema.decodeUnknownSync(boatSandboxIdSchema)(run.sandboxId);
         expect((await provider?.api.get(id))?.ok).toBe(true);
         await c.repo(
           Effect.flatMap(BoatAccountRepo, (accounts) =>
@@ -815,7 +821,10 @@ describe.skipIf(DATABASE_URL === undefined)(
             return yield* registration.artifacts.acquire({
               spec: boatWorkspace(boatAccountId),
               scope: { kind: "owner", ownerUserId: c.owner },
-              consumer: nativeArtifactConsumerSchema.parse({ runId, runtimeInstanceId: runId }),
+              consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
+                runId,
+                runtimeInstanceId: runId,
+              }),
             });
           });
         const inA = await Effect.runPromise(acquire(c.accounts.a));
@@ -958,7 +967,7 @@ const walletBuilders =
       if (!vm.ok) throw new Error("Boat refused the build VM");
       const saved = await options.api.saveSnapshot(
         vm.value.id,
-        boatSnapshotNameSchema.parse(image.artifact.identity.name),
+        Schema.decodeUnknownSync(boatSnapshotNameSchema)(image.artifact.identity.name),
       );
       if (!saved.ok) throw new Error("Boat refused the save");
       await options.api.deleteSandbox(vm.value.id);
@@ -973,7 +982,7 @@ const walletBuilders =
     // As the real builder does for a ready image a launch finds: Boat still holds its snapshot.
     findPublished: async ({ previous }) => {
       const found = await options.api.getSnapshot(
-        boatSnapshotNameSchema.parse(previous.identity.name),
+        Schema.decodeUnknownSync(boatSnapshotNameSchema)(previous.identity.name),
       );
       if (!found.ok && found.error.status === 404) return { ok: true, value: null };
       if (!found.ok) throw new Error("Boat did not answer the read");
@@ -984,7 +993,7 @@ const walletBuilders =
         faults.crashes -= 1;
         throw new Error("the worker stopped halfway through the removal");
       }
-      const name = boatSnapshotNameSchema.parse(artifact.identity.name);
+      const name = Schema.decodeUnknownSync(boatSnapshotNameSchema)(artifact.identity.name);
       const found = await options.api.getSnapshot(name);
       if (!found.ok && found.error.status === 404) return { ok: true, value: "absent" };
       if (!found.ok) throw new Error("Boat did not answer the read");
@@ -998,7 +1007,7 @@ const walletBuilders =
     reconcileBuild: async (ownership) => {
       const image = builtImage(options.owner, ownership.buildId, ownership);
       const read = await options.api.getSnapshot(
-        boatSnapshotNameSchema.parse(image.artifact.identity.name),
+        Schema.decodeUnknownSync(boatSnapshotNameSchema)(image.artifact.identity.name),
       );
       return read.ok
         ? { ok: true, value: { kind: "published", ...image } }
@@ -1284,7 +1293,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               await Effect.runPromise(
                 db.insert(workspaceAttempts).values({ id: runId, ownerUserId: by }),
               );
-              const consumer = nativeArtifactConsumerSchema.parse({
+              const consumer = Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
                 runId,
                 runtimeInstanceId: runId,
               });
@@ -1378,7 +1387,7 @@ describe.skipIf(DATABASE_URL === undefined)(
                 accountId: input.accountId,
               });
               const image = builtImage(randomUUID(), randomUUID());
-              const publication = nativePublicationSchema.parse({
+              const publication = Schema.decodeUnknownSync(nativePublicationSchema)({
                 kind: "boat-native",
                 publicationId: seeded.publication.id,
                 snapshot: image.artifact,
@@ -1617,7 +1626,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           });
           if (!canList) noAccountRead(c.fake);
           const api = await accountClient(c.db, c.fake, account.id);
-          const vm = boatSandboxIdSchema.parse(live.sandboxId);
+          const vm = Schema.decodeUnknownSync(boatSandboxIdSchema)(live.sandboxId);
           // Before: a read with no wallet named answers; the VM is in the active wallet, personal.
           expect((await api.get(vm)).ok).toBe(true);
           // The owner switches the active wallet in Boat for their own use.

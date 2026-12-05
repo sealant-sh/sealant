@@ -1,6 +1,7 @@
 import http from "node:http";
 import { inspect } from "node:util";
 
+import { Schema } from "effect";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 
@@ -22,8 +23,8 @@ const must = <T>(result: BoatResult<T>): T => {
   if (!result.ok) throw result.error;
   return result.value;
 };
-const id = boatSandboxIdSchema.parse("bx_23456789");
-const deletionId = boatDeletionIdSchema.parse(`bdop_${"a".repeat(32)}`);
+const id = Schema.decodeUnknownSync(boatSandboxIdSchema)("bx_23456789");
+const deletionId = Schema.decodeUnknownSync(boatDeletionIdSchema)(`bdop_${"a".repeat(32)}`);
 const marker = "07dc2f0c-6bef-4c88-91f5-65da969c5346";
 const ownershipInput = {
   deploymentId: "deployment-a",
@@ -390,7 +391,7 @@ describe("Boat production lifetime at the HTTP boundary", () => {
       lifetime: { kind: "production-session" },
       ownership,
       idempotencyKey: marker,
-      from: boatSnapshotNameSchema.parse("source-a"),
+      from: Schema.decodeUnknownSync(boatSnapshotNameSchema)("source-a"),
     } as const;
     const created = must(await api.create(input));
     expect(created).toMatchObject({
@@ -580,7 +581,7 @@ describe("Boat production lifetime at the HTTP boundary", () => {
 });
 
 describe("Boat complete ownership discovery through HTTP", () => {
-  const otherId = boatSandboxIdSchema.parse("bx_3456789a");
+  const otherId = Schema.decodeUnknownSync(boatSandboxIdSchema)("bx_3456789a");
   const owned = { id, state: "idle", archiveAfter: null, labels: productionLabels };
 
   it("uses repeated exact-label filters, checks every identity field locally, and follows opaque cursors to completion", async () => {
@@ -1084,7 +1085,7 @@ describe("Boat API boundary", () => {
     trusted = true;
     const second = await api.saveSnapshot(
       id,
-      boatSnapshotNameSchema.parse("sealant-dev-boat-stream-example"),
+      Schema.decodeUnknownSync(boatSnapshotNameSchema)("sealant-dev-boat-stream-example"),
     );
     if (second.ok) throw new Error("expected trial refusal");
     expect(second.error.code).toBe("trial_saved_snapshots_not_allowed");
@@ -1152,7 +1153,9 @@ describe("Boat API boundary", () => {
   });
 
   it("parses command output and snapshot metadata without retaining diagnostic extras", async () => {
-    const name = boatSnapshotNameSchema.parse("sealant-dev-boat-stream-example");
+    const name = Schema.decodeUnknownSync(boatSnapshotNameSchema)(
+      "sealant-dev-boat-stream-example",
+    );
     const api = await server((request, response) => {
       if (request.url?.endsWith("/commands"))
         respond(response, {

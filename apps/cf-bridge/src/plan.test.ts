@@ -1,4 +1,5 @@
 import { bridgeLaunchRequestSchema } from "@sealant/workspaces/cloudflare/bridge-contract";
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -11,7 +12,7 @@ import {
   stopModeFromUrl,
 } from "./plan.js";
 
-const request = bridgeLaunchRequestSchema.parse({
+const request = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
   version: 1,
   runId: "run_ABC.123",
   source: {
@@ -56,7 +57,7 @@ describe("bootEnvForLaunch", () => {
   });
 
   it("omits auth and secret markers when the request carries none", () => {
-    const bare = bridgeLaunchRequestSchema.parse({
+    const bare = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
       ...request,
       source: { url: "https://github.com/example/repo.git" },
       secretEnv: undefined,
@@ -68,7 +69,7 @@ describe("bootEnvForLaunch", () => {
   });
 });
 
-const captureRequest = bridgeLaunchRequestSchema.parse({
+const captureRequest = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
   ...request,
   source: {
     kind: "capture",
@@ -101,7 +102,7 @@ describe("bootEnvForLaunch (capture source)", () => {
   });
 
   it("leaves the worktree env unset for a standby executor that names none", () => {
-    const standby = bridgeLaunchRequestSchema.parse({
+    const standby = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
       ...request,
       source: {
         kind: "capture",
@@ -116,7 +117,7 @@ describe("bootEnvForLaunch (capture source)", () => {
   });
 
   it("keeps the legacy environment unchanged when harnessHome is absent", () => {
-    const legacy = bridgeLaunchRequestSchema.parse({
+    const legacy = Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
       ...request,
       source: { kind: "capture", endpoint: "https://mend.example.com/session/s1" },
       env: { SEALANT_CAPTURE_HARNESS_HOME: "/legacy/capture-home" },
@@ -157,7 +158,7 @@ describe("bearerMatches", () => {
 describe("stagedWritesForLaunch", () => {
   it("stages the secret env, then the credential files, then the dotfiles, each named by path only", () => {
     const writes = stagedWritesForLaunch(
-      bridgeLaunchRequestSchema.parse({
+      Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
         ...request,
         credentialFiles: [
           { path: "$HOME/.codex/auth.json", contentBase64: "c2VjcmV0", mode: "600" },
@@ -186,7 +187,7 @@ describe("stagedWritesForLaunch", () => {
   it("refuses a credentialsHome, which the Cloudflare runtime does not support", () => {
     expect(() =>
       stagedWritesForLaunch(
-        bridgeLaunchRequestSchema.parse({
+        Schema.decodeUnknownSync(bridgeLaunchRequestSchema)({
           ...request,
           credentialFiles: [
             {

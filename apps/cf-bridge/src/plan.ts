@@ -8,6 +8,7 @@ import {
   type BridgeLaunchRequest,
   type BridgeStopMode,
 } from "@sealant/workspaces/cloudflare/bridge-contract";
+import { Result, Schema } from "effect";
 
 /** In-sandbox loopback port the socat relay binds; `wsConnect` proxies control bytes to it. */
 export const CONTROL_RELAY_PORT = 7078;
@@ -118,8 +119,8 @@ export const stopModeFromUrl = (url: URL): BridgeStopMode | undefined => {
   if (raw === null) {
     return "planned";
   }
-  const parsed = bridgeStopModeSchema.safeParse(raw);
-  return parsed.success ? parsed.data : undefined;
+  const parsed = Schema.decodeUnknownResult(bridgeStopModeSchema)(raw);
+  return Result.isSuccess(parsed) ? parsed.success : undefined;
 };
 
 /**

@@ -24,7 +24,7 @@ import {
   parseWorkspaceImageProbe,
   type WorkspaceBlueprint,
 } from "@sealant/validators";
-import { Effect, Stream } from "effect";
+import { Effect, Schema, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { NIX_PROFILE, imagePersonLayoutSupport } from "../buildkit/person-layout.js";
@@ -650,7 +650,7 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes per-person layout (runc)", () => {
     api = createLiveKubernetesApi({ namespace: NAMESPACE, kubeconfigPath });
     adapter = new KubernetesRuntimeAdapter({
       id: "k8s",
-      config: kubernetesRuntimeConfigSchema.parse({
+      config: Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
         namespace: NAMESPACE,
         volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
         resources: {

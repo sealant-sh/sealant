@@ -8,9 +8,9 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { z } from "zod";
 
 import { scenarios } from "./faults.js";
 
@@ -50,12 +50,14 @@ const scenarioBodies = async () => {
   return [...exported, ...faults];
 };
 
-const matrixSchema = z.object({
-  jobs: z.object({
-    harness: z.object({
-      strategy: z.object({
-        matrix: z.object({
-          include: z.array(z.object({ group: z.string(), files: z.string() })).min(1),
+const matrixSchema = Schema.Struct({
+  jobs: Schema.Struct({
+    harness: Schema.Struct({
+      strategy: Schema.Struct({
+        matrix: Schema.Struct({
+          include: Schema.Array(
+            Schema.Struct({ group: Schema.String, files: Schema.String }),
+          ).check(Schema.isMinLength(1)),
         }),
       }),
     }),
@@ -78,8 +80,8 @@ describe("the harness split", () => {
 
   it("runs every harness file in exactly one CI group", async () => {
     const files = (await harnessFiles()).map((file) => file.path);
-    const groups = matrixSchema.parse(parse(await readFile(workflow, "utf8"))).jobs.harness.strategy
-      .matrix.include;
+    const groups = Schema.decodeUnknownSync(matrixSchema)(parse(await readFile(workflow, "utf8")))
+      .jobs.harness.strategy.matrix.include;
     const listed = groups.flatMap((group) => group.files.split(/\s+/).filter(Boolean));
     expect(listed.filter((path) => !files.includes(path))).toEqual([]);
     const misplaced = files.filter((path) => listed.filter((entry) => entry === path).length !== 1);

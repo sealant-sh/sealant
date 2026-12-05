@@ -32,8 +32,7 @@ import {
   type BoatExecutionTarget,
   type BoatRun,
 } from "@sealant/validators";
-import { Effect, Layer, Redacted, Schedule } from "effect";
-import { z } from "zod";
+import { Effect, Layer, Redacted, Schedule, Schema } from "effect";
 
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
 import { SealantRuntime } from "../../sealantd/runtime/service.js";
@@ -348,7 +347,7 @@ const startFakeDns = async (): Promise<{ port: number; close: () => Promise<void
 const SOURCE_ID = "22222222-2222-4222-8222-222222222222";
 const DISK_LINEAGE = "33333333-3333-4333-8333-333333333333";
 const target = (bootId: string): BoatExecutionTarget =>
-  boatExecutionTargetSchema.parse({
+  Schema.decodeUnknownSync(boatExecutionTargetSchema)({
     deploymentId: "dep-1",
     workspaceId: "workspace",
     runId: "run_abc-1",
@@ -402,7 +401,7 @@ const providerApi = (
 ): Pick<BoatApi, "get" | "execute" | "hostControl"> => ({
   get: async () => {
     const sandbox: BoatSandbox = {
-      id: boatSandboxIdSchema.parse(t.sandboxId),
+      id: Schema.decodeUnknownSync(boatSandboxIdSchema)(t.sandboxId),
       state: "running",
       labels: labelsOf(t),
       autoStop: { kind: "disabled" },
@@ -445,7 +444,7 @@ type MemoryRuns = BoatRunRepo["Service"] &
   BoatRunDeletionRepo["Service"];
 
 const memoryRepo = (t: BoatExecutionTarget): MemoryRuns => {
-  let row: BoatRun = boatRunSchema.parse({
+  let row: BoatRun = Schema.decodeUnknownSync(boatRunSchema)({
     runId: t.runId,
     deploymentId: t.deploymentId,
     accountId: null,
@@ -487,7 +486,7 @@ const memoryRepo = (t: BoatExecutionTarget): MemoryRuns => {
   const write = (guard: boolean, columns: Partial<BoatRun>) =>
     Effect.suspend(() => {
       if (!guard) return Effect.fail(new BoatRunStoreError("stale-transition"));
-      row = boatRunSchema.parse({ ...row, ...columns });
+      row = Schema.decodeUnknownSync(boatRunSchema)({ ...row, ...columns });
       return Effect.succeed(row);
     });
   return {
@@ -622,9 +621,12 @@ const refusalReason = (effect: Effect.Effect<unknown, unknown>) =>
 const netLines = async (vm: Vm) =>
   (await readFile(vm.netLog, "utf8").catch(() => "")).split("\n").filter((line) => line !== "");
 const daemonRecord = async (vm: Vm) =>
-  z
-    .object({ argv: z.array(z.string()), env: z.record(z.string(), z.string()) })
-    .parse(JSON.parse(await readFile(vm.recordFile, "utf8")));
+  Schema.decodeUnknownSync(
+    Schema.Struct({
+      argv: Schema.Array(Schema.String),
+      env: Schema.Record(Schema.String, Schema.String),
+    }),
+  )(JSON.parse(await readFile(vm.recordFile, "utf8")));
 
 let dns: Awaited<ReturnType<typeof startFakeDns>> | undefined;
 afterEach(async () => {
@@ -676,7 +678,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
       Effect.gen(function* () {
         const { vm, t, c } = yield* launched();
         // The bind left its public record and nothing else on the disk.
-        const bind = boatAgentBindRecordSchema.parse(
+        const bind = Schema.decodeUnknownSync(boatAgentBindRecordSchema)(
           JSON.parse(
             yield* Effect.promise(() => readFile(path.join(vm.dataDir, "bind.json"), "utf8")),
           ),
@@ -705,7 +707,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
           message: expect.stringContaining("invocation-held"),
         });
         expect(yield* c.executor.launch.launch(t.runtimeInstanceId)).toBe("running");
-        const launch = boatAgentLaunchRecordSchema.parse(
+        const launch = Schema.decodeUnknownSync(boatAgentLaunchRecordSchema)(
           JSON.parse(
             yield* Effect.promise(() => readFile(path.join(vm.dataDir, "launch.json"), "utf8")),
           ),
@@ -873,7 +875,9 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
         const refused = yield* Effect.promise(() =>
           again.transport.request(
             hosted,
-            secret(z.object({ bearer: z.string() }).parse(bearer).bearer),
+            secret(
+              Schema.decodeUnknownSync(Schema.Struct({ bearer: Schema.String }))(bearer).bearer,
+            ),
             "recover",
             Redacted.make(
               JSON.stringify({
@@ -925,15 +929,13 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
         const t = target(yield* Effect.promise(() => vm.bootId()));
         const c = yield* core(vm, t, agent);
         yield* c.executor.binding.exchange(t);
-        const arm = z
-          .object({ bearer: z.string() })
-          .parse(
-            JSON.parse(
-              yield* Effect.promise(() =>
-                readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8"),
-              ),
+        const arm = Schema.decodeUnknownSync(Schema.Struct({ bearer: Schema.String }))(
+          JSON.parse(
+            yield* Effect.promise(() =>
+              readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8"),
             ),
-          );
+          ),
+        );
         const failure = yield* Effect.promise(() =>
           c.transport
             .probe(

@@ -1,3 +1,4 @@
+import { Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { processImagePlatform } from "../../buildkit/platform.js";
@@ -48,22 +49,32 @@ describe("kubernetesRuntimeConfigFromEnv", () => {
       kubernetesRuntimeConfigFromEnv({ ...base, SEALANT_K8S_VOLUME_MAPPINGS: "{" }),
     ).toThrow(/not valid JSON/);
     expect(
-      volumeMappingsSchema.safeParse([
-        { logicalRoot: "/a", claimName: "x" },
-        { logicalRoot: "/a/b", claimName: "y" },
-      ]).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(volumeMappingsSchema)([
+          { logicalRoot: "/a", claimName: "x" },
+          { logicalRoot: "/a/b", claimName: "y" },
+        ]),
+      ),
     ).toBe(false);
     expect(
-      volumeMappingsSchema.safeParse([
-        { logicalRoot: "/a", claimName: "x" },
-        { logicalRoot: "/b", claimName: "x" },
-      ]).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(volumeMappingsSchema)([
+          { logicalRoot: "/a", claimName: "x" },
+          { logicalRoot: "/b", claimName: "x" },
+        ]),
+      ),
     ).toBe(false);
-    expect(volumeMappingsSchema.safeParse([{ logicalRoot: "/", claimName: "x" }]).success).toBe(
-      false,
-    );
     expect(
-      volumeMappingsSchema.safeParse([{ logicalRoot: "/a/../b", claimName: "x" }]).success,
+      Result.isSuccess(
+        Schema.decodeUnknownResult(volumeMappingsSchema)([{ logicalRoot: "/", claimName: "x" }]),
+      ),
+    ).toBe(false);
+    expect(
+      Result.isSuccess(
+        Schema.decodeUnknownResult(volumeMappingsSchema)([
+          { logicalRoot: "/a/../b", claimName: "x" },
+        ]),
+      ),
     ).toBe(false);
   });
 

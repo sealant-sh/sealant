@@ -1,7 +1,6 @@
 import type { CredentialCipherError } from "@sealant/credentials";
 import type { BoatRun, BoatExecutionTarget } from "@sealant/validators";
-import { Context, type Effect, type Redacted } from "effect";
-import type { z } from "zod";
+import { Context, Effect, type Redacted, Schema } from "effect";
 
 import type { BoatSecret } from "../../config.js";
 import type { BoatHostedControl } from "../../connection.js";
@@ -33,7 +32,7 @@ export interface BoatGuestAccessService {
     record: SealContext,
     purpose: string,
     sealed: string,
-    schema: z.ZodType<T>,
+    schema: Schema.Decoder<T>,
   ) => Effect.Effect<Redacted.Redacted<T>, BoatExecutionError | CredentialCipherError>;
   /** The run with its bind exchange reserved, by id. */
   readonly load: (runId: string) => Effect.Effect<BoundRun, Failure>;

@@ -4,6 +4,7 @@
  * stop, and readable failures. No cluster, no network.
  */
 import type { V1Pod, V1PodStatus } from "@kubernetes/client-node";
+import { Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { cases } from "../docker-runtime-adapter.golden-fixture.js";
@@ -14,7 +15,7 @@ import { kubernetesRuntimeConfigSchema, type KubernetesRuntimeConfig } from "./c
 import { fakeCluster, type FakeCluster } from "./fake-cluster.fixture.js";
 import { workspaceResourceNames } from "./names.js";
 
-const config: KubernetesRuntimeConfig = kubernetesRuntimeConfigSchema.parse({
+const config: KubernetesRuntimeConfig = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
   namespace: "ns",
   volumeMappings: [
     { logicalRoot: "/var/lib/mend/store", claimName: "mend-store" },

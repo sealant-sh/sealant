@@ -2,6 +2,7 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { cases } from "../docker-runtime-adapter.golden-fixture.js";
@@ -28,7 +29,7 @@ describe("Kubernetes launch-material stager", () => {
   });
 
   it("passes the secret env through and stages nothing when the dotfiles fit the Secret", async () => {
-    const config = kubernetesRuntimeConfigSchema.parse({
+    const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
       namespace: "ns",
       volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
       resources: { requests: { cpu: "1", memory: "1Gi" }, limits: { cpu: "1", memory: "1Gi" } },
@@ -48,7 +49,7 @@ describe("Kubernetes launch-material stager", () => {
   it("writes oversize dotfiles to the staging claim and returns the logical path", async () => {
     const mount = await mkdtemp(join(tmpdir(), "sealant-staging-"));
     dirs.push(mount);
-    const config = kubernetesRuntimeConfigSchema.parse({
+    const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
       namespace: "ns",
       volumeMappings: [
         { logicalRoot: "/var/lib/mend/store", claimName: "mend-store" },
@@ -73,7 +74,7 @@ describe("Kubernetes launch-material stager", () => {
   });
 
   it("fails readably for oversize dotfiles without a staging claim", async () => {
-    const config = kubernetesRuntimeConfigSchema.parse({
+    const config = Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
       namespace: "ns",
       volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
       resources: { requests: { cpu: "1", memory: "1Gi" }, limits: { cpu: "1", memory: "1Gi" } },

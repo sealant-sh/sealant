@@ -6,7 +6,7 @@ import {
   type SealantDB,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { boatSandboxIdSchema } from "../../config.js";
 import { BoatAllocationProvider, boatRunMatches } from "../../provider.js";
@@ -26,17 +26,17 @@ export const make: Effect.Effect<
     const run = (yield* runs.get(given.runId)) ?? given;
     if (run.absentAt !== null) return absence(run);
     if (run.sandboxId === null) return { kind: "unknown", reason: "no-sandbox" } as const;
-    const id = boatSandboxIdSchema.safeParse(run.sandboxId);
-    if (!id.success) return { kind: "unknown", reason: "foreign" } as const;
+    const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(run.sandboxId);
+    if (Result.isFailure(id)) return { kind: "unknown", reason: "foreign" } as const;
     const read = yield* traced(
       "observe-sandbox",
-      providerReply("observe-sandbox", () => api.get(id.data)),
+      providerReply("observe-sandbox", () => api.get(id.success)),
     ).pipe(Effect.orElseSucceed(() => undefined));
     if (read === undefined) return { kind: "unknown", reason: "unreadable" } as const;
     if (read.ok) {
-      if (read.value.id !== id.data || !boatRunMatches(run, read.value))
+      if (read.value.id !== id.success || !boatRunMatches(run, read.value))
         return { kind: "unknown", reason: "foreign" } as const;
-      const seen = yield* creates.seen(run.runId, id.data, !CREATING.has(read.value.state));
+      const seen = yield* creates.seen(run.runId, id.success, !CREATING.has(read.value.state));
       // Another observer may have committed absence while this read was in flight; it stands.
       return seen.absentAt !== null
         ? absence(seen)
@@ -45,7 +45,7 @@ export const make: Effect.Effect<
     if (!notFound(read.error))
       return { kind: "unknown", reason: "unreadable", error: read.error } as const;
     // A 404 before Boat ever reported the VM past creation may be Boat not yet able to read it.
-    const recorded = yield* creates.recordNotFound(run.runId, id.data);
+    const recorded = yield* creates.recordNotFound(run.runId, id.success);
     return recorded.absentAt !== null
       ? absence(recorded)
       : ({ kind: "unknown", reason: "creating", error: read.error } as const);

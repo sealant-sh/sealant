@@ -1,3 +1,4 @@
+import { Schema } from "effect";
 /**
  * A resource link reaches a live Boat session's gateway when it is written, not when the worker's
  * sweep next pages to the run (sealant#594, #595). These run last, so the deployment already has
@@ -5,7 +6,6 @@
  * `ceil(rows / 20)` ticks of 30 s, well past the bounds asserted here.
  */
 import { expect } from "vitest";
-import { z } from "zod";
 
 import { docker } from "./docker.js";
 import {
@@ -303,15 +303,13 @@ export const linkJobDropped = async (stack: HarnessStack, project: Project) => {
   await stack.killWorker();
   try {
     await project.scope.workspaces.link(run.workspace.id, { worktreeKey: run.worktreeKey });
-    const waiting = z
-      .object({ jobs: z.number() })
-      .parse(
-        (
-          await stack.query(
-            `select count(*)::int as jobs from pgboss.job where name = 'boat-resource-links' and state = 'created' and data->>'runId' = '${sqlText(run.runId)}'`,
-          )
-        )[0],
-      ).jobs;
+    const waiting = Schema.decodeUnknownSync(Schema.Struct({ jobs: Schema.Finite }))(
+      (
+        await stack.query(
+          `select count(*)::int as jobs from pgboss.job where name = 'boat-resource-links' and state = 'created' and data->>'runId' = '${sqlText(run.runId)}'`,
+        )
+      )[0],
+    ).jobs;
     // The fault must land: the API did ask the worker, and that request is what is lost.
     expect(waiting).toBe(1);
     await stack.write(

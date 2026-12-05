@@ -3,8 +3,8 @@ import { isDeepStrictEqual } from "node:util";
 import { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, BoatRunRepoLayer, type SealantDB } from "@sealant/db";
 import type { BoatExecutionTarget, BoatRun } from "@sealant/validators";
-import { Clock, Effect, Layer, Redacted } from "effect";
-import { z } from "zod";
+import { StrictStruct } from "@sealant/validators/schema";
+import { Clock, Effect, Layer, Redacted, Schema } from "effect";
 
 import { BoatSecret } from "../../config.js";
 import type { BoatHostedControl } from "../../connection.js";
@@ -49,9 +49,9 @@ export const make: Effect.Effect<
     cipher.decrypt(sealed).pipe(
       Effect.flatMap((raw) =>
         attempt("seal-context-mismatch", () => {
-          const parsed = z
-            .strictObject({ context: z.unknown(), value: schema })
-            .parse(JSON.parse(raw));
+          const parsed = Schema.decodeUnknownSync(
+            StrictStruct({ context: Schema.Unknown, value: schema }),
+          )(JSON.parse(raw));
           if (
             !isDeepStrictEqual(parsed.context, {
               target: record.target,

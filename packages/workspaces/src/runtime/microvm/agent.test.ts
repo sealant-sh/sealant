@@ -357,7 +357,9 @@ describe("microvm agent", () => {
       bearer: launchSecret,
     });
     expect(accepted.status).toBe(200);
-    expect(agentLaunchResponseSchema.parse(accepted.body)).toEqual({ outcome: "booting" });
+    expect(Schema.decodeUnknownSync(agentLaunchResponseSchema)(accepted.body)).toEqual({
+      outcome: "booting",
+    });
 
     // The secret env file is private and holds exactly the sealed JSON; dotfiles are staged.
     const secretFile = path.join(agent.stateDir, "secrets", "env.json");
@@ -417,7 +419,7 @@ describe("microvm agent", () => {
     expect((await call(agent, "GET", AGENT_HEALTH_ROUTE, { bearer: "nope" })).status).toBe(401);
     const health = await call(agent, "GET", AGENT_HEALTH_ROUTE, { bearer: "control-token" });
     expect(health.status).toBe(200);
-    expect(agentHealthResponseSchema.parse(health.body)).toEqual({
+    expect(Schema.decodeUnknownSync(agentHealthResponseSchema)(health.body)).toEqual({
       booted: true,
       controlSocket: true,
     });
@@ -769,7 +771,7 @@ describe("microvm agent", () => {
         return daemonExitOf(health.body) !== undefined;
       });
       expect(health?.status).toBe(503);
-      const parsed = agentHealthResponseSchema.parse(health?.body);
+      const parsed = Schema.decodeUnknownSync(agentHealthResponseSchema)(health?.body);
       expect(parsed.daemonExit).toMatchObject({ code: 3, signal: null });
       const output = parsed.daemonExit?.output ?? "";
       // The reason (stderr) comes last, whole, with the launch's secrets redacted.
@@ -810,7 +812,8 @@ describe("microvm agent", () => {
         health = await call(failing, "GET", AGENT_HEALTH_ROUTE, { bearer: "control-token" });
         return daemonExitOf(health.body) !== undefined;
       });
-      const output = agentHealthResponseSchema.parse(health?.body).daemonExit?.output ?? "";
+      const output =
+        Schema.decodeUnknownSync(agentHealthResponseSchema)(health?.body).daemonExit?.output ?? "";
       expect(output).not.toContain("secret");
       expect(output).toBe(`[redacted]${"\u20ac".repeat(2726)}`);
     } finally {
@@ -858,7 +861,7 @@ describe("microvm agent", () => {
         return daemonExitOf(health.body) !== undefined;
       });
       expect(health?.status).toBe(503);
-      expect(agentHealthResponseSchema.parse(health?.body).daemonExit).toEqual({
+      expect(Schema.decodeUnknownSync(agentHealthResponseSchema)(health?.body).daemonExit).toEqual({
         code: 5,
         signal: null,
         output: "Error: sealantd crashed after its control socket was up",
@@ -935,7 +938,9 @@ describe("microvm agent · recovery of a daemon that exited on a live VM (review
         bearer: "control-token",
       });
       expect(recovered.status).toBe(200);
-      expect(agentRecoverResponseSchema.parse(recovered.body)).toEqual({ outcome: "restarted" });
+      expect(Schema.decodeUnknownSync(agentRecoverResponseSchema)(recovered.body)).toEqual({
+        outcome: "restarted",
+      });
 
       await waitFor(async () => {
         const health = await call(agent, "GET", AGENT_HEALTH_ROUTE, { bearer: "control-token" });
@@ -1034,7 +1039,9 @@ describe("microvm agent · recovery of a daemon that exited on a live VM (review
           bearer: "control-token",
         });
         expect(recovered.status).toBe(200);
-        expect(agentRecoverResponseSchema.parse(recovered.body)).toEqual({ outcome: "restarted" });
+        expect(Schema.decodeUnknownSync(agentRecoverResponseSchema)(recovered.body)).toEqual({
+          outcome: "restarted",
+        });
 
         // The orphan named `docker` was killed before the recovery boot: its file stops growing.
         const after = await size();
@@ -1115,7 +1122,7 @@ describe("microvm agent · recovery of a daemon that exited on a live VM (review
         bearer: "control-token",
       });
       expect(recovered.status).toBe(200);
-      expect(agentRecoverResponseSchema.parse(recovered.body)).toEqual({
+      expect(Schema.decodeUnknownSync(agentRecoverResponseSchema)(recovered.body)).toEqual({
         outcome: "nothing-to-save",
         detail: "sealantd boot: nothing to save: never materialized (/workspace/repo)",
       });

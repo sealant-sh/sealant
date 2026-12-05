@@ -50,7 +50,7 @@ import {
   proveBoatKey,
   type BoatKeyCheck,
 } from "@sealant/workspaces";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
 
 import { ApiEnv } from "../../config/service.js";
 import {
@@ -312,7 +312,10 @@ export const createBoatAccount = (payload: CreateBoatAccountRequest) =>
         message: "label must be at most 200 characters.",
       });
     const organization = payload.organization?.trim() ?? null;
-    if (organization !== null && !boatOrganizationSchema.safeParse(organization).success)
+    if (
+      organization !== null &&
+      !Result.isSuccess(Schema.decodeUnknownResult(boatOrganizationSchema)(organization))
+    )
       return yield* new BoatAccountBadRequestError({
         message:
           "organization must be a Boat organization's id or name: up to 128 letters, digits, spaces and . _ -.",
@@ -659,15 +662,15 @@ const unseenBy = (
         return "found" as const;
       });
     for (const { sandboxId, wallet } of holds.sandboxes) {
-      const id = boatSandboxIdSchema.safeParse(sandboxId);
-      if (!id.success) {
+      const id = Schema.decodeUnknownResult(boatSandboxIdSchema)(sandboxId);
+      if (Result.isFailure(id)) {
         unanswered += 1;
         continue;
       }
       const seen = yield* where(
         wallet,
         async (client) => {
-          const read = await client.get(id.data);
+          const read = await client.get(id.success);
           if (read.ok)
             return read.value.labels?.["sealant-deployment"] === account.deploymentId
               ? "found"
@@ -680,15 +683,15 @@ const unseenBy = (
       else if (seen === "unanswered") unanswered += 1;
     }
     for (const { name, wallet } of holds.images) {
-      const parsed = boatSnapshotNameSchema.safeParse(name);
-      if (!parsed.success) {
+      const parsed = Schema.decodeUnknownResult(boatSnapshotNameSchema)(name);
+      if (Result.isFailure(parsed)) {
         unanswered += 1;
         continue;
       }
       const seen = yield* where(
         wallet,
         async (client) => {
-          const read = await client.getSnapshot(parsed.data);
+          const read = await client.getSnapshot(parsed.success);
           return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
         },
         { snapshot: name },
@@ -928,7 +931,7 @@ export const setBoatAccountOrganization = (
         message:
           "A Boat account with a personal key always names the wallet it bills, so its bill never follows the key's active wallet: name another wallet (an organization from the report's wallets, or personal) instead of none.",
       });
-    if (!boatOrganizationSchema.safeParse(requested).success)
+    if (!Result.isSuccess(Schema.decodeUnknownResult(boatOrganizationSchema)(requested)))
       return yield* new BoatAccountBadRequestError({
         message:
           "organization must be a Boat organization's id or name, or personal: up to 128 letters, digits, spaces and . _ -.",

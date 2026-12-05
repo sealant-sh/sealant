@@ -63,8 +63,7 @@ import {
   type ExecutorOrigin,
   type UnsavedObservation,
 } from "@sealant/db";
-import { Cause, Clock, Effect, Exit, Option, Result } from "effect";
-import { z } from "zod";
+import { Cause, Clock, Effect, Exit, Option, Result, Schema } from "effect";
 
 import {
   attestationCoversObservations,
@@ -1120,14 +1119,14 @@ const storedStatusRecord = (status: CaptureFlushReport): Readonly<Record<string,
 });
 
 /** Only the source kind is read, so a snapshot of any vintage answers. */
-const blueprintSourceSchema = z.object({
-  sources: z.object({ workspace: z.object({ kind: z.string() }) }),
+const blueprintSourceSchema = Schema.Struct({
+  sources: Schema.Struct({ workspace: Schema.Struct({ kind: Schema.String }) }),
 });
 
 /** A stored blueprint payload's `sources.workspace.kind`; `undefined` when it cannot be read. */
 export const blueprintSourceKind = (blueprintPayload: unknown): string | undefined => {
-  const parsed = blueprintSourceSchema.safeParse(blueprintPayload);
-  return parsed.success ? parsed.data.sources.workspace.kind : undefined;
+  const parsed = Schema.decodeUnknownResult(blueprintSourceSchema)(blueprintPayload);
+  return Result.isSuccess(parsed) ? parsed.success.sources.workspace.kind : undefined;
 };
 
 /** Whether a stored blueprint payload names a capture source (sealantd ADR-0015). */

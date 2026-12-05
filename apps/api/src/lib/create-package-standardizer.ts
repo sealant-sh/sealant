@@ -8,7 +8,7 @@ import {
   type PackageResolutionCacheValue,
   type PackageStandardizer,
 } from "@sealant/workspaces";
-import { Effect } from "effect";
+import { Effect, Result, Schema } from "effect";
 
 /**
  * Adapts the Effect-native cache repository into the standardizer's cache port.
@@ -36,11 +36,13 @@ const createCacheStore = (
               return null;
             }
 
-            const parsed = packageResolutionSchema.safeParse(entry.resolutionPayload);
+            const parsed = Schema.decodeUnknownResult(packageResolutionSchema)(
+              entry.resolutionPayload,
+            );
 
             return {
               query,
-              payload: parsed.success ? parsed.data : entry.resolutionPayload,
+              payload: Result.isSuccess(parsed) ? parsed.success : entry.resolutionPayload,
               expiresAt: entry.expiresAt,
             };
           }),
@@ -64,9 +66,9 @@ const createCacheStore = (
           return Effect.void;
         }
 
-        const parsed = packageResolutionSchema.safeParse(input.payload);
+        const parsed = Schema.decodeUnknownResult(packageResolutionSchema)(input.payload);
 
-        if (!parsed.success) {
+        if (Result.isFailure(parsed)) {
           // The payload should already be a valid resolution; skip caching rather than fail.
           return Effect.void;
         }
@@ -74,7 +76,7 @@ const createCacheStore = (
         return repository
           .upsertByQuery({
             query: input.query,
-            resolutionPayload: parsed.data,
+            resolutionPayload: parsed.success,
             expiresAt: input.expiresAt,
           })
           .pipe(
@@ -121,7 +123,7 @@ export const createPassthroughPackageStandardizer = (): PackageStandardizer => {
         const now = new Date();
         const expiresAt = new Date(now.getTime() + 1000 * 60 * 5);
 
-        return packageResolutionSchema.parse({
+        return Schema.decodeUnknownSync(packageResolutionSchema)({
           requested: query,
           normalized,
           status: "resolved",

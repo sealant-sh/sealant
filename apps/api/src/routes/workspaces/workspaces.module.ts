@@ -126,6 +126,7 @@ import {
   type NewWorkspace,
 } from "@sealant/validators";
 import type { AppEnv } from "@sealant/validators/env";
+import { schemaIssues } from "@sealant/validators/schema";
 import {
   bakedImagesFromEnv,
   personLayoutCapability,
@@ -172,8 +173,7 @@ import {
   withPinnedEgressPolicy,
   type WorkspaceSshGatewayConfig,
 } from "@sealant/workspaces";
-import { Cause, type Context, Duration, Effect, Option, Result, Schema } from "effect";
-import { z } from "zod";
+import { Cause, type Context, Duration, Effect, Option, Result, Schema, type Types } from "effect";
 
 import { ApiEnv } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
@@ -359,10 +359,10 @@ export const parseWorkspaceSpec = (spec: unknown) =>
   Effect.flatMap(ApiEnv, (env) => parseWorkspaceSpecFor(env, spec));
 
 const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
-  const parsed = newWorkspaceSchema.safeParse(spec);
+  const parsed = Schema.decodeUnknownResult(newWorkspaceSchema)(spec);
 
-  if (!parsed.success) {
-    const firstIssue = parsed.error.issues[0]?.message;
+  if (Result.isFailure(parsed)) {
+    const firstIssue = schemaIssues(parsed.failure)[0]?.message;
     return Effect.fail(
       new WorkspaceBadRequestError({
         message: firstIssue ?? "Workspace spec is invalid.",
@@ -372,11 +372,11 @@ const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
 
   // A launch's logins go into its credentialsHome (§6d): the same rules as any home, on a runtime
   // that can write them there (not Cloudflare, whose bridge writes at $HOME only).
-  const credentialsHome = parsed.data.runtime.credentialsHome;
+  const credentialsHome = parsed.success.runtime.credentialsHome;
   const family =
-    parsed.data.target.runtime.family === "auto"
+    parsed.success.target.runtime.family === "auto"
       ? env.DEFAULT_RUNTIME_ADAPTER
-      : parsed.data.target.runtime.family;
+      : parsed.success.target.runtime.family;
   if (credentialsHome !== undefined && family === "cloudflare") {
     return Effect.fail(
       new WorkspaceBadRequestError({
@@ -387,7 +387,7 @@ const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
   }
   // An owner map makes the executor a per-person one; only the capture source states it, and only
   // where an image can report that its daemon applies it: not Cloudflare's sandboxes.
-  const source = parsed.data.sources.workspace;
+  const source = parsed.success.sources.workspace;
   if (source.kind === "capture" && source.ownerMap !== undefined && family === "cloudflare") {
     return Effect.fail(
       new WorkspaceBadRequestError({
@@ -396,7 +396,7 @@ const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
       }),
     );
   }
-  if (Object.hasOwn(parsed.data.runtime.env, CAPTURE_OWNER_MAP_ENV)) {
+  if (Object.hasOwn(parsed.success.runtime.env, CAPTURE_OWNER_MAP_ENV)) {
     return Effect.fail(
       new WorkspaceBadRequestError({
         message: `runtime.env may not name ${CAPTURE_OWNER_MAP_ENV}: the owner map is source.ownerMap on a capture source.`,
@@ -413,7 +413,7 @@ const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
     );
   }
 
-  return Effect.succeed(parsed.data);
+  return Effect.succeed(parsed.success);
 };
 
 /**
@@ -427,10 +427,12 @@ const snapshotSpecOf = (spec: NewWorkspace): NewWorkspace =>
     ? spec
     : { ...spec, runtime: { ...spec.runtime, dotfilesArchives: [] } };
 
-const recordedDotfilesArchivesSchema = z.object({
-  runtime: z
-    .object({ dotfilesArchives: z.array(workspaceDotfilesArchiveSchema).default([]) })
-    .prefault({}),
+const recordedDotfilesArchivesSchema = Schema.Struct({
+  runtime: Schema.Struct({
+    dotfilesArchives: Schema.Array(workspaceDotfilesArchiveSchema).pipe(
+      Schema.withDecodingDefault(Effect.succeed([])),
+    ),
+  }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
 });
 
 /**
@@ -439,15 +441,15 @@ const recordedDotfilesArchivesSchema = z.object({
  * the spec schema since that launch cannot cost a relaunch its dotfiles.
  */
 const recordedDotfilesArchives = (workspaceId: string, jobPayload: unknown) => {
-  const parsed = recordedDotfilesArchivesSchema.safeParse(jobPayload);
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(recordedDotfilesArchivesSchema)(jobPayload);
+  if (Result.isFailure(parsed)) {
     return Effect.fail(
       new WorkspaceConflictError({
-        message: `Workspace ${workspaceId} cannot be restarted: the dotfiles archives its last launch recorded do not parse (${parsed.error.issues[0]?.message ?? "invalid"}).`,
+        message: `Workspace ${workspaceId} cannot be restarted: the dotfiles archives its last launch recorded do not parse (${schemaIssues(parsed.failure)[0]?.message ?? "invalid"}).`,
       }),
     );
   }
-  return Effect.succeed(parsed.data.runtime.dotfilesArchives);
+  return Effect.succeed(parsed.success.runtime.dotfilesArchives);
 };
 
 /**
@@ -759,7 +761,10 @@ const packageTargetRefusal = (spec: NewWorkspace): string | undefined =>
     ? "Package validation requires an explicit target OS. Set spec.target.os.family to arch, fedora, nix, or ubuntu for this request."
     : undefined;
 
-const cloneSpecForSourceSelection = (spec: NewWorkspace): NewWorkspace => {
+/** A copy of the spec this request may rewrite before it is stored. */
+type EditableSpec = Types.Mutable<NewWorkspace>;
+
+const cloneSpecForSourceSelection = (spec: NewWorkspace): EditableSpec => {
   return structuredClone(spec);
 };
 
@@ -805,7 +810,7 @@ const upsertDotfilesSourceInput = (
   spec: NewWorkspace,
   dotfilesInput: ReturnType<typeof buildGitHubDotfilesInput>,
 ) => {
-  const nextSpec = structuredClone(spec);
+  const nextSpec: EditableSpec = structuredClone(spec);
   const nextInputs = nextSpec.sources.inputs
     .filter((input) => {
       return input.purpose !== "dotfiles";
@@ -1702,14 +1707,14 @@ const authorizeImageScope = (input: {
   readonly imageScopeId?: string | undefined;
 }) =>
   Effect.gen(function* () {
-    const parsed = nativeImageScopeSchema.safeParse(
+    const parsed = Schema.decodeUnknownResult(nativeImageScopeSchema)(
       input.imageScopeId === undefined
         ? { kind: "owner", ownerUserId: input.ownerUserId }
         : { kind: "resource-domain", domainId: input.imageScopeId },
     );
-    if (!parsed.success)
+    if (Result.isFailure(parsed))
       return yield* new WorkspaceNotFoundError({ message: "Image scope not found." });
-    const scope = parsed.data;
+    const scope = parsed.success;
     if (scope.kind === "resource-domain") {
       const authorized = yield* withInternalError(
         Effect.gen(function* () {
@@ -1888,7 +1893,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
   yield* requireLiveWorkspaceRoom(body.ownerUserId);
   yield* spendOwnerLaunch(body.ownerUserId);
 
-  const resolvedSpec = dotfilesSelectionResult.spec;
+  const resolvedSpec: EditableSpec = dotfilesSelectionResult.spec;
 
   // Connected-account selection -> opaque blueprint credentialRefs. The contract-level
   // `credentials` field wins over one embedded in the spec (newWorkspaceSchema allows both).
@@ -3218,10 +3223,15 @@ export const bindWorkspace = Effect.fn("sealant.workspace.bind")(function* (inpu
   }
   const subpath = input.payload.subpath.trim();
   if (subpath !== "") {
-    const parsed = workspaceBindSchema.safeParse({ mountPath, subpath });
-    if (!parsed.success) {
+    const parsed = Schema.decodeUnknownResult(workspaceBindSchema)(
+      { mountPath, subpath },
+      { errors: "all" },
+    );
+    if (Result.isFailure(parsed)) {
       return yield* new WorkspaceBadRequestError({
-        message: `Invalid bind: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`,
+        message: `Invalid bind: ${schemaIssues(parsed.failure)
+          .map((issue) => issue.message)
+          .join("; ")}`,
       });
     }
   }

@@ -8,8 +8,8 @@ import { stripVTControlCharacters } from "node:util";
 
 import { codex, Sealant, type Workspace, type WorkspaceStatus } from "@sealant/sdk";
 import { boatExecutionTargetSchema } from "@sealant/validators";
+import { Result, Schema } from "effect";
 import { expect } from "vitest";
-import { z } from "zod";
 
 import { boatTunnelName } from "../src/resources/boat-tunnel.js";
 import { describeFailure } from "./failure.js";
@@ -135,8 +135,8 @@ export const launch = async (
       const [row] = await stack.query(
         `select latest_run_id as run from workspaces where id = '${sqlText(workspace.id)}'`,
       );
-      const parsed = z.object({ run: z.string() }).safeParse(row);
-      return parsed.success ? parsed.data.run : undefined;
+      const parsed = Schema.decodeUnknownResult(Schema.Struct({ run: Schema.String }))(row);
+      return Result.isSuccess(parsed) ? parsed.success.run : undefined;
     },
     30_000,
   );
@@ -149,24 +149,24 @@ export const launch = async (
  * Rows that say where sealant thinks a launch is. Every field is nullable: absent rows read as
  * null.
  */
-export const runtimeSchema = z.object({
-  status: z.string().nullable(),
-  error_code: z.string().nullable(),
-  error: z.string().nullable(),
-  stop_reason: z.string().nullable(),
-  removed: z.boolean().nullable(),
-  allocation: z.string().nullable(),
-  sandbox: z.string().nullable(),
-  execution: z.string().nullable(),
-  tunnel_released: z.boolean().nullable(),
-  has_tunnel: z.boolean(),
-  pin: z.string().nullable(),
-  drain: z.string().nullable(),
-  retained: z.boolean().nullable(),
+export const runtimeSchema = Schema.Struct({
+  status: Schema.NullOr(Schema.String),
+  error_code: Schema.NullOr(Schema.String),
+  error: Schema.NullOr(Schema.String),
+  stop_reason: Schema.NullOr(Schema.String),
+  removed: Schema.NullOr(Schema.Boolean),
+  allocation: Schema.NullOr(Schema.String),
+  sandbox: Schema.NullOr(Schema.String),
+  execution: Schema.NullOr(Schema.String),
+  tunnel_released: Schema.NullOr(Schema.Boolean),
+  has_tunnel: Schema.Boolean,
+  pin: Schema.NullOr(Schema.String),
+  drain: Schema.NullOr(Schema.String),
+  retained: Schema.NullOr(Schema.Boolean),
   /** The owner asked to discard the run's unsaved captures. */
-  discard_requested: z.boolean().nullable().optional(),
+  discard_requested: Schema.optional(Schema.NullOr(Schema.Boolean)),
 });
-export type RuntimeView = z.infer<typeof runtimeSchema>;
+export type RuntimeView = typeof runtimeSchema.Type;
 
 export const sqlText = (value: string) => value.replaceAll("'", "''");
 
@@ -214,7 +214,7 @@ export const runtimeView = async (
       left join boat_tunnels t on t.runtime_instance_id = k.run_id
       left join native_publication_consumers c on c.run_id = k.run_id
       left join workspace_capture_drains d on d.run_id = k.run_id`);
-  return runtimeSchema.parse(row);
+  return Schema.decodeUnknownSync(runtimeSchema)(row);
 };
 
 export const until = async <T>(
@@ -520,14 +520,15 @@ export const assertFinalBeforeDelete = async (
   const [drain] = await stack.query(
     `select last_status->>'complete' as complete, (last_status->>'headN')::int as head_n, last_status_at from workspace_capture_drains where run_id = '${sqlText(run.runId)}'`,
   );
-  const status = z
-    .object({
-      complete: z.string().nullable(),
-      head_n: z.number().nullable(),
-      last_status_at: z.string().nullable(),
-    })
-    .optional()
-    .parse(drain);
+  const status = Schema.decodeUnknownSync(
+    Schema.optional(
+      Schema.Struct({
+        complete: Schema.NullOr(Schema.String),
+        head_n: Schema.NullOr(Schema.Finite),
+        last_status_at: Schema.NullOr(Schema.String),
+      }),
+    ),
+  )(drain);
   const registers = (await run.capture.state()).registers;
   const completeBeforeDelete =
     status?.complete === "true" &&
@@ -568,10 +569,12 @@ export const gatewayName = async (
   const [row] = await stack.query(
     `select target from boat_runs where run_id = '${sqlText(runId)}'`,
   );
-  const target = boatExecutionTargetSchema.safeParse(
-    z.object({ target: z.unknown() }).safeParse(row).data?.target,
+  const target = Schema.decodeUnknownResult(boatExecutionTargetSchema)(
+    Result.getOrUndefined(
+      Schema.decodeUnknownResult(Schema.Struct({ target: Schema.Unknown }))(row),
+    )?.target,
   );
-  return target.success ? boatTunnelName(target.data) : undefined;
+  return Result.isSuccess(target) ? boatTunnelName(target.success) : undefined;
 };
 
 export const leftovers = async (

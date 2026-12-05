@@ -1,72 +1,76 @@
-import { z } from "zod";
+import { Schema } from "effect";
 
-export const githubInstallationIdParamsSchema = z.object({
-  installationId: z.string().trim().min(1),
+import { IsoDateTime, TrimmedNonEmpty } from "../schema.js";
+
+const NonNegativeInt = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+
+export const githubInstallationIdParamsSchema = Schema.Struct({
+  installationId: TrimmedNonEmpty,
 });
 
-export const githubInstallationsQuerySchema = z.object({
-  userId: z.string().trim().min(1),
+export const githubInstallationsQuerySchema = Schema.Struct({
+  userId: TrimmedNonEmpty,
 });
 
-export const githubInstallationRepositoriesQuerySchema = z.object({
-  userId: z.string().trim().min(1),
-  search: z.string().trim().min(1).optional(),
+export const githubInstallationRepositoriesQuerySchema = Schema.Struct({
+  userId: TrimmedNonEmpty,
+  search: Schema.optional(TrimmedNonEmpty),
 });
 
-export const syncGitHubInstallationQuerySchema = z.object({
-  userId: z.string().trim().min(1),
+export const syncGitHubInstallationQuerySchema = Schema.Struct({
+  userId: TrimmedNonEmpty,
 });
 
-export const importGitHubInstallationRequestSchema = z.object({
-  userId: z.string().trim().min(1),
-  externalInstallationId: z.string().trim().min(1),
+export const importGitHubInstallationRequestSchema = Schema.Struct({
+  userId: TrimmedNonEmpty,
+  externalInstallationId: TrimmedNonEmpty,
 });
 
-export const githubInstallationSummarySchema = z.object({
-  installationId: z.string(),
-  externalInstallationId: z.string(),
-  accountLogin: z.string(),
-  accountType: z.enum(["organization", "user"]),
-  status: z.enum(["active", "suspended", "deleted"]),
-  repositorySelection: z.enum(["all", "selected"]),
-  lastSyncedAt: z.string().datetime().optional(),
+export const githubInstallationSummarySchema = Schema.Struct({
+  installationId: Schema.String,
+  externalInstallationId: Schema.String,
+  accountLogin: Schema.String,
+  accountType: Schema.Literals(["organization", "user"]),
+  status: Schema.Literals(["active", "suspended", "deleted"]),
+  repositorySelection: Schema.Literals(["all", "selected"]),
+  lastSyncedAt: Schema.optional(IsoDateTime),
 });
 
-export const githubInstallationRepositorySummarySchema = z.object({
-  installationRepositoryId: z.string(),
-  installationId: z.string(),
-  repositoryId: z.string(),
-  externalRepositoryId: z.string(),
-  owner: z.string(),
-  name: z.string(),
-  fullName: z.string(),
-  defaultBranch: z.string(),
-  isPrivate: z.boolean(),
-  isArchived: z.boolean(),
-  lastSyncedAt: z.string().datetime().optional(),
+export const githubInstallationRepositorySummarySchema = Schema.Struct({
+  installationRepositoryId: Schema.String,
+  installationId: Schema.String,
+  repositoryId: Schema.String,
+  externalRepositoryId: Schema.String,
+  owner: Schema.String,
+  name: Schema.String,
+  fullName: Schema.String,
+  defaultBranch: Schema.String,
+  isPrivate: Schema.Boolean,
+  isArchived: Schema.Boolean,
+  lastSyncedAt: Schema.optional(IsoDateTime),
 });
 
-export const listGitHubInstallationsResponseSchema = z.object({
-  items: z.array(githubInstallationSummarySchema),
+export const listGitHubInstallationsResponseSchema = Schema.Struct({
+  items: Schema.Array(githubInstallationSummarySchema),
 });
 
-export const listGitHubInstallationRepositoriesResponseSchema = z.object({
-  items: z.array(githubInstallationRepositorySummarySchema),
+export const listGitHubInstallationRepositoriesResponseSchema = Schema.Struct({
+  items: Schema.Array(githubInstallationRepositorySummarySchema),
 });
 
-export const syncGitHubInstallationResponseSchema = z.object({
-  installationId: z.string(),
-  syncedRepositoryCount: z.number().int().nonnegative(),
-  syncedAt: z.string().datetime(),
+export const syncGitHubInstallationResponseSchema = Schema.Struct({
+  installationId: Schema.String,
+  syncedRepositoryCount: NonNegativeInt,
+  syncedAt: IsoDateTime,
 });
 
-export const importGitHubInstallationResponseSchema = z.object({
+export const importGitHubInstallationResponseSchema = Schema.Struct({
   installation: githubInstallationSummarySchema,
-  syncedRepositoryCount: z.number().int().nonnegative(),
-  syncedAt: z.string().datetime(),
+  syncedRepositoryCount: NonNegativeInt,
+  syncedAt: IsoDateTime,
 });
 
-export const githubWebhookResponseSchema = z.object({
-  deliveryId: z.string(),
-  status: z.enum(["received", "processed", "failed", "ignored"]),
+export const githubWebhookResponseSchema = Schema.Struct({
+  deliveryId: Schema.String,
+  status: Schema.Literals(["received", "processed", "failed", "ignored"]),
 });

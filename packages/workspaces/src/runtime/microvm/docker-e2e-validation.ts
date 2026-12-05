@@ -1,3 +1,5 @@
+import { Result, Schema } from "effect";
+
 import { agentHealthResponseSchema } from "./agent-contract.js";
 
 const ALLOWED_ERROR_CODES: ReadonlySet<string> = new Set([
@@ -138,11 +140,11 @@ export const safeErrorEvidence = (error: unknown): SafeErrorEvidence => {
 
 /** Strictly parse authenticated agent health into bounded evidence without retaining its raw body. */
 export const safeAgentHealthEvidence = (payload: unknown): SafeAgentHealthEvidence => {
-  const parsed = agentHealthResponseSchema.safeParse(payload);
-  if (!parsed.success) {
+  const parsed = Schema.decodeUnknownResult(agentHealthResponseSchema)(payload);
+  if (Result.isFailure(parsed)) {
     return { classification: "agent-health-invalid" };
   }
-  const health = parsed.data;
+  const health = parsed.success;
   const common = { booted: health.booted, controlSocket: health.controlSocket };
   if (health.daemonExit !== undefined) {
     const exitCode = safeExitCode(health.daemonExit.code);

@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from "node:util";
 
 import { RuntimeState } from "@sealant/runtime-protocol";
 import type { BoatExecutionTarget } from "@sealant/validators";
-import { Cause, Context, Effect, Redacted } from "effect";
+import { Cause, Context, Effect, Redacted, Result, Schema } from "effect";
 
 import type { EffectRunner } from "../../../effect-runner.js";
 import { safeCommandTail } from "../../../images/boat/command-diagnostics.js";
@@ -40,8 +40,8 @@ import {
 /** The agent's classified reason code (`{reason}`), never its free text. */
 const agentReason = (tail: string): { reason?: string } => {
   try {
-    const parsed = boatAgentRefusalSchema.safeParse(JSON.parse(tail));
-    return parsed.success ? { reason: parsed.data.reason } : {};
+    const parsed = Schema.decodeUnknownResult(boatAgentRefusalSchema)(JSON.parse(tail));
+    return Result.isSuccess(parsed) ? { reason: parsed.success.reason } : {};
   } catch {
     return {};
   }
@@ -160,7 +160,7 @@ export const createBoatGuestTransport = (
   run: EffectRunner,
 ): BoatGuestTransport => {
   const verify = async (target: BoatExecutionTarget) => {
-    const id = boatSandboxIdSchema.parse(target.sandboxId);
+    const id = Schema.decodeUnknownSync(boatSandboxIdSchema)(target.sandboxId);
     const found = await api.get(id);
     if (!found.ok)
       throw new BoatExecutionError(
@@ -204,18 +204,18 @@ export const createBoatGuestTransport = (
       ),
     bind: async (target, request) => {
       const id = await verify(target);
-      const publicRequest = bootstrapSchema.safeParse(request);
+      const publicRequest = Schema.decodeUnknownResult(bootstrapSchema)(request);
       if (
-        !publicRequest.success ||
-        !isDeepStrictEqual(publicRequest.data.identity, identity(target)) ||
-        publicRequest.data.boot_id !== target.bootId ||
-        publicRequest.data.manifest_digest !== target.manifestDigest
+        Result.isFailure(publicRequest) ||
+        !isDeepStrictEqual(publicRequest.success.identity, identity(target)) ||
+        publicRequest.success.boot_id !== target.bootId ||
+        publicRequest.success.manifest_digest !== target.manifestDigest
       )
         throw new BoatExecutionError("invalid-input");
-      const key = createPublicKey(publicRequest.data.public_key);
+      const key = createPublicKey(publicRequest.success.public_key);
       if (key.asymmetricKeyType !== "rsa" || key.asymmetricKeyDetails?.modulusLength !== 3072)
         throw new BoatExecutionError("invalid-input");
-      const command = boatGuestPublicCommand(publicRequest.data);
+      const command = boatGuestPublicCommand(publicRequest.success);
       const result = await api.execute(id, command, { timeoutSeconds: 90 });
       if (!result.ok)
         throw new BoatExecutionError(

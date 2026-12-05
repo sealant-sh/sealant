@@ -8,7 +8,7 @@ import {
   type NativePublicationKey,
 } from "@sealant/validators";
 import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Result, Schema } from "effect";
 
 import { SealantDB } from "../../../client/service.js";
 import { boatAccounts } from "../../../schema/boat-accounts.js";
@@ -58,7 +58,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
         limit < 1 ||
         limit > 200 ||
         (after !== undefined &&
-          !nativePublicationSchema.shape.publicationId.safeParse(after).success)
+          !Result.isSuccess(
+            Schema.decodeUnknownResult(nativePublicationSchema.fields.publicationId)(after),
+          ))
       )
         return yield* Effect.fail(new NativeCatalogStoreError("candidates", "invalid-input"));
       const rows = yield* db
@@ -85,7 +87,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
             ? undefined
             : {
                 wanted: new Set(
-                  policy.wanted.map((key) => digest(nativePublicationKeySchema.parse(key))),
+                  policy.wanted.map((key) =>
+                    digest(Schema.decodeUnknownSync(nativePublicationKeySchema)(key)),
+                  ),
                 ),
                 unusedSince: instant(policy.unusedSince),
               },
@@ -174,7 +178,9 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
         input.limit < 1 ||
         input.limit > 200 ||
         (input.after !== undefined &&
-          !nativePublicationSchema.shape.publicationId.safeParse(input.after).success)
+          !Result.isSuccess(
+            Schema.decodeUnknownResult(nativePublicationSchema.fields.publicationId)(input.after),
+          ))
       )
         return yield* Effect.fail(new NativeCatalogStoreError("images", "invalid-input"));
       // Retention removes an image with requests that name the wallet the account creates in now,

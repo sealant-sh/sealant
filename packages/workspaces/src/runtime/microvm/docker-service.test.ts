@@ -4,8 +4,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { StrictStruct } from "@sealant/validators/schema";
+import { Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
-import { z } from "zod";
 
 const DOCKER_SERVICE = fileURLToPath(
   new URL("../../../microvm-image/docker-service.mjs", import.meta.url),
@@ -241,14 +242,14 @@ afterEach(async () => {
   fixtures.clear();
 });
 
-const dockerdRecordSchema = z.strictObject({
-  argv: z.array(z.string()),
-  directories: z.record(
-    z.string(),
-    z.strictObject({
-      directory: z.boolean(),
-      mode: z.number().int().nullable(),
-      gid: z.number().int().nullable(),
+const dockerdRecordSchema = StrictStruct({
+  argv: Schema.Array(Schema.String),
+  directories: Schema.Record(
+    Schema.String,
+    StrictStruct({
+      directory: Schema.Boolean,
+      mode: Schema.NullOr(Schema.Int),
+      gid: Schema.NullOr(Schema.Int),
     }),
   ),
 });
@@ -282,7 +283,7 @@ describe("DockerService networking and socket group options", () => {
     });
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toContain("READY:");
-    const record = dockerdRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(dockerdRecordSchema)(
       JSON.parse(await readFile(fixture.dockerdRecord, "utf8")),
     );
     expect(record.argv).toEqual([
@@ -320,7 +321,7 @@ describe("DockerService networking and socket group options", () => {
         expectedModes: { [socketDirectory]: 0o750 },
       });
       expect(result).toMatchObject({ code: 0, stderr: "" });
-      const record = dockerdRecordSchema.parse(
+      const record = Schema.decodeUnknownSync(dockerdRecordSchema)(
         JSON.parse(await readFile(fixture.dockerdRecord, "utf8")),
       );
       expect(record.argv.slice(-2)).toEqual(["--group", name]);
@@ -332,7 +333,7 @@ describe("DockerService networking and socket group options", () => {
     const plain = await createFixture();
     const result = await runService(plain, { options: { addressPools: [] } });
     expect(result).toMatchObject({ code: 0, stderr: "" });
-    const record = dockerdRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(dockerdRecordSchema)(
       JSON.parse(await readFile(plain.dockerdRecord, "utf8")),
     );
     expect(record.argv).toEqual([
@@ -369,7 +370,7 @@ describe("DockerService runtime directories", () => {
 
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toContain("READY:");
-    const record = dockerdRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(dockerdRecordSchema)(
       JSON.parse(await readFile(fixture.dockerdRecord, "utf8")),
     );
     expect(record.argv).toEqual([
@@ -390,7 +391,9 @@ describe("DockerService runtime directories", () => {
       })),
     );
     expect(
-      z.array(z.string()).parse(JSON.parse(await readFile(fixture.dockerRecord, "utf8"))),
+      Schema.decodeUnknownSync(Schema.Array(Schema.String))(
+        JSON.parse(await readFile(fixture.dockerRecord, "utf8")),
+      ),
     ).toEqual(["--host", `unix://${fixture.paths.socket}`, "info"]);
   });
 
@@ -441,7 +444,13 @@ const socket = (fixture: ServiceFixture) =>
   path.join(fixture.paths.execRoot, "containerd", "containerd.sock");
 /** The failed health the service runner prints. */
 const healthOf = (stdout: string) =>
-  z.object({ status: z.literal("failed"), reason: z.string(), output: z.string() }).parse(
+  Schema.decodeUnknownSync(
+    Schema.Struct({
+      status: Schema.Literal("failed"),
+      reason: Schema.String,
+      output: Schema.String,
+    }),
+  )(
     JSON.parse(
       stdout
         .split("\n")
@@ -478,7 +487,7 @@ describe("DockerService with the engine's own containerd and a container at read
     expect(result).toMatchObject({ code: 0, stderr: "" });
     expect(result.stdout).toContain("READY:");
     // dockerd never adopts a containerd it finds: it is told which one.
-    const record = dockerdRecordSchema.parse(
+    const record = Schema.decodeUnknownSync(dockerdRecordSchema)(
       JSON.parse(await readFile(fixture.dockerdRecord, "utf8")),
     );
     expect(record.argv.slice(0, 2)).toEqual(["--containerd", socket(fixture)]);
