@@ -1,10 +1,11 @@
 import dgram from "node:dgram";
 
-import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
-import { BoatTunnelCarrier, makeBoatTunnelCarrierLayer } from "./tunnel-carrier.js";
+import * as BoatTunnelCarrierLayer from "./tunnel-carrier.js";
+import { BoatTunnelCarrier } from "./tunnel-carrier.js";
 
 const cleanups: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
@@ -67,12 +68,18 @@ const startGateway = async () => {
 
 const carrierRuntime = (goneAttempts = 3, replacedHoldOffMs = 400) => {
   const runtime = ManagedRuntime.make(
-    makeBoatTunnelCarrierLayer({
-      reconnectMinMs: 20,
-      reconnectMaxMs: 40,
-      goneAttempts,
-      replacedHoldOffMs,
-    }),
+    BoatTunnelCarrierLayer.layer.pipe(
+      Layer.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({
+            SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
+            SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
+            SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: goneAttempts,
+            SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: replacedHoldOffMs,
+          }),
+        ),
+      ),
+    ),
   );
   cleanups.push(() => runtime.dispose());
   return runtime;
@@ -250,7 +257,7 @@ describe("Boat tunnel carrier", () => {
   it("closes every carrier with its layer", async () => {
     const agent = await startAgent();
     const gateway = await startGateway();
-    const runtime = ManagedRuntime.make(Layer.fresh(makeBoatTunnelCarrierLayer()));
+    const runtime = ManagedRuntime.make(Layer.fresh(BoatTunnelCarrierLayer.layer));
     await runtime.runPromise(
       Effect.flatMap(BoatTunnelCarrier, (carrier) =>
         carrier.ensure({

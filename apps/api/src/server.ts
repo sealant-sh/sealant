@@ -21,7 +21,10 @@ import {
   UntracedProbesLive,
   withSentryTraceFallback,
 } from "@sealant/observability";
-import { gitHubSourceIntegrationLayer } from "@sealant/source-integrations";
+import {
+  GitHubSourceIntegrationConfig,
+  GitHubSourceIntegrationLayer,
+} from "@sealant/source-integrations";
 import {
   InlineByteaArtifactStoreLive,
   PostgresTelemetrySinkLive,
@@ -31,14 +34,15 @@ import { urlForDisplay } from "@sealant/validators/url-for-display";
 import {
   DaemonConnections,
   SealantRuntimeControlLive,
-  boatRunControlLayer,
+  BoatRunControlLayer,
+  BoatRunControlSettings,
   boatProviderFromEnv,
 } from "@sealant/workspaces";
 import { Config, Effect, Layer, Option, Redacted, Runtime, Schema } from "effect";
 import { type HttpServerError, HttpMiddleware, HttpRouter, HttpServerResponse } from "effect/http";
 import type { SqlError } from "effect/sql/SqlError";
 
-import { makeControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
+import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import { InferenceEngineLive } from "./routes/inference/claude-engine.js";
 import { CodexInferenceEngineLive } from "./routes/inference/codex-engine.js";
@@ -127,14 +131,20 @@ const databaseLayer = Layer.merge(ControlPlaneDataAccessLive, workspaceEgressRep
  * This binds GitHub integration capabilities (API + app auth + webhook verification)
  * from process env into an Effect service.
  */
-const sourceIntegrationLayer = gitHubSourceIntegrationLayer({
-  apiBaseUrl: env.GITHUB_API_BASE_URL,
-  ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
-  ...(env.GITHUB_APP_PRIVATE_KEY === undefined ? {} : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
-  ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
-    ? {}
-    : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
-});
+const sourceIntegrationLayer = GitHubSourceIntegrationLayer.layer.pipe(
+  Layer.provide(
+    Layer.succeed(GitHubSourceIntegrationConfig, {
+      apiBaseUrl: env.GITHUB_API_BASE_URL,
+      ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
+      ...(env.GITHUB_APP_PRIVATE_KEY === undefined
+        ? {}
+        : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
+      ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
+        ? {}
+        : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
+    }),
+  ),
+);
 
 /**
  * Request-scoped dependency layer:
@@ -210,8 +220,17 @@ const boatProvider = boatProviderFromEnv(env);
 const boatControlLayer =
   env.SEALANT_CREDENTIALS_KEY === undefined
     ? Layer.empty
-    : boatRunControlLayer(boatProvider === undefined ? {} : { defaultAccount: boatProvider }).pipe(
-        Layer.provide(Layer.mergeAll(databaseClientLayer, credentialCipher)),
+    : BoatRunControlLayer.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            databaseClientLayer,
+            credentialCipher,
+            Layer.succeed(
+              BoatRunControlSettings,
+              boatProvider === undefined ? {} : { defaultAccount: boatProvider },
+            ),
+          ),
+        ),
       );
 
 /**
@@ -254,12 +273,12 @@ export const RequestServicesLayer = Layer.mergeAll(
 /**
  * sealant API layer:
  *
- * `makeControlPlaneHttpApiLayer()` returns the `HttpApiBuilder.layer(...)` layer for our
+ * `ControlPlaneHttpApiLayer` is the `HttpApiBuilder.layer(...)` layer for our
  * contract-first control-plane API implementation, registered against the request
  * router and serving `/openapi.json` derived from the same `HttpApi` contract. Its handlers'
  * request-scoped dependencies are provided with the raw routes' below, in one `provideRequest`.
  */
-const apiLayer = makeControlPlaneHttpApiLayer();
+const apiLayer = ControlPlaneHttpApiLayer;
 
 /**
  * Human docs layer.

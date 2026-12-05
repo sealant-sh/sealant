@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Config, Context, Effect, Layer, Schema } from "effect";
 import { SqlError } from "effect/sql/SqlError";
 
 import { SealantDB } from "../client.js";
@@ -94,16 +94,21 @@ const homeKey = (input: { readonly runId: string; readonly home: string }) =>
   );
 
 /**
- * The repository over a lock wait: a writer waits at most this long for another's write into the
- * same home (each bounded by its own exec timeout), never indefinitely while holding a connection.
+ * How long a writer waits for another's write into the same home (each bounded by its own exec
+ * timeout), never indefinitely while holding a connection. Tests shorten it through a
+ * `ConfigProvider`.
  */
-export const makeWorkspaceCredentialHomeRepoLayer = (options: {
-  readonly lockTimeoutMs: number;
-}): Layer.Layer<WorkspaceCredentialHomeRepo, never, SealantDB> =>
-  Layer.effect(
-    WorkspaceCredentialHomeRepo,
-    Effect.gen(function* () {
+export const WorkspaceCredentialHomeLockTimeoutMs: Config.Config<number> = Config.Int(
+  "SEALANT_CREDENTIAL_HOME_LOCK_TIMEOUT_MS",
+).pipe(Config.withDefault(20_000));
+
+const make: Effect.Effect<
+  WorkspaceCredentialHomeRepoService,
+  Config.ConfigError,
+  SealantDB
+> = Effect.gen(function* () {
       const db = yield* SealantDB;
+      const lockTimeoutMs = yield* WorkspaceCredentialHomeLockTimeoutMs;
 
       function withLockedHome<A, E, R>(
         input: { readonly runId: string; readonly home: string },
@@ -130,7 +135,7 @@ export const makeWorkspaceCredentialHomeRepoLayer = (options: {
             yield* Effect.addFinalizer(() => execute("set lock_timeout = 0").pipe(Effect.orDie));
             yield* Effect.acquireRelease(
               execute(
-                `set lock_timeout = '${Math.max(1, Math.round(options.lockTimeoutMs))}ms'`,
+                `set lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`,
               ).pipe(
                 Effect.andThen(
                   execute("select pg_advisory_lock(hashtextextended($1, 0))", [lockKey]),
@@ -221,11 +226,10 @@ export const makeWorkspaceCredentialHomeRepoLayer = (options: {
               .orderBy(workspaceCredentialHomes.createdAt, workspaceCredentialHomes.home),
           ),
       } satisfies WorkspaceCredentialHomeRepoService;
-    }),
-  );
+    });
 
 export const WorkspaceCredentialHomeRepoLive: Layer.Layer<
   WorkspaceCredentialHomeRepo,
-  never,
+  Config.ConfigError,
   SealantDB
-> = makeWorkspaceCredentialHomeRepoLayer({ lockTimeoutMs: 20_000 });
+> = Layer.effect(WorkspaceCredentialHomeRepo, make);

@@ -5,12 +5,8 @@ import { provisionClaudeKeyDir, removeClaudeConfigDir } from "@sealant/credentia
 import { Context, Effect, Exit, Layer, Schema, Scope } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import {
-  claudeEngineLayer,
-  InferenceEngine,
-  type ClaudeEngineOptions,
-  type InferenceStartInput,
-} from "./claude-engine.js";
+import { InferenceEngine, type InferenceStartInput } from "./claude-engine.js";
+import { claudeEngineFor, type ClaudeEngineTestOptions } from "./engines.fixture.js";
 import { openExchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
 
@@ -56,29 +52,29 @@ const keyStart = (
   };
 };
 
-const start = (input: InferenceStartInput, options?: ClaudeEngineOptions) =>
+const start = (input: InferenceStartInput, options?: ClaudeEngineTestOptions) =>
   Effect.runPromise(
     Effect.flatMap(InferenceEngine, (engine) => engine.start(input)).pipe(
-      Effect.provide(claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl, ...options })),
+      Effect.provide(claudeEngineFor({ anthropicBaseUrl: fake.baseUrl, ...options })),
     ),
   );
 
 const searchTool = { name: "search", inputSchema: { type: "object" } };
 
 /** Builds the engine into a scope the test closes itself. */
-const buildEngine = (options: ClaudeEngineOptions) =>
+const buildEngine = (options: ClaudeEngineTestOptions) =>
   Effect.runSync(
     Effect.gen(function* () {
       const scope = yield* Scope.make();
       const context = yield* Layer.buildWithScope(
-        claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl, ...options }),
+        claudeEngineFor({ anthropicBaseUrl: fake.baseUrl, ...options }),
         scope,
       );
       return { scope, engine: Context.get(context, InferenceEngine) };
     }),
   );
 
-const refusingQuery: NonNullable<ClaudeEngineOptions["query"]> = () => {
+const refusingQuery: NonNullable<ClaudeEngineTestOptions["query"]> = () => {
   throw new Error("the SDK refused its options");
 };
 
@@ -225,7 +221,7 @@ describe("claude engine environment", () => {
       HTTPS_PROXY: "http://proxy.invalid:3128",
     });
     let env: Record<string, string | undefined> | undefined;
-    const capturing: NonNullable<ClaudeEngineOptions["query"]> = (params) => {
+    const capturing: NonNullable<ClaudeEngineTestOptions["query"]> = (params) => {
       env = params.options?.env;
       throw new Error("captured");
     };
@@ -253,7 +249,7 @@ describe("claude engine environment", () => {
     });
     try {
       let capturedPath: string | undefined;
-      const capturing: NonNullable<ClaudeEngineOptions["query"]> = (params) => {
+      const capturing: NonNullable<ClaudeEngineTestOptions["query"]> = (params) => {
         capturedPath = params.options?.pathToClaudeCodeExecutable;
         throw new Error("captured");
       };

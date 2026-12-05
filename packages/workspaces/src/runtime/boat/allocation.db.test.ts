@@ -131,7 +131,8 @@ import {
   selectRuntimeAdapter,
   type RuntimeAdapterLifecycle,
 } from "../runtime-adapter.js";
-import { boatRunControlLayer } from "./account-control.js";
+import * as BoatRunControlLayer from "./account-control.js";
+import { BoatRunControlSettings } from "./account-control.js";
 import {
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
   BOAT_INSPECT_READ_MS,
@@ -2084,13 +2085,21 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         const scope = await execute(Scope.make());
         const built = await execute(
           Layer.buildWithScope(
-            boatRunControlLayer({
-              defaultAccount: {
-                deploymentId: "test",
-                credential: secret("test-provider-key-local-only"),
-              },
-              clientFor: () => ({ ok: true, value: s.api }),
-            }).pipe(Layer.provide(Layer.mergeAll(Layer.succeed(SealantDB, s.db), cipherLayer))),
+            BoatRunControlLayer.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(SealantDB, s.db),
+                  cipherLayer,
+                  Layer.succeed(BoatRunControlSettings, {
+                    defaultAccount: {
+                      deploymentId: "test",
+                      credential: secret("test-provider-key-local-only"),
+                    },
+                    clientFor: () => ({ ok: true, value: s.api }),
+                  }),
+                ),
+              ),
+            ),
             scope,
           ),
         );

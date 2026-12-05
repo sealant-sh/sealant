@@ -34,7 +34,6 @@ import { TelemetryIngester } from "@sealant/telemetry";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTarget,
-  type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
 import {
   Cause,
@@ -49,6 +48,8 @@ import {
   type Scope,
   Stream,
 } from "effect";
+
+import { WorkspaceAssembly } from "./workspaces.js";
 
 /** How long a lease holds without a renewal, how often its holder renews it, and the sweep's pace. */
 export const LEASE_TTL_MILLIS = 30_000;
@@ -84,33 +85,39 @@ export class RunTargets extends Context.Service<
   }
 >()("@sealant/worker/workers/telemetry-ingest/RunTargets") {}
 
-/** Run targets from the workspace's latest runtime instance, reached with `options`. */
-export const layerRunTargets = (
-  options: SealantTargetDerivationOptions,
-): Layer.Layer<RunTargets, never, WorkspaceRepo | WorkspaceRuntimeInstanceRepo> =>
-  Layer.effect(
-    RunTargets,
-    Effect.gen(function* () {
-      const workspaces = yield* WorkspaceRepo;
-      const instances = yield* WorkspaceRuntimeInstanceRepo;
-      const resolve = Effect.fn("sealant.telemetry.resolve_run_target")(function* (
-        run: RecordedRun,
-      ) {
-        const workspace = yield* workspaces.getWorkspaceById(run.workspaceId);
-        if (workspace === undefined || workspace.latestRunId === null) return Option.none();
-        const instance = yield* instances.getRuntimeInstanceByRunId(workspace.latestRunId);
-        if (instance === undefined || instance.status !== "ready") return Option.none();
-        const target = sealantTargetForRuntimeInstance(instance, options);
-        if (target === undefined) {
-          yield* Effect.logWarning(
-            "no control target for a ready runtime instance; the run is not recorded",
-          ).pipe(Effect.annotateLogs({ runId: run.id, adapter: instance.adapter }));
-        }
-        return Option.fromUndefinedOr(target);
-      });
-      return RunTargets.of({ resolve });
-    }),
-  );
+/**
+ * Run targets from the workspace's latest runtime instance, reached with the assembly's exec target
+ * options (Boat's control relay included).
+ */
+const makeRunTargets: Effect.Effect<
+  RunTargets["Service"],
+  never,
+  WorkspaceAssembly | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
+> = Effect.gen(function* () {
+  const { targetOptions } = yield* WorkspaceAssembly;
+  const workspaces = yield* WorkspaceRepo;
+  const instances = yield* WorkspaceRuntimeInstanceRepo;
+  const resolve = Effect.fn("sealant.telemetry.resolve_run_target")(function* (run: RecordedRun) {
+    const workspace = yield* workspaces.getWorkspaceById(run.workspaceId);
+    if (workspace === undefined || workspace.latestRunId === null) return Option.none();
+    const instance = yield* instances.getRuntimeInstanceByRunId(workspace.latestRunId);
+    if (instance === undefined || instance.status !== "ready") return Option.none();
+    const target = sealantTargetForRuntimeInstance(instance, targetOptions);
+    if (target === undefined) {
+      yield* Effect.logWarning(
+        "no control target for a ready runtime instance; the run is not recorded",
+      ).pipe(Effect.annotateLogs({ runId: run.id, adapter: instance.adapter }));
+    }
+    return Option.fromUndefinedOr(target);
+  });
+  return RunTargets.of({ resolve });
+});
+
+export const layerRunTargets: Layer.Layer<
+  RunTargets,
+  never,
+  WorkspaceAssembly | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
+> = Layer.effect(RunTargets, makeRunTargets);
 
 export const make: Effect.Effect<
   void,

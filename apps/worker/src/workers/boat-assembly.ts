@@ -43,7 +43,8 @@ import {
   boatControlMaterialLayer,
   boatConvergenceWorkerLayer,
   readBoatInstallNames,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   boatProviderFromEnv,
   boatReadinessWorkerLayer,
   boatRemovalWorkerLayer,
@@ -59,7 +60,7 @@ import {
   installWalletApi,
   loadPackagedRuntime,
   NativeCatalogError,
-  makeBoatTunnelCarrierLayer,
+  BoatTunnelCarrierLayer,
   openStoredBoatKey,
   refreshBoatKeyReports,
   sweepBoatKeyProofs,
@@ -91,7 +92,17 @@ import {
   type ResourceRuntime,
   type ResourceSubnets,
 } from "@sealant/workspaces";
-import { Context, Duration, Effect, Layer, LayerMap, Option, Result, Schema } from "effect";
+import {
+  type Config,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  LayerMap,
+  Option,
+  Result,
+  Schema,
+} from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
 import * as ResourceHostModule from "./resource-host.js";
@@ -580,11 +591,16 @@ const catalogLayer = (accounts: BoatAccountsShape, key: string) =>
           cause,
         }),
     });
-    return boatNativeCatalogLayer({
-      deploymentId: provider.deploymentId,
-      builder,
-      wallet,
-    });
+    // Fresh already: the catalogs map builds each key with `Layer.fresh`.
+    return BoatNativeCatalogLayer.layer.pipe(
+      Layer.provide(
+        Layer.succeed(BoatNativeCatalogTarget, {
+          deploymentId: provider.deploymentId,
+          builder,
+          wallet,
+        }),
+      ),
+    );
   });
 
 /**
@@ -840,11 +856,17 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
             : Effect.asVoid(service.reconcilePublication(publicationId)),
         ).pipe(
           Effect.provide(
-            boatNativeCatalogLayer({
-              deploymentId,
-              builder,
-              wallet: { build: publicationId },
-            }),
+            Layer.fresh(
+              BoatNativeCatalogLayer.layer.pipe(
+                Layer.provide(
+                  Layer.succeed(BoatNativeCatalogTarget, {
+                    deploymentId,
+                    builder,
+                    wallet: { build: publicationId },
+                  }),
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -1739,55 +1761,69 @@ export class BoatWorker extends Context.Service<BoatWorker, Option.Option<BoatAs
  */
 const BoatInfrastructure = Layer.mergeAll(
   AssemblyRepos,
-  makeBoatTunnelCarrierLayer({ log: (message) => console.log(message) }),
+  BoatTunnelCarrierLayer.layer,
 );
 
 /**
- * Boat on a worker's graph from `input`: its settings read once, then the assembly over the maps of
- * each account's owners and catalogs. What depends on Boat (the workspace assembly, and so every
- * consumer and sweep) is released first; the maps release every account's owners and catalogs,
- * then the tunnel carrier and the repositories go, and the database and observers only after.
+ * What a worker's Boat is built from: its settings and resource host in production
+ * ({@link layer}), a test's fakes in a test.
  */
-export const layerFor = (
-  input: BoatAssemblyInput,
-): Layer.Layer<BoatWorker, BoatAssemblyError, BoatAssemblyRequirements> =>
-  Layer.unwrap(
-    makeBoatAccounts(input).pipe(
-      Effect.map(
-        (settings): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
-          Option.match(settings, {
-            onNone: () => Layer.succeed(BoatWorker, Option.none()),
-            onSome: (accounts) =>
-              Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
-                Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
-                Layer.provide(Layer.succeed(BoatAccounts, accounts)),
-              ),
-          }),
-      ),
-    ),
-  ).pipe(Layer.provide(BoatInfrastructure));
+export class BoatAssemblyInputs extends Context.Service<BoatAssemblyInputs, BoatAssemblyInput>()(
+  "@sealant/worker/workers/boat-assembly/BoatAssemblyInputs",
+) {}
 
-/** Boat on the worker's graph, from the worker's settings and resource host. */
+/**
+ * Boat on a worker's graph from its {@link BoatAssemblyInputs}: its settings read once, then the
+ * assembly over the maps of each account's owners and catalogs. What depends on Boat (the
+ * workspace assembly, and so every consumer and sweep) is released first; the maps release every
+ * account's owners and catalogs, then the tunnel carrier and the repositories go, and the database
+ * and observers only after.
+ */
 export const layerNoDeps: Layer.Layer<
   BoatWorker,
-  BoatAssemblyError,
-  WorkerSettings | ResourceHost | BoatAssemblyRequirements
+  BoatAssemblyError | Config.ConfigError,
+  BoatAssemblyRequirements | BoatAssemblyInputs
 > = Layer.unwrap(
   Effect.gen(function* () {
-    const env = yield* WorkerSettings;
-    const docker = Option.getOrUndefined(yield* ResourceHost);
-    const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
-    return layerFor({
-      env,
-      docker,
-      ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
-    });
+    const input = yield* BoatAssemblyInputs;
+    const settings = yield* makeBoatAccounts(input);
+    return Option.match(
+      settings,
+      {
+        onNone: (): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+          Layer.succeed(BoatWorker, Option.none()),
+        onSome: (accounts): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+          Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
+            Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
+            Layer.provide(Layer.succeed(BoatAccounts, accounts)),
+          ),
+      },
+    );
   }),
-);
+).pipe(Layer.provide(BoatInfrastructure));
 
-/** Boat over the worker's resource host, the one the workspace assembly provides too. */
+/** The production inputs: the worker's settings, its resource host and its daemons' telemetry. */
+const WorkerInputs: Layer.Layer<BoatAssemblyInputs, never, WorkerSettings | ResourceHost> =
+  Layer.effect(
+    BoatAssemblyInputs,
+    Effect.gen(function* () {
+      const env = yield* WorkerSettings;
+      const docker = Option.getOrUndefined(yield* ResourceHost);
+      const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
+      return {
+        env,
+        docker,
+        ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
+      };
+    }),
+  );
+
+/**
+ * Boat on the worker's graph, from the worker's settings and its resource host, the one the
+ * workspace assembly provides too.
+ */
 export const layer: Layer.Layer<
   BoatWorker,
-  BoatAssemblyError,
+  BoatAssemblyError | Config.ConfigError,
   WorkerSettings | ResourceInstanceRepo | BoatAssemblyRequirements
-> = layerNoDeps.pipe(Layer.provide(ResourceHostModule.layer));
+> = layerNoDeps.pipe(Layer.provide(WorkerInputs), Layer.provide(ResourceHostModule.layer));

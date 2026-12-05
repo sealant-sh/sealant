@@ -21,7 +21,8 @@ import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer, ManagedRuntime } from "effect";
 
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
-import { BoatNativeCatalog, boatNativeCatalogLayer } from "../images/boat/catalog.js";
+import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
+import { BoatNativeCatalog, BoatNativeCatalogTarget } from "../images/boat/catalog.js";
 import type { BoatApi } from "../runtime/boat/api.js";
 import {
   BoatProofError,
@@ -49,14 +50,19 @@ export const makeBoatProofCore = (input: {
     WorkspaceBuildJobRepoLive,
     WorkspaceRuntimeInstanceRepoLive,
   ).pipe(Layer.provide(DB));
-  const Catalog = boatNativeCatalogLayer({
-    deploymentId: input.config.deploymentId,
-    builder: new BoatSnapshotBuilder({
-      api: input.api,
-      owner: input.builderOwner,
-      journalDirectory: input.journalDirectory,
-    }),
-  }).pipe(Layer.provide(DB));
+  const Catalog = BoatNativeCatalogLayer.layer.pipe(
+    Layer.provide([
+      DB,
+      Layer.succeed(BoatNativeCatalogTarget, {
+        deploymentId: input.config.deploymentId,
+        builder: new BoatSnapshotBuilder({
+          api: input.api,
+          owner: input.builderOwner,
+          journalDirectory: input.journalDirectory,
+        }),
+      }),
+    ]),
+  );
   const runtime = ManagedRuntime.make(Layer.merge(Repos, Catalog));
   const publication = (publicationId: string) =>
     Effect.gen(function* () {

@@ -1,6 +1,12 @@
 import { CredentialCipher } from "@sealant/credentials";
-import { BoatAccountRepoLive, BoatRunRepo, BoatRunRepoLive, SealantDB } from "@sealant/db";
-import { Context, Effect, Layer, RcMap } from "effect";
+import {
+  type BoatAccountRepo,
+  BoatAccountRepoLive,
+  BoatRunRepo,
+  BoatRunRepoLive,
+  SealantDB,
+} from "@sealant/db";
+import { Context, Effect, Layer, RcMap, type Scope } from "effect";
 
 import { runtimeCall } from "../runtime-call.js";
 import { boatAccountControl } from "./account-router.js";
@@ -38,16 +44,31 @@ const ACCOUNT_IDLE_TTL = "30 minutes";
  * wallet, `installBoatApi`), and the deployment its env names; without one, the install's stored
  * name, the worker's too. An install with no env key still opens its stored accounts' runs.
  */
-export const boatRunControlLayer = (options: {
+export interface BoatRunControlSettingsShape {
   readonly defaultAccount?: {
     readonly deploymentId: string | undefined;
     readonly credential: BoatSecret;
   };
   readonly clientFor?: BoatClientFactory;
-}): Layer.Layer<BoatRunControl, never, SealantDB | CredentialCipher> =>
-  Layer.effect(
-    BoatRunControl,
-    Effect.gen(function* () {
+}
+
+/** The install's env account for {@link layer}, provided by the process root that read its env. */
+export class BoatRunControlSettings extends Context.Service<
+  BoatRunControlSettings,
+  BoatRunControlSettingsShape
+>()("@sealant/workspaces/runtime/boat/account-control/BoatRunControlSettings") {}
+
+const make: Effect.Effect<
+  BoatRunControl["Service"],
+  never,
+  | SealantDB
+  | CredentialCipher
+  | BoatRunRepo
+  | BoatAccountRepo
+  | BoatRunControlSettings
+  | Scope.Scope
+> = Effect.gen(function* () {
+      const options = yield* BoatRunControlSettings;
       const db = yield* SealantDB;
       const cipher = yield* CredentialCipher;
       const runs = yield* BoatRunRepo;
@@ -127,5 +148,16 @@ export const boatRunControlLayer = (options: {
             ),
           ),
       );
-    }),
-  ).pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatAccountRepoLive)));
+  });
+
+export const layerNoDeps: Layer.Layer<
+  BoatRunControl,
+  never,
+  SealantDB | CredentialCipher | BoatRunRepo | BoatAccountRepo | BoatRunControlSettings
+> = Layer.effect(BoatRunControl, make);
+
+export const layer: Layer.Layer<
+  BoatRunControl,
+  never,
+  SealantDB | CredentialCipher | BoatRunControlSettings
+> = layerNoDeps.pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatAccountRepoLive)));

@@ -38,9 +38,10 @@ import { nativeBuilderFixture } from "./builder.fixture.js";
 import {
   BoatNativeCatalog,
   NativeCatalogError,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   type BoatNativeCatalogService,
 } from "./catalog.js";
+import * as BoatNativeCatalogLayer from "./catalog.js";
 
 const databaseUrl = process.env.SEALANT_BOAT_CATALOG_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;
@@ -113,8 +114,11 @@ const throughCatalog = <A, E>(
     return yield* run(catalog);
   }).pipe(
     Effect.provide(
-      boatNativeCatalogLayer({ builder: fixture.builder, deploymentId }).pipe(
-        Layer.provide(Layer.succeed(SealantDB, db)),
+      BoatNativeCatalogLayer.layer.pipe(
+        Layer.provide([
+          Layer.succeed(SealantDB, db),
+          Layer.succeed(BoatNativeCatalogTarget, { builder: fixture.builder, deploymentId }),
+        ]),
       ),
     ),
   );

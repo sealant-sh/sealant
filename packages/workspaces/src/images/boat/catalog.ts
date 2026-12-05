@@ -138,7 +138,10 @@ export class BoatNativeCatalog extends Context.Service<
   BoatNativeCatalogService
 >()("@sealant/workspaces/images/boat/BoatNativeCatalog") {}
 
-/** The composition root supplies a private builder and deployment identity, without ambient config. */
+/**
+ * Which catalog this is: its deployment, its private builder and the wallet the builder names. The
+ * code that opens a catalog provides it with `Layer.succeed`, without ambient config.
+ */
 export interface BoatNativeCatalogOptions {
   readonly deploymentId: string;
   readonly builder: IBoatSnapshotBuilder;
@@ -152,6 +155,12 @@ export interface BoatNativeCatalogOptions {
    */
   readonly wallet?: string | null | { readonly build: string };
 }
+
+/** The catalog's {@link BoatNativeCatalogOptions}, provided by whoever opens the catalog. */
+export class BoatNativeCatalogTarget extends Context.Service<
+  BoatNativeCatalogTarget,
+  BoatNativeCatalogOptions
+>()("@sealant/workspaces/images/boat/catalog/BoatNativeCatalogTarget") {}
 
 const claimMs = 30 * 60 * 1000;
 /** Workspaces read per page, and pages at most, when retention reads what is still wanted. */
@@ -226,11 +235,13 @@ const logQuarantine = (id: string, reason: string, identity: NativeIdentityMisma
         )
       : Effect.void;
 
-const make = (
-  options: BoatNativeCatalogOptions,
-): Effect.Effect<BoatNativeCatalog["Service"], never, NativePublicationRepo> =>
-  Effect.gen(function* () {
+const make: Effect.Effect<
+  BoatNativeCatalog["Service"],
+  never,
+  NativePublicationRepo | BoatNativeCatalogTarget
+> = Effect.gen(function* () {
     const repo = yield* NativePublicationRepo;
+    const options = yield* BoatNativeCatalogTarget;
     const builder = options.builder;
     /** Whether the publication is recorded in the wallet this catalog's builder names. */
     const wallet = options.wallet;
@@ -681,12 +692,16 @@ const make = (
     });
   });
 
-export const boatNativeCatalogLayerNoDeps = (
-  options: BoatNativeCatalogOptions,
-): Layer.Layer<BoatNativeCatalog, never, NativePublicationRepo> =>
-  Layer.effect(BoatNativeCatalog, make(options));
-/** Own the repository implementation and leave SQL infrastructure to the composition root. */
-export const boatNativeCatalogLayer = (
-  options: BoatNativeCatalogOptions,
-): Layer.Layer<BoatNativeCatalog, never, SealantDB> =>
-  boatNativeCatalogLayerNoDeps(options).pipe(Layer.provide(NativePublicationRepoLive));
+export const layerNoDeps: Layer.Layer<
+  BoatNativeCatalog,
+  never,
+  NativePublicationRepo | BoatNativeCatalogTarget
+> = Layer.effect(BoatNativeCatalog, make);
+
+/**
+ * Owns the repository implementation and leaves SQL infrastructure to the composition root. A
+ * caller opening one catalog per target builds it with `Layer.fresh`, so no memo map hands one
+ * target's catalog (and its repository) to another.
+ */
+export const layer: Layer.Layer<BoatNativeCatalog, never, SealantDB | BoatNativeCatalogTarget> =
+  layerNoDeps.pipe(Layer.provide(NativePublicationRepoLive));

@@ -210,7 +210,6 @@ export {
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoError,
   WorkspaceCredentialHomeRepoLive,
-  makeWorkspaceCredentialHomeRepoLayer,
   type WorkspaceCredentialHomeOutcome,
   type WorkspaceCredentialHomeRepoService,
 } from "./repositories/workspace-credential-homes.js";

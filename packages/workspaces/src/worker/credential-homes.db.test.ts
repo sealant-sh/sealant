@@ -15,7 +15,6 @@ import {
   CredentialPlacementRepoLive,
   type DB,
   makeSealantDBs,
-  makeWorkspaceCredentialHomeRepoLayer,
   SealantDB,
   user,
   workspaceAttempts,
@@ -26,7 +25,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
 } from "@sealant/db";
-import { Deferred, Effect, Fiber, Layer } from "effect";
+import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /** Every database handle this file opens, closed once its tests are done. */
@@ -131,8 +130,13 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
   it("answers busy, retryably, when another write holds the home past the wait", async () => {
     const runId = await launch("ready");
     const home = "/home/m4busy000";
-    const quick = makeWorkspaceCredentialHomeRepoLayer({ lockTimeoutMs: 200 }).pipe(
-      Layer.provide(Layer.succeed(SealantDB, db)),
+    const quick = WorkspaceCredentialHomeRepoLive.pipe(
+      Layer.provide([
+        Layer.succeed(SealantDB, db),
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ SEALANT_CREDENTIAL_HOME_LOCK_TIMEOUT_MS: 200 }),
+        ),
+      ]),
     );
     const outcome = await run(
       Effect.gen(function* () {

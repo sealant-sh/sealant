@@ -46,10 +46,12 @@ import { nativeBuilderFixture } from "../images/boat/builder.fixture.js";
 import type { IBoatSnapshotBuilder } from "../images/boat/builder.js";
 import {
   BoatNativeCatalog,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   NativeCatalogError,
 } from "../images/boat/catalog.js";
-import { BoatImageInspection, boatImageInspectionLayer } from "../images/boat/inspection.js";
+import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
+import * as BoatImageInspectionLayer from "../images/boat/inspection.js";
+import { BoatImageInspection, BoatInspectionBundle } from "../images/boat/inspection.js";
 import { boatProofConfigSchema } from "../operator/boat-live-check.js";
 import { makeBoatProofCore } from "../operator/boat-proof-core.js";
 import type { RegistryClient } from "../registry/client.js";
@@ -112,8 +114,11 @@ const setup = async (
   const catalog = await Effect.runPromise(
     BoatNativeCatalog.pipe(
       Effect.provide(
-        boatNativeCatalogLayer({ deploymentId: owner, builder }).pipe(
-          Layer.provide(Layer.succeed(SealantDB, db)),
+        BoatNativeCatalogLayer.layer.pipe(
+          Layer.provide([
+            Layer.succeed(SealantDB, db),
+            Layer.succeed(BoatNativeCatalogTarget, { deploymentId: owner, builder }),
+          ]),
         ),
       ),
     ),
@@ -726,7 +731,11 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     const s = await setup();
     const inspected = await Effect.runPromise(
       Effect.flatMap(BoatImageInspection, (inspector) => inspector.plan(s.spec)).pipe(
-        Effect.provide(boatImageInspectionLayer(s.fixture.bundle)),
+        Effect.provide(
+          BoatImageInspectionLayer.layer.pipe(
+            Layer.provide(Layer.succeed(BoatInspectionBundle, s.fixture.bundle)),
+          ),
+        ),
       ),
     );
     const planned = await s.fixture.builder.plan(s.spec);

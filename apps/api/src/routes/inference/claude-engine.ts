@@ -34,7 +34,17 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import type { EndpointUrl } from "@sealant/api-contracts";
 import { resolveClaudeCodeExecutable } from "@sealant/credentials";
-import { Cause, Context, Duration, Effect, Layer, Predicate, Schedule, type Scope } from "effect";
+import {
+  Cause,
+  Config,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Predicate,
+  Schedule,
+  type Scope,
+} from "effect";
 
 import type { Exchange } from "./exchange.js";
 import {
@@ -272,27 +282,47 @@ const runSessionEnd = (onSessionEnd: (() => Promise<void>) | undefined): void =>
   });
 };
 
-export interface ClaudeEngineOptions {
-  readonly query?: typeof query;
+/**
+ * How the engine reaches Claude. Production uses the Agent SDK's `query` and the login's own
+ * endpoint; tests swap in a fake `query` or send the CLI to a fake Anthropic API.
+ */
+export interface ClaudeEngineDriverShape {
+  readonly query: typeof query;
   /** Tests only: the fake Anthropic API the CLI is sent to, unless the login has an endpoint. */
   readonly anthropicBaseUrl?: string;
-  readonly turnTimeoutMs?: number;
-  readonly sessionIdleTtlMs?: number;
-  readonly sweepIntervalMs?: number;
 }
+
+export const ClaudeEngineDriver = Context.Reference<ClaudeEngineDriverShape>(
+  "@sealant/api/routes/inference/claude-engine/ClaudeEngineDriver",
+  { defaultValue: () => ({ query }) },
+);
+
+/** The engine's timings, with production defaults; tests shorten them through a `ConfigProvider`. */
+export const ClaudeEngineConfig: Config.Config<{
+  readonly turnTimeoutMs: number;
+  readonly sessionIdleTtlMs: number;
+  readonly sweepIntervalMs: number;
+}> = Config.all({
+  turnTimeoutMs: Config.Int("SEALANT_INFERENCE_TURN_TIMEOUT_MS").pipe(
+    Config.withDefault(TURN_TIMEOUT_MS),
+  ),
+  sessionIdleTtlMs: Config.Int("SEALANT_INFERENCE_SESSION_IDLE_TTL_MS").pipe(
+    Config.withDefault(SESSION_IDLE_TTL_MS),
+  ),
+  sweepIntervalMs: Config.Int("SEALANT_INFERENCE_SWEEP_INTERVAL_MS").pipe(
+    Config.withDefault(SWEEP_INTERVAL_MS),
+  ),
+});
 
 /**
  * Builds the engine in the caller's scope: the idle sweeper runs as a fiber of that scope, and
  * closing the scope ends every exchange still open (its CLI closed, its end-of-session hook run).
  */
-const makeClaudeEngine = (
-  options: ClaudeEngineOptions = {},
-): Effect.Effect<InferenceEngineService, never, Scope.Scope> =>
-  Effect.gen(function* () {
-    const runQuery = options.query ?? query;
-    const turnTimeoutMs = options.turnTimeoutMs ?? TURN_TIMEOUT_MS;
-    const sessionIdleTtlMs = options.sessionIdleTtlMs ?? SESSION_IDLE_TTL_MS;
-    const sweepIntervalMs = options.sweepIntervalMs ?? SWEEP_INTERVAL_MS;
+const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scope> = Effect.gen(
+  function* () {
+    const options = yield* ClaudeEngineDriver;
+    const runQuery = options.query;
+    const { turnTimeoutMs, sessionIdleTtlMs, sweepIntervalMs } = yield* ClaudeEngineConfig;
     const sessions = new Map<string, LiveSession>();
 
     const dropSession = (id: string): void => {
@@ -561,9 +591,10 @@ const makeClaudeEngine = (
             ),
         }),
     };
-  });
+  },
+);
 
-export const claudeEngineLayer = (options?: ClaudeEngineOptions): Layer.Layer<InferenceEngine> =>
-  Layer.effect(InferenceEngine, makeClaudeEngine(options));
-
-export const InferenceEngineLive: Layer.Layer<InferenceEngine> = claudeEngineLayer();
+export const InferenceEngineLive: Layer.Layer<InferenceEngine, Config.ConfigError> = Layer.effect(
+  InferenceEngine,
+  make,
+);

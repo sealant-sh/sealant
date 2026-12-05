@@ -45,12 +45,9 @@ import type {
   InferenceEngineTurn,
   InferenceStartInput,
 } from "./claude-engine.js";
-import { claudeEngineLayer, InferenceEngine, InferenceEngineError } from "./claude-engine.js";
-import {
-  CodexInferenceEngine,
-  codexEngineLayer,
-  type CodexInferenceStartInput,
-} from "./codex-engine.js";
+import { InferenceEngine, InferenceEngineError } from "./claude-engine.js";
+import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
 import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";
@@ -1075,7 +1072,7 @@ describe("inference.module on a Claude key, against the real CLI", () => {
     fake = await startFakeAnthropic();
     engineScope = Effect.runSync(Scope.make());
     const realEngine = Effect.runSync(
-      Layer.buildWithScope(claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl }), engineScope).pipe(
+      Layer.buildWithScope(claudeEngineFor({ anthropicBaseUrl: fake.baseUrl }), engineScope).pipe(
         Effect.map((context) => Context.get(context, InferenceEngine)),
       ),
     );
@@ -1330,7 +1327,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
       const accounts = gatewayAccounts(onEndpoint("claude", gateway.baseUrl));
       const layer = Layer.mergeAll(
         makeLayers({ accounts }).layer,
-        claudeEngineLayer({ anthropicBaseUrl: anthropic.baseUrl }),
+        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
       gateway.reply({ type: "text", text: "answered by the gateway" });
 
@@ -1363,7 +1360,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
       const accounts = gatewayAccounts(onEndpoint("codex", gateway.baseUrl));
       const layer = Layer.mergeAll(
         makeLayers({ accounts }).layer,
-        codexEngineLayer({ timeoutMs: 60_000 }),
+        codexEngineFor({ timeoutMs: 60_000 }),
       );
 
       const answer = await run(
@@ -1390,7 +1387,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const layer = Layer.mergeAll(
         makeLayers({ accounts: gatewayAccounts(onEndpoint("claude", gateway.baseUrl)) }).layer,
-        claudeEngineLayer({ anthropicBaseUrl: anthropic.baseUrl }),
+        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
       gateway.reply({
         type: "status",
@@ -1418,7 +1415,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const layer = Layer.mergeAll(
         makeLayers({ accounts: gatewayAccounts(onEndpoint("codex", gateway.baseUrl)) }).layer,
-        codexEngineLayer({ timeoutMs: 60_000 }),
+        codexEngineFor({ timeoutMs: 60_000 }),
       );
 
       const refused = await runFlipped(

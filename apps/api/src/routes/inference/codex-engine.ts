@@ -32,7 +32,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { EndpointUrl } from "@sealant/api-contracts";
-import { Context, Effect, Layer, Predicate } from "effect";
+import { Config, Context, Effect, Layer, Predicate } from "effect";
 
 import { InferenceEngineError, type InferenceEngineTurn } from "./claude-engine.js";
 import { extractJson, providerCliEnv, soundsLikeAuthFailure } from "./support.js";
@@ -393,26 +393,32 @@ const toEngineError = (error: unknown, redact: (text: string) => string): Infere
 };
 
 /**
- * Build the live layer. `command` overrides the spawned executable + leading args and `timeoutMs`
- * the exchange deadline (tests inject a fixture script and a short deadline); the defaults
- * resolve the pinned `@openai/codex` launcher and the production timeout.
+ * The executable and leading args an exchange spawns. Absent (production), the pinned
+ * `@openai/codex` launcher, resolved per exchange; tests run a fixture script.
  */
-export const codexEngineLayer = (options?: {
-  readonly command?: readonly string[];
-  readonly timeoutMs?: number;
-}): Layer.Layer<CodexInferenceEngine> =>
-  Layer.succeed(CodexInferenceEngine, {
-    start: (input) =>
-      Effect.tryPromise({
-        try: (signal) =>
-          startExchange(
-            input,
-            options?.command ?? defaultCommand(),
-            options?.timeoutMs ?? EXCHANGE_TIMEOUT_MS,
-            signal,
-          ),
-        catch: (error) => toEngineError(error, input.redact),
-      }),
-  });
+export const CodexEngineCommand = Context.Reference<readonly string[] | undefined>(
+  "@sealant/api/routes/inference/codex-engine/CodexEngineCommand",
+  { defaultValue: () => undefined },
+);
 
-export const CodexInferenceEngineLive: Layer.Layer<CodexInferenceEngine> = codexEngineLayer();
+/** An exchange's deadline; tests shorten it through a `ConfigProvider`. */
+export const CodexEngineTimeoutMs: Config.Config<number> = Config.Int(
+  "SEALANT_CODEX_ENGINE_TIMEOUT_MS",
+).pipe(Config.withDefault(EXCHANGE_TIMEOUT_MS));
+
+const make: Effect.Effect<CodexInferenceEngine["Service"], Config.ConfigError> = Effect.gen(
+  function* () {
+    const command = yield* CodexEngineCommand;
+    const timeoutMs = yield* CodexEngineTimeoutMs;
+    return CodexInferenceEngine.of({
+      start: (input) =>
+        Effect.tryPromise({
+          try: (signal) => startExchange(input, command ?? defaultCommand(), timeoutMs, signal),
+          catch: (error) => toEngineError(error, input.redact),
+        }),
+    });
+  },
+);
+
+export const CodexInferenceEngineLive: Layer.Layer<CodexInferenceEngine, Config.ConfigError> =
+  Layer.effect(CodexInferenceEngine, make);

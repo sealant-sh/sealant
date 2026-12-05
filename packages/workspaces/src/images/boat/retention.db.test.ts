@@ -47,9 +47,10 @@ import { BoatSnapshotBuilder, type IBoatSnapshotBuilder } from "./builder.js";
 import {
   BoatNativeCatalog,
   NativeCatalogError,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   type BoatNativeCatalogService,
 } from "./catalog.js";
+import * as BoatNativeCatalogLayer from "./catalog.js";
 import { createNativeRecipe } from "./recipe.js";
 import { NativeBuildError, VerifiedRuntimeBundle } from "./runtime-bundle.js";
 
@@ -246,7 +247,12 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
           reconcileBuild: (ownership, expected) => builder.reconcileBuild(ownership, expected),
         };
         const runtime = ManagedRuntime.make(
-          boatNativeCatalogLayer({ deploymentId, builder: wrapped }).pipe(Layer.provide(Db)),
+          BoatNativeCatalogLayer.layer.pipe(
+            Layer.provide([
+              Db,
+              Layer.succeed(BoatNativeCatalogTarget, { deploymentId, builder: wrapped }),
+            ]),
+          ),
         );
         runtimes.push(runtime);
         return { deploymentId, owner, service: await runtime.runPromise(BoatNativeCatalog) };

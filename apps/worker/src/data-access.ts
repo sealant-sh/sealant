@@ -25,7 +25,7 @@ import {
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
-import { Layer } from "effect";
+import { type Config, Layer } from "effect";
 
 const Repositories = Layer.mergeAll(
   ConnectedAccountRepoLive,
@@ -55,4 +55,5 @@ const WorkerDataAccessOpen = Layer.mergeAll(Repositories, TelemetrySink, Sealant
 /** What the worker's handlers and sweeps may yield. */
 export type WorkerServices = Layer.Success<typeof WorkerDataAccessOpen>;
 
-export const layer: Layer.Layer<WorkerServices, never, SealantDB> = WorkerDataAccessOpen;
+export const layer: Layer.Layer<WorkerServices, Config.ConfigError, SealantDB> =
+  WorkerDataAccessOpen;
