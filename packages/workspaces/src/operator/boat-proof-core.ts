@@ -10,7 +10,6 @@ import {
   WorkspaceRepo,
   WorkspaceRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
@@ -18,6 +17,7 @@ import {
   NativePublicationRepoLayer,
   NativePublicationRetentionRepoLayer,
   NativePublicationRetentionRepo,
+  WorkspaceBuildJobRepoLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer, ManagedRuntime } from "effect";
@@ -50,7 +50,7 @@ export const makeBoatProofCore = (input: {
     NativePublicationRetentionRepoLayer.layer,
     WorkspaceAttemptRepoLive,
     WorkspaceRepoLive,
-    WorkspaceBuildJobRepoLive,
+    WorkspaceBuildJobRepoLayer.layer,
     WorkspaceRuntimeInstanceRepoLive,
   ).pipe(Layer.provide(DB));
   const Catalog = BoatNativeCatalogLayer.layer.pipe(

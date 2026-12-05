@@ -234,11 +234,8 @@ export {
 } from "./repositories/workspace-attempts.js";
 
 export {
-  WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoInvariantError,
-  WorkspaceBuildJobRepoLive,
   WorkspaceBuildJobRepoUnexpectedError,
-  createWorkspaceBuildJobRepository,
   type ClaimWorkspaceBuildJobByIdInput,
   type ClaimNextWorkspaceBuildJobInput,
   type EnqueueWorkspaceBuildJobInput,
@@ -249,9 +246,17 @@ export {
   type WorkspaceBuildJobClaim,
   type PublishedWorkspaceImage,
   type WorkspaceBuildJobRepoError,
+} from "./repositories/workspace-build-jobs/shared.js";
+export {
+  WorkspaceBuildJobRepo,
   type WorkspaceBuildJobRepoService,
-  type WorkspaceBuildJobRepository,
-} from "./repositories/workspace-build-jobs.js";
+} from "./repositories/workspace-build-jobs/job/service.js";
+export * as WorkspaceBuildJobRepoLayer from "./repositories/workspace-build-jobs/job/layer.js";
+export {
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+} from "./repositories/workspace-build-jobs/state/service.js";
+export * as WorkspaceBuildJobStateRepoLayer from "./repositories/workspace-build-jobs/state/layer.js";
 
 export {
   SshKeyRepo,

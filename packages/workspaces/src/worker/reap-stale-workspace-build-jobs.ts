@@ -2,6 +2,7 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
   WorkspaceRuntimeInstanceRepo,
+  WorkspaceBuildJobStateRepo,
 } from "@sealant/db";
 import { Cause, Clock, Effect } from "effect";
 
@@ -52,12 +53,13 @@ export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.re
   function* <E = never>(options: ReapStaleWorkspaceBuildJobsEffectOptions<E>) {
     const { maxReapsPerTick, redrive, queuedRedriveAfterMs, ...effectBase } = options;
     const jobs = yield* WorkspaceBuildJobRepo;
+    const jobStates = yield* WorkspaceBuildJobStateRepo;
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
     const attempts = yield* WorkspaceAttemptRepo;
     const now = new Date(yield* Clock.currentTimeMillis);
     const limit = maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK;
 
-    for (const job of yield* jobs.failExhaustedJobs({
+    for (const job of yield* jobStates.failExhaustedJobs({
       now,
       limit,
       errorCode: EXHAUSTED_BUILD_JOB_ERROR_CODE,

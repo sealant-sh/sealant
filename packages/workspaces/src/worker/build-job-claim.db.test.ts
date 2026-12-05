@@ -19,9 +19,11 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceBuildJobStateRepo,
 } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer } from "effect";
@@ -55,6 +57,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const repo = yield* WorkspaceBuildJobRepo;
+          const jobStates = yield* WorkspaceBuildJobStateRepo;
           yield* repo.insertQueuedJob({
             id: job,
             runId: run,
@@ -69,8 +72,13 @@ describe.skipIf(DATABASE_URL === undefined)(
             }),
           });
           const now = new Date();
-          const a = yield* repo.claimJobById({ id: job, workerId: "A", leaseDurationMs: 100, now });
-          const b = yield* repo.claimJobById({
+          const a = yield* jobStates.claimJobById({
+            id: job,
+            workerId: "A",
+            leaseDurationMs: 100,
+            now,
+          });
+          const b = yield* jobStates.claimJobById({
             id: job,
             workerId: "B",
             leaseDurationMs: 100,
@@ -83,22 +91,25 @@ describe.skipIf(DATABASE_URL === undefined)(
             publishedDigestReference: "test@sha256:abc",
             publishedDigest: "sha256:abc",
           };
-          const aDone = yield* repo.markJobSucceeded({
+          const aDone = yield* jobStates.markJobSucceeded({
             ...fields,
             claim: { workerId: "A", attemptCount: a?.attemptCount ?? -1 },
           });
-          const bDone = yield* repo.markJobSucceeded({
+          const bDone = yield* jobStates.markJobSucceeded({
             ...fields,
             claim: { workerId: "B", attemptCount: b?.attemptCount ?? -1 },
           });
-          const bAgain = yield* repo.markJobSucceeded({
+          const bAgain = yield* jobStates.markJobSucceeded({
             ...fields,
             claim: { workerId: "B", attemptCount: b?.attemptCount ?? -1 },
           });
           return { a, b, aDone, bDone, bAgain };
         }).pipe(
           Effect.provide(
-            WorkspaceBuildJobRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+            Layer.mergeAll(
+              WorkspaceBuildJobRepoLayer.layer,
+              WorkspaceBuildJobStateRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
           ),
         ),
       );
@@ -126,7 +137,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         db.insert(workspaceAttempts).values({ id: runId, ownerUserId: owner }),
       );
       const layer = Layer.mergeAll(
-        WorkspaceBuildJobRepoLive,
+        WorkspaceBuildJobRepoLayer.layer,
+        WorkspaceBuildJobStateRepoLayer.layer,
         WorkspaceRuntimeInstanceRepoLive,
         WorkspaceAttemptRepoLive,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
@@ -134,7 +146,10 @@ describe.skipIf(DATABASE_URL === undefined)(
         effect: Effect.Effect<
           A,
           E,
-          WorkspaceBuildJobRepo | WorkspaceRuntimeInstanceRepo | WorkspaceAttemptRepo
+          | WorkspaceBuildJobRepo
+          | WorkspaceBuildJobStateRepo
+          | WorkspaceRuntimeInstanceRepo
+          | WorkspaceAttemptRepo
         >,
       ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
       await run(
@@ -296,6 +311,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       const result = await Effect.runPromise(
         Effect.gen(function* () {
           const repo = yield* WorkspaceBuildJobRepo;
+          const repoWorkspaceBuildJobState = yield* WorkspaceBuildJobStateRepo;
           yield* repo.insertQueuedJob({
             id: jobId,
             runId,
@@ -312,31 +328,31 @@ describe.skipIf(DATABASE_URL === undefined)(
             maxAttempts: 2,
           });
           // Two workers each claim it and die mid-build: each lease lapses.
-          const first = yield* repo.claimJobById({
+          const first = yield* repoWorkspaceBuildJobState.claimJobById({
             id: jobId,
             workerId: "A",
             leaseDurationMs: 100,
             now: at(1000),
           });
-          const second = yield* repo.claimJobById({
+          const second = yield* repoWorkspaceBuildJobState.claimJobById({
             id: jobId,
             workerId: "B",
             leaseDurationMs: 100,
             now: at(2000),
           });
-          const third = yield* repo.claimJobById({
+          const third = yield* repoWorkspaceBuildJobState.claimJobById({
             id: jobId,
             workerId: "C",
             leaseDurationMs: 100,
             now: at(3000),
           });
-          const failed = yield* repo.failExhaustedJobs({
+          const failed = yield* repoWorkspaceBuildJobState.failExhaustedJobs({
             now: at(3000),
             limit: 100,
             errorCode: "build-attempts-exhausted",
             errorMessage: "exhausted",
           });
-          const afterwards = yield* repo.claimJobById({
+          const afterwards = yield* repoWorkspaceBuildJobState.claimJobById({
             id: jobId,
             workerId: "D",
             leaseDurationMs: 100,
@@ -350,7 +366,10 @@ describe.skipIf(DATABASE_URL === undefined)(
           };
         }).pipe(
           Effect.provide(
-            WorkspaceBuildJobRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+            Layer.mergeAll(
+              WorkspaceBuildJobRepoLayer.layer,
+              WorkspaceBuildJobStateRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
           ),
         ),
       );

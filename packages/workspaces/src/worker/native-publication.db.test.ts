@@ -12,7 +12,6 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceBuildJobRepoUnexpectedError,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepo,
@@ -24,6 +23,9 @@ import {
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceBuildJobStateRepo,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -131,7 +133,8 @@ const setup = async (
     ConnectedAccountBindingRepoLayer.layer,
     WorkspaceAttemptRepoLive,
     CredentialPlacementRepoLive,
-    WorkspaceBuildJobRepoLive,
+    WorkspaceBuildJobRepoLayer.layer,
+    WorkspaceBuildJobStateRepoLayer.layer,
     WorkspaceRuntimeInstanceRepoLive,
     WorkspaceRepoLive,
     WorkspaceCredentialHomeRepoLive,
@@ -141,6 +144,7 @@ const setup = async (
     Effect.gen(function* () {
       return {
         jobs: yield* WorkspaceBuildJobRepo,
+        jobStates: yield* WorkspaceBuildJobStateRepo,
         attempts: yield* WorkspaceAttemptRepo,
         instances: yield* WorkspaceRuntimeInstanceRepo,
         workspaces: yield* WorkspaceRepo,
@@ -686,9 +690,9 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     const s = await setup();
     const job = await s.enqueue();
     const lost = {
-      ...s.jobs,
-      markJobSucceeded: (input: Parameters<typeof s.jobs.markJobSucceeded>[0]) =>
-        s.jobs.markJobSucceeded(input).pipe(
+      ...s.jobStates,
+      markJobSucceeded: (input: Parameters<typeof s.jobStates.markJobSucceeded>[0]) =>
+        s.jobStates.markJobSucceeded(input).pipe(
           Effect.andThen(
             Effect.fail(
               new WorkspaceBuildJobRepoUnexpectedError({
@@ -702,7 +706,8 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     };
     const layer = Layer.mergeAll(
       WorkspaceRuntimeInstanceRepoLive,
-      Layer.succeed(WorkspaceBuildJobRepo, lost),
+      Layer.succeed(WorkspaceBuildJobRepo, s.jobs),
+      Layer.succeed(WorkspaceBuildJobStateRepo, lost),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
     const { GitHubInstallationRepoLive, GitHubInstallationRepositoryCacheRepoLive } =
       await import("@sealant/db");
@@ -850,12 +855,12 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     for (const kind of ["oci", "microvm", "tagged-microvm"] as const) {
       const job = await s.enqueue();
       const claim = await Effect.runPromise(
-        s.jobs.claimJobById({ id: job.id, workerId: "legacy", leaseDurationMs: 60000 }),
+        s.jobStates.claimJobById({ id: job.id, workerId: "legacy", leaseDurationMs: 60000 }),
       );
       if (!claim) throw new Error("missing claim");
       const reference = "arn:aws:lambda:eu-central-1:123456789012:microvm-image:legacy:1.0";
       await Effect.runPromise(
-        s.jobs.markJobSucceeded({
+        s.jobStates.markJobSucceeded({
           id: job.id,
           claim: { workerId: "legacy", attemptCount: claim.attemptCount },
           builderId: "test",

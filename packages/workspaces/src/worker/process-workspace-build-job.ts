@@ -28,6 +28,7 @@ import {
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceStopReason,
   workspaceCredentialHomeProviderValues,
+  WorkspaceBuildJobStateRepo,
 } from "@sealant/db";
 import { currentTraceCarrier, logFailure } from "@sealant/observability";
 import { type GitHubSourceIntegration } from "@sealant/source-integrations";
@@ -111,6 +112,7 @@ export { WorkspaceBuildJobProcessingError } from "./errors.js";
 /** Repository services the job pipeline resolves from context. */
 export type ProcessWorkspaceBuildJobRequirements =
   | WorkspaceBuildJobRepo
+  | WorkspaceBuildJobStateRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceAttemptRepo
   | GitHubInstallationRepo
@@ -702,10 +704,11 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   options: ProcessWorkspaceBuildJobEffectOptions,
 ) {
   const jobs = yield* WorkspaceBuildJobRepo;
+  const jobStates = yield* WorkspaceBuildJobStateRepo;
   const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
   const attempts = yield* WorkspaceAttemptRepo;
 
-  const job = yield* jobs
+  const job = yield* jobStates
     .claimJobById({
       id: options.jobId,
       workerId: options.workerId,
@@ -775,7 +778,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   const buildFailureCleanup = (error: WorkspaceBuildJobProcessingError) =>
     Effect.gen(function* () {
       const writes = Effect.gen(function* () {
-        const failed = yield* jobs.markJobFailed({
+        const failed = yield* jobStates.markJobFailed({
           id: job.id,
           claim,
           errorMessage: error.message,
@@ -859,7 +862,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     readonly resultPayload: WorkspaceBuild;
     readonly publication: WorkspacePublication;
   }) =>
-    jobs.markJobSucceeded({ id: job.id, claim, ...fields }).pipe(
+    jobStates.markJobSucceeded({ id: job.id, claim, ...fields }).pipe(
       Effect.mapError(toWorkspaceBuildJobProcessingError),
       Effect.map((succeeded) => succeeded !== null),
     );
@@ -953,7 +956,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           nativeArtifactConsumerSchema.parse({ runId: job.runId, runtimeInstanceId: job.runId }),
         catch: toWorkspaceBuildJobProcessingError,
       });
-      const renew = jobs
+      const renew = jobStates
         .recordJobProgress({ id: job.id, claim, leaseDurationMs: options.leaseDurationMs })
         .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
       if (!(yield* renew)) return null;
@@ -1131,7 +1134,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         if (!changed && nowMs - writtenAtMs < options.leaseDurationMs / 3) continue;
         written = progress;
         writtenAtMs = nowMs;
-        const held = yield* jobs
+        const held = yield* jobStates
           .recordJobProgress({
             id: job.id,
             claim,

@@ -16,6 +16,8 @@ import {
   type WorkspaceBuildJobRepoService,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -121,11 +123,14 @@ const flushHarness = (
           Effect.succeed(attemptSnapshotRow({ resolvedSpecPayload: spec })),
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: () => Effect.succeed(undefined),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: () => Effect.succeed(undefined),
+        }),
+      ),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
     Layer.succeed(
       WorkspaceRuntimeInstanceRepo,

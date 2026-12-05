@@ -18,6 +18,8 @@ import {
   type WorkspaceCaptureDrainRepoService,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -84,24 +86,31 @@ const harness = (
         },
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: () =>
-          Effect.succeed(
-            options.launching === undefined
-              ? undefined
-              : buildJobRow({
-                  id: "job_1",
-                  status: options.launching,
-                  errorCode: options.launchErrorCode ?? null,
-                }),
-          ),
-        cancelUnbuiltJob: (input: { id: string }) => {
-          cancelledJobs.push(input.id);
-          return Effect.succeed(buildJobRow({ id: input.id, status: "failed" }));
-        },
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: () =>
+            Effect.succeed(
+              options.launching === undefined
+                ? undefined
+                : buildJobRow({
+                    id: "job_1",
+                    status: options.launching,
+                    errorCode: options.launchErrorCode ?? null,
+                  }),
+            ),
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceBuildJobStateRepo,
+        fakeService<WorkspaceBuildJobStateRepoService>({
+          cancelUnbuiltJob: (input: { id: string }) => {
+            cancelledJobs.push(input.id);
+            return Effect.succeed(buildJobRow({ id: input.id, status: "failed" }));
+          },
+        }),
+      ),
     ),
     Layer.succeed(
       WorkspaceRepo,

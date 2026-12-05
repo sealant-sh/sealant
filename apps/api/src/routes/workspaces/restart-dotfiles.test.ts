@@ -45,6 +45,8 @@ import {
   BoatInstallRepo,
   ConnectedAccountSyncRepo,
   ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -240,7 +242,7 @@ const makeLayer = (store: Store) => {
     listAttempts: () => Effect.die("unused"),
   };
 
-  const buildJobRepo: WorkspaceBuildJobRepoService = {
+  const buildJobRepo: WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService = {
     insertQueuedJob: (input) => {
       const job: WorkspaceBuildJob = {
         imageScope: input.imageScope ?? null,
@@ -338,6 +340,7 @@ const makeLayer = (store: Store) => {
     }),
     Layer.succeed(WorkspaceAttemptRepo, attemptRepo),
     Layer.succeed(WorkspaceBuildJobRepo, buildJobRepo),
+    Layer.succeed(WorkspaceBuildJobStateRepo, buildJobRepo),
     Layer.mock(ResourceDomainRepo, {
       canUseImages: () => Effect.sync(() => store.scopeAllowed === true),
     }),

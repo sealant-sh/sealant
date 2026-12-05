@@ -16,6 +16,9 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  type WorkspaceBuildJobRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { buildJobRow } from "@sealant/db/testing/rows";
@@ -39,30 +42,36 @@ describe("the build job reaper", () => {
     const failures: string[] = [];
     const redriven: string[] = [];
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceBuildJobRepo,
-        fakeService<WorkspaceBuildJobRepo["Service"]>({
-          failExhaustedJobs: (input) =>
-            Effect.sync(() => {
-              failures.push(input.errorCode);
-              return [
-                buildJobRow({
-                  id: "job_crashing",
-                  runId: "run_crashing",
-                  attemptCount: 3,
-                }),
-              ];
-            }),
-          listRecoverableJobs: (input) =>
-            Effect.sync(() => {
-              listed.push(input);
-              return [
-                buildJobRow({ id: "job_lapsed", status: "running" }),
-                buildJobRow({ id: "job_overdue", status: "queued" }),
-              ];
-            }),
-          // No claimJobById: a reaper that builds a job inline reaches past the fake and fails.
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceBuildJobRepo,
+          fakeService<WorkspaceBuildJobRepoService>({
+            listRecoverableJobs: (input) =>
+              Effect.sync(() => {
+                listed.push(input);
+                return [
+                  buildJobRow({ id: "job_lapsed", status: "running" }),
+                  buildJobRow({ id: "job_overdue", status: "queued" }),
+                ];
+              }),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceBuildJobStateRepo,
+          fakeService<WorkspaceBuildJobStateRepoService>({
+            failExhaustedJobs: (input) =>
+              Effect.sync(() => {
+                failures.push(input.errorCode);
+                return [
+                  buildJobRow({
+                    id: "job_crashing",
+                    runId: "run_crashing",
+                    attemptCount: 3,
+                  }),
+                ];
+              }),
+          }),
+        ),
       ),
       Layer.succeed(
         WorkspaceAttemptRepo,

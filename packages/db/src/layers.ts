@@ -30,7 +30,8 @@ import { SshKeyRepoLive } from "./repositories/ssh-keys.js";
 import { DatabaseTransactionLive } from "./repositories/transaction.js";
 import { UserRepoLive } from "./repositories/users.js";
 import { WorkspaceAttemptRepoLive } from "./repositories/workspace-attempts.js";
-import { WorkspaceBuildJobRepoLive } from "./repositories/workspace-build-jobs.js";
+import * as WorkspaceBuildJobRepoLayer from "./repositories/workspace-build-jobs/job/layer.js";
+import * as WorkspaceBuildJobStateRepoLayer from "./repositories/workspace-build-jobs/state/layer.js";
 import { WorkspaceCaptureDrainRepoLive } from "./repositories/workspace-capture-drains.js";
 import { WorkspaceCreateReservationRepoLive } from "./repositories/workspace-create-reservations.js";
 import { WorkspaceCredentialHomeRepoLive } from "./repositories/workspace-credential-homes.js";
@@ -73,7 +74,8 @@ export const ControlPlaneDataAccessLive = Layer.mergeAll(
   WorkspaceCaptureDrainRepoLive,
   WorkspaceCreateReservationRepoLive,
   DatabaseTransactionLive,
-  WorkspaceBuildJobRepoLive,
+  WorkspaceBuildJobRepoLayer.layer,
+  WorkspaceBuildJobStateRepoLayer.layer,
   RunRepoLive,
   WorkspaceSessionRepoLive,
   AccessTokenRepoLive,

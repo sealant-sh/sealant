@@ -31,6 +31,8 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -661,13 +663,16 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
-              Layer.mock(WorkspaceBuildJobRepo, {
-                getLatestSucceededJobByPlanHash: (input) =>
-                  Effect.sync(() => {
-                    lookedUp = input.planHash;
-                    return undefined;
-                  }),
-              }),
+              Layer.mergeAll(
+                Layer.mock(WorkspaceBuildJobRepo, {
+                  getLatestSucceededJobByPlanHash: (input) =>
+                    Effect.sync(() => {
+                      lookedUp = input.planHash;
+                      return undefined;
+                    }),
+                }),
+                Layer.mock(WorkspaceBuildJobStateRepo, {}),
+              ),
               Layer.mock(WorkspaceAttemptRepo, {}),
             ),
           ),
@@ -720,12 +725,18 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
-              Layer.succeed(
-                WorkspaceBuildJobRepo,
-                fakeService<WorkspaceBuildJobRepoService>({
-                  getLatestSucceededJobByPlanHash: (input: { planHash: string }) =>
-                    Effect.succeed(input.planHash === planHash ? found : undefined),
-                }),
+              Layer.mergeAll(
+                Layer.succeed(
+                  WorkspaceBuildJobRepo,
+                  fakeService<WorkspaceBuildJobRepoService>({
+                    getLatestSucceededJobByPlanHash: (input: { planHash: string }) =>
+                      Effect.succeed(input.planHash === planHash ? found : undefined),
+                  }),
+                ),
+                Layer.succeed(
+                  WorkspaceBuildJobStateRepo,
+                  fakeService<WorkspaceBuildJobStateRepoService>({}),
+                ),
               ),
               Layer.succeed(
                 WorkspaceAttemptRepo,
@@ -853,12 +864,15 @@ describe("inspectWorkspaceImage", () => {
                   return Effect.succeed({ planHash: hash });
                 },
               }),
-              Layer.mock(WorkspaceBuildJobRepo, {
-                getLatestSucceededJobByPlanHash: (input) => {
-                  lookups.push(input);
-                  return Effect.succeed(found);
-                },
-              }),
+              Layer.mergeAll(
+                Layer.mock(WorkspaceBuildJobRepo, {
+                  getLatestSucceededJobByPlanHash: (input) => {
+                    lookups.push(input);
+                    return Effect.succeed(found);
+                  },
+                }),
+                Layer.mock(WorkspaceBuildJobStateRepo, {}),
+              ),
               Layer.mock(WorkspaceAttemptRepo, { getAttemptById: () => Effect.succeed(undefined) }),
             ),
           ),

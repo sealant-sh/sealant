@@ -23,6 +23,7 @@ import {
   type WorkspaceCaptureDrainRepoService,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  WorkspaceBuildJobStateRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -179,7 +180,12 @@ describe.skipIf(DATABASE_URL === undefined)(
             Effect.succeed(attemptSnapshotRow({ resolvedSpecPayload: spec })),
           getAttemptById: () => Effect.succeed(undefined),
         }),
-        Layer.mock(WorkspaceBuildJobRepo, { getLatestJobByRunId: () => Effect.succeed(undefined) }),
+        Layer.mergeAll(
+          Layer.mock(WorkspaceBuildJobRepo, {
+            getLatestJobByRunId: () => Effect.succeed(undefined),
+          }),
+          Layer.mock(WorkspaceBuildJobStateRepo, {}),
+        ),
         Layer.mock(WorkspaceRuntimeInstanceRepo, {
           getRuntimeInstanceByRunId: () => Effect.succeed(instance),
           markStopRequested: () => Effect.void,

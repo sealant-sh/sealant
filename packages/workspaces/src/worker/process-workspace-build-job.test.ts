@@ -40,6 +40,8 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -397,7 +399,7 @@ const successRegistryClient = (): RegistryClient =>
   });
 
 const provideRepos = (stubs: {
-  readonly jobs: Partial<WorkspaceBuildJobRepoService>;
+  readonly jobs: Partial<WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService>;
   readonly runtimeInstances: Partial<WorkspaceRuntimeInstanceRepoService>;
   readonly attempts: Partial<WorkspaceAttemptRepoService>;
   readonly installations?: Partial<GitHubInstallationRepoService>;
@@ -415,7 +417,10 @@ const provideRepos = (stubs: {
       WorkspaceCaptureDrainRepo,
       fakeService(stubs.captureDrains ?? { storeCaptureToken: () => Effect.void }),
     ),
-    Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
+    Layer.mergeAll(
+      Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService(stubs.jobs)),
+    ),
     Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService(stubs.runtimeInstances)),
     Layer.succeed(
       WorkspaceAttemptRepo,

@@ -7,9 +7,9 @@ import {
   type PublishedWorkspaceImage,
   SealantDB,
   type WorkspaceBuildJob,
-  WorkspaceBuildJobRepoLive,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceBuildJobRepoLayer,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
@@ -99,21 +99,24 @@ vi.mock("@sealant/db", async (importOriginal) => {
         listRunningInstances: () => effect.Effect.succeed([]),
       }),
     ),
-    WorkspaceBuildJobRepoLive: effect.Layer.succeed(
-      actual.WorkspaceBuildJobRepo,
-      fake({
-        listPublishedImages: () => effect.Effect.succeed(published),
-        listLatestJobsByRunIds: (runIds: readonly string[]) =>
-          effect.Effect.succeed(
-            new Map(
-              runIds.flatMap((id) => {
-                const job = jobByRun.get(id);
-                return job === undefined ? [] : [[id, job] as const];
-              }),
+    WorkspaceBuildJobRepoLayer: {
+      ...actual.WorkspaceBuildJobRepoLayer,
+      layer: effect.Layer.succeed(
+        actual.WorkspaceBuildJobRepo,
+        fake({
+          listPublishedImages: () => effect.Effect.succeed(published),
+          listLatestJobsByRunIds: (runIds: readonly string[]) =>
+            effect.Effect.succeed(
+              new Map(
+                runIds.flatMap((id) => {
+                  const job = jobByRun.get(id);
+                  return job === undefined ? [] : [[id, job] as const];
+                }),
+              ),
             ),
-          ),
-      }),
-    ),
+        }),
+      ),
+    },
   };
 });
 
@@ -163,7 +166,7 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
         Layer.mergeAll(
           WorkspaceRepoLive,
           WorkspaceRuntimeInstanceRepoLive,
-          WorkspaceBuildJobRepoLive,
+          WorkspaceBuildJobRepoLayer.layer,
         ).pipe(
           // The mocked repositories read nothing of it.
           Layer.provide(Layer.succeed(SealantDB, fakeService<DB>({}))),

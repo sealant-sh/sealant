@@ -13,7 +13,6 @@ import {
   RunRepoLive,
   type SealantDB,
   WorkspaceAttemptRepoLive,
-  WorkspaceBuildJobRepoLive,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
@@ -26,6 +25,8 @@ import {
   ResourceInstanceRepoLayer,
   ResourceLinkRepoLayer,
   ResourceNetworkRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
@@ -46,7 +47,8 @@ const Repositories = Layer.mergeAll(
   RunExecDispatchRepoLive,
   RunRepoLive,
   WorkspaceAttemptRepoLive,
-  WorkspaceBuildJobRepoLive,
+  WorkspaceBuildJobRepoLayer.layer,
+  WorkspaceBuildJobStateRepoLayer.layer,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,

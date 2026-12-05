@@ -14,7 +14,6 @@ import {
   SealantDB,
   WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
@@ -24,6 +23,8 @@ import {
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer, type Tracer } from "effect";
 
@@ -44,7 +45,8 @@ export interface ProcessWorkspaceBuildJobOptions extends ProcessWorkspaceBuildJo
 const repositoriesOver = (db: DB) =>
   Layer.mergeAll(
     ResourceDomainRepoLive,
-    WorkspaceBuildJobRepoLive,
+    WorkspaceBuildJobRepoLayer.layer,
+    WorkspaceBuildJobStateRepoLayer.layer,
     WorkspaceRuntimeInstanceRepoLive,
     WorkspaceRepoLive,
     WorkspaceAttemptRepoLive,

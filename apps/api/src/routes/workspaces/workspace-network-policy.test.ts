@@ -58,6 +58,8 @@ import {
   BoatInstallRepo,
   ConnectedAccountSyncRepo,
   ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -353,11 +355,14 @@ const launchedLayer = (
           ),
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: (runId) => Effect.succeed(buildJobRow({ runId })),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: (runId) => Effect.succeed(buildJobRow({ runId })),
+        }),
+      ),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
     Layer.mock(WorkspaceRuntimeInstanceRepo, {
       getRuntimeInstanceByRunId: (runId: string) =>
@@ -942,15 +947,21 @@ describe("createWorkspace · network policy and brokered secrets", () => {
             }),
         }),
       ),
-      Layer.succeed(
-        WorkspaceBuildJobRepo,
-        fakeService<WorkspaceBuildJobRepoService>({
-          insertQueuedJob: (input) =>
-            Effect.sync(() => {
-              state.job = input.requestPayload;
-              return buildJobRow({ id: input.id });
-            }),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceBuildJobRepo,
+          fakeService<WorkspaceBuildJobRepoService>({
+            insertQueuedJob: (input) =>
+              Effect.sync(() => {
+                state.job = input.requestPayload;
+                return buildJobRow({ id: input.id });
+              }),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceBuildJobStateRepo,
+          fakeService<WorkspaceBuildJobStateRepoService>({}),
+        ),
       ),
       Layer.succeed(WorkspaceEgressRepo, egress.service),
       Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
