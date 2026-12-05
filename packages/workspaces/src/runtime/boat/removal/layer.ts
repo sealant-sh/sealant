@@ -361,11 +361,11 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           Ref.get(progress).pipe(
             Effect.flatMap((reached) =>
               Effect.fail(
-                new BoatRemovalError(
-                  error === "held" ? "held" : "unavailable",
-                  reached !== "nothing-sent",
-                  reached === "recorded",
-                ),
+                new BoatRemovalError({
+                  code: error === "held" ? "held" : "unavailable",
+                  requested: reached !== "nothing-sent",
+                  recorded: reached === "recorded",
+                }),
               ),
             ),
           ),
@@ -524,15 +524,13 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         // second finds the pin released and succeeds.
         const pin = yield* settle(
           "publication",
-          catalog
-            .release(
-              Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
-                runId: run.runId,
-                runtimeInstanceId: run.runId,
-              }),
-              run.publicationId,
-            )
-            .pipe(Effect.as("released" as const)),
+          Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)({
+            runId: run.runId,
+            runtimeInstanceId: run.runId,
+          }).pipe(
+            Effect.flatMap((consumer) => catalog.release(consumer, run.publicationId)),
+            Effect.as("released" as const),
+          ),
         );
         return pin === "unsettled" ? ("discharging" as const) : ("removed" as const);
       }),

@@ -9,12 +9,9 @@ import { BoatAccountRepo, createBoatWalletOf, BoatInstallRepo } from "@sealant/d
 import { BOAT_RUNTIME_ID } from "@sealant/validators";
 import {
   BOAT_LAUNCH_REPORT_FRESH_MS,
-  HttpBoatApi,
   boatLaunchRefusal,
   boatLaunchSupportOf,
   loadBoatCredential,
-  type BoatKeyCheckClient,
-  type BoatKeyProofClient,
   type BoatResult,
   type BoatSecret,
 } from "@sealant/workspaces";
@@ -98,34 +95,6 @@ export const boatResourceGateway = Effect.map(boatLaunchSupport, (support) =>
 
 /** `boatLaunchable`: true when a Boat workspace can be launched here (see `boatLaunchRefusalNow`). */
 export const boatLaunchable = Effect.map(boatLaunchRefusalNow, (refusal) => refusal === undefined);
-
-/** The reads the API asks of Boat with a key: its check, and what a rotation must still see. */
-export type BoatKeyClient = BoatKeyCheckClient &
-  BoatKeyProofClient &
-  Pick<HttpBoatApi, "get" | "getSnapshot">;
-
-/**
- * How the API opens a Boat key into a client, naming the organization it bills when the account
- * names one: Boat's real API ({@link BoatKeyClientsLayer}), provided by the API's root; a test's
- * fake.
- */
-export class BoatKeyClients extends Context.Service<
-  BoatKeyClients,
-  (
-    credential: BoatSecret,
-    options?: { readonly organization?: string },
-  ) => BoatResult<BoatKeyClient>
->()("@sealant/api/services/boat-availability/BoatKeyClients") {}
-
-/** {@link BoatKeyClients} over Boat's real API. */
-export const BoatKeyClientsLayer: Layer.Layer<BoatKeyClients> = Layer.succeed(
-  BoatKeyClients,
-  (credential, options) =>
-    HttpBoatApi.create({
-      credential,
-      ...(options?.organization === undefined ? {} : { organization: options.organization }),
-    }),
-);
 
 /**
  * The install's own Boat key (`SEALANT_BOAT_API_KEY` or its file), for its check; never returned.

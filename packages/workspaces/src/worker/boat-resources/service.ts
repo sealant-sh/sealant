@@ -1,23 +1,25 @@
 import { type ResourceWorkspaceLink } from "@sealant/db";
 import { type BoatExecutionTarget } from "@sealant/validators";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import { type BoatTunnel, type BoatTunnelEndpoint } from "../../resources/boat-tunnel.js";
 import type { ResourceSubnets } from "../../resources/docker-resource-runtime.js";
 import { type BoatGuestNetworkReceipt } from "../../runtime/boat/execution/shared.js";
 import {
   boatLaunchSummary,
-  type BoatLaunchDiagnostic,
+  BoatLaunchDiagnosticField,
 } from "../../runtime/boat/launch-diagnostics.js";
 
 /** Safe per-entry failures retain every reservation; they never carry transport or key data. */
-export class BoatResourcesError extends Error {
-  readonly _tag = "BoatResourcesError";
-  constructor(
-    readonly code: "pending" | "held" | "binding-conflict" | "unavailable",
-    readonly diagnostic?: BoatLaunchDiagnostic,
-  ) {
-    super(`Boat resource reconciliation: ${code}${boatLaunchSummary(diagnostic)}`);
+export class BoatResourcesError extends Schema.TaggedError<BoatResourcesError>()(
+  "BoatResourcesError",
+  {
+    code: Schema.Literals(["pending", "held", "binding-conflict", "unavailable"]),
+    diagnostic: Schema.optional(BoatLaunchDiagnosticField),
+  },
+) {
+  override get message(): string {
+    return `Boat resource reconciliation: ${this.code}${boatLaunchSummary(this.diagnostic)}`;
   }
 }
 

@@ -485,7 +485,7 @@ const memoryRepo = (t: BoatExecutionTarget): MemoryRuns => {
   /** One guarded statement: writes where `guard` holds, else fails `stale-transition`. */
   const write = (guard: boolean, columns: Partial<BoatRun>) =>
     Effect.suspend(() => {
-      if (!guard) return Effect.fail(new BoatRunStoreError("stale-transition"));
+      if (!guard) return Effect.fail(new BoatRunStoreError({ code: "stale-transition" }));
       row = Schema.decodeUnknownSync(boatRunSchema)({ ...row, ...columns });
       return Effect.succeed(row);
     });

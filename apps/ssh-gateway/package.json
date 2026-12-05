@@ -13,9 +13,10 @@
     "typecheck": "tsrs -p tsconfig.json --noEmit --checkers 1"
   },
   "dependencies": {
+    "@effect/platform-node": "catalog:",
     "@sealant/observability": "workspace:*",
-    "@sealant/runtime-client": "npm:@sealant/runtime-client-next@0.21.0-next.241",
-    "@sealant/runtime-protocol": "npm:@sealant/runtime-protocol-next@0.21.0-next.241",
+    "@sealant/runtime-client": "npm:@sealant/runtime-client-next@0.21.0-next.242",
+    "@sealant/runtime-protocol": "npm:@sealant/runtime-protocol-next@0.21.0-next.242",
     "@sealant/validators": "workspace:*",
     "@sealant/workspaces": "workspace:*",
     "effect": "catalog:",
@@ -24,9 +25,11 @@
   },
   "devDependencies": {
     "@bufbuild/protobuf": "^2.12.0",
+    "@effect/vitest": "catalog:",
     "@sealant/typescript": "workspace:*",
     "@types/ssh2": "^1.15.5",
     "@types/ws": "catalog:",
-    "dotenv-cli": "catalog:"
+    "dotenv-cli": "catalog:",
+    "vitest": "catalog:"
   }
 }

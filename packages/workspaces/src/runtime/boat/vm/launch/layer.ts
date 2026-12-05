@@ -33,6 +33,7 @@ import {
   CREATING,
   CurrentPrepareTrace,
   attempt,
+  decode,
   hash,
   ownedBy,
   provider,
@@ -133,32 +134,38 @@ export const make: Effect.Effect<
   const drive = Effect.fn("sealant.boat.acquire_vm")(function* (input: BoatRunInput) {
     let run = yield* creating.resolve(input.consumer.runId, input);
     if (run.sandboxId === null)
-      return yield* Effect.fail(new BoatAllocationError("allocation-pending"));
-    const sandboxId = Schema.decodeUnknownSync(boatSandboxIdSchema)(run.sandboxId);
+      return yield* Effect.fail(new BoatAllocationError({ code: "allocation-pending" }));
+    const sandboxId = yield* decode(boatSandboxIdSchema)(run.sandboxId);
     // Read through `observe`: it records what Boat said, the one source of presence.
     const presence = yield* presences
       .observe(run)
-      .pipe(Effect.mapError(() => new BoatRunStoreError("unavailable")));
+      .pipe(Effect.mapError(() => new BoatRunStoreError({ code: "unavailable" })));
     if (presence.kind === "absent")
       return yield* Effect.fail(
-        new BoatAllocationError("allocation-held", {
-          step: "observe-sandbox",
-          errorClass: "BoatAllocationError",
-          code: "sandbox-absent",
+        new BoatAllocationError({
+          code: "allocation-held",
+          diagnostic: {
+            step: "observe-sandbox",
+            errorClass: "BoatAllocationError",
+            code: "sandbox-absent",
+          },
         }),
       );
     if (presence.kind === "unknown")
       return yield* Effect.fail(
         presence.reason === "foreign"
-          ? new BoatAllocationError("target-mismatch", {
-              step: "observe-sandbox",
-              errorClass: "BoatAllocationError",
+          ? new BoatAllocationError({
               code: "target-mismatch",
+              diagnostic: {
+                step: "observe-sandbox",
+                errorClass: "BoatAllocationError",
+                code: "target-mismatch",
+              },
             })
-          : new BoatAllocationError(
-              "provider-unavailable",
-              boatLaunchDiagnostic(presence.error, "observe-sandbox"),
-            ),
+          : new BoatAllocationError({
+              code: "provider-unavailable",
+              diagnostic: boatLaunchDiagnostic(presence.error, "observe-sandbox"),
+            }),
       );
     const observed = presence.sandbox;
     const trace = yield* CurrentPrepareTrace;
@@ -187,9 +194,12 @@ export const make: Effect.Effect<
     ) {
       if (run.target === null) yield* creates.hold(run.runId, "lifetime-unverified");
       return yield* Effect.fail(
-        new BoatAllocationError("allocation-held", {
-          ...observationDiagnostic,
+        new BoatAllocationError({
           code: "allocation-held",
+          diagnostic: {
+            ...observationDiagnostic,
+            code: "allocation-held",
+          },
         }),
       );
     }
@@ -198,16 +208,22 @@ export const make: Effect.Effect<
     // readiness probe's `docker run` fails with `invalid argument`), so the launch waits for it.
     if (!["ready", "idle", "running"].includes(observed.state) || observed.hydrated === false)
       return yield* Effect.fail(
-        new BoatAllocationError("allocation-pending", {
-          ...observationDiagnostic,
+        new BoatAllocationError({
           code: "allocation-pending",
+          diagnostic: {
+            ...observationDiagnostic,
+            code: "allocation-pending",
+          },
         }),
       );
     if (!(yield* runs.isActive(run.runId)))
       return yield* Effect.fail(
-        new BoatAllocationError("allocation-held", {
-          ...observationDiagnostic,
-          code: "run-stopped",
+        new BoatAllocationError({
+          code: "allocation-held",
+          diagnostic: {
+            ...observationDiagnostic,
+            code: "run-stopped",
+          },
         }),
       );
     const reply = yield* traced(
@@ -227,25 +243,29 @@ export const make: Effect.Effect<
           reply.stderr !== ""
         )
           throw new Error();
+        // A pure read of one line inside this `try`: its refusal shares the command's diagnostic.
         return Schema.decodeUnknownSync(Uuid)(reply.stdout.trim());
       },
       catch: (error) =>
-        new BoatAllocationError("invalid-input", {
-          ...boatLaunchDiagnostic(error, "read-boot-id"),
-          command: {
-            exitCode: reply.exitCode,
-            timedOut: reply.timedOut,
-            stdoutTail: safeCommandTail(reply.stdout),
-            stderrTail: safeCommandTail(reply.stderr),
+        new BoatAllocationError({
+          code: "invalid-input",
+          diagnostic: {
+            ...boatLaunchDiagnostic(error, "read-boot-id"),
+            command: {
+              exitCode: reply.exitCode,
+              timedOut: reply.timedOut,
+              stdoutTail: safeCommandTail(reply.stdout),
+              stderrTail: safeCommandTail(reply.stderr),
+            },
           },
         }),
     });
     if (run.target !== null && run.target.bootId !== bootId)
-      return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     if (run.target === null)
       run = yield* launches.bind(
         run.runId,
-        Schema.decodeUnknownSync(boatExecutionTargetSchema)({
+        yield* decode(boatExecutionTargetSchema)({
           deploymentId,
           workspaceId: run.workspaceId,
           runId: run.runId,
@@ -259,7 +279,7 @@ export const make: Effect.Effect<
         }),
       );
     if (run.target === null)
-      return yield* Effect.fail(new BoatAllocationError("allocation-pending"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "allocation-pending" }));
     yield* traced("bind-exchange", binding.exchange(run.target));
     return run.target;
   });
@@ -379,21 +399,24 @@ export const make: Effect.Effect<
                 .join(" | ")}.`,
             );
             return yield* Effect.fail(
-              new BoatAllocationError("allocation-pending", {
-                ...boatLaunchDiagnostic(error, step),
-                ...(seen?.sandboxState === undefined ? {} : { sandboxState: seen.sandboxState }),
-                ...(seen?.hydrated === undefined ? {} : { hydrated: seen.hydrated }),
-                ...(seen?.hydration === undefined
-                  ? {}
-                  : {
-                      hydration: {
-                        phase: seen.hydration.phase,
-                        ...(seen.hydration.percent === null
-                          ? {}
-                          : { percent: seen.hydration.percent }),
-                      },
-                    }),
-                waitedSeconds: Math.round(elapsed / 1000),
+              new BoatAllocationError({
+                code: "allocation-pending",
+                diagnostic: {
+                  ...boatLaunchDiagnostic(error, step),
+                  ...(seen?.sandboxState === undefined ? {} : { sandboxState: seen.sandboxState }),
+                  ...(seen?.hydrated === undefined ? {} : { hydrated: seen.hydrated }),
+                  ...(seen?.hydration === undefined
+                    ? {}
+                    : {
+                        hydration: {
+                          phase: seen.hydration.phase,
+                          ...(seen.hydration.percent === null
+                            ? {}
+                            : { percent: seen.hydration.percent }),
+                        },
+                      }),
+                  waitedSeconds: Math.round(elapsed / 1000),
+                },
               }),
             );
           }),
@@ -401,9 +424,9 @@ export const make: Effect.Effect<
       );
     });
   const prepare = Effect.fn("sealant.boat.prepare_vm")(function* (raw: BoatRunInput) {
-    const input = yield* attempt(() => Schema.decodeUnknownSync(boatRunInputSchema)(raw));
+    const input = yield* decode(boatRunInputSchema)(raw);
     if (!ours({ deploymentId: input.deploymentId, accountId: input.accountId ?? null }))
-      return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     const manifestDigest = yield* attempt(() => manifestOf(input));
     const existing = yield* runs.get(input.consumer.runId);
     if (existing === undefined) {
@@ -412,7 +435,7 @@ export const make: Effect.Effect<
     }
     // Retries may not substitute another source, scope, workspace or launch.
     if (!(yield* creates.sameLaunch(input, manifestDigest)))
-      return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     return yield* prepared(input);
   });
   return BoatVmLaunch.of({ prepare });

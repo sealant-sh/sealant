@@ -71,10 +71,10 @@ export const make: Effect.Effect<
       .pipe(
         Effect.flatMap((run) =>
           run === undefined
-            ? Effect.fail(new BoatExecutionError("invalid-input"))
+            ? Effect.fail(new BoatExecutionError({ code: "invalid-input" }))
             : isDeepStrictEqual(run.target, target)
               ? bound(run)
-              : Effect.fail(new BoatExecutionError("target-mismatch")),
+              : Effect.fail(new BoatExecutionError({ code: "target-mismatch" })),
         ),
       );
   const unchanged = (run: BoatRun) =>
@@ -84,7 +84,7 @@ export const make: Effect.Effect<
         Effect.flatMap((now) =>
           now !== undefined && isDeepStrictEqual(launchState(now), launchState(run))
             ? Effect.void
-            : Effect.fail(new BoatExecutionError("target-mismatch")),
+            : Effect.fail(new BoatExecutionError({ code: "target-mismatch" })),
         ),
       );
   const openMaterial = (run: BoundRun, sealed: string) =>
@@ -92,13 +92,13 @@ export const make: Effect.Effect<
       Effect.flatMap((envelope) =>
         sha256(canonical(Redacted.value(envelope))) === run.admissionDigest
           ? Effect.succeed(envelope)
-          : Effect.fail(new BoatExecutionError("seal-context-mismatch")),
+          : Effect.fail(new BoatExecutionError({ code: "seal-context-mismatch" })),
       ),
     );
   const bearerOf = (run: BoundRun) =>
     Effect.gen(function* () {
       if (run.sealedControl === null)
-        return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+        return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
       const opened = yield* open(run, "control", run.sealedControl, controlSchema);
       const stored = Redacted.value(opened);
       return yield* attempt("seal-context-mismatch", () => {

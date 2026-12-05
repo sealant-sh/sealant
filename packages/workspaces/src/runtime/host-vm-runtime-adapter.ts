@@ -999,11 +999,11 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   async #runnerEnded(name: string): Promise<HostVmRunnerEnded | undefined> {
     const state = await this.#containerState(name).catch(() => undefined);
     if (state === undefined || (state.kind === "present" && state.running)) return undefined;
-    return new HostVmRunnerEnded(
-      name,
-      state.kind === "absent" ? undefined : state.exitCode,
-      await this.#logs(name),
-    );
+    return new HostVmRunnerEnded({
+      containerName: name,
+      exitCode: state.kind === "absent" ? undefined : state.exitCode,
+      logs: await this.#logs(name),
+    });
   }
 
   public readonly launch = (
@@ -1678,20 +1678,20 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
 }
 
 /** The runner exited before its daemon answered. */
-export class HostVmRunnerEnded extends Error {
-  public override readonly name = "HostVmRunnerEnded";
-  public readonly code = "adapter-unavailable";
+export class HostVmRunnerEnded extends Schema.TaggedError<HostVmRunnerEnded>()(
+  "HostVmRunnerEnded",
+  {
+    containerName: Schema.String,
+    exitCode: Schema.UndefinedOr(Schema.Number),
+    logs: Schema.UndefinedOr(Schema.String),
+  },
+) {
+  readonly code = "adapter-unavailable";
 
-  public constructor(
-    public readonly containerName: string,
-    public readonly exitCode: number | undefined,
-    public readonly logs: string | undefined,
-  ) {
-    super(
-      `Host VM '${containerName}' ${
-        exitCode === undefined ? "is gone" : `exited with ${String(exitCode)}`
-      } before its daemon answered.${logs === undefined ? "" : ` Logs:\n${logs}`}`,
-    );
+  override get message(): string {
+    return `Host VM '${this.containerName}' ${
+      this.exitCode === undefined ? "is gone" : `exited with ${String(this.exitCode)}`
+    } before its daemon answered.${this.logs === undefined ? "" : ` Logs:\n${this.logs}`}`;
   }
 }
 

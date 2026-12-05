@@ -6,7 +6,7 @@ import {
   type SealantDB,
 } from "@sealant/db";
 import { boatRunVmPhase, type BoatRunInput } from "@sealant/validators";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 
 import { BoatOwnership, boatSnapshotNameSchema } from "../../config.js";
 import { boatLaunchDiagnostic } from "../../launch-diagnostics.js";
@@ -15,6 +15,7 @@ import {
   BOAT_CREATE_REPLAY_WINDOW_MS,
   BoatAllocationError,
   attempt,
+  decode,
   firstCreateRejected,
   loadRun,
   ownedBy,
@@ -46,14 +47,14 @@ export const make: Effect.Effect<
     launch: BoatRunInput | undefined,
   ) {
     const run = yield* loadRun(runs, runId);
-    if (!ours(run)) return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+    if (!ours(run)) return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     const phase = boatRunVmPhase(run);
     const unresolved = run.heldReason === "create-unresolved";
     if (["held", "deleting", "deleted"].includes(phase) && !unresolved)
-      return yield* Effect.fail(new BoatAllocationError("allocation-held"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "allocation-held" }));
     if (phase === "reserved" && !(yield* runs.isActive(runId))) {
       yield* creates.hold(runId, "run-stopped");
-      return yield* Effect.fail(new BoatAllocationError("allocation-held"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "allocation-held" }));
     }
     if (phase !== "reserved" && phase !== "issued" && !unresolved) return run;
     const ownership = yield* attempt(() => {
@@ -69,9 +70,7 @@ export const make: Effect.Effect<
       return parsed.value;
     });
     // The same request every time: the key, the labels and the snapshot frozen on the row.
-    const from = yield* attempt(() =>
-      Schema.decodeUnknownSync(boatSnapshotNameSchema)(run.snapshotName),
-    );
+    const from = yield* decode(boatSnapshotNameSchema)(run.snapshotName);
     const create = () =>
       api.create({
         idempotencyKey: run.idempotencyKey,
@@ -82,7 +81,7 @@ export const make: Effect.Effect<
     if (phase === "reserved") {
       // Only its launch issues a run's create: a sweep has no launch to make a VM for.
       if (launch === undefined)
-        return yield* Effect.fail(new BoatAllocationError("allocation-pending"));
+        return yield* Effect.fail(new BoatAllocationError({ code: "allocation-pending" }));
       const expected = launch.publication.snapshot.identity;
       const snapshot = yield* traced(
         "read-source",
@@ -95,7 +94,7 @@ export const make: Effect.Effect<
         snapshot.createdAt !== expected.createdAt ||
         snapshot.snapshotId !== expected.snapshotId
       )
-        return yield* Effect.fail(new BoatAllocationError("source-mismatch"));
+        return yield* Effect.fail(new BoatAllocationError({ code: "source-mismatch" }));
       // Only the winner of this statement may issue create. Redelivery after it only discovers.
       yield* creates.issueCreate(runId);
       const reply = yield* traced("create", providerReply("create", create)).pipe(
@@ -110,14 +109,18 @@ export const make: Effect.Effect<
         // that replay may make the VM once Boat releases the key, and the run stays tracked.
         if (reply !== undefined && firstCreateRejected(reply.error)) {
           yield* creates.recordFirstCreateRefused(runId);
-          return yield* Effect.fail(new BoatAllocationError("provider-unavailable", diagnostic));
+          return yield* Effect.fail(
+            new BoatAllocationError({ code: "provider-unavailable", diagnostic }),
+          );
         }
         // Boat may have accepted it (a lost reply, a 5xx). The launch keeps its row: its next
         // attempt finds the VM by label, or replays under the same key, and continues.
-        return yield* Effect.fail(new BoatAllocationError("allocation-pending", diagnostic));
+        return yield* Effect.fail(
+          new BoatAllocationError({ code: "allocation-pending", diagnostic }),
+        );
       }
       if (!boatRunMatches(run, reply.value))
-        return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+        return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
       return yield* creates.adopt(runId, reply.value.id);
     }
     const discovered = yield* traced(
@@ -125,7 +128,10 @@ export const make: Effect.Effect<
       Effect.tryPromise({
         try: () => api.discover(ownership),
         catch: (error) =>
-          new BoatAllocationError("provider-unavailable", boatLaunchDiagnostic(error, "discover")),
+          new BoatAllocationError({
+            code: "provider-unavailable",
+            diagnostic: boatLaunchDiagnostic(error, "discover"),
+          }),
       }),
     );
     if (discovered.kind === "conflict") {
@@ -137,17 +143,17 @@ export const make: Effect.Effect<
         ),
       ];
       if (conflictingSandboxes.length < 2 || conflictingSandboxes.length > 200)
-        return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+        return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
       if (phase === "issued")
         yield* creates.hold(runId, "allocation-conflict", conflictingSandboxes);
-      return yield* Effect.fail(new BoatAllocationError("allocation-held"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "allocation-held" }));
     }
     if (discovered.kind === "unknown" && discovered.reason === "inventory-unavailable")
       return yield* Effect.fail(
-        new BoatAllocationError(
-          "provider-unavailable",
-          boatLaunchDiagnostic(discovered.error, "discover"),
-        ),
+        new BoatAllocationError({
+          code: "provider-unavailable",
+          diagnostic: boatLaunchDiagnostic(discovered.error, "discover"),
+        }),
       );
     let sandbox = discovered.kind === "found" ? discovered.sandbox : undefined;
     if (sandbox === undefined) {
@@ -161,10 +167,13 @@ export const make: Effect.Effect<
       if (age === undefined || age < 0 || age >= BOAT_CREATE_REPLAY_WINDOW_MS) {
         if (phase === "issued") yield* creates.hold(runId, "create-unresolved");
         return yield* Effect.fail(
-          new BoatAllocationError("allocation-held", {
-            step: "discover",
-            errorClass: "BoatAllocationError",
+          new BoatAllocationError({
             code: "allocation-held",
+            diagnostic: {
+              step: "discover",
+              errorClass: "BoatAllocationError",
+              code: "allocation-held",
+            },
           }),
         );
       }
@@ -179,10 +188,13 @@ export const make: Effect.Effect<
       const marked = yield* creates.markReplay(runId);
       if (marked.absentAt !== null)
         return yield* Effect.fail(
-          new BoatAllocationError("allocation-held", {
-            step: "create",
-            errorClass: "BoatAllocationError",
+          new BoatAllocationError({
             code: "allocation-held",
+            diagnostic: {
+              step: "create",
+              errorClass: "BoatAllocationError",
+              code: "allocation-held",
+            },
           }),
         );
       const replay = yield* traced("create", providerReply("create", create)).pipe(
@@ -198,20 +210,24 @@ export const make: Effect.Effect<
         // Boat holds no VM for the launch.
         yield* creates.recordNeverCreated(runId);
         return yield* Effect.fail(
-          new BoatAllocationError("allocation-held", boatLaunchDiagnostic(replay.error, "create")),
+          new BoatAllocationError({
+            code: "allocation-held",
+            diagnostic: boatLaunchDiagnostic(replay.error, "create"),
+          }),
         );
       }
       if (replay === undefined || !replay.ok)
         return yield* Effect.fail(
-          new BoatAllocationError(
-            "allocation-pending",
-            replay === undefined ? uncertainCreate : boatLaunchDiagnostic(replay.error, "create"),
-          ),
+          new BoatAllocationError({
+            code: "allocation-pending",
+            diagnostic:
+              replay === undefined ? uncertainCreate : boatLaunchDiagnostic(replay.error, "create"),
+          }),
         );
       sandbox = replay.value;
     }
     if (!boatRunMatches(run, sandbox))
-      return yield* Effect.fail(new BoatAllocationError("target-mismatch"));
+      return yield* Effect.fail(new BoatAllocationError({ code: "target-mismatch" }));
     return yield* creates.adopt(runId, sandbox.id);
   });
   return BoatVmCreate.of({ resolve });

@@ -272,6 +272,14 @@ const diagnosticSchema = Schema.Struct({
 });
 export type BoatLaunchDiagnostic = typeof diagnosticSchema.Type;
 
+/**
+ * A launch diagnostic as an error's field: typed, and carried as it was built. Build one with
+ * `boatLaunchDiagnostic`, which keeps only what is safe to show.
+ */
+export const BoatLaunchDiagnosticField = Schema.declare(
+  (value: unknown): value is BoatLaunchDiagnostic => typeof value === "object" && value !== null,
+);
+
 /** Preserve deeper safe context through service wrappers, never an arbitrary exception or cause text. */
 export const boatLaunchDiagnostic = (
   error: unknown,

@@ -43,7 +43,8 @@ export const make: Effect.Effect<BoatInstallRepo["Service"], never, SealantDB> =
           set: { deploymentId: sql`coalesce(${boatInstall.deploymentId}, excluded.deployment_id)` },
         })
         .returning({ value: boatInstall.deploymentId });
-      if (row?.value == null) return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+      if (row?.value == null)
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
       return row.value;
     });
 
@@ -56,7 +57,8 @@ export const make: Effect.Effect<BoatInstallRepo["Service"], never, SealantDB> =
           set: { builderOwner: sql`coalesce(${boatInstall.builderOwner}, excluded.builder_owner)` },
         })
         .returning({ value: boatInstall.builderOwner });
-      if (row?.value == null) return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+      if (row?.value == null)
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
       return row.value;
     });
 

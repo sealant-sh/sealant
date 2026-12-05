@@ -13,15 +13,12 @@ export const messageText = (data: RawData): string =>
       : Buffer.from(data).toString();
 
 /** Safe phase only: neither endpoint responses nor credentials belong in proof errors. */
-export class BoatProofError extends Error {
-  readonly _tag = "BoatProofError";
-  constructor(
-    readonly phase: string,
-    readonly cleanupHeld = false,
-  ) {
-    super(
-      `Boat live proof refused: ${phase}${cleanupHeld ? "; cleanup-held; use cleanup with this ledger" : ""}`,
-    );
+export class BoatProofError extends Schema.TaggedError<BoatProofError>()("BoatProofError", {
+  phase: Schema.String,
+  cleanupHeld: Schema.Boolean.pipe(Schema.withConstructorDefault(Effect.succeed(false))),
+}) {
+  override get message(): string {
+    return `Boat live proof refused: ${this.phase}${this.cleanupHeld ? "; cleanup-held; use cleanup with this ledger" : ""}`;
   }
 }
 const id = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_:-]+$/), Schema.isMaxLength(256));
@@ -139,12 +136,12 @@ export const findProofFailure = <EW, EA, ER, R>(
     const workspace = yield* reads.workspace(session.sealantWorkspaceId);
     if (workspace === undefined) return undefined;
     if (workspace.ownerUserId !== ownerId)
-      return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+      return yield* Effect.fail(new BoatProofError({ phase: "owner-mismatch" }));
     if (workspace.latestRunId === null) return undefined;
     const attempt = yield* reads.attempt(workspace.latestRunId);
     if (attempt === undefined) return undefined;
     if (attempt.ownerUserId !== ownerId)
-      return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+      return yield* Effect.fail(new BoatProofError({ phase: "owner-mismatch" }));
     const instance = yield* reads.runtime(workspace.latestRunId);
     if (!["failed", "cancelled"].includes(attempt.status) && instance?.status !== "failed")
       return undefined;
@@ -204,7 +201,7 @@ export class MendProofClient {
     });
     if (!response.ok) {
       await response.body?.cancel();
-      throw new BoatProofError(`mend-http-${response.status}`);
+      throw new BoatProofError({ phase: `mend-http-${response.status}` });
     }
     const text = await response.text();
     return text === "" ? null : JSON.parse(text);
@@ -214,8 +211,9 @@ export class MendProofClient {
     const result = Schema.decodeUnknownResult(Schema.Struct({ session: sessionSchema }))(
       await this.request("GET", `/sessions/${sessionId}`),
     );
-    if (Result.isFailure(result)) throw new BoatProofError("mend-session-response");
-    if (result.success.session.id !== sessionId) throw new BoatProofError("session-identity");
+    if (Result.isFailure(result)) throw new BoatProofError({ phase: "mend-session-response" });
+    if (result.success.session.id !== sessionId)
+      throw new BoatProofError({ phase: "session-identity" });
     return result.success.session;
   }
   /** Persist the returned ID before parsing fields that could prevent recovery. */
@@ -231,12 +229,12 @@ export class MendProofClient {
       base: null,
     });
     const identity = Schema.decodeUnknownResult(Schema.Struct({ id }))(response);
-    if (Result.isFailure(identity)) throw new BoatProofError("mend-create-identity");
+    if (Result.isFailure(identity)) throw new BoatProofError({ phase: "mend-create-identity" });
     recordCreated(identity.success.id);
     const session = Schema.decodeUnknownResult(sessionSchema)(response);
-    if (Result.isFailure(session)) throw new BoatProofError("mend-session-response");
+    if (Result.isFailure(session)) throw new BoatProofError({ phase: "mend-session-response" });
     if (session.success.projectId !== projectId || session.success.worktree !== name)
-      throw new BoatProofError("session-ownership");
+      throw new BoatProofError({ phase: "session-ownership" });
     return session.success;
   }
   /** Resolve the same exact project/worktree for observation and interrupted cleanup. */
@@ -249,17 +247,18 @@ export class MendProofClient {
       const listed = Schema.decodeUnknownResult(
         Schema.Array(Schema.Struct({ id, projectId: id, worktree: Schema.String })),
       )(await this.request("GET", "/sessions?retained=1"));
-      if (Result.isFailure(listed)) throw new BoatProofError("mend-session-list-response");
+      if (Result.isFailure(listed))
+        throw new BoatProofError({ phase: "mend-session-list-response" });
       const sessions = listed.success.filter(
         (s) => s.worktree === worktree && s.projectId === projectId,
       );
-      if (sessions.length > 1) throw new BoatProofError("ambiguous-session");
+      if (sessions.length > 1) throw new BoatProofError({ phase: "ambiguous-session" });
       sessionId = sessions[0]?.id;
       if (sessionId === undefined) return undefined;
     }
     const session = await this.session(sessionId);
     if (session.projectId !== projectId || session.worktree !== worktree)
-      throw new BoatProofError("session-ownership");
+      throw new BoatProofError({ phase: "session-ownership" });
     return session;
   }
   async captured(worktreeId: string, path: string, expected: string) {
@@ -272,7 +271,7 @@ export class MendProofClient {
       },
     );
     if (!response.ok || (await response.text()) !== expected)
-      throw new BoatProofError("captured-edit-mismatch");
+      throw new BoatProofError({ phase: "captured-edit-mismatch" });
   }
   async shell(sessionId: string, program: string, marker: string) {
     const process = Schema.decodeUnknownSync(Schema.Struct({ id }))(
@@ -299,12 +298,12 @@ export class MendProofClient {
             completion.resolve(error);
           };
           const deadline = setTimeout(() => {
-            finish(new BoatProofError("shell-deadline"));
+            finish(new BoatProofError({ phase: "shell-deadline" }));
             socket.terminate();
           }, 60_000);
-          socket.once("error", () => finish(new BoatProofError("shell-transport")));
+          socket.once("error", () => finish(new BoatProofError({ phase: "shell-transport" })));
           socket.once("close", () =>
-            finish(proved ? undefined : new BoatProofError("shell-proof-missing")),
+            finish(proved ? undefined : new BoatProofError({ phase: "shell-proof-missing" })),
           );
           socket.on("message", (data, binary) => {
             if (binary) {
@@ -315,13 +314,13 @@ export class MendProofClient {
               try {
                 raw = JSON.parse(messageText(data));
               } catch {
-                finish(new BoatProofError("shell-control"));
+                finish(new BoatProofError({ phase: "shell-control" }));
                 socket.terminate();
                 return;
               }
               const frame = Schema.decodeUnknownResult(Schema.Struct({ t: Schema.String }))(raw);
               if (Result.isSuccess(frame) && frame.success.t === "end") {
-                finish(proved ? undefined : new BoatProofError("shell-proof-missing"));
+                finish(proved ? undefined : new BoatProofError({ phase: "shell-proof-missing" }));
                 socket.close();
               }
             }
@@ -372,7 +371,7 @@ const waitFor = async <A>(
     if (value !== undefined) return value;
     await pause(2000);
   } while (Date.now() < deadline);
-  throw new BoatProofError(phase);
+  throw new BoatProofError({ phase });
 };
 
 const trackProofSession = (input: {
@@ -450,7 +449,7 @@ export const cleanupBoatLiveCheck = async (
       Schema.decodeUnknownSync(Schema.Struct(boatProofConfigSchema.fields))(intent),
     ) !== JSON.stringify(config)
   )
-    throw new BoatProofError("ledger-context-mismatch");
+    throw new BoatProofError({ phase: "ledger-context-mismatch" });
   const saved = previous.find((e) => e.event === "session");
   const publications = new Set(
     previous
@@ -469,7 +468,7 @@ export const cleanupBoatLiveCheck = async (
   for (const publication of publications) await withdrawProofPublication(io, publication);
   const inventory = await io.inventory();
   io.record({ event: "cleanup-inventory", ...inventory });
-  if (!empty(inventory)) throw new BoatProofError("cleanup-inventory-not-empty");
+  if (!empty(inventory)) throw new BoatProofError({ phase: "cleanup-inventory-not-empty" });
 };
 
 /** No retries of create/launch/resume; cleanup reuses the original session and durable owners. */
@@ -514,7 +513,7 @@ export const runBoatLiveCheck = async (
       process.stderr.write(
         `Boat proof ${phase}: sealant failed the launch (${failure.errorCode ?? failure.attemptStatus}): ${failure.errorMessage ?? "no recorded cause"}\n`,
       );
-      throw new BoatProofError(`${phase}-core-failed`);
+      throw new BoatProofError({ phase: `${phase}-core-failed` });
     };
     try {
       const built = await waitFor("native-build", config.buildBudgetMs, async () => {
@@ -546,7 +545,7 @@ export const runBoatLiveCheck = async (
   try {
     const baseline = await io.inventory();
     io.record({ event: "baseline", ...baseline });
-    if (!empty(baseline)) throw new BoatProofError("baseline-not-empty");
+    if (!empty(baseline)) throw new BoatProofError({ phase: "baseline-not-empty" });
     io.record({ event: "create-intent", name, ...config });
     const session = await mend.create(config.projectId, name, owned.created);
     const started = Date.now();
@@ -591,7 +590,8 @@ export const runBoatLiveCheck = async (
       { harness: null },
       first.runId,
     );
-    if (resumed.sandboxId === first.sandboxId) throw new BoatProofError("resume-reused-vm");
+    if (resumed.sandboxId === first.sandboxId)
+      throw new BoatProofError({ phase: "resume-reused-vm" });
     await mend.shell(
       session.id,
       fixtureProgram({
@@ -607,7 +607,8 @@ export const runBoatLiveCheck = async (
     io.record({ event: "resumed-edits-intact", ...resumed });
     io.record({ event: "flow-passed" });
   } catch (error) {
-    failed = error instanceof BoatProofError ? error : new BoatProofError("unexpected-error");
+    failed =
+      error instanceof BoatProofError ? error : new BoatProofError({ phase: "unexpected-error" });
     io.record({ event: "failed", phase: failed.phase });
   }
   {
@@ -634,7 +635,8 @@ export const runBoatLiveCheck = async (
       cleanupHeld = true;
       io.record({ event: "inventory-unavailable" });
     }
-    if (cleanupHeld) throw new BoatProofError(failed?.phase ?? "cleanup", true);
+    if (cleanupHeld)
+      throw new BoatProofError({ phase: failed?.phase ?? "cleanup", cleanupHeld: true });
   }
   if (failed !== undefined) throw failed;
 };

@@ -78,10 +78,13 @@ export const boatAccountOf = (blueprint: {
 }): BoatAccountId => blueprint.runtime.boatAccountId ?? null;
 
 const accountUnavailable = () =>
-  new BoatAdapterError("admission-refused", {
-    step: "prepare-launch",
-    errorClass: "BoatAdapterError",
-    code: "account-unavailable",
+  new BoatAdapterError({
+    code: "admission-refused",
+    diagnostic: {
+      step: "prepare-launch",
+      errorClass: "BoatAdapterError",
+      code: "account-unavailable",
+    },
   });
 
 /**
@@ -158,12 +161,14 @@ export class BoatAccountRouterAdapter implements RuntimeAdapter<NativePublicatio
   ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> =>
     this.#forSandbox(input.resourceId).pipe(
       Effect.mapError(() =>
-        runtimeAdapterError(removalRefused(new BoatAdapterError("close-unavailable"))),
+        runtimeAdapterError(removalRefused(new BoatAdapterError({ code: "close-unavailable" }))),
       ),
       Effect.flatMap((adapter) =>
         adapter === undefined
           ? Effect.fail(
-              runtimeAdapterError(removalRefused(new BoatAdapterError("target-mismatch"))),
+              runtimeAdapterError(
+                removalRefused(new BoatAdapterError({ code: "target-mismatch" })),
+              ),
             )
           : adapter.stop(input),
       ),
@@ -198,7 +203,7 @@ export class BoatAccountRouterAdapter implements RuntimeAdapter<NativePublicatio
 }
 
 const catalogUnavailable = (detail: string) =>
-  new NativeCatalogError("invalid-input", undefined, detail);
+  new NativeCatalogError({ code: "invalid-input", detail });
 
 /**
  * Boat's image catalog over every account of the install: each account's saved images live in
@@ -267,9 +272,11 @@ export const boatAccountControl = <E>(
     use: (control: BoatControlMaterial["Service"]) => Effect.Effect<A, BoatControlError>,
   ) =>
     ofRun(runId).pipe(
-      Effect.mapError(() => new BoatControlError("unavailable")),
+      Effect.mapError(() => new BoatControlError({ reason: "unavailable" })),
       Effect.flatMap((control) =>
-        control === undefined ? Effect.fail(new BoatControlError("refused")) : use(control),
+        control === undefined
+          ? Effect.fail(new BoatControlError({ reason: "refused" }))
+          : use(control),
       ),
       Effect.scoped,
     );

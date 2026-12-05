@@ -70,7 +70,7 @@ export const make: Effect.Effect<ResourceLinkRepo["Service"], never, SealantDB> 
                 setWhere: eq(resourceWorkspaceLinks.resourceDomainId, resourceDomainId),
               })
               .returning(linkColumns);
-            if (row !== undefined) return { kind: "linked", link: toLink(row) } as const;
+            if (row !== undefined) return { kind: "linked", link: yield* toLink(row) } as const;
             const [other] = yield* db
               .select(linkColumns)
               .from(resourceWorkspaceLinks)
@@ -93,19 +93,19 @@ export const make: Effect.Effect<ResourceLinkRepo["Service"], never, SealantDB> 
       links: (resourceDomainId) =>
         withError(
           "links",
-          Effect.map(
+          Effect.flatMap(
             db
               .select(linkColumns)
               .from(resourceWorkspaceLinks)
               .where(eq(resourceWorkspaceLinks.resourceDomainId, resourceDomainId))
               .orderBy(asc(resourceWorkspaceLinks.workspaceId)),
-            (rows) => rows.map(toLink),
+            (rows) => Effect.forEach(rows, toLink),
           ),
         ),
       linkOfRun: (runId) =>
         withError(
           "links",
-          Effect.map(
+          Effect.flatMap(
             db
               .select(linkColumns)
               .from(workspaceRunLinks)
@@ -115,13 +115,13 @@ export const make: Effect.Effect<ResourceLinkRepo["Service"], never, SealantDB> 
               )
               .where(eq(workspaceRunLinks.runId, runId))
               .limit(1),
-            ([row]) => (row === undefined ? undefined : toLink(row)),
+            ([row]) => (row === undefined ? Effect.succeed(undefined) : toLink(row)),
           ),
         ),
       linkedExecutors: (resourceDomainId) =>
         withError(
           "linkedExecutors",
-          Effect.map(
+          Effect.flatMap(
             db
               .select({ ...linkColumns, executor: workspaceRuntimeInstances.reference })
               .from(resourceWorkspaceLinks)
@@ -145,8 +145,12 @@ export const make: Effect.Effect<ResourceLinkRepo["Service"], never, SealantDB> 
               )
               .orderBy(asc(workspaceRuntimeInstances.reference)),
             (rows) =>
-              rows.flatMap(({ executor, ...link }) =>
-                executor === null ? [] : [{ ...toLink(link), executor }],
+              Effect.forEach(
+                rows.flatMap(({ executor, ...link }) =>
+                  executor === null ? [] : [{ link, executor }],
+                ),
+                ({ link, executor }) =>
+                  Effect.map(toLink(link), (decoded) => ({ ...decoded, executor })),
               ),
           ),
         ),

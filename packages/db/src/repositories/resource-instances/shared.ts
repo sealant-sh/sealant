@@ -251,19 +251,24 @@ export const linkColumns = {
   aliases: resourceWorkspaceLinks.aliases,
 };
 
-export const decodeAliases = Schema.decodeUnknownSync(ResourceReachAliases);
-
+/** A stored link, its aliases decoded; a row whose aliases do not decode fails. */
 export const toLink = (row: {
   readonly workspaceId: string;
   readonly resourceDomainId: string;
   readonly worktreeKey: string;
   readonly aliases: Readonly<Record<string, ResourceReachLevel>> | null;
-}): ResourceWorkspaceLink => ({
-  workspaceId: row.workspaceId,
-  resourceDomainId: row.resourceDomainId,
-  worktreeKey: ResourceWorktreeKey.make(row.worktreeKey),
-  aliases: row.aliases === null ? null : decodeAliases(row.aliases),
-});
+}): Effect.Effect<ResourceWorkspaceLink, Schema.SchemaError> =>
+  Effect.map(
+    row.aliases === null
+      ? Effect.succeed(null)
+      : Schema.decodeUnknownEffect(ResourceReachAliases)(row.aliases),
+    (aliases) => ({
+      workspaceId: row.workspaceId,
+      resourceDomainId: row.resourceDomainId,
+      worktreeKey: ResourceWorktreeKey.make(row.worktreeKey),
+      aliases,
+    }),
+  );
 
 /** A person's stop holds against `use`: what `up` leaves standing when it is the cause. */
 export const heldByPerson = sql`${resourceInstances.desired} = 'stopped' and ${resourceInstances.stopReason}->>'kind' = 'person'`;

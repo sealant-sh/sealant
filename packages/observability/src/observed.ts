@@ -5,9 +5,9 @@
  *
  * An Effect-launched process (the API, the worker) provides {@link ProcessObservedLayer}: its
  * observers for every fiber of its graph. Promise code inside such a process runs its effects
- * through a runner its owner captured from that graph, never as a root of its own. A process that
- * is not launched as Effect (the SSH gateway) makes its {@link ProcessErrors} once at startup and
- * hands its capture to its boundaries.
+ * through a runner its owner captured from that graph, never as a root of its own. A process whose
+ * work is Promise code (the SSH gateway's ssh2 server) makes its {@link ProcessErrors} once, in the
+ * layer that launches it, and hands its capture to its boundaries.
  */
 import { Duration, Effect, ErrorReporter, Layer, Option, References, Tracer } from "effect";
 import { FetchHttpClient } from "effect/http";
@@ -100,7 +100,10 @@ const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Laye
     Tracer.Tracer,
     Effect.map(Effect.tracer, (tracer) =>
       samplingTracer(
-        sentryShapedTracer(tracer, { release: config.release, environment: config.environment }),
+        sentryShapedTracer(tracer, {
+          release: config.release,
+          environment: config.environment,
+        }),
         config.tracesSampleRate,
       ),
     ),
@@ -176,9 +179,9 @@ export const ProcessObservedLayer: (setting: ObservabilitySetting) => Layer.Laye
   );
 
 /**
- * What a process that is not launched as Effect (the SSH gateway) reports: the failures its
- * Promise boundaries catch, to Sentry and redacted. It runs no Effect program, so it has no spans
- * or log lines to export.
+ * What a process whose work is Promise code (the SSH gateway) reports: the failures its Promise
+ * boundaries catch, to Sentry and redacted. Its work runs no Effect program, so it has no spans to
+ * export.
  */
 export interface ProcessErrors {
   readonly setting: ObservabilitySetting;
@@ -188,7 +191,7 @@ export interface ProcessErrors {
   readonly shutdown: () => Promise<void>;
 }
 
-/** `setting`'s error capture for a process not launched as Effect. Call once, at its entry point. */
+/** `setting`'s error capture for a process whose work is Promise code. Make it once per process. */
 export const makeProcessErrors = (setting: ObservabilitySetting): ProcessErrors => {
   const sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined;
   return {

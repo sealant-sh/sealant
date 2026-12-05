@@ -21,6 +21,7 @@ import { BoatGuestAccess } from "../access/service.js";
 import {
   BoatExecutionError,
   attempt,
+  decode,
   boatLaunchRequest,
   bound,
   canonical,
@@ -43,21 +44,27 @@ const notReady = (
   check: Check,
   tunnel?: BoatLaunchDiagnostic["tunnel"],
 ) =>
-  new BoatExecutionError("agent-not-ready", {
-    step: "readiness",
-    errorClass: "BoatExecutionError",
+  new BoatExecutionError({
     code: "agent-not-ready",
-    check,
-    agent: { pathClass, responseTail: "" },
-    ...(tunnel === undefined ? {} : { tunnel }),
+    diagnostic: {
+      step: "readiness",
+      errorClass: "BoatExecutionError",
+      code: "agent-not-ready",
+      check,
+      agent: { pathClass, responseTail: "" },
+      ...(tunnel === undefined ? {} : { tunnel }),
+    },
   });
 const guestFailure = (failed: NonNullable<BoatLaunchDiagnostic["guest"]>, check?: Check) =>
-  new BoatExecutionError("guest-failed", {
-    step: "readiness",
-    errorClass: "BoatExecutionError",
+  new BoatExecutionError({
     code: "guest-failed",
-    ...(check === undefined ? {} : { check }),
-    guest: failed,
+    diagnostic: {
+      step: "readiness",
+      errorClass: "BoatExecutionError",
+      code: "guest-failed",
+      ...(check === undefined ? {} : { check }),
+      guest: failed,
+    },
   });
 
 export const make: Effect.Effect<
@@ -76,7 +83,7 @@ export const make: Effect.Effect<
     const run = yield* guest.load(id);
     const phase = boatRunLaunchPhase(run);
     if (phase === "exchange" || phase === "aborted")
-      return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     if (phase !== "control") return;
     const material = yield* attempt("invalid-input", () => {
       const value = Schema.decodeUnknownSync(envelopeSchema)(Redacted.value(payload));
@@ -100,17 +107,18 @@ export const make: Effect.Effect<
   const launch = Effect.fn("sealant.boat.push_launch")(function* (id: string) {
     let run = yield* guest.load(id);
     const phase = boatRunLaunchPhase(run);
-    if (phase === "held") return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+    if (phase === "held")
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     if (phase !== "installed" && phase !== "issued" && phase !== "running")
-      return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     if (run.isolation === null)
-      return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     // The agent's launch record is durable per boot: an acknowledged launch is the one it adopted.
     if (phase === "running") return "running" as const;
     // Issuing and fencing compete on the row: once fenced, no push is ever issued.
     if (phase === "installed") run = yield* bound(yield* launches.issueLaunch(id));
     if (run.sealedLaunch === null)
-      return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     const material = yield* guest.openMaterial(run, run.sealedLaunch);
     const connection = yield* guest.access(run);
     const body = boatLaunchRequest(
@@ -124,11 +132,9 @@ export const make: Effect.Effect<
       // lost: adopted, never pushed again. A `{reason}` is no such answer (today's agent refuses
       // no launch that way), so it is never adopted as one.
       if (Result.isSuccess(Schema.decodeUnknownResult(boatAgentRefusalSchema)(reply.body)))
-        return yield* Effect.fail(new BoatExecutionError("invalid-reply"));
+        return yield* Effect.fail(new BoatExecutionError({ code: "invalid-reply" }));
     } else {
-      yield* attempt("invalid-reply", () =>
-        Schema.decodeUnknownSync(agentLaunchResponseSchema)(reply.body),
-      );
+      yield* decode("invalid-reply", agentLaunchResponseSchema)(reply.body);
     }
     yield* launches.acceptLaunch(id);
     return "running" as const;
@@ -145,7 +151,7 @@ export const make: Effect.Effect<
   ) {
     const run = yield* guest.loadTarget(target);
     if (boatRunLaunchPhase(run) !== "running" || run.isolation === null || run.docker === null)
-      return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     const docker = run.docker;
     const connection = yield* guest.access(run);
     // 1. The agent: the daemon it started is up with its control socket, and Docker when asked.
@@ -164,7 +170,7 @@ export const make: Effect.Effect<
       );
     }
     if (docker && !("version" in observed))
-      return yield* Effect.fail(new BoatExecutionError("invalid-reply"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-reply" }));
     if ("version" in observed && observed.services.docker.status === "failed")
       return yield* Effect.fail(
         guestFailure(
@@ -193,7 +199,7 @@ export const make: Effect.Effect<
     const probeDaemon = Effect.gen(function* () {
       const daemon = yield* transport.probe(connection.hosted, connection.bearer);
       if (!daemon.healthy || !/^rt_[a-zA-Z0-9_-]+$/.test(daemon.runtimeId))
-        return yield* Effect.fail(new BoatExecutionError("invalid-reply"));
+        return yield* Effect.fail(new BoatExecutionError({ code: "invalid-reply" }));
       yield* guest.unchanged(run);
       return daemon.runtimeId;
     });
@@ -209,9 +215,7 @@ export const make: Effect.Effect<
       };
     // 2. The tunnel: the gateway shook hands and its resolver answers over UDP and TCP.
     const network = yield* guest.call(connection, "network-status");
-    const tunnel = yield* attempt("invalid-reply", () =>
-      Schema.decodeUnknownSync(boatAgentNetworkStatusSchema)(network.body),
-    );
+    const tunnel = yield* decode("invalid-reply", boatAgentNetworkStatusSchema)(network.body);
     if (!tunnel.configured)
       return yield* Effect.fail(notReady(BOAT_AGENT_NETWORK_ROUTE, "network"));
     if (tunnel.handshake !== "verified")
@@ -249,7 +253,7 @@ export const make: Effect.Effect<
     // An issued launch whose reply never came is fenced too: sealant never pushes it again, and the
     // agent only ever adopts a launch it already recorded (audit S5).
     if (phase !== "running" && phase !== "issued")
-      return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     yield* launches.fence(run.runId);
   });
   return BoatGuestLaunch.of({ stage, recordIsolation, launch, readiness, hold });

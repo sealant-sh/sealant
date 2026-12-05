@@ -85,11 +85,9 @@ import { parseAllowedCaptureOrigins } from "./routes/workspaces/credential-desti
 import { captureUpgradeHeads } from "./routes/workspaces/forward-upgrade.js";
 import { WorkspaceForwardV2Route } from "./routes/workspaces/workspaces.forward-v2.js";
 import { WorkspaceForwardRoute } from "./routes/workspaces/workspaces.ws.js";
-import {
-  BoatKeyClients,
-  BoatKeyClientsLayer,
-  BoatSettingsLayer,
-} from "./services/boat-availability.js";
+import { BoatSettingsLayer } from "./services/boat-availability.js";
+import * as BoatKeyClientsLayer from "./services/boat-key-clients/layer.js";
+import type { BoatKeyClients } from "./services/boat-key-clients/service.js";
 import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
 import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
@@ -103,6 +101,7 @@ import type {
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
 } from "./services/control-plane-capabilities/service.js";
+import * as ControlTargetOptionsLayer from "./services/control-target-options/layer.js";
 import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
 import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
@@ -136,14 +135,18 @@ const parseAllowedOrigins = (value: string): Set<string> => {
  * This layer is allocated once at process startup and shared across requests.
  * It is not recreated per request.
  */
-const pgClientLayer = PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") });
+const pgClientLayer = PgClient.layerConfig({
+  url: Config.Redacted("DATABASE_URL"),
+});
 const databaseClientLayer = SealantDBLayer.layer.pipe(Layer.provide(pgClientLayer));
 
 /**
  * pg-boss, in the same database: the API only publishes. It starts on the first publish and is
  * stopped with the server, so a shutdown no longer leaves its pool open.
  */
-const jobQueueLayer = JobQueueLayer.layerConfig({ databaseUrl: Config.Redacted("DATABASE_URL") });
+const jobQueueLayer = JobQueueLayer.layerConfig({
+  databaseUrl: Config.Redacted("DATABASE_URL"),
+});
 
 /**
  * Control-plane events (`GET /v1/events`): one LISTEN for the whole process, holding one pooled
@@ -352,9 +355,11 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     controlPlaneEventBusLayer,
     // The install's Boat settings and how callers authenticate, from the API's settings.
     BoatSettingsLayer,
-    BoatKeyClientsLayer,
+    BoatKeyClientsLayer.layer,
     // What executors said yes to, kept a while: one set per process.
     ExecutorAnswersLayer.layer,
+    // How requests reach a daemon, with the process's one MicroVM endpoint-token store.
+    ControlTargetOptionsLayer.layer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

@@ -78,7 +78,7 @@ const make: Effect.Effect<
     if (record.material === null) {
       const keys = yield* Effect.try({
         try: () => ({ gateway: generate(), guest: generate() }),
-        catch: () => new BoatTunnelCredentialsError("keys-unavailable"),
+        catch: () => new BoatTunnelCredentialsError({ code: "keys-unavailable" }),
       });
       const material = {
         gatewayPublicKey: keys.gateway.publicKey,
@@ -91,15 +91,15 @@ const make: Effect.Effect<
             keys: { gateway: keys.gateway.privateKey, guest: keys.guest.privateKey },
           }),
         )
-        .pipe(Effect.mapError(() => new BoatTunnelCredentialsError("keys-unavailable")));
+        .pipe(Effect.mapError(() => new BoatTunnelCredentialsError({ code: "keys-unavailable" })));
       record = yield* repo.install(record, { ...material, sealedKeys: sealed.sealed });
     }
     const material = record.material;
     if (material === null)
-      return yield* Effect.fail(new BoatTunnelCredentialsError("keys-unavailable"));
+      return yield* Effect.fail(new BoatTunnelCredentialsError({ code: "keys-unavailable" }));
     const raw = yield* cipher
       .decrypt(material.sealedKeys)
-      .pipe(Effect.mapError(() => new BoatTunnelCredentialsError("keys-unavailable")));
+      .pipe(Effect.mapError(() => new BoatTunnelCredentialsError({ code: "keys-unavailable" })));
     return yield* Effect.try({
       try: (): BoatTunnelCredentials => {
         const opened = Schema.decodeUnknownSync(
@@ -125,7 +125,7 @@ const make: Effect.Effect<
           },
         };
       },
-      catch: () => new BoatTunnelCredentialsError("seal-context-mismatch"),
+      catch: () => new BoatTunnelCredentialsError({ code: "seal-context-mismatch" }),
     });
   });
   return BoatTunnelCredentialsOwner.of({ prepare });

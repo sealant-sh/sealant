@@ -493,15 +493,13 @@ const recordLaunchLoginsOrWarn = (input: {
   );
 
 /** A per-person launch refused because its image's daemon may not apply the owner map. */
-export class OwnerMapRefusedError extends Error {
-  override readonly name = "OwnerMapRefusedError";
-  readonly code: "owner-map-unsupported" | "owner-map-unverified";
-
-  constructor(message: string, code: OwnerMapRefusedError["code"]) {
-    super(message);
-    this.code = code;
-  }
-}
+export class OwnerMapRefusedError extends Schema.TaggedError<OwnerMapRefusedError>()(
+  "OwnerMapRefusedError",
+  {
+    message: Schema.String,
+    code: Schema.Literals(["owner-map-unsupported", "owner-map-unverified"]),
+  },
+) {}
 
 /**
  * Why a launch whose capture source names an owner map cannot run on this image, or `undefined`
@@ -522,10 +520,10 @@ export const ownerMapLaunchRefusal = (
       : applies === "unknown"
         ? "its image's sealantd answered the probe with something sealant cannot read"
         : "its image's sealantd does not report restore.owner_map";
-  return new OwnerMapRefusedError(
-    `The workspace was not launched: its capture source names an owner map, and ${why}. A daemon without it would restore every file as root's and keep no-new-privileges, so nobody could edit them or use sudo. Nothing ran; launch it on an image whose personLayout reports the sealantd capabilities, or without an owner map.`,
-    applies === "no" ? "owner-map-unsupported" : "owner-map-unverified",
-  );
+  return new OwnerMapRefusedError({
+    message: `The workspace was not launched: its capture source names an owner map, and ${why}. A daemon without it would restore every file as root's and keep no-new-privileges, so nobody could edit them or use sudo. Nothing ran; launch it on an image whose personLayout reports the sealantd capabilities, or without an owner map.`,
+    code: applies === "no" ? "owner-map-unsupported" : "owner-map-unverified",
+  });
 };
 
 const swallowingFailure = (operation: string) =>
@@ -902,14 +900,16 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         .pipe(swallowingFailure("mark-attempt-running update"));
     }
 
-    const createdSpec = yield* Effect.try({
-      try: () => Schema.decodeUnknownSync(newWorkspaceSchema)(job.requestPayload),
-      catch: toWorkspaceBuildJobProcessingError,
-    });
+    const createdSpec = yield* Schema.decodeUnknownEffect(newWorkspaceSchema)(
+      job.requestPayload,
+    ).pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
     // The workspace's pinned network policy ("Apply updated policy" replaces it), so runtime
     // selection and the launch both see the policy the workspace runs under now. A pinned policy
     // that cannot be read fails the launch: it never runs under an older one.
-    const pinnedSpec = withPinnedEgressPolicy(createdSpec, yield* pinnedEgressPolicy(job.runId));
+    const pinnedSpec = yield* withPinnedEgressPolicy(
+      createdSpec,
+      yield* pinnedEgressPolicy(job.runId),
+    ).pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
     // The control scope the create named for this run's executor: only a runtime that gives its
     // executors one takes the launch, and the executor mounts that scope, where its caller may
     // already serve capture.sock and session.sock. Read strictly: a launch that lost it would
@@ -952,14 +952,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           errorCode: "native-consumer-missing",
           message: "Native publication needs a durable run and authorized image scope.",
         });
-      const consumer = yield* Effect.try({
-        try: () =>
-          Schema.decodeUnknownSync(nativeArtifactConsumerSchema)({
-            runId: job.runId,
-            runtimeInstanceId: job.runId,
-          }),
-        catch: toWorkspaceBuildJobProcessingError,
-      });
+      const consumer = yield* Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)({
+        runId: job.runId,
+        runtimeInstanceId: job.runId,
+      }).pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
       const renew = jobStates
         .recordJobProgress({ id: job.id, claim, leaseDurationMs: options.leaseDurationMs })
         .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));

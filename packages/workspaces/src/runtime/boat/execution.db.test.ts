@@ -843,11 +843,14 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           });
           expect(yield* launchPhase(repo, target.runId)).toBe("exchange");
           guest.bind = async () => {
-            throw new BoatExecutionError("agent-refused", {
-              step: "bind-exchange",
-              errorClass: "BoatExecutionError",
+            throw new BoatExecutionError({
               code: "agent-refused",
-              command: { exitCode: 1, timedOut: false, stderrTail: "bind-manifest-mismatch" },
+              diagnostic: {
+                step: "bind-exchange",
+                errorClass: "BoatExecutionError",
+                code: "agent-refused",
+                command: { exitCode: 1, timedOut: false, stderrTail: "bind-manifest-mismatch" },
+              },
             });
           };
           expect(yield* Effect.flip(executor.binding.exchange(target))).toMatchObject({

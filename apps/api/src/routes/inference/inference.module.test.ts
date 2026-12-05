@@ -201,7 +201,7 @@ const makeLayers = (input: {
           catch: (error) =>
             error instanceof InferenceEngineError
               ? error
-              : new InferenceEngineError("engine", String(error)),
+              : new InferenceEngineError({ reason: "engine", message: String(error) }),
         })
     ).pipe(Effect.ensuring(Effect.promise(async () => startInput.onSessionEnd?.()))),
   );
@@ -223,7 +223,9 @@ const makeLayers = (input: {
       stubEngine({
         start: claudeStart,
         continueSession: vi.fn(() =>
-          Effect.fail(new InferenceEngineError("session-not-found", "no session")),
+          Effect.fail(
+            new InferenceEngineError({ reason: "session-not-found", message: "no session" }),
+          ),
         ),
       }),
     ),
@@ -359,7 +361,9 @@ describe("inference.module provider routing", () => {
         const { layer: serviceLayer } = makeLayers({
           accounts,
           codexStart: () =>
-            Promise.reject(new InferenceEngineError("auth-401", "401 Unauthorized")),
+            Promise.reject(
+              new InferenceEngineError({ reason: "auth-401", message: "401 Unauthorized" }),
+            ),
         });
 
         const error = yield* Effect.flip(
@@ -521,7 +525,8 @@ describe("inference.module provider routing", () => {
               Effect.sync(() => started.push(start.auth.configDir)).pipe(
                 Effect.andThen(Effect.never),
               ),
-            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+            continueSession: () =>
+              Effect.fail(new InferenceEngineError({ reason: "session-not-found", message: "" })),
           }),
         ),
       );
@@ -569,7 +574,9 @@ describe("inference.module provider routing", () => {
                   return doneTurn("claude answer");
                 }),
               continueSession: () =>
-                Effect.fail(new InferenceEngineError("session-not-found", "none")),
+                Effect.fail(
+                  new InferenceEngineError({ reason: "session-not-found", message: "none" }),
+                ),
             }),
           ),
         );
@@ -681,7 +688,8 @@ describe("inference.module receipts", () => {
     Effect.gen(function* () {
       const { layer: serviceLayer } = makeLayers({
         accounts: accountsStub(),
-        codexStart: () => Promise.reject(new InferenceEngineError("engine", "boom")),
+        codexStart: () =>
+          Promise.reject(new InferenceEngineError({ reason: "engine", message: "boom" })),
       });
 
       const error = yield* Effect.flip(respond(newExchange({})).pipe(Effect.provide(serviceLayer)));
@@ -827,7 +835,9 @@ describe("inference.module receipts", () => {
       const accounts = accountsStub();
       accounts.getById.mockImplementation(() => Effect.succeed(setupTokenAccount));
       const serviceLayer = parkingLayers(accounts, () =>
-        Effect.fail(new InferenceEngineError("auth-401", "authentication_failed")),
+        Effect.fail(
+          new InferenceEngineError({ reason: "auth-401", message: "authentication_failed" }),
+        ),
       );
 
       yield* respond(newExchange({ credentials: { claude: "cacc_claude_token" } })).pipe(
@@ -884,7 +894,8 @@ describe("inference.module redaction", () => {
     Effect.gen(function* () {
       const { layer: serviceLayer } = makeLayers({
         accounts: accountsStub(),
-        codexStart: () => Promise.reject(new InferenceEngineError("engine", leak)),
+        codexStart: () =>
+          Promise.reject(new InferenceEngineError({ reason: "engine", message: leak })),
       });
 
       const error = yield* Effect.flip(respond(newExchange({})).pipe(Effect.provide(serviceLayer)));
@@ -917,7 +928,8 @@ describe("inference.module redaction", () => {
                 calls: [{ toolCallId: "call_1", name: "at-claude", input: { "at-claude": 1 } }],
               },
             }),
-            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+            continueSession: () =>
+              Effect.fail(new InferenceEngineError({ reason: "session-not-found", message: "" })),
           }),
         ),
       );
@@ -1063,9 +1075,12 @@ describe("inference.module 401 feedback", () => {
           stubEngine({
             start: (start) =>
               Effect.promise(async () => start.onSessionEnd?.()).pipe(
-                Effect.andThen(Effect.fail(new InferenceEngineError("auth-401", "401"))),
+                Effect.andThen(
+                  Effect.fail(new InferenceEngineError({ reason: "auth-401", message: "401" })),
+                ),
               ),
-            continueSession: () => Effect.fail(new InferenceEngineError("session-not-found", "")),
+            continueSession: () =>
+              Effect.fail(new InferenceEngineError({ reason: "session-not-found", message: "" })),
           }),
         ),
         Logger.layer([
@@ -1092,7 +1107,9 @@ describe("inference.module 401 feedback", () => {
       const { layer: serviceLayer } = makeLayers({
         accounts,
         codexStart: () =>
-          Promise.reject(new InferenceEngineError("auth-words", "401 Unauthorized")),
+          Promise.reject(
+            new InferenceEngineError({ reason: "auth-words", message: "401 Unauthorized" }),
+          ),
       });
       const claudeLayer = Layer.mergeAll(
         testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
@@ -1103,11 +1120,15 @@ describe("inference.module 401 feedback", () => {
             start: (start) =>
               Effect.promise(async () => start.onSessionEnd?.()).pipe(
                 Effect.andThen(
-                  Effect.fail(new InferenceEngineError("auth-words", "Invalid API key")),
+                  Effect.fail(
+                    new InferenceEngineError({ reason: "auth-words", message: "Invalid API key" }),
+                  ),
                 ),
               ),
             continueSession: () =>
-              Effect.fail(new InferenceEngineError("session-not-found", "none")),
+              Effect.fail(
+                new InferenceEngineError({ reason: "session-not-found", message: "none" }),
+              ),
           }),
         ),
       );

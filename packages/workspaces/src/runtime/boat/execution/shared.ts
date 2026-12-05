@@ -39,6 +39,7 @@ import {
   boatLaunchDiagnostic,
   boatLaunchSummary,
   type BoatLaunchDiagnostic,
+  BoatLaunchDiagnosticField,
 } from "../launch-diagnostics.js";
 
 /**
@@ -168,33 +169,75 @@ export const boatExecutionRetryable = (error: unknown): boolean =>
   error instanceof BoatExecutionError &&
   (error.code === "transport-unavailable" || error.code === "agent-not-ready");
 /** Failure summaries contain only classified metadata and bounded, redacted command tails. */
-export class BoatExecutionError extends Error {
-  readonly _tag = "BoatExecutionError";
-  readonly diagnostic: BoatLaunchDiagnostic | undefined;
-  constructor(
-    readonly code:
-      | "invalid-input"
-      | "target-mismatch"
-      | "transport-unavailable"
-      | "invalid-reply"
-      | "seal-context-mismatch"
-      | "invocation-held"
+export class BoatExecutionError extends Schema.TaggedError<BoatExecutionError>()(
+  "BoatExecutionError",
+  {
+    code: Schema.Literals([
+      "invalid-input",
+      "target-mismatch",
+      "transport-unavailable",
+      "invalid-reply",
+      "seal-context-mismatch",
+      "invocation-held",
       /** The agent's health named a daemon exit or a failed guest service: the launch is lost. */
-      | "guest-failed"
+      "guest-failed",
       /** The agent cannot carry the tunnel over HTTPS (an image older than the carrier). */
-      | "carrier-unavailable"
-      | BoatAgentFailureCode,
-    diagnostic?: BoatLaunchDiagnostic,
-  ) {
-    const safe =
-      diagnostic === undefined ? undefined : boatLaunchDiagnostic({ diagnostic }, diagnostic.step);
-    super(`Boat execution: ${code}${boatLaunchSummary(safe)}`);
-    this.diagnostic = safe;
+      "carrier-unavailable",
+      "agent-rejected",
+      "agent-unauthorized",
+      "agent-route-missing",
+      "agent-refused",
+      "agent-not-ready",
+    ]),
+    diagnostic: Schema.optional(BoatLaunchDiagnosticField),
+  },
+) {
+  /** The diagnostic is kept only as far as it is safe to show (`boatLaunchDiagnostic`). */
+  constructor(props: {
+    readonly code: BoatExecutionErrorCode;
+    readonly diagnostic?: BoatLaunchDiagnostic | undefined;
+  }) {
+    super({
+      code: props.code,
+      ...(props.diagnostic === undefined
+        ? {}
+        : {
+            diagnostic: boatLaunchDiagnostic(
+              { diagnostic: props.diagnostic },
+              props.diagnostic.step,
+            ),
+          }),
+    });
+  }
+
+  override get message(): string {
+    return `Boat execution: ${this.code}${boatLaunchSummary(this.diagnostic)}`;
   }
 }
+
+export type BoatExecutionErrorCode =
+  | "invalid-input"
+  | "target-mismatch"
+  | "transport-unavailable"
+  | "invalid-reply"
+  | "seal-context-mismatch"
+  | "invocation-held"
+  | "guest-failed"
+  | "carrier-unavailable"
+  | BoatAgentFailureCode;
 export type Failure = BoatExecutionError | BoatRunStoreError | CredentialCipherError;
 export const attempt = <A>(code: BoatExecutionError["code"], run: () => A) =>
-  Effect.try({ try: run, catch: () => new BoatExecutionError(code) });
+  Effect.try({ try: run, catch: () => new BoatExecutionError({ code }) });
+/** `input` decoded with `schema`; a value it refuses fails with `code`. */
+export const decode =
+  <S extends Schema.Top & { readonly DecodingServices: never }>(
+    code: BoatExecutionError["code"],
+    schema: S,
+  ) =>
+  (input: unknown): Effect.Effect<S["Type"], BoatExecutionError> =>
+    Schema.decodeUnknownEffect(schema)(input).pipe(
+      Effect.mapError(() => new BoatExecutionError({ code })),
+    );
 export const io = <A>(
   run: (signal: AbortSignal) => Promise<A>,
   step: BoatLaunchDiagnostic["step"] = "agent-request",
@@ -204,7 +247,10 @@ export const io = <A>(
     catch: (error) =>
       error instanceof BoatExecutionError
         ? error
-        : new BoatExecutionError("transport-unavailable", boatLaunchDiagnostic(error, step)),
+        : new BoatExecutionError({
+            code: "transport-unavailable",
+            diagnostic: boatLaunchDiagnostic(error, step),
+          }),
   });
 export const identity = (target: BoatExecutionTarget) => ({
   deployment_id: target.deploymentId,
@@ -362,12 +408,12 @@ export const launchState = (run: BoatRun) => ({
 /** The run with its bind exchange reserved, or fenced before one: what the launch owner owns. */
 export const bound = (run: BoatRun | undefined): Effect.Effect<BoundRun, BoatExecutionError> => {
   if (run === undefined || run.target === null)
-    return Effect.fail(new BoatExecutionError("invalid-input"));
+    return Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
   const { target, exchangeId } = run;
   if (exchangeId === null)
     return run.fencedAt === null
-      ? Effect.fail(new BoatExecutionError("invalid-input"))
-      : Effect.fail(new BoatExecutionError("invocation-held"));
+      ? Effect.fail(new BoatExecutionError({ code: "invalid-input" }))
+      : Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
   return Effect.succeed({ ...run, target, exchangeId });
 };
 
@@ -385,16 +431,19 @@ export const refusal = (
 ): BoatExecutionError => {
   const parsed = Schema.decodeUnknownResult(boatAgentRefusalSchema)(reply.body);
   if (Result.isFailure(parsed) || !known.includes(parsed.success.reason))
-    return new BoatExecutionError("invalid-reply");
-  return new BoatExecutionError("agent-refused", {
-    step: "agent-request",
-    errorClass: "BoatExecutionError",
+    return new BoatExecutionError({ code: "invalid-reply" });
+  return new BoatExecutionError({
     code: "agent-refused",
-    provider: { operation: `agent-${route}`, status: reply.status, causeClass: null },
-    agent: {
-      pathClass: boatAgentRoutes[route].pathClass,
-      responseTail: "",
-      reason: parsed.success.reason,
+    diagnostic: {
+      step: "agent-request",
+      errorClass: "BoatExecutionError",
+      code: "agent-refused",
+      provider: { operation: `agent-${route}`, status: reply.status, causeClass: null },
+      agent: {
+        pathClass: boatAgentRoutes[route].pathClass,
+        responseTail: "",
+        reason: parsed.success.reason,
+      },
     },
   });
 };
@@ -411,14 +460,17 @@ export const healthReply = (reply: BoatAgentReply) =>
     if (Result.isSuccess(parsed)) return Effect.succeed(parsed.success);
     return Effect.fail(
       reply.status === 503
-        ? new BoatExecutionError("agent-not-ready", {
-            step: "agent-request",
-            errorClass: "BoatExecutionError",
+        ? new BoatExecutionError({
             code: "agent-not-ready",
-            provider: { operation: "agent-health", status: reply.status, causeClass: null },
-            agent: { pathClass: AGENT_HEALTH_ROUTE, responseTail: "" },
+            diagnostic: {
+              step: "agent-request",
+              errorClass: "BoatExecutionError",
+              code: "agent-not-ready",
+              provider: { operation: "agent-health", status: reply.status, causeClass: null },
+              agent: { pathClass: AGENT_HEALTH_ROUTE, responseTail: "" },
+            },
           })
-        : new BoatExecutionError("invalid-reply"),
+        : new BoatExecutionError({ code: "invalid-reply" }),
     );
   });
 

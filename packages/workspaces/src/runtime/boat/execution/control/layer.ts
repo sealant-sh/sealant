@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, BoatRunRepoLayer, type SealantDB } from "@sealant/db";
 import { boatRunLaunchPhase, type BoatExecutionTarget } from "@sealant/validators";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { safeCommandTail } from "../../../../images/boat/command-diagnostics.js";
 import type { SealantTarget } from "../../../../sealantd/runtime/service.js";
@@ -16,7 +16,7 @@ import { boatControlConnection } from "../../connection.js";
 import { boatGuestOutput } from "../../launch-diagnostics.js";
 import * as BoatGuestAccessLayer from "../access/layer.js";
 import { BoatGuestAccess } from "../access/service.js";
-import { BoatExecutionError, attempt, bound, healthReply, refusal } from "../shared.js";
+import { BoatExecutionError, bound, decode, healthReply, refusal } from "../shared.js";
 import type { BoatGuestTransportService } from "../transport.js";
 import { BoatGuestControl } from "./service.js";
 
@@ -34,7 +34,7 @@ export const make: Effect.Effect<
     const run = yield* guest.loadTarget(target);
     const phase = boatRunLaunchPhase(run);
     if (phase !== "running" && phase !== "held")
-      return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     const connection = yield* guest.controlAccess(run);
     return Redacted.make<SealantTarget>({
       kind: "websocket",
@@ -48,11 +48,11 @@ export const make: Effect.Effect<
   ) {
     const run = yield* guest.loadTarget(target);
     if (boatRunLaunchPhase(run) !== "held" || run.isolation === null)
-      return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
     // The capture token travels with the recovery: a recovery boot without it could ship nothing.
     const token = Redacted.value(secretEnv)["SEALANT_CAPTURE_TOKEN"];
     if (token === undefined || token.length === 0)
-      return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     const connection = yield* guest.access(run);
     const reply = yield* guest.call(
       connection,
@@ -68,9 +68,7 @@ export const make: Effect.Effect<
     );
     if (reply.status === 409)
       return yield* Effect.fail(refusal("recover", reply, BOAT_AGENT_RECOVER_REFUSALS));
-    const outcome = yield* attempt("invalid-reply", () =>
-      Schema.decodeUnknownSync(boatAgentRecoverResponseSchema)(reply.body),
-    );
+    const outcome = yield* decode("invalid-reply", boatAgentRecoverResponseSchema)(reply.body);
     yield* guest.unchanged(run);
     if (outcome.outcome === "running") return "running" as const;
     if (outcome.outcome === "restarted") return "restarted" as const;
@@ -82,9 +80,10 @@ export const make: Effect.Effect<
   });
   const daemon = Effect.fn("sealant.boat.observe_daemon")(function* (target: BoatExecutionTarget) {
     const stored = yield* runs.get(target.runId);
-    if (stored === undefined) return yield* Effect.fail(new BoatExecutionError("invalid-input"));
+    if (stored === undefined)
+      return yield* Effect.fail(new BoatExecutionError({ code: "invalid-input" }));
     if (!isDeepStrictEqual(stored.target, target))
-      return yield* Effect.fail(new BoatExecutionError("target-mismatch"));
+      return yield* Effect.fail(new BoatExecutionError({ code: "target-mismatch" }));
     const phase = boatRunLaunchPhase(stored);
     // Fenced before any launch push: nothing was ever started on the VM.
     if (phase === "aborted") return { kind: "never-launched" } as const;

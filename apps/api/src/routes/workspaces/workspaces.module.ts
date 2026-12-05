@@ -172,7 +172,17 @@ import {
   withPinnedEgressPolicy,
   type WorkspaceSshGatewayConfig,
 } from "@sealant/workspaces";
-import { Cause, type Context, Duration, Effect, Option, Result, Schema, type Types } from "effect";
+import {
+  Cause,
+  Clock,
+  type Context,
+  Duration,
+  Effect,
+  Option,
+  Result,
+  Schema,
+  type Types,
+} from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv, type ApiSettings } from "../../config/service.js";
@@ -1630,9 +1640,10 @@ const createCancelledError = (idempotencyKey: string) =>
   });
 
 /** A create's key stopped being pending before its transaction committed. */
-class CreateReservationLost extends Error {
-  public override readonly name = "CreateReservationLost";
-}
+class CreateReservationLost extends Schema.TaggedError<CreateReservationLost>()(
+  "CreateReservationLost",
+  { message: Schema.String },
+) {}
 
 /**
  * Whether `runtime` puts its workspaces behind their own egress proxy: Docker and host-vm, the
@@ -1949,6 +1960,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
     Effect.gen(function* () {
       // TTL: per-create override wins; otherwise the install-wide default (if configured).
       const ttlSeconds = body.ttlSeconds ?? env.SEALANT_WORKSPACE_DEFAULT_TTL_SECONDS;
+      const createdAt = yield* Clock.currentTimeMillis;
 
       const workspace =
         resuming ??
@@ -1963,7 +1975,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
           status: "queued",
           ...(ttlSeconds === undefined
             ? {}
-            : { expiresAt: new Date(Date.now() + ttlSeconds * 1000) }),
+            : { expiresAt: new Date(createdAt + ttlSeconds * 1000) }),
           // The workspace row is written first: a racing create with the same key fails here,
           // on the owner-scoped unique index, before anything else of it exists.
           ...(idempotencyKey === undefined ? {} : { idempotencyKey }),
@@ -2026,9 +2038,9 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
         });
         if (!committed) {
           return yield* Effect.fail(
-            new CreateReservationLost(
-              `The create's idempotency key ${idempotencyKey} is no longer pending.`,
-            ),
+            new CreateReservationLost({
+              message: `The create's idempotency key ${idempotencyKey} is no longer pending.`,
+            }),
           );
         }
       }
@@ -4046,13 +4058,14 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
     egress.getPolicy(workspace.id),
     "Failed to load the workspace's network policy.",
   );
-  const launchedSpec = yield* Effect.try({
-    try: () => withPinnedEgressPolicy(recordedSpec, pinnedPolicy),
-    catch: (error) =>
-      new WorkspaceInternalServerError({
-        message: toErrorMessage(error, "The workspace's stored network policy does not parse."),
-      }),
-  });
+  const launchedSpec = yield* withPinnedEgressPolicy(recordedSpec, pinnedPolicy).pipe(
+    Effect.mapError(
+      (error) =>
+        new WorkspaceInternalServerError({
+          message: toErrorMessage(error, "The workspace's stored network policy does not parse."),
+        }),
+    ),
+  );
   yield* refuseUnsupportedRuntimeRequest(runtimeFamily, launchedSpec);
   const tombstones = yield* withInternalError(
     egress.tombstones(workspace.id),
@@ -4149,7 +4162,8 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   // Restart resets the TTL clock like a fresh create (otherwise restarting an EXPIRED workspace
   // hands the reaper a runtime that is already past its expiry and it dies on the next tick).
   const ttlSeconds = env.SEALANT_WORKSPACE_DEFAULT_TTL_SECONDS;
-  const expiresAt = ttlSeconds === undefined ? null : new Date(Date.now() + ttlSeconds * 1000);
+  const restartedAt = yield* Clock.currentTimeMillis;
+  const expiresAt = ttlSeconds === undefined ? null : new Date(restartedAt + ttlSeconds * 1000);
 
   const persistenceResult = yield* Effect.result(
     Effect.gen(function* () {
@@ -4252,12 +4266,9 @@ export const expireWorkspace = Effect.fn("sealant.workspace.expire")(function* (
   const workspace = yield* requireOwnedWorkspace(input.workspaceId, input.payload.ownerUserId);
 
   const ttlSeconds = input.payload.ttlSeconds;
+  const now = yield* Clock.currentTimeMillis;
   const expiresAt =
-    ttlSeconds === null
-      ? null
-      : ttlSeconds === undefined
-        ? new Date()
-        : new Date(Date.now() + ttlSeconds * 1000);
+    ttlSeconds === null ? null : new Date(ttlSeconds === undefined ? now : now + ttlSeconds * 1000);
 
   const workspaces = yield* WorkspaceRepo;
   yield* withInternalError(

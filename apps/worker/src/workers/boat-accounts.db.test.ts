@@ -327,7 +327,14 @@ const withAccounts = async (
       const clientFor: BoatClientFactory = (credential) => {
         const baseUrl = urls.get(credential.reveal());
         return baseUrl === undefined
-          ? { ok: false, error: new BoatApiError("credential", 401, "unauthorized") }
+          ? {
+              ok: false,
+              error: new BoatApiError({
+                operation: "credential",
+                status: 401,
+                code: "unauthorized",
+              }),
+            }
           : HttpBoatApi.create({ credential, baseUrl, timeoutMs: 5_000 });
       };
       const repo = <A, E>(effect: Effect.Effect<A, E, TestRepos>) =>
@@ -384,7 +391,14 @@ const withAccounts = async (
           keyClientFor: (credential) => {
             const baseUrl = urls.get(credential.reveal());
             return baseUrl === undefined
-              ? { ok: false, error: new BoatApiError("credential", 401, "unauthorized") }
+              ? {
+                  ok: false,
+                  error: new BoatApiError({
+                    operation: "credential",
+                    status: 401,
+                    code: "unauthorized",
+                  }),
+                }
               : HttpBoatApi.create({ credential, baseUrl, timeoutMs: 5_000 });
           },
           // Every call reads the key's revision: a rotation is seen at once.

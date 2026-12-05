@@ -1,10 +1,12 @@
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 /** Safe failure codes: never a key or a provider body. */
-export class BoatKeyProofStoreError extends Error {
-  readonly _tag = "BoatKeyProofStoreError";
-  constructor(readonly code: "unavailable") {
-    super(`Boat key proof store: ${code}`);
+export class BoatKeyProofStoreError extends Schema.TaggedError<BoatKeyProofStoreError>()(
+  "BoatKeyProofStoreError",
+  { code: Schema.Literal("unavailable") },
+) {
+  override get message(): string {
+    return `Boat key proof store: ${this.code}`;
   }
 }
 

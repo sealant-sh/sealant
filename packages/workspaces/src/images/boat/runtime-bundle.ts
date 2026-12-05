@@ -7,8 +7,10 @@ export { nativeRuntimeIdentitySchema } from "@sealant/validators";
 
 import {
   nativeCommandFailureSchema,
+  nativeFailureSummary,
   nativeIdentityMismatchSchema,
   nativeProviderFailureSchema,
+  safeNativeFailures,
   type NativeCommandFailure,
   type NativeIdentityMismatch,
   type NativeProviderFailure,
@@ -23,38 +25,34 @@ export const sha256 = (bytes: Uint8Array | string): string =>
   createHash("sha256").update(bytes).digest("hex");
 
 /** Safe failures at the internal native builder boundary. */
-export class NativeBuildError extends Error {
-  readonly _tag = "NativeBuildError";
-  readonly commandFailure: NativeCommandFailure | undefined;
-  readonly providerFailure: NativeProviderFailure | undefined;
+export class NativeBuildError extends Schema.TaggedError<NativeBuildError>()("NativeBuildError", {
+  code: Schema.String,
+  journalPath: Schema.optional(Schema.String),
+  commandFailure: Schema.optional(nativeCommandFailureSchema),
+  providerFailure: Schema.optional(nativeProviderFailureSchema),
   /** On `native-snapshot-identity-mismatch`: the fields Boat's saved snapshot differs in. */
-  readonly identityMismatch: NativeIdentityMismatch | undefined;
+  identityMismatch: Schema.optional(nativeIdentityMismatchSchema),
+}) {
+  /**
+   * The command, provider and identity details are decoded on the way in, so only their bounded,
+   * redacted form (`safeCommandTail`) is ever held.
+   */
+  constructor(props: {
+    readonly code: string;
+    readonly journalPath?: string | undefined;
+    readonly commandFailure?: NativeCommandFailure | undefined;
+    readonly providerFailure?: NativeProviderFailure | undefined;
+    readonly identityMismatch?: NativeIdentityMismatch | undefined;
+  }) {
+    super({
+      code: props.code,
+      ...(props.journalPath === undefined ? {} : { journalPath: props.journalPath }),
+      ...safeNativeFailures(props),
+    });
+  }
 
-  constructor(
-    readonly code: string,
-    readonly journalPath?: string,
-    commandFailure?: NativeCommandFailure,
-    providerFailure?: NativeProviderFailure,
-    identityMismatch?: NativeIdentityMismatch,
-  ) {
-    const provider =
-      providerFailure === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeProviderFailureSchema)(providerFailure);
-    const diagnostic =
-      commandFailure === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeCommandFailureSchema)(commandFailure);
-    const identity =
-      identityMismatch === undefined
-        ? undefined
-        : Schema.decodeUnknownSync(nativeIdentityMismatchSchema)(identityMismatch);
-    super(
-      `Native snapshot failed: ${code}${journalPath === undefined ? "" : `; journal ${journalPath}`}${diagnostic === undefined ? "" : `; command ${JSON.stringify(diagnostic)}`}${provider === undefined ? "" : `; provider ${JSON.stringify(provider)}`}${identity === undefined ? "" : `; identity differs ${JSON.stringify(identity)}`}`,
-    );
-    this.commandFailure = diagnostic;
-    this.providerFailure = provider;
-    this.identityMismatch = identity;
+  override get message(): string {
+    return `Native snapshot failed: ${this.code}${this.journalPath === undefined ? "" : `; journal ${this.journalPath}`}${nativeFailureSummary(this)}`;
   }
 }
 
@@ -109,7 +107,10 @@ export class VerifiedRuntimeBundle {
         sha256(input.sealantd) !== NATIVE_RUNTIME_PIN.sealantd ||
         sha256(input.sealantctl) !== NATIVE_RUNTIME_PIN.sealantctl
       )
-        return { ok: false, error: new NativeBuildError("native-runtime-provenance-mismatch") };
+        return {
+          ok: false,
+          error: new NativeBuildError({ code: "native-runtime-provenance-mismatch" }),
+        };
       return {
         ok: true,
         value: new VerifiedRuntimeBundle(
@@ -124,7 +125,10 @@ export class VerifiedRuntimeBundle {
         ),
       };
     } catch {
-      return { ok: false, error: new NativeBuildError("native-runtime-provenance-mismatch") };
+      return {
+        ok: false,
+        error: new NativeBuildError({ code: "native-runtime-provenance-mismatch" }),
+      };
     }
   }
 

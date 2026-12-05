@@ -38,13 +38,18 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
     ) =>
       db.transaction(() =>
         Effect.gen(function* () {
-          const consumer = yield* Effect.try({
-            try: () => Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
-            catch: () => new NativeCatalogStoreError("consumer", "invalid-input"),
-          });
+          const consumer = yield* Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)(
+            consumerInput,
+          ).pipe(
+            Effect.mapError(
+              () => new NativeCatalogStoreError({ operation: "consumer", code: "invalid-input" }),
+            ),
+          );
           const [owner] = yield* lock(publicationId);
           if (owner === undefined)
-            return yield* Effect.fail(new NativeCatalogStoreError("consumer", "consumer-conflict"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "consumer", code: "consumer-conflict" }),
+            );
           yield* parseRow(owner);
           const [pin] = yield* db
             .select()
@@ -56,10 +61,14 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
             pin.publicationId !== publicationId ||
             !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
           )
-            return yield* Effect.fail(new NativeCatalogStoreError("consumer", "consumer-conflict"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "consumer", code: "consumer-conflict" }),
+            );
           if (pin.state === "released") {
             if (state === "released") return;
-            return yield* Effect.fail(new NativeCatalogStoreError("consumer", "consumer-released"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "consumer", code: "consumer-released" }),
+            );
           }
           if (state === "released") {
             const [run] = yield* db
@@ -99,7 +108,7 @@ export const make: Effect.Effect<NativePublicationConsumerRepo["Service"], never
                 runtime.publicationId !== publicationId
               )
                 return yield* Effect.fail(
-                  new NativeCatalogStoreError("consumer", "consumer-conflict"),
+                  new NativeCatalogStoreError({ operation: "consumer", code: "consumer-conflict" }),
                 );
             }
           }

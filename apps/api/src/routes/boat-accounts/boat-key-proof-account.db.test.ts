@@ -40,7 +40,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
-import type { BoatKeyClients } from "../../services/boat-availability.js";
+import { BoatKeyClients } from "../../services/boat-key-clients/service.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -136,7 +136,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           ),
           // The API holds the credential key, so it can take part in Boat.
           Effect.provideService(availability.BoatConfigured, true),
-          Effect.provideService(availability.BoatKeyClients, (credential, options) =>
+          Effect.provideService(BoatKeyClients, (credential, options) =>
             HttpBoatApi.create({
               credential,
               baseUrl: boat.baseUrl,

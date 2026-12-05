@@ -118,18 +118,23 @@ export interface MarkWorkspaceBuildJobFailedInput {
   readonly finishedAt?: Date;
 }
 
+/** A stored job with its image scope and publication decoded; a row that does not decode fails. */
 export const parseJob = (job: WorkspaceBuildJob) =>
-  Effect.try(() => ({
-    ...job,
-    imageScope:
+  Effect.gen(function* () {
+    const imageScope =
       job.imageScope == null
         ? null
-        : Schema.decodeUnknownSync(nativeImageScopeSchema)(job.imageScope),
-    publication: parsePersistedWorkspacePublication({
-      ...job,
-      evidence: job.resultPayload?.metadata ?? {},
-    }),
-  }));
+        : yield* Schema.decodeUnknownEffect(nativeImageScopeSchema)(job.imageScope);
+    // The publication is read from several of the row's columns at once, by a pure helper that
+    // throws on a row it refuses.
+    const publication = yield* Effect.try(() =>
+      parsePersistedWorkspacePublication({
+        ...job,
+        evidence: job.resultPayload?.metadata ?? {},
+      }),
+    );
+    return { ...job, imageScope, publication };
+  });
 
 export const requiredDate = (value: Date | undefined): Date => {
   return value ?? new Date();

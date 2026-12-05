@@ -43,11 +43,14 @@ import {
 
 /** The typed refusal of gateway work on a deployment that has no resource gateway. */
 const gatewayUnavailable = () =>
-  new BoatResourcesError("unavailable", {
-    step: "readiness",
-    errorClass: "BoatResourcesError",
-    code: "gateway-unavailable",
-    resourceOperation: "check-authority",
+  new BoatResourcesError({
+    code: "unavailable",
+    diagnostic: {
+      step: "readiness",
+      errorClass: "BoatResourcesError",
+      code: "gateway-unavailable",
+      resourceOperation: "check-authority",
+    },
   });
 
 /** A page's entries and, when the page was full, the cursor of the next one. */
@@ -75,9 +78,12 @@ const boundary = <A, E>(
             : error instanceof BoatExecutionError && error.code === "invocation-held"
               ? "held"
               : "unavailable";
-      return new BoatResourcesError(code, {
-        ...boatLaunchDiagnostic(error, "readiness"),
-        ...(resourceOperation === undefined ? {} : { resourceOperation }),
+      return new BoatResourcesError({
+        code,
+        diagnostic: {
+          ...boatLaunchDiagnostic(error, "readiness"),
+          ...(resourceOperation === undefined ? {} : { resourceOperation }),
+        },
       });
     }),
   );
@@ -108,16 +114,16 @@ const make: Effect.Effect<
     Effect.gen(function* () {
       const run = yield* runs.get(target.runId);
       if (target.deploymentId !== host.deploymentId || !isDeepStrictEqual(run?.target, target))
-        return yield* Effect.fail(new BoatResourcesError("binding-conflict"));
+        return yield* Effect.fail(new BoatResourcesError({ code: "binding-conflict" }));
       const phase = run === undefined ? "none" : boatRunLaunchPhase(run);
       if (!(yield* isCurrent(target)) || run === undefined || phase === "held")
-        return yield* Effect.fail(new BoatResourcesError("held"));
+        return yield* Effect.fail(new BoatResourcesError({ code: "held" }));
       if (
         run.admissionOperationId === null ||
         run.admissionEpoch === null ||
         !["installed", "issued", "running"].includes(phase)
       )
-        return yield* Effect.fail(new BoatResourcesError("pending"));
+        return yield* Effect.fail(new BoatResourcesError({ code: "pending" }));
       return { epoch: run.admissionEpoch, operationId: run.admissionOperationId };
     });
   const prepare = Effect.fn("sealant.boat.prepare_resources")(function* (
@@ -125,7 +131,8 @@ const make: Effect.Effect<
   ) {
     // A run launched without resources is never given a gateway, a port or a tunnel, whoever asks.
     const run = yield* boundary(runs.get(target.runId), "check-authority");
-    if (run?.resources === "none") return yield* Effect.fail(new BoatResourcesError("held"));
+    if (run?.resources === "none")
+      return yield* Effect.fail(new BoatResourcesError({ code: "held" }));
     const gatewayHost = host.gateway;
     if (gatewayHost === undefined) return yield* Effect.fail(gatewayUnavailable());
     const admission = yield* boundary(current(target), "check-authority");
@@ -145,7 +152,7 @@ const make: Effect.Effect<
     );
     const reservation = yield* tunnels.get(target.runtimeInstanceId);
     if (reservation === undefined)
-      return yield* Effect.fail(new BoatResourcesError("binding-conflict"));
+      return yield* Effect.fail(new BoatResourcesError({ code: "binding-conflict" }));
     yield* boundary(
       tunnels.configure(reservation, {
         epoch: admission.epoch,
@@ -166,16 +173,19 @@ const make: Effect.Effect<
           )).filter((instance) => instance.desired === "running");
     const recheck = Effect.gen(function* () {
       if (!isDeepStrictEqual(yield* current(target), admission))
-        return yield* Effect.fail(new BoatResourcesError("binding-conflict"));
+        return yield* Effect.fail(new BoatResourcesError({ code: "binding-conflict" }));
       // The link was written or removed under this configuration. Nothing is in conflict: this
       // configuration is stale, and the link's job or the next tick makes it again. `pending`
       // and not `held`, so the sweep does not release the carrier of a session that is running.
       if (!isDeepStrictEqual(yield* resourcesResourceLink.linkOfRun(target.runId), link))
         return yield* Effect.fail(
-          new BoatResourcesError("pending", {
-            step: "readiness",
-            errorClass: "BoatResourcesError",
-            resourceOperation: "read-resources",
+          new BoatResourcesError({
+            code: "pending",
+            diagnostic: {
+              step: "readiness",
+              errorClass: "BoatResourcesError",
+              resourceOperation: "read-resources",
+            },
           }),
         );
     });
@@ -190,7 +200,7 @@ const make: Effect.Effect<
         const updateId = randomUUID();
         const owned = yield* tunnels.get(target.runtimeInstanceId);
         if (owned === undefined || (yield* tunnels.beginUpdate(owned, updateId)) !== "issued")
-          return yield* Effect.fail(new BoatResourcesError("held"));
+          return yield* Effect.fail(new BoatResourcesError({ code: "held" }));
         const endpoint = yield* boundary(
           gatewayHost.tunnel.ensure({
             target,
@@ -214,7 +224,7 @@ const make: Effect.Effect<
       gateway.peerKey !== keys.guest.publicKey ||
       gateway.listenPort !== keys.listenPort
     )
-      return yield* Effect.fail(new BoatResourcesError("binding-conflict"));
+      return yield* Effect.fail(new BoatResourcesError({ code: "binding-conflict" }));
     yield* recheck;
     const receipt = yield* boundary(
       guest.isolate(target, {

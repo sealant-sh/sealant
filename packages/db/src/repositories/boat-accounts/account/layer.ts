@@ -31,7 +31,7 @@ export const make: Effect.Effect<BoatAccountRepo["Service"], never, SealantDB> =
     ) {
       const label = input.label.trim();
       if (label.length === 0 || label.length > 200)
-        return yield* Effect.fail(new BoatAccountStoreError("invalid-record"));
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "invalid-record" }));
       const [row] = yield* db
         .insert(boatAccounts)
         .values({
@@ -45,7 +45,8 @@ export const make: Effect.Effect<BoatAccountRepo["Service"], never, SealantDB> =
           keyKind: input.keyKind,
         })
         .returning();
-      if (row === undefined) return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+      if (row === undefined)
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
       return record(row);
     });
 
@@ -122,7 +123,7 @@ export const make: Effect.Effect<BoatAccountRepo["Service"], never, SealantDB> =
       if (row !== undefined) return record(row);
       const now = yield* get(id);
       if (now === undefined || now.removedAt !== null)
-        return yield* Effect.fail(new BoatAccountStoreError("not-found"));
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "not-found" }));
       const [held] = yield* db
         .select({ value: count() })
         .from(boatKeyProofs)
@@ -133,9 +134,11 @@ export const make: Effect.Effect<BoatAccountRepo["Service"], never, SealantDB> =
           ),
         );
       if ((held?.value ?? 0) > 0)
-        return yield* Effect.fail(new BoatAccountStoreError("proof-outstanding"));
+        return yield* Effect.fail(new BoatAccountStoreError({ code: "proof-outstanding" }));
       return yield* Effect.fail(
-        new BoatAccountStoreError(now.removalRequestedAt === null ? "stale-revision" : "removing"),
+        new BoatAccountStoreError({
+          code: now.removalRequestedAt === null ? "stale-revision" : "removing",
+        }),
       );
     });
 

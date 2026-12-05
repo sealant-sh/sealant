@@ -46,10 +46,11 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
     });
 
     const getActive = Effect.fnUntraced(function* (input: NativePublicationKey) {
-      const key = yield* Effect.try({
-        try: () => Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
-        catch: () => new NativeCatalogStoreError("getActive", "invalid-input"),
-      });
+      const key = yield* Schema.decodeUnknownEffect(nativePublicationKeySchema)(input).pipe(
+        Effect.mapError(
+          () => new NativeCatalogStoreError({ operation: "getActive", code: "invalid-input" }),
+        ),
+      );
       // Only an image in the wallet the account creates in now: one elsewhere is not its to use.
       const current = (yield* deploymentCreateWallet(db, key.deploymentId)).wallet;
       if (current.kind === "unresolved") return undefined;
@@ -69,7 +70,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
       if (row === undefined) return undefined;
       const record = yield* parseRow(row);
       if (!isDeepStrictEqual(record.ownership.key, key))
-        return yield* Effect.fail(new NativeCatalogStoreError("getActive", "malformed-state"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "getActive", code: "malformed-state" }),
+        );
       return record;
     });
 
@@ -77,14 +80,14 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
       input: NativePublicationKey,
       consumerInput: NativeArtifactConsumer,
     ) {
-      const parsed = yield* Effect.try({
-        try: () => ({
-          key: Schema.decodeUnknownSync(nativePublicationKeySchema)(input),
-          consumer: Schema.decodeUnknownSync(nativeArtifactConsumerSchema)(consumerInput),
-        }),
-        catch: () => new NativeCatalogStoreError("reserve", "invalid-input"),
-      });
-      const { key, consumer } = parsed;
+      const { key, consumer } = yield* Effect.all({
+        key: Schema.decodeUnknownEffect(nativePublicationKeySchema)(input),
+        consumer: Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)(consumerInput),
+      }).pipe(
+        Effect.mapError(
+          () => new NativeCatalogStoreError({ operation: "reserve", code: "invalid-input" }),
+        ),
+      );
       return yield* db.transaction(() =>
         Effect.gen(function* () {
           // A stored Boat account's images are reserved under its row, the row its removal and its
@@ -94,7 +97,7 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
           const owner = yield* deploymentCreateWallet(db, key.deploymentId);
           if (owner.removing || owner.wallet.kind === "unresolved")
             return yield* Effect.fail(
-              new NativeCatalogStoreError("reserve", "account-unavailable"),
+              new NativeCatalogStoreError({ operation: "reserve", code: "account-unavailable" }),
             );
           const wallet = owner.wallet;
           // Serialize only this recipe. Publication locks still precede consumer locks,
@@ -117,16 +120,16 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
               !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
             )
               return yield* Effect.fail(
-                new NativeCatalogStoreError("reserve", "consumer-conflict"),
+                new NativeCatalogStoreError({ operation: "reserve", code: "consumer-conflict" }),
               );
             const record = yield* parseRow(owned);
             if (!isDeepStrictEqual(record.ownership.key, key))
               return yield* Effect.fail(
-                new NativeCatalogStoreError("reserve", "consumer-conflict"),
+                new NativeCatalogStoreError({ operation: "reserve", code: "consumer-conflict" }),
               );
             if (pin.state === "released")
               return yield* Effect.fail(
-                new NativeCatalogStoreError("reserve", "consumer-released"),
+                new NativeCatalogStoreError({ operation: "reserve", code: "consumer-released" }),
               );
             return record;
           }
@@ -149,7 +152,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
           let row = active;
           let record = row === undefined ? undefined : yield* parseRow(row);
           if (record !== undefined && !isDeepStrictEqual(record.ownership.key, key))
-            return yield* Effect.fail(new NativeCatalogStoreError("reserve", "malformed-state"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "reserve", code: "malformed-state" }),
+            );
           // A first build that failed for a retryable reason is tried once more; a quarantine a
           // person may have fixed is tried once more each time it is reopened.
           const replace =
@@ -196,13 +201,15 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
             record = row === undefined ? undefined : yield* parseRow(row);
           }
           if (row === undefined || record === undefined)
-            return yield* Effect.fail(new NativeCatalogStoreError("reserve", "malformed-state"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "reserve", code: "malformed-state" }),
+            );
           if (
             record.state === "retiring" ||
             (record.state === "quarantined" && record.reason === "native-removal-pending")
           )
             return yield* Effect.fail(
-              new NativeCatalogStoreError("reserve", "publication-removing"),
+              new NativeCatalogStoreError({ operation: "reserve", code: "publication-removing" }),
             );
           yield* db
             .insert(consumers)
@@ -218,9 +225,13 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
             pin.publicationId !== row.id ||
             !Result.isSuccess(Schema.decodeUnknownResult(nativeConsumerStateSchema)(pin.state))
           )
-            return yield* Effect.fail(new NativeCatalogStoreError("reserve", "consumer-conflict"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "reserve", code: "consumer-conflict" }),
+            );
           if (pin.state === "released")
-            return yield* Effect.fail(new NativeCatalogStoreError("reserve", "consumer-released"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "reserve", code: "consumer-released" }),
+            );
           return record;
         }),
       );
@@ -232,7 +243,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
       ttlMs: number,
     ) {
       if (!Number.isInteger(ttlMs) || ttlMs < 1 || ttlMs > 1800000)
-        return yield* Effect.fail(new NativeCatalogStoreError("claim", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "claim", code: "invalid-input" }),
+        );
       const eligible =
         purpose === "build"
           ? eq(publications.state, "reserved")
@@ -267,23 +280,26 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
         Effect.gen(function* () {
           const [row] = yield* lock(claim.publicationId);
           if (row === undefined)
-            return yield* Effect.fail(new NativeCatalogStoreError("publish", "stale-claim"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "publish", code: "stale-claim" }),
+            );
           const record = yield* parseRow(row);
           if (
             record.reason === "native-removal-pending" ||
             (record.publication !== null && !isDeepStrictEqual(record.publication, publication))
           )
-            return yield* Effect.fail(new NativeCatalogStoreError("publish", "stale-claim"));
-          yield* Effect.try({
-            try: () => checkPublication(record.ownership, publication),
-            catch: () => new NativeCatalogStoreError("publish", "malformed-state"),
-          });
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "publish", code: "stale-claim" }),
+            );
+          yield* checkPublication(record.ownership, publication, "publish");
           const allowed =
             claim.purpose === "reconcile"
               ? sql`${publications.state} in ('reserved','building','quarantined')`
               : eq(publications.state, "building");
           if (claim.purpose === "remove")
-            return yield* Effect.fail(new NativeCatalogStoreError("publish", "stale-claim"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "publish", code: "stale-claim" }),
+            );
           const [updated] = yield* db
             .update(publications)
             .set({
@@ -296,7 +312,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
             .where(and(fence(claim), allowed))
             .returning();
           if (updated === undefined)
-            return yield* Effect.fail(new NativeCatalogStoreError("publish", "stale-claim"));
+            return yield* Effect.fail(
+              new NativeCatalogStoreError({ operation: "publish", code: "stale-claim" }),
+            );
           return yield* parseRow(updated);
         }),
       );
@@ -307,7 +325,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
       reason: string,
     ) {
       if (!/^[a-z][a-z0-9_-]{0,127}$/.test(reason))
-        return yield* Effect.fail(new NativeCatalogStoreError("rejectReady", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "rejectReady", code: "invalid-input" }),
+        );
       return yield* db.transaction(() =>
         Effect.gen(function* () {
           const [row] = yield* lock(publication.publicationId);
@@ -330,7 +350,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
 
     const quarantine = Effect.fnUntraced(function* (claim: NativeCatalogClaim, reason: string) {
       if (!/^[a-z][a-z0-9_-]{0,127}$/.test(reason))
-        return yield* Effect.fail(new NativeCatalogStoreError("quarantine", "invalid-input"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "quarantine", code: "invalid-input" }),
+        );
       const [updated] = yield* db
         .update(publications)
         .set({
@@ -342,7 +364,9 @@ export const make: Effect.Effect<NativePublicationRepo["Service"], never, Sealan
         .where(and(fence(claim), ne(publications.state, "removed")))
         .returning({ id: publications.id });
       if (updated === undefined)
-        return yield* Effect.fail(new NativeCatalogStoreError("quarantine", "stale-claim"));
+        return yield* Effect.fail(
+          new NativeCatalogStoreError({ operation: "quarantine", code: "stale-claim" }),
+        );
     });
 
     const wallet = Effect.fnUntraced(function* (id: string) {

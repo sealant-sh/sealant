@@ -28,7 +28,7 @@ const main = async () => {
   const mode = process.argv[2];
   const directory = process.argv[3];
   if ((mode !== "run" && mode !== "cleanup") || directory === undefined)
-    throw new BoatProofError("usage: run|cleanup <ledger-directory>");
+    throw new BoatProofError({ phase: "usage: run|cleanup <ledger-directory>" });
   const config = Schema.decodeUnknownSync(boatProofConfigSchema)({
     origin: process.env.MEND_URL,
     projectId: process.env.BOAT_PROOF_PROJECT_ID,
@@ -50,9 +50,9 @@ const main = async () => {
     process.env.SEALANT_BOAT_STATE_DIRECTORY,
   );
   const credential = loadBoatCredential({ file: process.env.SEALANT_BOAT_API_KEY_FILE });
-  if (!credential.ok) throw new BoatProofError("credential-file");
+  if (!credential.ok) throw new BoatProofError({ phase: "credential-file" });
   const api = HttpBoatApi.create({ credential: credential.value });
-  if (!api.ok) throw new BoatProofError("provider-config");
+  if (!api.ok) throw new BoatProofError({ phase: "provider-config" });
   const root = resolve(directory);
   if (mode === "run") {
     mkdirSync(root, { mode: 0o700 });

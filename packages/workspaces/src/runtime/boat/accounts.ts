@@ -56,28 +56,28 @@ export const httpBoatClientFactory: BoatClientFactory = (credential, options) =>
 
 /** A stored account's key could not be opened: removed, unreadable, or not a Boat key. */
 const keyUnavailable = (operation: string) =>
-  new BoatApiError(operation, null, "account_key_unavailable");
+  new BoatApiError({ operation, status: null, code: "account_key_unavailable" });
 /**
  * The account has no wallet to create in yet (no pin, a key not known to be an organization's): no
  * create is made, since what it made would belong to whichever wallet its owner has active. Only
  * creates wait for it; every other request goes out, about the object it names.
  */
 const walletUnresolved = (operation: string) =>
-  new BoatApiError(operation, null, "account_wallet_unresolved");
+  new BoatApiError({ operation, status: null, code: "account_wallet_unresolved" });
 /**
  * Boat did not find the object where the key could look, and that does not prove it gone: the key
  * cannot list the wallets it can bill (no `account.read`). sealant recorded it unreachable, and asks
  * about it no more. Not a 404: nothing reads this as the object being gone.
  */
 const objectUnreachable = (operation: string) =>
-  new BoatApiError(operation, null, "object_unreachable");
+  new BoatApiError({ operation, status: null, code: "object_unreachable" });
 /**
  * The object's wallet is not known, Boat did not find it where the request looked, and where else
  * it is could not be read (Boat did not answer, or not every wallet did). Only this object waits;
  * the next request about it looks again. Not a 404.
  */
 const objectUnlocated = (operation: string) =>
-  new BoatApiError(operation, null, "object_unlocated");
+  new BoatApiError({ operation, status: null, code: "object_unlocated" });
 
 /** Where an object of unknown wallet is found: one wallet's id, nowhere, or not known. */
 type Probe = "found" | "absent" | "unanswered";

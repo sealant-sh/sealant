@@ -16,7 +16,7 @@ import { BoatRunRepo, type BoatRunRepoService } from "./service.js";
 const page = (input: { readonly limit: number }) =>
   Number.isInteger(input.limit) && input.limit >= 1 && input.limit <= 100
     ? Effect.void
-    : Effect.fail(new BoatRunStoreError("invalid-record"));
+    : Effect.fail(new BoatRunStoreError({ code: "invalid-record" }));
 
 const active = and(
   eq(workspaceRuntimeInstances.adapter, "boat"),

@@ -255,7 +255,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
       input: Parameters<BoatConvergence["Service"]["reconcile"]>[0],
     ) {
       if (!Number.isInteger(input.limit) || input.limit < 1 || input.limit > 20)
-        return yield* Effect.fail(new BoatConvergenceError("invalid-page"));
+        return yield* Effect.fail(new BoatConvergenceError({ code: "invalid-page" }));
       // Pins with no Boat row are no VM's to discharge; release the ones whose run is over.
       yield* releaseEndedPins;
       // Only the runs with something left to settle: a tick's page is never spent on ended ones.
@@ -265,7 +265,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           limit: input.limit,
           ...(input.after === undefined ? {} : { after: input.after }),
         })
-        .pipe(Effect.mapError(() => new BoatConvergenceError("unavailable")));
+        .pipe(Effect.mapError(() => new BoatConvergenceError({ code: "unavailable" })));
       const entries = yield* Effect.forEach(
         ids,
         (id) =>

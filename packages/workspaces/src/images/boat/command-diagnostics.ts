@@ -102,3 +102,44 @@ export const nativeProviderFailureSchema = Schema.Struct({
   step: Schema.optional(nativeCommandFailureSchema.fields.step),
 });
 export type NativeProviderFailure = typeof nativeProviderFailureSchema.Type;
+
+/** A native failure's details as `NativeBuildError` and `NativeCatalogError` hold them. */
+export const safeNativeFailures = (failure: {
+  readonly commandFailure?: NativeCommandFailure | undefined;
+  readonly providerFailure?: NativeProviderFailure | undefined;
+  readonly identityMismatch?: NativeIdentityMismatch | undefined;
+}): {
+  readonly commandFailure?: NativeCommandFailure;
+  readonly providerFailure?: NativeProviderFailure;
+  readonly identityMismatch?: NativeIdentityMismatch;
+} => ({
+  ...(failure.commandFailure === undefined
+    ? {}
+    : {
+        commandFailure: Schema.decodeUnknownSync(nativeCommandFailureSchema)(
+          failure.commandFailure,
+        ),
+      }),
+  ...(failure.providerFailure === undefined
+    ? {}
+    : {
+        providerFailure: Schema.decodeUnknownSync(nativeProviderFailureSchema)(
+          failure.providerFailure,
+        ),
+      }),
+  ...(failure.identityMismatch === undefined
+    ? {}
+    : {
+        identityMismatch: Schema.decodeUnknownSync(nativeIdentityMismatchSchema)(
+          failure.identityMismatch,
+        ),
+      }),
+});
+
+/** The command, provider and identity details as a native failure's message ends with them. */
+export const nativeFailureSummary = (failure: {
+  readonly commandFailure?: NativeCommandFailure | undefined;
+  readonly providerFailure?: NativeProviderFailure | undefined;
+  readonly identityMismatch?: NativeIdentityMismatch | undefined;
+}): string =>
+  `${failure.commandFailure === undefined ? "" : `; command ${JSON.stringify(failure.commandFailure)}`}${failure.providerFailure === undefined ? "" : `; provider ${JSON.stringify(failure.providerFailure)}`}${failure.identityMismatch === undefined ? "" : `; identity differs ${JSON.stringify(failure.identityMismatch)}`}`;

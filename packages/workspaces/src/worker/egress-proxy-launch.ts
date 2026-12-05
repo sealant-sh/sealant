@@ -29,28 +29,25 @@ import { generateExecutorCa } from "../runtime/executor-ca.js";
 export const withPinnedEgressPolicy = (
   blueprint: WorkspaceBlueprint,
   pinned: WorkspaceEgressPolicy | undefined,
-): WorkspaceBlueprint => {
-  if (pinned === undefined) return blueprint;
-  const { networkPolicy: _created, brokeredSecrets: _createdSecrets, ...rest } = blueprint;
-  return {
-    ...rest,
+): Effect.Effect<WorkspaceBlueprint, Schema.SchemaError> =>
+  Effect.gen(function* () {
+    if (pinned === undefined) return blueprint;
+    const { networkPolicy: _created, brokeredSecrets: _createdSecrets, ...rest } = blueprint;
     // Parsed like any spec: a stored row that no longer meets the rules fails the launch.
-    ...(pinned.networkPolicy === null
-      ? {}
-      : {
-          networkPolicy: Schema.decodeUnknownSync(workspaceNetworkPolicySchema)(
-            pinned.networkPolicy,
-          ),
-        }),
-    ...(pinned.brokeredSecrets.length === 0
-      ? {}
-      : {
-          brokeredSecrets: Schema.decodeUnknownSync(workspaceBrokeredSecretsSchema)(
-            pinned.brokeredSecrets,
-          ),
-        }),
-  };
-};
+    const networkPolicy =
+      pinned.networkPolicy === null
+        ? undefined
+        : yield* Schema.decodeUnknownEffect(workspaceNetworkPolicySchema)(pinned.networkPolicy);
+    const brokeredSecrets =
+      pinned.brokeredSecrets.length === 0
+        ? undefined
+        : yield* Schema.decodeUnknownEffect(workspaceBrokeredSecretsSchema)(pinned.brokeredSecrets);
+    return {
+      ...rest,
+      ...(networkPolicy === undefined ? {} : { networkPolicy }),
+      ...(brokeredSecrets === undefined ? {} : { brokeredSecrets }),
+    };
+  });
 
 /**
  * The secret env a proxy-backed workspace boots with: each brokered secret's placeholder under its

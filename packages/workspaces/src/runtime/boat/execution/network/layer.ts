@@ -21,6 +21,7 @@ import { BoatGuestAccess } from "../access/service.js";
 import {
   BoatExecutionError,
   attempt,
+  decode,
   bindingOf,
   withoutResources,
   type BoatGuestNetworkInput,
@@ -44,12 +45,10 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
         // Frozen without a resource network: this guest is never given one.
         withoutResources(run)
       )
-        return yield* Effect.fail(new BoatExecutionError("invocation-held"));
-      const network = yield* attempt("invalid-input", () =>
-        Schema.decodeUnknownSync(boatNetworkIntentSchema)(input.network),
-      );
+        return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
+      const network = yield* decode("invalid-input", boatNetworkIntentSchema)(input.network);
       if (network.epoch !== run.admissionEpoch || network.operationId !== run.admissionOperationId)
-        return yield* Effect.fail(new BoatExecutionError("target-mismatch"));
+        return yield* Effect.fail(new BoatExecutionError({ code: "target-mismatch" }));
       const binding = bindingOf(run, target);
       const connection = yield* guest.access(run);
       // The tunnel is carried over the agent's `/sealant/tunnel`, the only way it is: the VM dials
@@ -70,11 +69,14 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
         );
       if (!carried)
         return yield* Effect.fail(
-          new BoatExecutionError("carrier-unavailable", {
-            step: "readiness",
-            errorClass: "BoatExecutionError",
+          new BoatExecutionError({
             code: "carrier-unavailable",
-            resourceOperation: "isolate-guest",
+            diagnostic: {
+              step: "readiness",
+              errorClass: "BoatExecutionError",
+              code: "carrier-unavailable",
+              resourceOperation: "isolate-guest",
+            },
           }),
         );
       const body = yield* attempt("invalid-input", () =>
@@ -110,7 +112,7 @@ export const make: Effect.Effect<BoatGuestNetwork["Service"], never, BoatGuestAc
         run.admissionOperationId === null ||
         withoutResources(run)
       )
-        return yield* Effect.fail(new BoatExecutionError("invocation-held"));
+        return yield* Effect.fail(new BoatExecutionError({ code: "invocation-held" }));
       const connection = yield* guest.access(run);
       return Redacted.make<BoatTunnelConnection>(
         boatTunnelConnection(connection.hosted, connection.bearer),

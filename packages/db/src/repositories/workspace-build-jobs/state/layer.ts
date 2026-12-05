@@ -133,6 +133,10 @@ export const make: Effect.Effect<WorkspaceBuildJobStateRepo["Service"], never, S
         withWorkspaceBuildJobRepoError(
           "markJobSucceeded",
           Effect.gen(function* () {
+            const publication =
+              input.publication === undefined
+                ? undefined
+                : yield* Schema.decodeUnknownEffect(workspacePublicationSchema)(input.publication);
             const [job] = yield* db
               .update(workspaceBuildJobs)
               .set({
@@ -141,14 +145,9 @@ export const make: Effect.Effect<WorkspaceBuildJobStateRepo["Service"], never, S
                 ...(input.resultPayload === undefined
                   ? {}
                   : { resultPayload: input.resultPayload }),
-                ...(input.publication === undefined
+                ...(publication === undefined
                   ? {}
-                  : {
-                      publication: Schema.decodeUnknownSync(workspacePublicationSchema)(
-                        input.publication,
-                      ),
-                      publicationId: input.publication.publicationId,
-                    }),
+                  : { publication, publicationId: publication.publicationId }),
                 publishedReference:
                   input.publication?.kind === "oci"
                     ? input.publication.image.reference

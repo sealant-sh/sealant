@@ -4,21 +4,24 @@ import {
   type BoatTunnelReservation,
   type BoatNetworkIntent,
 } from "@sealant/validators";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
-export class BoatTunnelStoreError extends Error {
-  readonly _tag = "BoatTunnelStoreError";
-  constructor(
-    readonly code:
-      | "unavailable"
-      | "invalid-record"
-      | "binding-conflict"
-      | "execution-unavailable"
-      | "ports-exhausted"
-      | "stale-transition"
-      | "operation-held",
-  ) {
-    super(`Boat tunnel store: ${code}`);
+export class BoatTunnelStoreError extends Schema.TaggedError<BoatTunnelStoreError>()(
+  "BoatTunnelStoreError",
+  {
+    code: Schema.Literals([
+      "unavailable",
+      "invalid-record",
+      "binding-conflict",
+      "execution-unavailable",
+      "ports-exhausted",
+      "stale-transition",
+      "operation-held",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Boat tunnel store: ${this.code}`;
   }
 }
 

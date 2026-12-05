@@ -144,21 +144,31 @@ export const mapWorkspaceRuntimeInstanceRepoError = (
   });
 };
 
+/** A stored runtime instance whose publication does not match the row it is in. */
+class RuntimeInstanceRecordError extends Schema.TaggedError<RuntimeInstanceRecordError>()(
+  "RuntimeInstanceRecordError",
+  { message: Schema.String },
+) {}
+
+/** A stored row with its publication and image scope decoded; a row that does not decode fails. */
 export const parseInstance = (row: WorkspaceRuntimeInstance) =>
-  Effect.try(() => {
+  Effect.gen(function* () {
     const publication =
       row.publication == null
         ? null
-        : Schema.decodeUnknownSync(workspacePublicationSchema)(row.publication);
-    if ((publication?.publicationId ?? null) !== row.publicationId)
-      throw new Error("Publication identity mismatch.");
+        : yield* Schema.decodeUnknownEffect(workspacePublicationSchema)(row.publication);
+    if ((publication?.publicationId ?? null) !== row.publicationId) {
+      return yield* new RuntimeInstanceRecordError({
+        message: "Publication identity mismatch.",
+      });
+    }
     return {
       ...row,
       publication,
       imageScope:
         row.imageScope == null
           ? null
-          : Schema.decodeUnknownSync(nativeImageScopeSchema)(row.imageScope),
+          : yield* Schema.decodeUnknownEffect(nativeImageScopeSchema)(row.imageScope),
     };
   });
 

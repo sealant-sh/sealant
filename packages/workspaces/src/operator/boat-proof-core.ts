@@ -108,7 +108,7 @@ export const makeBoatProofCore = (input: BoatProofInput) => {
         record.ownership.key.deploymentId !== input.config.deploymentId ||
         record.publication.snapshot.owner !== input.builderOwner
       )
-        return yield* Effect.fail(new BoatProofError("publication-ownership"));
+        return yield* Effect.fail(new BoatProofError({ phase: "publication-ownership" }));
       return { ownership: record.ownership, publication: record.publication };
     });
   return {
@@ -120,13 +120,13 @@ export const makeBoatProofCore = (input: BoatProofInput) => {
             session.sealantWorkspaceId,
           );
           if (workspace?.ownerUserId !== input.config.ownerId)
-            return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+            return yield* Effect.fail(new BoatProofError({ phase: "owner-mismatch" }));
           if (workspace.latestRunId === null) return undefined;
           const attempt = yield* (yield* WorkspaceAttemptRepo).getAttemptById(
             workspace.latestRunId,
           );
           if (attempt?.ownerUserId !== input.config.ownerId)
-            return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+            return yield* Effect.fail(new BoatProofError({ phase: "owner-mismatch" }));
           const job = yield* (yield* WorkspaceBuildJobRepo).getLatestJobByRunId(
             workspace.latestRunId,
           );
@@ -138,9 +138,9 @@ export const makeBoatProofCore = (input: BoatProofInput) => {
             record.ownership.key.scope.kind !== "owner" ||
             record.ownership.key.scope.ownerUserId !== input.config.ownerId
           )
-            return yield* Effect.fail(new BoatProofError("publication-ownership"));
+            return yield* Effect.fail(new BoatProofError({ phase: "publication-ownership" }));
           if (["quarantined", "withdrawn", "superseded"].includes(record.state))
-            return yield* Effect.fail(new BoatProofError("native-build-failed"));
+            return yield* Effect.fail(new BoatProofError({ phase: "native-build-failed" }));
           return {
             publicationId: record.ownership.publicationId,
             runId: workspace.latestRunId,
@@ -167,12 +167,12 @@ export const makeBoatProofCore = (input: BoatProofInput) => {
           if (session.sealantRunId === null) return undefined;
           const attempt = yield* (yield* WorkspaceAttemptRepo).getAttemptById(session.sealantRunId);
           if (attempt?.ownerUserId !== input.config.ownerId)
-            return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+            return yield* Effect.fail(new BoatProofError({ phase: "owner-mismatch" }));
           const run = yield* (yield* BoatRunRepo).get(session.sealantRunId);
           if (run?.target == null) return undefined;
           const target = run.target;
           if (target.deploymentId !== input.config.deploymentId)
-            return yield* Effect.fail(new BoatProofError("deployment-mismatch"));
+            return yield* Effect.fail(new BoatProofError({ phase: "deployment-mismatch" }));
           const instance = yield* (yield* WorkspaceRuntimeInstanceRepo).getRuntimeInstanceByRunId(
             target.runId,
           );
@@ -241,7 +241,9 @@ export const makeBoatProofCore = (input: BoatProofInput) => {
             if (records.length < 200) return { ...inventory, retainedSnapshots };
             after = records.at(-1)?.ownership.publicationId;
           }
-          return yield* Effect.fail(new BoatProofError("publication-inventory-pagination"));
+          return yield* Effect.fail(
+            new BoatProofError({ phase: "publication-inventory-pagination" }),
+          );
         }),
       ),
     snapshotName: (id: string) =>

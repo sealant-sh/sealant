@@ -1,5 +1,5 @@
 import type { BoatExecutionTarget } from "@sealant/validators";
-import { Context, Effect, Redacted } from "effect";
+import { Context, Effect, Redacted, Schema } from "effect";
 
 import {
   type BoatLaunchMaterial,
@@ -7,17 +7,19 @@ import {
 } from "../../runtime/boat/execution/shared.js";
 import {
   boatLaunchSummary,
-  type BoatLaunchDiagnostic,
+  BoatLaunchDiagnosticField,
 } from "../../runtime/boat/launch-diagnostics.js";
 
 /** Refusal leaves the original launch and reservations in custody. No output or secrets escape. */
-export class BoatReadinessError extends Error {
-  readonly _tag = "BoatReadinessError";
-  constructor(
-    readonly code: "held" | "unavailable",
-    readonly diagnostic?: BoatLaunchDiagnostic,
-  ) {
-    super(`Boat readiness: ${code}${boatLaunchSummary(diagnostic)}`);
+export class BoatReadinessError extends Schema.TaggedError<BoatReadinessError>()(
+  "BoatReadinessError",
+  {
+    code: Schema.Literals(["held", "unavailable"]),
+    diagnostic: Schema.optional(BoatLaunchDiagnosticField),
+  },
+) {
+  override get message(): string {
+    return `Boat readiness: ${this.code}${boatLaunchSummary(this.diagnostic)}`;
   }
 }
 

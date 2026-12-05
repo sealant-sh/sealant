@@ -5,9 +5,10 @@ import {
   createRepologyClient,
   type PackageResolutionCacheStore,
   type PackageResolutionCacheValue,
+  PackageResolutionError,
   type PackageStandardizer,
 } from "@sealant/workspaces";
-import { Effect, Result, Schema } from "effect";
+import { Clock, Effect, Result, Schema } from "effect";
 
 import type { ApiSettings } from "../config/service.js";
 
@@ -119,12 +120,12 @@ export const createApiPackageStandardizer = (options: {
 export const createPassthroughPackageStandardizer = (): PackageStandardizer => {
   return {
     resolvePackage: ({ query, targetOs: _targetOs }) =>
-      Effect.sync(() => {
+      Effect.gen(function* () {
         const normalized = query.trim().toLowerCase();
-        const now = new Date();
-        const expiresAt = new Date(now.getTime() + 1000 * 60 * 5);
+        const now = yield* Clock.currentTimeMillis;
+        const expiresAt = new Date(now + 1000 * 60 * 5);
 
-        return Schema.decodeUnknownSync(packageResolutionSchema)({
+        return yield* Schema.decodeUnknownEffect(packageResolutionSchema)({
           requested: query,
           normalized,
           status: "resolved",
@@ -150,9 +151,17 @@ export const createPassthroughPackageStandardizer = (): PackageStandardizer => {
             },
           },
           alternatives: [],
-          fetchedAt: now.toISOString(),
+          fetchedAt: new Date(now).toISOString(),
           expiresAt: expiresAt.toISOString(),
-        });
+        }).pipe(
+          Effect.mapError(
+            (cause) =>
+              new PackageResolutionError({
+                message: `The passthrough resolution of '${query}' was refused.`,
+                cause,
+              }),
+          ),
+        );
       }),
   };
 };

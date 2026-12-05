@@ -82,17 +82,17 @@ describe("native command failure diagnostics", () => {
       });
       expect(Arbitrary.formatCheckFailure(checked)).toBeUndefined();
       const diagnostic = nativeCommandFailure("install-recipe", output("apt: package refused"), []);
-      const build = new NativeBuildError(
-        "native-guest-command-failed",
-        "/owned/build.json",
-        diagnostic,
-      );
-      const catalog = new NativeCatalogError(
-        "mechanism-failed",
-        "publication",
-        build.code,
-        build.commandFailure,
-      );
+      const build = new NativeBuildError({
+        code: "native-guest-command-failed",
+        journalPath: "/owned/build.json",
+        commandFailure: diagnostic,
+      });
+      const catalog = new NativeCatalogError({
+        code: "mechanism-failed",
+        publicationId: "publication",
+        detail: build.code,
+        commandFailure: build.commandFailure,
+      });
       const worker = toWorkspaceBuildJobProcessingError(catalog);
       expect(worker.message).toContain("apt: package refused");
       expect(worker.message).toContain('"step":"install-recipe"');
@@ -107,10 +107,15 @@ describe("native provider failure diagnostics", () => {
       const checked = yield* Arbitrary.checkEffect(
         Arbitrary.schema(Schema.String),
         (privateText) => {
-          const error = new BoatApiError("execute", 200, "transport_error", {
-            name: "TypeError",
-            message: privateText,
-            cause: { name: privateText, code: "UND_ERR_BODY_TIMEOUT", message: privateText },
+          const error = new BoatApiError({
+            operation: "execute",
+            status: 200,
+            code: "transport_error",
+            cause: {
+              name: "TypeError",
+              message: privateText,
+              cause: { name: privateText, code: "UND_ERR_BODY_TIMEOUT", message: privateText },
+            },
           });
           expect(
             Schema.decodeUnknownSync(boatProviderFailureSchema)(JSON.parse(JSON.stringify(error))),
@@ -124,9 +129,14 @@ describe("native provider failure diagnostics", () => {
           expect(error.message).toBe(
             "Boat request failed during execute: transport_error (HTTP 200); cause UND_ERR_BODY_TIMEOUT; no-answer",
           );
-          const unknown = new BoatApiError("execute", null, "transport_error", {
-            name: privateText,
-            code: privateText,
+          const unknown = new BoatApiError({
+            operation: "execute",
+            status: null,
+            code: "transport_error",
+            cause: {
+              name: privateText,
+              code: privateText,
+            },
           });
           expect(
             Result.isSuccess(Schema.decodeUnknownResult(boatProviderFailureSchema)(unknown)),

@@ -122,17 +122,23 @@ const turnFailure = (
   redact: (text: string) => string,
 ): InferenceEngineError => {
   if (status === 401) {
-    return new InferenceEngineError("auth-401", "Inference failed: the provider answered 401.");
+    return new InferenceEngineError({
+      reason: "auth-401",
+      message: "Inference failed: the provider answered 401.",
+    });
   }
   if (assistantError === "authentication_failed") {
-    return new InferenceEngineError(
-      "auth-words",
-      detail.length > 0 ? redact(detail) : "authentication_failed",
-    );
+    return new InferenceEngineError({
+      reason: "auth-words",
+      message: detail.length > 0 ? redact(detail) : "authentication_failed",
+    });
   }
   return assistantError === undefined
     ? toEngineError(new Error(detail), redact)
-    : new InferenceEngineError("engine", `Inference failed: ${assistantError}`);
+    : new InferenceEngineError({
+        reason: "engine",
+        message: `Inference failed: ${assistantError}`,
+      });
 };
 
 const toEngineError = (error: unknown, redact: (text: string) => string): InferenceEngineError => {
@@ -140,13 +146,13 @@ const toEngineError = (error: unknown, redact: (text: string) => string): Infere
     return error;
   }
   if (error instanceof SessionTurnTimeoutError) {
-    return new InferenceEngineError("timeout", error.message);
+    return new InferenceEngineError({ reason: "timeout", message: error.message });
   }
   const raw = error instanceof Error ? error.message : String(error);
   const message = redact(raw);
   return soundsLikeAuthFailure(message)
-    ? new InferenceEngineError("auth-words", message, { cause: error })
-    : new InferenceEngineError("engine", message, { cause: error });
+    ? new InferenceEngineError({ reason: "auth-words", message, cause: error })
+    : new InferenceEngineError({ reason: "engine", message, cause: error });
 };
 
 interface LiveSession {
@@ -375,7 +381,10 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
           }
           if (!state.isSettled) {
             state.fail(
-              new InferenceEngineError("engine", "Inference ended without producing a result."),
+              new InferenceEngineError({
+                reason: "engine",
+                message: "Inference ended without producing a result.",
+              }),
             );
           }
         } catch (error) {
@@ -426,10 +435,10 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
     ): Promise<InferenceEngineTurn> => {
       const session = sessions.get(input.sessionId);
       if (session === undefined) {
-        throw new InferenceEngineError(
-          "session-not-found",
-          `Inference session not found (or expired): ${input.sessionId}. Start the exchange over.`,
-        );
+        throw new InferenceEngineError({
+          reason: "session-not-found",
+          message: `Inference session not found (or expired): ${input.sessionId}. Start the exchange over.`,
+        });
       }
       const refused = session.state.resolveToolResults(
         input.toolResults.map((result) => ({
@@ -438,10 +447,10 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
         })),
       );
       if (refused.length > 0) {
-        throw new InferenceEngineError(
-          "bad-tool-result",
-          `Unknown, repeated or already-settled toolCallId: ${refused.join(", ")}. No result was delivered.`,
-        );
+        throw new InferenceEngineError({
+          reason: "bad-tool-result",
+          message: `Unknown, repeated or already-settled toolCallId: ${refused.join(", ")}. No result was delivered.`,
+        });
       }
       return awaitTurn(input.sessionId, session.state, session.exchange.redact, signal);
     };

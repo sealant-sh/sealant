@@ -2,7 +2,7 @@ import {
   boatConnectMaterial,
   boatDrainConnectMaterial,
   createLiveMicrovmApi,
-  MicrovmEndpointTokens,
+  microvmEndpointTokensForConfig,
   microvmRuntimeConfigFromEnv,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
@@ -25,17 +25,11 @@ export const make: Effect.Effect<
   const microvm =
     microvmConfig === undefined
       ? undefined
-      : (() => {
+      : yield* Effect.gen(function* () {
           const api = createLiveMicrovmApi({ region: microvmConfig.region });
-          const tokens = new MicrovmEndpointTokens({
-            api,
-            port: microvmConfig.agentPort,
-            ttlMinutes: microvmConfig.endpointTokenTtlMinutes,
-            refreshMarginMs: microvmConfig.endpointTokenRefreshMarginMs,
-            webSocketAuth: microvmConfig.endpointWebSocketAuth,
-          });
+          const tokens = yield* microvmEndpointTokensForConfig(microvmConfig, api);
           return { api, tokens };
-        })();
+        });
   const baseTargetOptions = targetDerivationOptionsFromEnv(env, microvm?.tokens);
   return WorkspaceTargets.of({
     targetOptions: {

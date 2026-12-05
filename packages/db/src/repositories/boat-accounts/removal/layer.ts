@@ -91,7 +91,7 @@ export const make: Effect.Effect<BoatAccountRemovalRepo["Service"], never, Seala
             .where(eq(boatAccounts.id, id))
             .for("update");
           if (row === undefined || row.removedAt !== null)
-            return yield* Effect.fail(new BoatAccountStoreError("not-found"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "not-found" }));
           const [runs] = yield* db
             .select({ value: count() })
             .from(boatRuns)
@@ -118,7 +118,7 @@ export const make: Effect.Effect<BoatAccountRemovalRepo["Service"], never, Seala
             .where(eq(boatAccounts.id, id))
             .returning();
           if (updated === undefined)
-            return yield* Effect.fail(new BoatAccountStoreError("unavailable"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "unavailable" }));
           return { kind: "requested", account: record(updated) } as const;
         }),
       );
@@ -145,7 +145,7 @@ export const make: Effect.Effect<BoatAccountRemovalRepo["Service"], never, Seala
             .for("update");
           if (row?.removedAt != null) return "removed" as const;
           if (row === undefined || row.removalRequestedAt === null)
-            return yield* Effect.fail(new BoatAccountStoreError("not-found"));
+            return yield* Effect.fail(new BoatAccountStoreError({ code: "not-found" }));
           const [runs] = yield* db
             .select({ value: count() })
             .from(boatRuns)

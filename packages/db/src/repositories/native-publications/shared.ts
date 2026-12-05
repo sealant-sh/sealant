@@ -25,25 +25,29 @@ import {
 } from "../../schema/native-publications.js";
 
 /** Persistence failures never imply a publication was absent or a consumer was released. */
-export class NativeCatalogStoreError extends Error {
-  readonly _tag = "NativeCatalogStoreError";
-  constructor(
-    readonly operation: string,
-    readonly code:
-      | "store-unavailable"
-      | "malformed-state"
-      | "consumer-conflict"
-      | "consumer-released"
-      | "stale-claim"
-      | "invalid-input"
-      | "account-unavailable"
-      /**
-       * Reserve: this key's image is being removed (retiring, or its removal pending). Not a
-       * conflict of the caller's: a launch waits for the removal, then builds the image again.
-       */
-      | "publication-removing",
-  ) {
-    super(`Native catalog store failed during ${operation}: ${code}`);
+export class NativeCatalogStoreError extends Schema.TaggedError<NativeCatalogStoreError>()(
+  "NativeCatalogStoreError",
+  {
+    operation: Schema.String,
+    /**
+     * `publication-removing` on reserve: this key's image is being removed (retiring, or its
+     * removal pending). Not a conflict of the caller's: a launch waits for the removal, then
+     * builds the image again.
+     */
+    code: Schema.Literals([
+      "store-unavailable",
+      "malformed-state",
+      "consumer-conflict",
+      "consumer-released",
+      "stale-claim",
+      "invalid-input",
+      "account-unavailable",
+      "publication-removing",
+    ]),
+  },
+) {
+  override get message(): string {
+    return `Native catalog store failed during ${this.operation}: ${this.code}`;
   }
 }
 
@@ -89,54 +93,52 @@ export const instant = (value: Date): string => {
 export const parseRow = (
   row: typeof publications.$inferSelect,
 ): Effect.Effect<NativeCatalogRecord, NativeCatalogStoreError> =>
-  Effect.try({
-    try: () => {
-      const record = Schema.decodeUnknownSync(nativeCatalogRecordSchema)({
-        ownership: { publicationId: row.id, buildId: row.buildId, key: row.keyPayload },
-        state: row.state,
-        generation: row.generation,
-        claim:
-          row.claimToken === null
-            ? null
-            : {
-                publicationId: row.id,
-                token: row.claimToken,
-                generation: row.generation,
-                purpose: row.claimPurpose,
-                expiresAt: row.claimUntil,
-              },
-        publication: row.publication,
-        createdAt: row.createdAt,
-        readyAt: row.readyAt,
-        reason: row.reason,
-        reopenedAt: row.reopenedAt,
-        buildAttempt: row.buildAttempt,
-        replacesPublicationId: row.replacesPublicationId,
-      });
-      const key = record.ownership.key;
-      if (
-        row.keyHash !== digest(key) ||
-        row.deploymentId !== key.deploymentId ||
-        row.scopeKind !== key.scope.kind ||
-        row.scopeId !== scopeId(key.scope) ||
-        row.recipeHash !== key.recipeHash ||
-        (row.claimToken === null && (row.claimUntil !== null || row.claimPurpose !== null))
-      )
-        throw new Error("binding");
-      if (record.publication !== null) checkPublication(record.ownership, record.publication);
-      return record;
-    },
-    catch: () => new NativeCatalogStoreError("read", "malformed-state"),
+  Effect.gen(function* () {
+    const malformed = () =>
+      new NativeCatalogStoreError({ operation: "read", code: "malformed-state" });
+    const record = yield* Schema.decodeUnknownEffect(nativeCatalogRecordSchema)({
+      ownership: { publicationId: row.id, buildId: row.buildId, key: row.keyPayload },
+      state: row.state,
+      generation: row.generation,
+      claim:
+        row.claimToken === null
+          ? null
+          : {
+              publicationId: row.id,
+              token: row.claimToken,
+              generation: row.generation,
+              purpose: row.claimPurpose,
+              expiresAt: row.claimUntil,
+            },
+      publication: row.publication,
+      createdAt: row.createdAt,
+      readyAt: row.readyAt,
+      reason: row.reason,
+      reopenedAt: row.reopenedAt,
+      buildAttempt: row.buildAttempt,
+      replacesPublicationId: row.replacesPublicationId,
+    }).pipe(Effect.mapError(malformed));
+    const key = record.ownership.key;
+    if (
+      row.keyHash !== digest(key) ||
+      row.deploymentId !== key.deploymentId ||
+      row.scopeKind !== key.scope.kind ||
+      row.scopeId !== scopeId(key.scope) ||
+      row.recipeHash !== key.recipeHash ||
+      (row.claimToken === null && (row.claimUntil !== null || row.claimPurpose !== null))
+    )
+      return yield* Effect.fail(malformed());
+    if (record.publication !== null) {
+      yield* checkPublication(record.ownership, record.publication, "read");
+    }
+    return record;
   });
 
-export const checkPublication = (
-  ownership: NativeBuildOwnership,
-  input: NativePublication,
-): void => {
-  const publication = Schema.decodeUnknownSync(nativePublicationSchema)(input);
+/** Whether a decoded publication is bound to `ownership` (its receipt is JSON: parsing may throw). */
+const bindsTo = (ownership: NativeBuildOwnership, publication: NativePublication): boolean => {
   const { snapshot, evidence } = publication;
   const receipt: unknown = JSON.parse(evidence.receipt);
-  if (
+  return !(
     publication.publicationId !== ownership.publicationId ||
     snapshot.build !== ownership.buildId ||
     snapshot.recipeHash !== ownership.key.recipeHash ||
@@ -162,8 +164,23 @@ export const checkPublication = (
     !isDeepStrictEqual(receipt.runtime, evidence.runtime) ||
     !("probe" in receipt) ||
     !isDeepStrictEqual(receipt.probe, evidence.imageProbe)
-  )
-    throw new Error("publication binding");
+  );
+};
+
+/** `input` decoded and checked against the ownership it is published under, for `operation`. */
+export const checkPublication = (
+  ownership: NativeBuildOwnership,
+  input: NativePublication,
+  operation: string,
+): Effect.Effect<void, NativeCatalogStoreError> => {
+  const malformed = () => new NativeCatalogStoreError({ operation, code: "malformed-state" });
+  return Schema.decodeUnknownEffect(nativePublicationSchema)(input).pipe(
+    Effect.mapError(malformed),
+    Effect.flatMap((publication) =>
+      Effect.try({ try: () => bindsTo(ownership, publication), catch: malformed }),
+    ),
+    Effect.flatMap((bound) => (bound ? Effect.void : Effect.fail(malformed()))),
+  );
 };
 
 export const consumerWhere = (consumer: NativeArtifactConsumer) =>
@@ -189,7 +206,7 @@ export const boundary = <A, E>(
     Effect.mapError((error) =>
       error instanceof NativeCatalogStoreError
         ? error
-        : new NativeCatalogStoreError(operation, "store-unavailable"),
+        : new NativeCatalogStoreError({ operation, code: "store-unavailable" }),
     ),
   );
 

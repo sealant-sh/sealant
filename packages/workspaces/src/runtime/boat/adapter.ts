@@ -44,12 +44,7 @@ import {
   type RuntimeAdapterStopInput,
   type RuntimeAdapterStopResult,
 } from "../runtime-adapter.js";
-import {
-  adapterSync,
-  adapterTry,
-  RuntimeAdapterError,
-  runtimeAdapterError,
-} from "../runtime-call.js";
+import { adapterTry, RuntimeAdapterError, runtimeAdapterError } from "../runtime-call.js";
 import { BOAT_AGENT_CLOSE_UNVERIFIED } from "./agent-contract.js";
 import { BoatGuestControl } from "./execution/control/service.js";
 import { BoatExecutionError } from "./execution/shared.js";
@@ -58,6 +53,7 @@ import {
   boatLaunchReason,
   boatLaunchSummary,
   type BoatLaunchDiagnostic,
+  BoatLaunchDiagnosticField,
 } from "./launch-diagnostics.js";
 import { BoatRemoval, BoatRemovalError } from "./removal/service.js";
 import { BoatVmLaunch } from "./vm/launch/service.js";
@@ -89,19 +85,19 @@ export const BOAT_GATEWAY_UNAVAILABLE_MESSAGE =
  * `close-unavailable`: Boat or the database could not be read before anything was asked of Boat.
  * Boat was sent nothing in either.
  */
-export class BoatAdapterError extends Error {
-  readonly _tag = "BoatAdapterError";
-  constructor(
-    readonly code:
-      | "admission-refused"
-      | "launch-held"
-      | "close-pending"
-      | "close-held"
-      | "close-unavailable"
-      | "target-mismatch",
-    readonly diagnostic?: BoatLaunchDiagnostic,
-  ) {
-    super(`Boat runtime: ${code}${boatLaunchReason(diagnostic)}${boatLaunchSummary(diagnostic)}`);
+export class BoatAdapterError extends Schema.TaggedError<BoatAdapterError>()("BoatAdapterError", {
+  code: Schema.Literals([
+    "admission-refused",
+    "launch-held",
+    "close-pending",
+    "close-held",
+    "close-unavailable",
+    "target-mismatch",
+  ]),
+  diagnostic: Schema.optional(BoatLaunchDiagnosticField),
+}) {
+  override get message(): string {
+    return `Boat runtime: ${this.code}${boatLaunchReason(this.diagnostic)}${boatLaunchSummary(this.diagnostic)}`;
   }
 }
 
@@ -254,7 +250,9 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
     return Effect.gen(function* () {
       // The launching fiber is current here (`withLaunchTelemetry`).
       const input = withLaunchTelemetry(
-        yield* adapterSync(() => Schema.decodeUnknownSync(boatLaunchInputSchema)(raw)),
+        yield* Schema.decodeUnknownEffect(boatLaunchInputSchema)(raw).pipe(
+          Effect.mapError(runtimeAdapterError),
+        ),
         daemonTelemetry,
       );
       const { runId, workspaceId, principalId } = input;
@@ -262,10 +260,13 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       // Refused before allocation: no VM exists, and nothing is asked of a gateway host.
       if (!support.supported && support.reason === "gateway-unavailable")
         return yield* Effect.fail(
-          new BoatAdapterError("admission-refused", {
-            step: "prepare-launch",
-            errorClass: "BoatAdapterError",
-            code: "gateway-unavailable",
+          new BoatAdapterError({
+            code: "admission-refused",
+            diagnostic: {
+              step: "prepare-launch",
+              errorClass: "BoatAdapterError",
+              code: "gateway-unavailable",
+            },
           }),
         );
       if (
@@ -275,7 +276,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         !support.supported ||
         input.admissionPins === undefined
       )
-        return yield* Effect.fail(new BoatAdapterError("admission-refused"));
+        return yield* Effect.fail(new BoatAdapterError({ code: "admission-refused" }));
       const secretEnvDir = input.secretEnvDir;
       const stagedSecretEnv =
         input.secretEnv ??
@@ -284,9 +285,9 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           : yield* adapterTry(async () =>
               JSON.parse(await readFile(join(secretEnvDir, "env.json"), "utf8")),
             ));
-      const secretEnv = yield* adapterSync(() =>
-        Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.String))(stagedSecretEnv),
-      );
+      const secretEnv = yield* Schema.decodeUnknownEffect(
+        Schema.Record(Schema.String, Schema.String),
+      )(stagedSecretEnv).pipe(Effect.mapError(runtimeAdapterError));
       const binds = bindsEnv(input.binds);
       const bootEnv = {
         // The image's own `PATH` on Nix: sealantd and every session it starts find the profile.
@@ -317,10 +318,10 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
             instance.publicationId !== input.publication.publicationId ||
             instance.stopReason !== null
           )
-            return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
+            return yield* Effect.fail(new BoatAdapterError({ code: "target-mismatch" }));
           const scope = Schema.decodeUnknownResult(nativeImageScopeSchema)(instance.imageScope);
           if (Result.isFailure(scope))
-            return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
+            return yield* Effect.fail(new BoatAdapterError({ code: "target-mismatch" }));
           const consumer = yield* Schema.decodeUnknownEffect(nativeArtifactConsumerSchema)({
             runId,
             runtimeInstanceId: runId,
@@ -350,7 +351,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         yield* provide(Effect.flatMap(BoatGuestControl, (guest) => guest.control(target))),
       );
       if (control.kind !== "websocket")
-        return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
+        return yield* Effect.fail(new BoatAdapterError({ code: "target-mismatch" }));
       identity = { ...identity, endpoint: control.url };
       const readyIdentity = identity;
       step = "report-ready";
@@ -392,10 +393,10 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
             identity,
             runtime: "running",
             error: runtimeAdapterError(
-              new BoatAdapterError(
-                error instanceof BoatAdapterError ? error.code : "launch-held",
-                boatLaunchDiagnostic(error, step),
-              ),
+              new BoatAdapterError({
+                code: error instanceof BoatAdapterError ? error.code : "launch-held",
+                diagnostic: boatLaunchDiagnostic(error, step),
+              }),
             ),
           });
         }),
@@ -416,7 +417,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       if (run.createIssuedAt === null || run.absentAt !== null) return undefined;
       // A create was issued and nobody knows yet whether Boat made a VM for it: unknown is never
       // taken for none. The VM sweep keeps looking, and adopts the VM if it appears.
-      return yield* Effect.fail(new BoatAdapterError("launch-held"));
+      return yield* Effect.fail(new BoatAdapterError({ code: "launch-held" }));
     }).pipe(Effect.mapError(runtimeAdapterError));
   };
 
@@ -470,7 +471,11 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         Effect.gen(function* () {
           const run = yield* (yield* BoatRunRepo)
             .getBySandbox({ deploymentId, sandboxId: input.resourceId })
-            .pipe(Effect.mapError(() => new BoatRemovalError("unavailable", false)));
+            .pipe(
+              Effect.mapError(
+                () => new BoatRemovalError({ code: "unavailable", requested: false }),
+              ),
+            );
           if (run === undefined) return "unknown-vm" as const;
           const drains = yield* WorkspaceCaptureDrainRepo;
           // Read when the removal is about to send DELETE to a VM a daemon may have run on. A read
@@ -495,26 +500,33 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         }).pipe(Effect.result, Effect.timeoutOption(stopBoundMs)),
       );
       // Not answered within the bound: Boat may have been asked, and nobody knows.
-      if (Option.isNone(settled)) return yield* Effect.fail(new BoatAdapterError("close-pending"));
+      if (Option.isNone(settled))
+        return yield* Effect.fail(new BoatAdapterError({ code: "close-pending" }));
       const result = settled.value;
       if (Result.isFailure(result)) {
         const failure = result.failure;
         if (!failure.requested)
           return yield* Effect.fail(
             removalRefused(
-              new BoatAdapterError(failure.code === "held" ? "close-held" : "close-unavailable"),
+              new BoatAdapterError({
+                code: failure.code === "held" ? "close-held" : "close-unavailable",
+              }),
             ),
           );
         // Boat's deletion operation is on record and this call could not read how far it is: Boat
         // accepted the deletion, and it is still deleting as far as anyone knows.
         if (failure.recorded && failure.code === "unavailable")
-          return yield* Effect.fail(removalPending(new BoatAdapterError("close-pending")));
-        return yield* Effect.fail(new BoatAdapterError("close-pending"));
+          return yield* Effect.fail(
+            removalPending(new BoatAdapterError({ code: "close-pending" })),
+          );
+        return yield* Effect.fail(new BoatAdapterError({ code: "close-pending" }));
       }
       if (result.success === "unknown-vm")
-        return yield* Effect.fail(removalRefused(new BoatAdapterError("target-mismatch")));
+        return yield* Effect.fail(
+          removalRefused(new BoatAdapterError({ code: "target-mismatch" })),
+        );
       if (result.success === "deleting")
-        return yield* Effect.fail(removalPending(new BoatAdapterError("close-pending")));
+        return yield* Effect.fail(removalPending(new BoatAdapterError({ code: "close-pending" })));
       saidNothingToSave.delete(input.resourceId);
       return { adapter: id, resourceId: input.resourceId, outcome: "stopped" as const };
     }).pipe(Effect.mapError(runtimeAdapterError));
@@ -578,7 +590,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         if (presence.kind === "absent") return { outcome: "missing" } as const;
         // Boat did not answer for the exact owned VM: nothing is concluded, and nothing fenced.
         if (presence.kind !== "present")
-          return yield* Effect.fail(new BoatAdapterError("close-unavailable"));
+          return yield* Effect.fail(new BoatAdapterError({ code: "close-unavailable" }));
         const target = run.target;
         if (target === null)
           return nothingToSave(

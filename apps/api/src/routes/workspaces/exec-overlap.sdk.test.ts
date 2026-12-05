@@ -254,7 +254,8 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
     );
     const sinkLayer = TelemetrySinkLayer.layer.pipe(Layer.provide(storeLayer));
     // The worker's half: a woken exec run's dispatch is claimed and recorded as the worker
-    // records it.
+    // records it. A runtime of its own: it stands for the worker process, which the API's
+    // publisher reaches only through its callback (`wake`), the host bridge it runs jobs from.
     const worker = ManagedRuntime.make(
       Layer.mergeAll(
         RunRepoLayer.layer.pipe(Layer.provide(dbLayer)),

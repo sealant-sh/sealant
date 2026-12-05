@@ -42,7 +42,7 @@ import {
   runNestedDnsAcceptanceProbes,
   safeErrorEvidence,
 } from "./docker-e2e-validation.js";
-import { MicrovmEndpointTokens } from "./endpoint-tokens.js";
+import { microvmEndpointTokensForConfig } from "./endpoint-tokens.js";
 
 const E2E_ENABLED = process.env.SEALANT_MICROVM_DOCKER_E2E === "1";
 const FIXTURE_PREFIX = "sealant-microvm-docker-e2e";
@@ -476,13 +476,7 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
       throw new Error("MicroVM Docker E2E could not initialize its private evidence file.");
     }
     const liveApi = createLiveMicrovmApi({ region: config.region });
-    const tokens = new MicrovmEndpointTokens({
-      api: liveApi,
-      port: config.agentPort,
-      ttlMinutes: config.endpointTokenTtlMinutes,
-      refreshMarginMs: config.endpointTokenRefreshMarginMs,
-      webSocketAuth: config.endpointWebSocketAuth,
-    });
+    const tokens = Effect.runSync(microvmEndpointTokensForConfig(config, liveApi));
     const healthCapturedBeforeTermination = new Set<string>();
     let returnedResourceId: string | undefined;
     let runMicrovmCalls = 0;
@@ -514,7 +508,7 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
           try {
             await captureAuthenticatedAgentHealthBeforeTermination({
               api: liveApi,
-              tokens,
+              tokens: { headers: (id) => Effect.runPromise(tokens.headers(id)) },
               evidence,
               microvmId,
               controlBearerToken: config.controlBearerToken,
@@ -528,7 +522,7 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
       createAuthToken: liveApi.createAuthToken,
     };
     const adapter = promisedAdapter(
-      new MicrovmRuntimeAdapter({ controlChannel: testControlChannel, config, api }),
+      new MicrovmRuntimeAdapter({ controlChannel: testControlChannel, config, api, tokens }),
     );
     const image = `${fixtureId}:fixture`;
     const composeProject = `${fixtureId}-compose`;
@@ -844,7 +838,7 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
           evidence,
         );
         expect(terminated?.state).toBe("TERMINATED");
-        tokens.forget(cleanupResourceId);
+        Effect.runSync(tokens.forget(cleanupResourceId));
       }
       expect(runMicrovmCalls).toBeLessThanOrEqual(1);
     }

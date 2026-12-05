@@ -31,7 +31,7 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 
 import type { MicrovmPublication } from "@sealant/validators";
-import { Effect, Result, Schema } from "effect";
+import { Effect, Exit, Result, Schema, Scope } from "effect";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
@@ -64,7 +64,13 @@ import {
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "../runtime-adapter.js";
-import { adapterFail, adapterSync, adapterTry, type RuntimeAdapterError } from "../runtime-call.js";
+import {
+  adapterFail,
+  adapterSync,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "../runtime-call.js";
 import {
   AGENT_CONTRACT_VERSION,
   AGENT_CONTROL_ROUTE,
@@ -92,13 +98,16 @@ import {
   type MicrovmRunInput,
 } from "./api.js";
 import type { MicrovmRuntimeConfig } from "./config.js";
-import { MicrovmEndpointTokens } from "./endpoint-tokens.js";
+import type { MicrovmEndpointTokens } from "./endpoint-tokens.js";
 
 export interface MicrovmRuntimeAdapterOptions {
   readonly config: MicrovmRuntimeConfig;
   readonly api: MicrovmApi;
-  /** Shared with the process's target derivation so control connections reuse cached tokens. */
-  readonly tokens?: MicrovmEndpointTokens;
+  /**
+   * The process's endpoint-token store (`makeMicrovmEndpointTokens`), shared with its target
+   * derivation so control connections reuse cached tokens.
+   */
+  readonly tokens: MicrovmEndpointTokens;
   /** Test seam; defaults to global fetch. */
   readonly fetchImpl?: typeof fetch;
   /**
@@ -487,16 +496,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
   constructor(options: MicrovmRuntimeAdapterOptions) {
     this.#config = options.config;
     this.#api = options.api;
-    this.#tokens =
-      options.tokens ??
-      new MicrovmEndpointTokens({
-        api: options.api,
-        port: options.config.agentPort,
-        ttlMinutes: options.config.endpointTokenTtlMinutes,
-        refreshMarginMs: options.config.endpointTokenRefreshMarginMs,
-        webSocketAuth: options.config.endpointWebSocketAuth,
-        ...(options.now === undefined ? {} : { now: options.now }),
-      });
+    this.#tokens = options.tokens;
     this.#fetch = options.fetchImpl ?? fetch;
     this.#control = options.controlChannel;
     this.#pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
@@ -610,7 +610,9 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
         ),
       );
       const microvmId = vm.microvmId;
-      const release = this.#tokens.hold(microvmId);
+      // The token stays fresh until the launch ends, however it ends.
+      const holding = yield* Scope.make();
+      yield* this.#tokens.hold(microvmId).pipe(Scope.provide(holding));
       // RunMicrovm is idempotent on the run's client token: it answers with the SAME physical VM a
       // redelivered (or concurrent) launch of this run already booted, and nothing it answers says
       // whether this call created it. So from here the VM may already run sealantd and user code:
@@ -707,13 +709,12 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
             },
             runtime: platform.ended ? "missing" : "running",
             error,
-            cleanup: adapterTry(async () => {
-              await this.#api.terminateMicrovm(microvmId).catch(() => undefined);
-              this.#tokens.forget(microvmId);
-            }),
+            cleanup: adapterTry(() =>
+              this.#api.terminateMicrovm(microvmId).catch(() => undefined),
+            ).pipe(Effect.andThen(this.#tokens.forget(microvmId))),
           }),
         ),
-        Effect.ensuring(Effect.sync(release)),
+        Effect.ensuring(Scope.close(holding, Exit.void)),
       );
     });
   }
@@ -721,7 +722,9 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
   readonly stop = (
     input: RuntimeAdapterStopInput,
   ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> =>
-    adapterTry((signal) => this.#stop(input, signal));
+    adapterTry((signal) => this.#stop(input, signal)).pipe(
+      Effect.tap((stopped) => this.#tokens.forget(stopped.resourceId)),
+    );
 
   async #stop(
     input: RuntimeAdapterStopInput,
@@ -773,7 +776,6 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     if (parsed.fence === true) {
       await this.#awaitTerminated(microvmId, signal);
     }
-    this.#tokens.forget(microvmId);
     return { adapter: this.id, resourceId: microvmId, outcome };
   }
 
@@ -798,25 +800,30 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     Effect.gen({ self: this }, function* () {
       const asked = yield* adapterTry((signal) => this.#askRecovery(input, signal));
       if (asked.kind === "answered") return asked.result;
-      const { host, release, runId, secretEnv } = asked;
-      // The token stays held while the recovered daemon is waited for.
-      return yield* this.#awaitRecovered(host, input.resourceId, runId, [
-        this.#config.controlBearerToken,
-        ...Object.values(secretEnv),
-      ]).pipe(
-        Effect.map(
-          (recovered): RuntimeAdapterRecoverResult =>
-            recovered === "ready"
-              ? { outcome: "restarted" }
-              : { outcome: "nothing-to-save", detail: recovered.nothingToSave },
-        ),
-        Effect.ensuring(Effect.sync(release)),
-      );
+      const { host, runId, secretEnv } = asked;
+      // The token stays fresh while the recovered daemon is waited for.
+      const recovered = yield* this.#tokens
+        .hold(input.resourceId)
+        .pipe(
+          Effect.andThen(
+            this.#awaitRecovered(host, input.resourceId, runId, [
+              this.#config.controlBearerToken,
+              ...Object.values(secretEnv),
+            ]),
+          ),
+          Effect.scoped,
+        );
+      return recovered === "ready"
+        ? ({ outcome: "restarted" } satisfies RuntimeAdapterRecoverResult)
+        : ({
+            outcome: "nothing-to-save",
+            detail: recovered.nothingToSave,
+          } satisfies RuntimeAdapterRecoverResult);
     });
 
   /**
    * A recovery's reads and its request to the agent: what answers it at once, or the restarted
-   * daemon to wait for, with the endpoint-token hold the wait keeps.
+   * daemon to wait for.
    */
   async #askRecovery(
     input: RuntimeAdapterRecoverInput,
@@ -826,7 +833,6 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     | {
         readonly kind: "restarted";
         readonly host: string;
-        readonly release: () => void;
         readonly runId: string;
         readonly secretEnv: Readonly<Record<string, string>>;
       }
@@ -861,9 +867,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       );
     }
     const host = endpointHost(endpoint);
-    const release = this.#tokens.hold(microvmId);
-    let held = true;
-    try {
+    {
       const request: AgentRecoverRequest = {
         version: AGENT_RECOVER_CONTRACT_VERSION,
         runId,
@@ -875,7 +879,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           method: "POST",
           signal: boundedBy(MICROVM_AGENT_RECOVER_BOUND_MS, signal),
           headers: {
-            ...(await this.#tokens.headers(microvmId)),
+            ...(await this.#tokenHeaders(microvmId)),
             authorization: `Bearer ${this.#config.controlBearerToken}`,
             "content-type": "application/json",
           },
@@ -906,11 +910,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       if (answer.outcome === "nothing-to-save") {
         return answered({ outcome: "nothing-to-save", detail: nothingToSaveDetail(answer.detail) });
       }
-      // The wait for the restarted daemon holds the token from here.
-      held = false;
-      return { kind: "restarted", host, release, runId, secretEnv };
-    } finally {
-      if (held) release();
+      return { kind: "restarted", host, runId, secretEnv };
     }
   }
 
@@ -941,6 +941,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       const health = await this.#readAgentHealth(
         endpointHost(vm.endpoint),
         input.resourceId,
+        await this.#tokenHeaders(input.resourceId),
         signal,
       );
       const failure = this.#guestFailure(health, false, [this.#config.controlBearerToken]);
@@ -1092,7 +1093,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
         response = await this.#fetch(`https://${host}${AGENT_LAUNCH_ROUTE}`, {
           method: "POST",
           headers: {
-            ...(await this.#tokens.headers(microvmId)),
+            ...(await this.#tokenHeaders(microvmId)),
             authorization: `Bearer ${launchSecret}`,
             "content-type": "application/json",
           },
@@ -1138,9 +1139,32 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     }
   }
 
+  /** The agent's health, read with the VM's current endpoint token. */
+  #agentHealth(
+    host: string,
+    microvmId: string,
+  ): Effect.Effect<AgentHealthResponse, RuntimeAdapterError> {
+    return this.#tokens.headers(microvmId).pipe(
+      Effect.mapError(runtimeAdapterError),
+      Effect.flatMap((headers) =>
+        adapterTry((signal) => this.#readAgentHealth(host, microvmId, headers, signal)),
+      ),
+    );
+  }
+
+  /**
+   * The VM's endpoint-token headers for the adapter's Promise internals (the launch push, the
+   * exit watch's inspect, a recovery's request): the host bridge into the token store. The store
+   * needs no services, so running its effect here loses only the caller's span.
+   */
+  #tokenHeaders(microvmId: string): Promise<Record<string, string>> {
+    return Effect.runPromise(this.#tokens.headers(microvmId));
+  }
+
   async #readAgentHealth(
     host: string,
     microvmId: string,
+    tokenHeaders: Record<string, string>,
     signal?: AbortSignal,
   ): Promise<AgentHealthResponse> {
     let response: Response;
@@ -1149,7 +1173,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
         method: "GET",
         signal: boundedBy(MICROVM_AGENT_HEALTH_BOUND_MS, signal),
         headers: {
-          ...(await this.#tokens.headers(microvmId)),
+          ...tokenHeaders,
           authorization: `Bearer ${this.#config.controlBearerToken}`,
         },
       });
@@ -1242,7 +1266,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     return Effect.gen({ self: this }, function* () {
       while (this.#now() <= deadline) {
         const attempt = yield* Effect.result(
-          adapterTry(() => this.#readAgentHealth(host, microvmId)).pipe(
+          this.#agentHealth(host, microvmId).pipe(
             Effect.flatMap((health) => {
               const failure = this.#guestFailure(health, dockerRequired, redactions);
               if (failure !== undefined) {
@@ -1306,7 +1330,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
       const target = this.#controlTarget(host, microvmId);
       while (this.#now() <= deadline) {
         const attempt = yield* Effect.result(
-          adapterTry((signal) => this.#readAgentHealth(host, microvmId, signal)).pipe(
+          this.#agentHealth(host, microvmId).pipe(
             Effect.flatMap(
               (
                 health,

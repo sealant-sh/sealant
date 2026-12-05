@@ -5,7 +5,7 @@ import {
 } from "@sealant/credentials";
 import { WorkspaceAttemptRepo, type WorkspaceLaunchCredentialInjection } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Redacted, Schedule, Schema } from "effect";
+import { Effect, Redacted, Result, Schedule, Schema } from "effect";
 
 import type { SealantTarget } from "../sealantd/runtime/service.js";
 import { readWorkspaceFileUnredacted } from "../sealantd/target.js";
@@ -66,7 +66,16 @@ export const syncBackWorkspaceCredentials = Effect.fn("sealant.credential.sync_b
       );
       return;
     }
-    const blueprint = Schema.decodeUnknownSync(newWorkspaceSchema)(snapshot.blueprintPayload);
+    const decoded = yield* Effect.result(
+      Schema.decodeUnknownEffect(newWorkspaceSchema)(snapshot.blueprintPayload),
+    );
+    if (Result.isFailure(decoded)) {
+      yield* Effect.logWarning(
+        `Credential sync-back skipped for attempt ${input.attemptId}: its stored blueprint no longer decodes.`,
+      );
+      return;
+    }
+    const blueprint = decoded.success;
 
     const target = input.target;
 

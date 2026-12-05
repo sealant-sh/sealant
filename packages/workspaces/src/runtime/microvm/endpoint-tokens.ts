@@ -5,21 +5,34 @@
  * WebSocket upgrade for the control channel — must carry a token minted with
  * `CreateMicrovmAuthToken`, valid for at most 60 minutes and scoped to the VM and port
  * (https://docs.aws.amazon.com/lambda/latest/microvm-api/API_CreateMicrovmAuthToken.html). The
- * response carries no expiry, so it is computed here from the mint time.
+ * response carries no expiry, so it is computed here from the mint time, read from `Clock`.
  *
  * Policy:
- *   - one cached token per VM, re-minted (single-flight) when it is within the refresh margin of
- *     expiry, so a burst of connections shares a mint and no connection starts with a token
- *     about to lapse;
- *   - `hold` keeps a VM's token fresh on a timer for as long as something long-lived (a PTY
- *     attach, the telemetry ingester) is bound to it, so a reconnect after the proxy drops the
- *     connection needs no round trip. Whether the proxy cuts an ESTABLISHED WebSocket when its
- *     upgrade token expires is undocumented (POC note, risk #2); the consumer's reconnect path
- *     is what survives either answer, and this class only guarantees it a fresh token.
+ *   - one cached token per VM (a bounded `Cache`), minted again once it is within the refresh
+ *     margin of expiry, so a burst of connections shares one mint and no connection starts with a
+ *     token about to lapse. A failed mint is not cached: the next caller mints again;
+ *   - `hold` keeps a VM's token fresh for as long as its scope is open (a launch, a recovery): a
+ *     fiber mints again at the margin before every expiry, so a reconnect after the proxy drops the
+ *     connection needs no round trip. Holds on one VM share each mint. Whether the proxy cuts an
+ *     ESTABLISHED WebSocket when its upgrade token expires is undocumented (POC note, risk #2); the
+ *     consumer's reconnect path is what survives either answer, and this store only guarantees it
+ *     a fresh token.
  *
- * Timers are `unref`'d: a hold never keeps a process alive on its own.
+ * Build one store per process and share it: a store per request would mint per request.
  */
-import { Effect } from "effect";
+import {
+  Cache,
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Option,
+  Ref,
+  Result,
+  Schema,
+  Scope,
+} from "effect";
 
 import {
   ConnectMaterialError,
@@ -36,6 +49,7 @@ import { createLiveMicrovmApi, type MicrovmApi } from "./api.js";
 import {
   AGENT_DEFAULT_PORT,
   MICROVM_ENDPOINT_TOKEN_MAX_MINUTES,
+  type MicrovmRuntimeConfig,
   type MicrovmRuntimeEnvLike,
 } from "./config.js";
 
@@ -44,180 +58,178 @@ export interface MicrovmEndpointTokensOptions {
   /** The agent port every token is scoped to. */
   readonly port: number;
   readonly ttlMinutes: number;
+  /** How long before expiry a token is minted again. Shorter than the TTL. */
   readonly refreshMarginMs: number;
   readonly webSocketAuth: "header" | "subprotocol";
-  readonly now?: () => number;
 }
 
-interface CachedToken {
-  readonly token: string;
-  readonly expiresAt: number;
-}
+/** `CreateMicrovmAuthToken` failed for this VM. */
+export class MicrovmTokenMintError extends Schema.TaggedError<MicrovmTokenMintError>()(
+  "MicrovmTokenMintError",
+  { microvmId: Schema.String, message: Schema.String, cause: Schema.Defect() },
+) {}
 
-interface Hold {
-  count: number;
-  timer: ReturnType<typeof setTimeout> | undefined;
-}
-
-export class MicrovmEndpointTokens {
-  readonly #api: Pick<MicrovmApi, "createAuthToken">;
-  readonly #port: number;
-  readonly #ttlMs: number;
-  readonly #refreshMarginMs: number;
-  readonly #webSocketAuth: "header" | "subprotocol";
-  readonly #now: () => number;
-  readonly #cache = new Map<string, CachedToken>();
-  readonly #minting = new Map<string, Promise<string>>();
-  readonly #holds = new Map<string, Hold>();
-
-  constructor(options: MicrovmEndpointTokensOptions) {
-    if (options.refreshMarginMs >= options.ttlMinutes * 60_000) {
-      throw new Error("the endpoint token refresh margin must be shorter than the token TTL");
-    }
-    this.#api = options.api;
-    this.#port = options.port;
-    this.#ttlMs = options.ttlMinutes * 60_000;
-    this.#refreshMarginMs = options.refreshMarginMs;
-    this.#webSocketAuth = options.webSocketAuth;
-    this.#now = options.now ?? Date.now;
-  }
-
+/** A process's MicroVM endpoint tokens. */
+export interface MicrovmEndpointTokens {
   /** A token with at least the refresh margin of validity left; mints when needed. */
-  async token(microvmId: string): Promise<string> {
-    const cached = this.#cache.get(microvmId);
-    if (cached !== undefined && cached.expiresAt - this.#refreshMarginMs > this.#now()) {
-      return cached.token;
-    }
-    return this.#mint(microvmId);
-  }
-
+  readonly token: (microvmId: string) => Effect.Effect<string, MicrovmTokenMintError>;
   /** Headers for a plain HTTPS request to the VM's endpoint. */
-  async headers(microvmId: string): Promise<Record<string, string>> {
-    return {
-      [PROXY_AUTH_HEADER]: await this.token(microvmId),
-      [PROXY_PORT_HEADER]: String(this.#port),
-    };
-  }
-
-  /** The `prepare` material for a websocket control target bound to this VM, minted per open. */
-  connectMaterial(
+  readonly headers: (
     microvmId: string,
-  ): Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError> {
-    return Effect.tryPromise({
-      try: () => this.token(microvmId),
-      catch: (cause) =>
-        new ConnectMaterialError({
-          message: `minting the MicroVM's endpoint token failed: ${cause instanceof Error ? cause.message : String(cause)}`,
-          cause,
-        }),
-    }).pipe(
-      Effect.map(
-        (token): WebSocketConnectMaterial =>
-          this.#webSocketAuth === "header"
-            ? { headers: { [PROXY_AUTH_HEADER]: token, [PROXY_PORT_HEADER]: String(this.#port) } }
-            : {
-                protocols: [
-                  PROXY_SUBPROTOCOL,
-                  proxyAuthSubprotocol(token),
-                  proxyPortSubprotocol(this.#port),
-                ],
-              },
-      ),
-    );
-  }
+  ) => Effect.Effect<Record<string, string>, MicrovmTokenMintError>;
+  /** The `prepare` material for a websocket control target bound to this VM, minted per open. */
+  readonly connectMaterial: (
+    microvmId: string,
+  ) => Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError>;
+  /** Keep this VM's token fresh until the scope closes. */
+  readonly hold: (microvmId: string) => Effect.Effect<void, never, Scope.Scope>;
+  /** Drop what is cached for a VM that is gone (stop, fence), and end its holds' refreshes. */
+  readonly forget: (microvmId: string) => Effect.Effect<void>;
+  /** When the cached token for a VM expires, in `Clock` milliseconds. */
+  readonly expiresAt: (microvmId: string) => Effect.Effect<number | undefined>;
+}
 
-  /**
-   * Keep this VM's token fresh until released: a refresh is scheduled at the margin before
-   * every expiry while at least one hold is open. Returns the release function; releasing more
-   * than once is harmless.
-   */
-  hold(microvmId: string): () => void {
-    const hold = this.#holds.get(microvmId) ?? { count: 0, timer: undefined };
-    hold.count += 1;
-    this.#holds.set(microvmId, hold);
-    if (hold.timer === undefined) {
-      this.#scheduleRefresh(microvmId, hold);
-    }
-    let released = false;
-    return () => {
-      if (released) {
-        return;
-      }
-      released = true;
-      hold.count -= 1;
-      if (hold.count <= 0) {
-        if (hold.timer !== undefined) {
-          clearTimeout(hold.timer);
-        }
-        this.#holds.delete(microvmId);
-      }
-    };
-  }
-
-  /** Drop everything cached for a VM that is gone (stop, fence). Releases its holds. */
-  forget(microvmId: string): void {
-    this.#cache.delete(microvmId);
-    this.#minting.delete(microvmId);
-    const hold = this.#holds.get(microvmId);
-    if (hold?.timer !== undefined) {
-      clearTimeout(hold.timer);
-    }
-    this.#holds.delete(microvmId);
-  }
-
-  /** When the cached token for a VM expires (test/observability seam). */
-  expiresAt(microvmId: string): number | undefined {
-    return this.#cache.get(microvmId)?.expiresAt;
-  }
-
-  #mint(microvmId: string): Promise<string> {
-    const inFlight = this.#minting.get(microvmId);
-    if (inFlight !== undefined) {
-      return inFlight;
-    }
-    const mintedAt = this.#now();
-    const minting = this.#api
-      .createAuthToken({
-        microvmId,
-        expirationInMinutes: this.#ttlMs / 60_000,
-        port: this.#port,
-      })
-      .then((token) => {
-        this.#cache.set(microvmId, { token, expiresAt: mintedAt + this.#ttlMs });
-        return token;
-      })
-      .finally(() => {
-        this.#minting.delete(microvmId);
-      });
-    this.#minting.set(microvmId, minting);
-    return minting;
-  }
-
-  #scheduleRefresh(microvmId: string, hold: Hold): void {
-    const expiresAt = this.#cache.get(microvmId)?.expiresAt;
-    const dueIn =
-      expiresAt === undefined ? 0 : Math.max(0, expiresAt - this.#refreshMarginMs - this.#now());
-    hold.timer = setTimeout(() => {
-      hold.timer = undefined;
-      if (this.#holds.get(microvmId) !== hold) {
-        return;
-      }
-      const refresh = async (): Promise<void> => {
-        await this.#mint(microvmId).catch(() => undefined);
-        if (this.#holds.get(microvmId) === hold) {
-          // A failed mint retries after the margin; a successful one at the next margin.
-          this.#scheduleRefresh(microvmId, hold);
-        }
-      };
-      void refresh();
-    }, dueIn);
-    hold.timer.unref();
-  }
+interface MintedToken {
+  readonly token: string;
+  /** When the token stops being valid: its mint time plus the TTL. */
+  readonly expiresAt: number;
+  /** When the cache stops serving it: the margin before expiry, from when the mint answered. */
+  readonly refreshAt: number;
 }
 
 /**
- * A token source for any process that opens control connections to MicroVM workspaces (API,
- * SSH gateway, worker telemetry): needs only the region and the token knobs, never the launch
+ * How many VMs' tokens one process keeps. A process talks to the VMs of the runs it serves; past
+ * this, the least recently used VM's token is minted again on its next use.
+ */
+const TOKEN_CAPACITY = 4096;
+
+/** The store over `options`. Holds fork into their own scopes; the store itself needs none. */
+export const makeMicrovmEndpointTokens = (
+  options: MicrovmEndpointTokensOptions,
+): Effect.Effect<MicrovmEndpointTokens> =>
+  Effect.gen(function* () {
+    const ttlMs = options.ttlMinutes * 60_000;
+    // The runtime config refuses a margin that is not shorter than the TTL; a margin past it here
+    // would serve no token at all, so it is held to half the TTL.
+    const marginMs = Math.min(options.refreshMarginMs, Math.floor(ttlMs / 2));
+    const servedMs = ttlMs - marginMs;
+
+    const mint = (microvmId: string): Effect.Effect<MintedToken, MicrovmTokenMintError> =>
+      Effect.gen(function* () {
+        const mintedAt = yield* Clock.currentTimeMillis;
+        const token = yield* Effect.tryPromise({
+          try: () =>
+            options.api.createAuthToken({
+              microvmId,
+              expirationInMinutes: options.ttlMinutes,
+              port: options.port,
+            }),
+          catch: (cause) =>
+            new MicrovmTokenMintError({
+              microvmId,
+              message: `minting the MicroVM's endpoint token failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+              cause,
+            }),
+        });
+        const answeredAt = yield* Clock.currentTimeMillis;
+        return { token, expiresAt: mintedAt + ttlMs, refreshAt: answeredAt + servedMs };
+      });
+
+    const cache = yield* Cache.makeWith(mint, {
+      capacity: TOKEN_CAPACITY,
+      // Served until the margin before expiry; a failed mint is never served again.
+      timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.millis(servedMs) : Duration.zero),
+    });
+    // Bumped by `forget`: a hold whose VM was forgotten stops refreshing.
+    const generations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+    const generation = (microvmId: string) =>
+      Effect.map(Ref.get(generations), (map) => map.get(microvmId) ?? 0);
+
+    const token = (microvmId: string) =>
+      Effect.map(Cache.get(cache, microvmId), (minted) => minted.token);
+
+    const headers = (microvmId: string) =>
+      Effect.map(
+        token(microvmId),
+        (value): Record<string, string> => ({
+          [PROXY_AUTH_HEADER]: value,
+          [PROXY_PORT_HEADER]: String(options.port),
+        }),
+      );
+
+    const connectMaterial = (microvmId: string) =>
+      token(microvmId).pipe(
+        Effect.map(
+          (value): WebSocketConnectMaterial =>
+            options.webSocketAuth === "header"
+              ? {
+                  headers: {
+                    [PROXY_AUTH_HEADER]: value,
+                    [PROXY_PORT_HEADER]: String(options.port),
+                  },
+                }
+              : {
+                  protocols: [
+                    PROXY_SUBPROTOCOL,
+                    proxyAuthSubprotocol(value),
+                    proxyPortSubprotocol(options.port),
+                  ],
+                },
+        ),
+        Effect.mapError(
+          (error) => new ConnectMaterialError({ message: error.message, cause: error }),
+        ),
+      );
+
+    /**
+     * Mint when the cached token is due, then sleep until the next one is: concurrent holds' gets
+     * share each mint. A failed mint is tried again after the margin.
+     */
+    const refresh = (microvmId: string, held: number) =>
+      Effect.gen(function* () {
+        while ((yield* generation(microvmId)) === held) {
+          const minted = yield* Effect.result(Cache.get(cache, microvmId));
+          if (Result.isFailure(minted)) {
+            yield* Effect.sleep(Duration.millis(marginMs));
+            continue;
+          }
+          const now = yield* Clock.currentTimeMillis;
+          yield* Effect.sleep(Duration.millis(Math.max(1, minted.success.refreshAt - now)));
+        }
+      });
+
+    const hold = (microvmId: string) =>
+      Effect.gen(function* () {
+        const held = yield* generation(microvmId);
+        yield* refresh(microvmId, held).pipe(
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logError("MicroVM endpoint token refresh stopped", cause),
+          ),
+          Effect.forkScoped,
+        );
+      });
+
+    const forget = (microvmId: string) =>
+      Effect.andThen(
+        Ref.update(generations, (map) =>
+          new Map(map).set(microvmId, (map.get(microvmId) ?? 0) + 1),
+        ),
+        Cache.invalidate(cache, microvmId),
+      );
+
+    const expiresAt = (microvmId: string) =>
+      Effect.map(Cache.getOption(cache, microvmId), (minted) =>
+        Option.isSome(minted) ? minted.value.expiresAt : undefined,
+      ).pipe(Effect.catch(() => Effect.succeed(undefined)));
+
+    return { token, headers, connectMaterial, hold, forget, expiresAt };
+  });
+
+/**
+ * A token store for any process that opens control connections to MicroVM workspaces (API, SSH
+ * gateway, worker telemetry): needs only the region and the token knobs, never the launch
  * contract. Undefined when `SEALANT_MICROVM_REGION` is unset. Credentials come from the AWS
  * default provider chain.
  */
@@ -231,12 +243,12 @@ export const microvmEndpointTokensFromEnv = (
     | "SEALANT_MICROVM_WS_AUTH"
   >,
   api?: Pick<MicrovmApi, "createAuthToken">,
-): MicrovmEndpointTokens | undefined => {
+): Effect.Effect<MicrovmEndpointTokens | undefined> => {
   const region = env.SEALANT_MICROVM_REGION;
   if (region === undefined) {
-    return undefined;
+    return Effect.succeed(undefined);
   }
-  return new MicrovmEndpointTokens({
+  return makeMicrovmEndpointTokens({
     api: api ?? createLiveMicrovmApi({ region }),
     port: env.SEALANT_MICROVM_AGENT_PORT ?? AGENT_DEFAULT_PORT,
     ttlMinutes: env.SEALANT_MICROVM_TOKEN_TTL_MINUTES ?? MICROVM_ENDPOINT_TOKEN_MAX_MINUTES,
@@ -244,3 +256,22 @@ export const microvmEndpointTokensFromEnv = (
     webSocketAuth: env.SEALANT_MICROVM_WS_AUTH ?? "header",
   });
 };
+
+/** The token store a MicroVM runtime's config describes: the worker's, shared with its adapter. */
+export const microvmEndpointTokensForConfig = (
+  config: Pick<
+    MicrovmRuntimeConfig,
+    | "agentPort"
+    | "endpointTokenTtlMinutes"
+    | "endpointTokenRefreshMarginMs"
+    | "endpointWebSocketAuth"
+  >,
+  api: Pick<MicrovmApi, "createAuthToken">,
+): Effect.Effect<MicrovmEndpointTokens> =>
+  makeMicrovmEndpointTokens({
+    api,
+    port: config.agentPort,
+    ttlMinutes: config.endpointTokenTtlMinutes,
+    refreshMarginMs: config.endpointTokenRefreshMarginMs,
+    webSocketAuth: config.endpointWebSocketAuth,
+  });

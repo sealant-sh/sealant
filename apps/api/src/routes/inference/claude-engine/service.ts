@@ -1,6 +1,6 @@
 import type { query } from "@anthropic-ai/claude-agent-sdk";
 import type { EndpointUrl } from "@sealant/api-contracts";
-import { Context, Effect } from "effect";
+import { Context, Effect, Schema } from "effect";
 
 import type { Exchange } from "../exchange.js";
 import { type SessionTurn } from "../session-state.js";
@@ -79,24 +79,21 @@ export interface InferenceEngineTurn {
   readonly turn: SessionTurn;
 }
 
-export class InferenceEngineError extends Error {
-  override readonly name = "InferenceEngineError";
-  readonly reason:
-    | "auth-401"
-    | "auth-words"
-    | "session-not-found"
-    | "bad-tool-result"
-    | "timeout"
-    | "engine";
-  constructor(
-    reason: InferenceEngineError["reason"],
-    message: string,
-    options?: { readonly cause?: unknown },
-  ) {
-    super(message, options);
-    this.reason = reason;
-  }
-}
+export class InferenceEngineError extends Schema.TaggedError<InferenceEngineError>()(
+  "InferenceEngineError",
+  {
+    reason: Schema.Literals([
+      "auth-401",
+      "auth-words",
+      "session-not-found",
+      "bad-tool-result",
+      "timeout",
+      "engine",
+    ]),
+    message: Schema.String,
+    cause: Schema.optional(Schema.Defect()),
+  },
+) {}
 
 export interface InferenceEngineService {
   /** The exchange a live session runs, until the session ends. */

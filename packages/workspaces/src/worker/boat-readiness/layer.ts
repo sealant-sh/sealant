@@ -62,7 +62,8 @@ const make: Effect.Effect<
     boatTargetIsCurrent(target).pipe(Effect.provideService(BoatRunRepo, runs));
   const current = (target: BoatExecutionTarget) =>
     Effect.gen(function* () {
-      if (!(yield* isCurrent(target))) return yield* Effect.fail(new BoatReadinessError("held"));
+      if (!(yield* isCurrent(target)))
+        return yield* Effect.fail(new BoatReadinessError({ code: "held" }));
     });
   /**
    * Whether the run was launched without resources: frozen on its row when it was reserved, read
@@ -86,7 +87,7 @@ const make: Effect.Effect<
     yield* current(target);
     const after = yield* resources.prepare(target);
     if (!isDeepStrictEqual(prepared, after))
-      return yield* Effect.fail(new BoatReadinessError("held"));
+      return yield* Effect.fail(new BoatReadinessError({ code: "held" }));
     yield* current(target);
     return receipt;
   });
@@ -123,7 +124,10 @@ const make: Effect.Effect<
       Effect.mapError((error) =>
         error instanceof BoatReadinessError
           ? error
-          : new BoatReadinessError("unavailable", boatLaunchDiagnostic(error, "readiness")),
+          : new BoatReadinessError({
+              code: "unavailable",
+              diagnostic: boatLaunchDiagnostic(error, "readiness"),
+            }),
       ),
     );
   return BoatReadiness.of({

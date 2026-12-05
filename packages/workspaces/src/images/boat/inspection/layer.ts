@@ -16,7 +16,7 @@ const make: Effect.Effect<BoatImageInspectionService, never, BoatInspectionBundl
       plan: (spec) =>
         Effect.tryPromise({
           try: () => createNativeRecipe(spec, bundle),
-          catch: () => new NativeBuildError("native-recipe-io-failed"),
+          catch: () => new NativeBuildError({ code: "native-recipe-io-failed" }),
         }).pipe(
           Effect.flatMap((result) =>
             result.ok ? Effect.succeed({ planHash: result.value.hash }) : Effect.fail(result.error),

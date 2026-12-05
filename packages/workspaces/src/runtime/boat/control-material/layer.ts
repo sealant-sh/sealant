@@ -16,9 +16,9 @@ import { BoatExecutionError } from "../execution/shared.js";
 import { BoatAllocationProvider } from "../provider.js";
 import { BoatControlError, BoatControlMaterial } from "./service.js";
 
-const refused = () => new BoatControlError("refused");
+const refused = () => new BoatControlError({ reason: "refused" });
 
-const unavailable = () => new BoatControlError("unavailable");
+const unavailable = () => new BoatControlError({ reason: "unavailable" });
 
 /** Execution failures that mean "not this run" refuse; every other failure is unavailability. */
 const executionFailure = (error: unknown) =>
