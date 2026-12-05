@@ -6,7 +6,15 @@
 # Move it only after reading every covered hunk since it against the model.
 sync 5e232f041fba40313fa38bbea16156a414ea15b9
 
-path packages/db/src/repositories/workspace-capture-drains.ts
+path packages/db/src/repositories/workspace-capture-drains/deletion/layer.ts
+path packages/db/src/repositories/workspace-capture-drains/deletion/service.ts
+path packages/db/src/repositories/workspace-capture-drains/drain/layer.ts
+path packages/db/src/repositories/workspace-capture-drains/drain/service.ts
+path packages/db/src/repositories/workspace-capture-drains/observation/layer.ts
+path packages/db/src/repositories/workspace-capture-drains/observation/service.ts
+path packages/db/src/repositories/workspace-capture-drains/recovery/layer.ts
+path packages/db/src/repositories/workspace-capture-drains/recovery/service.ts
+path packages/db/src/repositories/workspace-capture-drains/shared.ts
 path packages/workspaces/src/worker/capture-drain-ledger.ts
 path packages/workspaces/src/worker/capture-drain.ts
 path packages/workspaces/src/worker/recover-retained-executors.ts

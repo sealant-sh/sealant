@@ -52,7 +52,11 @@ sample. A defect, or an interrupt, now ends the actor at that step, which the mo
 as a crash between any two steps (an open fence lapses), and the reconciler's per-run handler keeps
 that run's executor. The runtime and stager calls fail with a typed wrapper that keeps the original
 message and markers. No ledger transaction, runtime call, guard or order changed; no model change.
-`sync` moves to `5e232f04`.
+`sync` moves to `5e232f04`. Read again for SLNT-1526 (2026-12-05): the drain repository split into
+four services (`workspace-capture-drains/`: the drain record, observations, deletion and recovery),
+each ledger transaction moved verbatim into one of them, and the stop path, the drain and the sweeps
+yield the piece that owns each transaction. No ledger transaction, runtime call, guard or order
+changed; no model change.
 
 ## The promise
 

@@ -16,7 +16,7 @@
 (*                                                                         *)
 (*   key-proof.ts   packages/workspaces/src/runtime/boat/key-proof.ts      *)
 (*   proofs.ts      packages/db/src/repositories/boat-key-proofs.ts        *)
-(*   accounts.ts    packages/db/src/repositories/boat-accounts.ts          *)
+(*   accounts.ts    packages/db/src/repositories/boat-accounts/            *)
 (*   module.ts      apps/api/src/routes/boat-accounts/boat-accounts.module.ts *)
 (*   assembly.ts    apps/worker/src/workers/boat-assembly.ts               *)
 (*                                                                         *)

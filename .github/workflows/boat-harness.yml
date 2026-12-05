@@ -15,10 +15,11 @@ on:
       - packages/workspaces/src/worker/process-workspace-*.ts
       - packages/workspaces/src/resources/boat-tunnel.ts
       - packages/db/src/repositories/boat-*.ts
-      - packages/db/src/repositories/native-publications.ts
+      - packages/db/src/repositories/boat-*/**
+      - packages/db/src/repositories/native-publications/**
       - packages/db/src/repositories/capture-preservation.ts
-      - packages/db/src/repositories/workspace-capture-drains.ts
-      - packages/db/src/repositories/workspace-runtime-instances.ts
+      - packages/db/src/repositories/workspace-capture-drains/**
+      - packages/db/src/repositories/workspace-runtime-instances/**
       - apps/worker/src/workers/workspaces.ts
       - apps/api/src/routes/workspaces/**
       - .github/workflows/boat-harness.yml

@@ -5,7 +5,7 @@ description:
   with no observation in flight, nothing is asked of it until the runtime removes it, and its drain
   label is never weakened once terminal. Use when a change touches removal authorization,
   observation fences, issued-removal settlement, recovery admission or a drain label write
-  (workspace-capture-drains.ts, capture-drain.ts, capture-evidence-order.ts, the stop job, the exit
+  (workspace-capture-drains/, capture-drain.ts, capture-evidence-order.ts, the stop job, the exit
   reconciler, recovery), or to rerun or update the model.
 ---
 
@@ -113,7 +113,7 @@ branch is, and the drift guard fails it.
 
 | Code                                                                                                                      | Model                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `workspace-capture-drains.ts` `authorizeDeletion`                                                                         | `Authorize`                                                                                |
+| `workspace-capture-drains/` `authorizeDeletion`                                                                           | `Authorize`                                                                                |
 | `confirmDeletion`, `issueDeletion`                                                                                        | `Renew`, `Issue`                                                                           |
 | `reconcileIssuedDeletion` (`fenced`, `reauthorizedVersion`)                                                               | `Settle`, `Fenced`, `Reauthorized`                                                         |
 | `completeDeletion`, `releaseDeletion`, `lapseIssuedDeletion`                                                              | `Succeed`, `Release` (`NotSent`, `Refused`), `Unknown`                                     |

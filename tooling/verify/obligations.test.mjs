@@ -59,7 +59,7 @@ test("a change to a Boat image file owes the catalog suite, the harness and noth
 });
 
 test("a covered Boat custody or removal ledger file owes its model; a docs-only change owes only the pre-PR checks", () => {
-  const custody = owedFor(obligations, ["packages/db/src/repositories/boat-runs.ts"]).map(
+  const custody = owedFor(obligations, ["packages/db/src/repositories/boat-runs/run/layer.ts"]).map(
     (item) => item.id,
   );
   assert.ok(custody.includes("boat-custody:formal:boat-custody"));
@@ -243,5 +243,5 @@ const formalJobs = (files) =>
 
 test("the plan lists ci.yml's formal job only when the diff touches a formal model", () => {
   assert.equal(formalJobs(["docs/turbo.md"]).length, 0);
-  assert.equal(formalJobs(["packages/db/src/repositories/boat-runs.ts"]).length, 1);
+  assert.equal(formalJobs(["packages/db/src/repositories/boat-runs/run/layer.ts"]).length, 1);
 });

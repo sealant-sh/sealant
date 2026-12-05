@@ -26,7 +26,7 @@
       "paths": [
         "packages/workspaces/src/images/boat/**",
         "packages/workspaces/boat-image/**",
-        "packages/db/src/repositories/native-publications.ts"
+        "packages/db/src/repositories/native-publications/**"
       ],
       "why": "Boat image custody: a refused build, a retry after quarantine, retention. The catalog and retention suites skip without their own database and the staged runtime bundle",
       "owes": [

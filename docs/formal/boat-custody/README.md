@@ -73,7 +73,11 @@ cases reach their schedule through one lapsed lease instead (`MaxLapses = 1`). `
 fail with a typed `BoatAllocationError` where they failed untyped, and the convergence nudge and the
 stop's runtime calls with a typed wrapper; each failure leads where it did (`orElseSucceed`, the
 `unavailable` outcome), and the repositories' changes are types only. No statement, call, guard or
-order changed; no model change. `sync` moves to `5e232f04`.
+order changed; no model change. `sync` moves to `5e232f04`. Read again for SLNT-1526 (2026-12-05):
+the run, account and runtime-instance repositories split into smaller services (`boat-runs/`,
+`boat-accounts/`, `workspace-runtime-instances/`), each statement moved verbatim into one of them,
+and their callers yield the piece that owns each statement; the Boat catalog is opened over a target
+tag instead of an options argument. No guard, order or covered column changed; no model change.
 
 ## The two promises
 

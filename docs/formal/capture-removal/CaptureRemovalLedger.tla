@@ -12,7 +12,7 @@
 (*                                                                         *)
 (* One step of this model is one transaction of the ledger                 *)
 (* (`WorkspaceCaptureDrainRepoLive` in                                     *)
-(* packages/db/src/repositories/workspace-capture-drains.ts; the in-memory *)
+(* packages/db/src/repositories/workspace-capture-drains/; the in-memory  *)
 (* ledger in capture-drain.ts keeps the same contract, sealant#671), or    *)
 (* one call to the runtime. Each action names the code it mirrors.         *)
 (* README.md beside this file is the record: bounds, assumptions, results. *)
