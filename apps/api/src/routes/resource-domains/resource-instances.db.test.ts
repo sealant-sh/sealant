@@ -18,11 +18,17 @@ import {
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   ResourceInstanceRepo,
-  ResourceInstanceRepoLive,
   type ResourceInstanceRepoService,
   schema,
   SealantDB,
   user,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  ResourceLinkRepo,
+  type ResourceLinkRepoService,
+  ResourceNetworkRepo,
+  type ResourceNetworkRepoService,
 } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
@@ -75,20 +81,31 @@ describe.skipIf(DATABASE_URL === undefined)("resource instances (Postgres)", () 
     );
   });
 
+  /** The three resource instance repositories as one handle, for tests that drive every step. */
+  type Instances = ResourceInstanceRepoService &
+    ResourceLinkRepoService &
+    ResourceNetworkRepoService;
   const run = <A, E>(
-    use: (
-      repo: ResourceInstanceRepoService,
-      domains: typeof ResourceDomainRepo.Service,
-    ) => Effect.Effect<A, E>,
+    use: (repo: Instances, domains: typeof ResourceDomainRepo.Service) => Effect.Effect<A, E>,
   ) =>
     Effect.runPromise(
-      Effect.flatMap(Effect.all([ResourceInstanceRepo, ResourceDomainRepo]), ([repo, domains]) =>
-        use(repo, domains),
+      Effect.flatMap(
+        Effect.all([
+          ResourceInstanceRepo,
+          ResourceLinkRepo,
+          ResourceNetworkRepo,
+          ResourceDomainRepo,
+        ]),
+        ([instances, links, network, domains]) =>
+          use({ ...instances, ...links, ...network }, domains),
       ).pipe(
         Effect.provide(
-          Layer.mergeAll(ResourceInstanceRepoLive, ResourceDomainRepoLive).pipe(
-            Layer.provide(Layer.succeed(SealantDB, db)),
-          ),
+          Layer.mergeAll(
+            ResourceInstanceRepoLayer.layer,
+            ResourceLinkRepoLayer.layer,
+            ResourceNetworkRepoLayer.layer,
+            ResourceDomainRepoLive,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
     );

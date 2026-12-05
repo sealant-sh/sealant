@@ -17,7 +17,6 @@ import {
   WorkspaceCaptureDrainRepoLive,
   boatTunnelRepoLayer,
   ResourceInstanceRepo,
-  ResourceInstanceRepoLive,
   NativePublicationRepo,
   SealantDB,
   WorkspaceRepoLive,
@@ -42,6 +41,11 @@ import {
   NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationConsumerRepo,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  ResourceLinkRepo,
+  ResourceNetworkRepo,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -592,7 +596,10 @@ const test = async (
     /** The runs whose carrier the host asked its (recording) carrier to release, in order. */
     releasedCarriers: string[];
     tunnels: BoatTunnelRepo["Service"];
-    resources: ResourceInstanceRepo["Service"];
+    /** The three resource instance repositories as one handle. */
+    resources: ResourceInstanceRepo["Service"] &
+      ResourceLinkRepo["Service"] &
+      ResourceNetworkRepo["Service"];
     gateway: GatewayFixture;
     /** Runs when a release of what an absent VM held is about to release its publication pin. */
     pin: { beforeRelease: () => Promise<void> };
@@ -782,13 +789,19 @@ const test = async (
           ResourceLayer,
           boatReadinessLayer.pipe(Layer.provide(Layer.merge(ResourceLayer, Exchange))),
           Exchange,
-          ResourceInstanceRepoLive,
+          ResourceInstanceRepoLayer.layer,
+          ResourceLinkRepoLayer.layer,
+          ResourceNetworkRepoLayer.layer,
         ).pipe(Layer.provide(Layer.merge(Infra, hostLayer())));
         const context = yield* Layer.build(Test);
         const allocations = Context.get(context, BoatVm);
         const executor = Context.get(context, BoatExecution);
         const resourceOwner = Context.get(context, BoatResources);
-        const resources = Context.get(context, ResourceInstanceRepo);
+        const resources = {
+          ...Context.get(context, ResourceInstanceRepo),
+          ...Context.get(context, ResourceLinkRepo),
+          ...Context.get(context, ResourceNetworkRepo),
+        };
         const readiness = Context.get(context, BoatReadiness);
         const scope = yield* Effect.scope;
         const reopenResources = (hostId: string = gatewayHostId, relay?: string) =>
@@ -3212,6 +3225,8 @@ describe.runIf(databaseUrl !== undefined)(
         const stopped: string[] = [];
         const tick = makeResourceReconciler({
           repo: s.resources,
+          links: s.resources,
+          network: s.resources,
           externalReach: () => execute(s.resourceOwner.reach()),
           runtime: {
             observe: async () =>

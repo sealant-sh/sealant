@@ -8,10 +8,12 @@ import {
   BoatTunnelStoreError,
   boatTunnelRepoLayer,
   ResourceInstanceRepo,
-  ResourceInstanceRepoLive,
   type ResourceWorkspaceLink,
   type SealantDB,
   BoatRunRepoLayer,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceLinkRepo,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase, type BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect, Layer, Semaphore } from "effect";
@@ -224,6 +226,7 @@ const make: Effect.Effect<
   | BoatRunRepo
   | BoatTunnelRepo
   | ResourceInstanceRepo
+  | ResourceLinkRepo
   | BoatTunnelCredentialsOwner
   | BoatExecution
   | BoatResourcesHost
@@ -232,6 +235,7 @@ const make: Effect.Effect<
   const runs = yield* BoatRunRepo;
   const tunnels = yield* BoatTunnelRepo;
   const resources = yield* ResourceInstanceRepo;
+  const resourcesResourceLink = yield* ResourceLinkRepo;
   const credentials = yield* BoatTunnelCredentialsOwner;
   const guest = yield* BoatExecution;
   const host = yield* BoatResourcesHost;
@@ -288,7 +292,7 @@ const make: Effect.Effect<
       }),
       "persist-network",
     );
-    const link = yield* boundary(resources.linkOfRun(target.runId), "read-resources");
+    const link = yield* boundary(resourcesResourceLink.linkOfRun(target.runId), "read-resources");
     // Match Docker's desired attachments. A person's Stop never blocks their session or gives
     // the gateway a stopped container/alias, and its observed status remains available to clients.
     const instances =
@@ -304,7 +308,7 @@ const make: Effect.Effect<
       // The link was written or removed under this configuration. Nothing is in conflict: this
       // configuration is stale, and the link's job or the next tick makes it again. `pending`
       // and not `held`, so the sweep does not release the carrier of a session that is running.
-      if (!isDeepStrictEqual(yield* resources.linkOfRun(target.runId), link))
+      if (!isDeepStrictEqual(yield* resourcesResourceLink.linkOfRun(target.runId), link))
         return yield* Effect.fail(
           new BoatResourcesError("pending", {
             step: "readiness",
@@ -561,7 +565,7 @@ const make: Effect.Effect<
       });
       for (const id of ids) {
         if ((yield* configured(id, gatewayHostId)) === undefined) continue;
-        const link = yield* resources.linkOfRun(id);
+        const link = yield* resourcesResourceLink.linkOfRun(id);
         if (link !== undefined) links.push(link);
       }
       after = ids.length === 100 ? ids.at(-1) : undefined;
@@ -583,6 +587,7 @@ export const boatResourcesLayerNoDeps: Layer.Layer<
   | BoatRunRepo
   | BoatTunnelRepo
   | ResourceInstanceRepo
+  | ResourceLinkRepo
   | BoatTunnelCredentialsOwner
   | BoatExecution
   | BoatResourcesHost
@@ -598,7 +603,8 @@ export const boatResourcesLayer: Layer.Layer<
     Layer.mergeAll(
       BoatRunRepoLayer.layer,
       boatTunnelRepoLayer,
-      ResourceInstanceRepoLive,
+      ResourceInstanceRepoLayer.layer,
+      ResourceLinkRepoLayer.layer,
       boatTunnelCredentialsLayer,
     ),
   ),

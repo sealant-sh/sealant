@@ -34,7 +34,12 @@ import {
   type ResourceWorkspaceLinkWire,
 } from "@sealant/api-contracts";
 import { CredentialCipher } from "@sealant/credentials";
-import { ResourceDomainRepo, ResourceInstanceRepo, type ResourceInstanceRecord } from "@sealant/db";
+import {
+  ResourceDomainRepo,
+  ResourceInstanceRepo,
+  type ResourceInstanceRecord,
+  ResourceLinkRepo,
+} from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
   desiredAttachments,
@@ -194,7 +199,8 @@ export const startInstance = Effect.fn("sealant.resource_instance.start")(functi
   instance: ResourceInstanceRecord,
 ) {
   const repo = yield* ResourceInstanceRepo;
-  const executors = yield* repo
+  const links = yield* ResourceLinkRepo;
+  const executors = yield* links
     .linkedExecutors(instance.resourceDomainId)
     .pipe(Effect.mapError(internal("Failed to read the domain's linked workspaces.")));
   const budgets = yield* ResourceDomainRepo;
@@ -570,7 +576,7 @@ class BoatLinkAnnouncementError extends Schema.TaggedError<BoatLinkAnnouncementE
 
 const announceBoatLink = (workspaceId: string) =>
   Effect.gen(function* () {
-    const repo = yield* ResourceInstanceRepo;
+    const repo = yield* ResourceLinkRepo;
     const publisher = yield* BoatResourceLinkPublisherService;
     const trace = yield* currentTraceCarrier;
     for (const runId of yield* repo.liveBoatRuns(workspaceId)) {
@@ -597,7 +603,8 @@ export const linkResourceWorkspace = Effect.fn("sealant.resource_instance.link_w
     yield* requireDomain(resourceDomainId);
     const runtime = yield* requireWorkspaceRuntime;
     const repo = yield* ResourceInstanceRepo;
-    const outcome = yield* repo
+    const repoResourceLink = yield* ResourceLinkRepo;
+    const outcome = yield* repoResourceLink
       .link({ workspaceId, resourceDomainId, worktreeKey, aliases })
       .pipe(Effect.mapError(internal("Failed to link the workspace.")));
     switch (outcome.kind) {
@@ -630,7 +637,7 @@ export const linkResourceWorkspace = Effect.fn("sealant.resource_instance.link_w
         yield* announceBoatLink(workspaceId);
         // Converge the executors it runs now, so a narrower map detaches at once; a later launch
         // attaches its own (the worker's hook).
-        const executors = (yield* repo
+        const executors = (yield* repoResourceLink
           .linkedExecutors(resourceDomainId)
           .pipe(Effect.mapError(internal("Failed to read the workspace's executors.")))).filter(
           (executor) => executor.workspaceId === workspaceId,
@@ -667,6 +674,7 @@ export const archiveResourceDomain = Effect.fn("sealant.resource_domain.archive"
     ? requireWorkspaceRuntime
     : requireDockerRuntime;
   const repo = yield* ResourceInstanceRepo;
+  const repoResourceLink = yield* ResourceLinkRepo;
   const failed = internal("Failed to archive the resource domain.");
   yield* repo.setDomainState(resourceDomainId, "fenced").pipe(Effect.mapError(failed));
   const volumes: Array<ResourceInstanceArchivedVolumeWire> = [];
@@ -678,13 +686,15 @@ export const archiveResourceDomain = Effect.fn("sealant.resource_domain.archive"
         .volumes,
     );
   }
-  for (const { executor } of yield* repo
+  for (const { executor } of yield* repoResourceLink
     .linkedExecutors(resourceDomainId)
     .pipe(Effect.mapError(failed))) {
     yield* docker("detach a workspace", () => runtime.detachExecutor(executor));
   }
-  for (const link of yield* repo.links(resourceDomainId).pipe(Effect.mapError(failed))) {
-    yield* repo.unlink(link.workspaceId).pipe(Effect.mapError(failed));
+  for (const link of yield* repoResourceLink
+    .links(resourceDomainId)
+    .pipe(Effect.mapError(failed))) {
+    yield* repoResourceLink.unlink(link.workspaceId).pipe(Effect.mapError(failed));
     yield* announceBoatLink(link.workspaceId);
   }
   yield* repo.setDomainState(resourceDomainId, "archived").pipe(Effect.mapError(failed));

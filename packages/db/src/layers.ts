@@ -22,7 +22,9 @@ import { PackageResolutionCacheRepoLive } from "./repositories/package-resolutio
 import { ProfileRepoLive } from "./repositories/profiles.js";
 import { RepositoryProfileRepoLive } from "./repositories/repository-profiles.js";
 import { ResourceDomainRepoLive } from "./repositories/resource-domains.js";
-import { ResourceInstanceRepoLive } from "./repositories/resource-instances.js";
+import * as ResourceInstanceRepoLayer from "./repositories/resource-instances/instance/layer.js";
+import * as ResourceLinkRepoLayer from "./repositories/resource-instances/link/layer.js";
+import * as ResourceNetworkRepoLayer from "./repositories/resource-instances/network/layer.js";
 import { RunRepoLive } from "./repositories/runs.js";
 import { SshKeyRepoLive } from "./repositories/ssh-keys.js";
 import { DatabaseTransactionLive } from "./repositories/transaction.js";
@@ -90,7 +92,9 @@ export const ControlPlaneDataAccessLive = Layer.mergeAll(
   BoatRunLaunchRepoLayer.layer,
   BoatRunDeletionRepoLayer.layer,
   ResourceDomainRepoLive,
-  ResourceInstanceRepoLive,
+  ResourceInstanceRepoLayer.layer,
+  ResourceLinkRepoLayer.layer,
+  ResourceNetworkRepoLayer.layer,
   ConnectedAccountRepoLayer.layer,
   ConnectedAccountSyncRepoLayer.layer,
   ConnectedAccountBindingRepoLayer.layer,

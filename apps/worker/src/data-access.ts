@@ -9,7 +9,6 @@ import {
   GitHubInstallationRepoLive,
   GitHubInstallationRepositoryCacheRepoLive,
   ResourceDomainRepoLive,
-  ResourceInstanceRepoLive,
   RunExecDispatchRepoLive,
   RunRepoLive,
   type SealantDB,
@@ -24,6 +23,9 @@ import {
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
@@ -38,7 +40,9 @@ const Repositories = Layer.mergeAll(
   GitHubInstallationRepoLive,
   GitHubInstallationRepositoryCacheRepoLive,
   ResourceDomainRepoLive,
-  ResourceInstanceRepoLive,
+  ResourceInstanceRepoLayer.layer,
+  ResourceLinkRepoLayer.layer,
+  ResourceNetworkRepoLayer.layer,
   RunExecDispatchRepoLive,
   RunRepoLive,
   WorkspaceAttemptRepoLive,

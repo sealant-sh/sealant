@@ -9,7 +9,11 @@ import { spawn } from "node:child_process";
 
 import type { ResourceInstanceState, ResourceInstanceVolume } from "@sealant/api-contracts";
 import type { CredentialCipherService } from "@sealant/credentials";
-import type { ResourceInstanceRecord, ResourceNetworkKind } from "@sealant/db";
+import type {
+  ResourceInstanceRecord,
+  ResourceNetworkKind,
+  ResourceInstanceRepo,
+} from "@sealant/db";
 
 import { sortCidrs, type Cidr } from "../runtime/cidr.js";
 import { EGRESS_PROXY_BACKED_LABEL } from "../runtime/docker-egress-proxy.js";

@@ -14,7 +14,7 @@ import {
   type BoatCreateWallet,
   type BoatWalletOwner,
   type BoatWalletResolution,
-  type ResourceInstanceRepo,
+  type ResourceNetworkRepo,
   type ResourceWorkspaceLink,
   BoatAccountRepoLayer,
   BoatWalletRepoLayer,
@@ -1836,5 +1836,5 @@ const WorkerInputs: Layer.Layer<BoatAssemblyInputs, never, WorkerSettings | Reso
 export const layer: Layer.Layer<
   BoatWorker,
   BoatAssemblyError | Config.ConfigError,
-  WorkerSettings | ResourceInstanceRepo | BoatAssemblyRequirements
+  WorkerSettings | ResourceNetworkRepo | BoatAssemblyRequirements
 > = layerNoDeps.pipe(Layer.provide(WorkerInputs), Layer.provide(ResourceHostModule.layer));

@@ -298,21 +298,33 @@ export {
 } from "./repositories/resource-domains.js";
 export {
   parseSubnetPool,
-  ResourceInstanceRepo,
   ResourceInstanceRepoError,
-  ResourceInstanceRepoLive,
   resourceInstanceSpecDigest,
   type LinkedExecutor,
   type NetworkAllocation,
   type ResourceInstanceDesire,
   type ResourceInstanceRecord,
-  type ResourceInstanceRepoService,
   type ResourceInstanceUpCause,
   type ResourceInstanceUpOutcome,
   type ResourceWorkspaceLink,
   type ResourceWorkspaceLinkOutcome,
   type SubnetPool,
-} from "./repositories/resource-instances.js";
+} from "./repositories/resource-instances/shared.js";
+export {
+  ResourceInstanceRepo,
+  type ResourceInstanceRepoService,
+} from "./repositories/resource-instances/instance/service.js";
+export * as ResourceInstanceRepoLayer from "./repositories/resource-instances/instance/layer.js";
+export {
+  ResourceLinkRepo,
+  type ResourceLinkRepoService,
+} from "./repositories/resource-instances/link/service.js";
+export * as ResourceLinkRepoLayer from "./repositories/resource-instances/link/layer.js";
+export {
+  ResourceNetworkRepo,
+  type ResourceNetworkRepoService,
+} from "./repositories/resource-instances/network/service.js";
+export * as ResourceNetworkRepoLayer from "./repositories/resource-instances/network/layer.js";
 
 export {
   ConnectedAccountRepoInvariantError,
@@ -593,7 +605,7 @@ export {
 export * from "./credential-placements.js";
 export * from "./repositories/workspace-credential-placements.js";
 
-export type { ResourceInstanceAllocation } from "./repositories/resource-instances.js";
+export type { ResourceInstanceAllocation } from "./repositories/resource-instances/shared.js";
 export {
   NativeCatalogStoreError,
   type NativeRetentionPolicy,

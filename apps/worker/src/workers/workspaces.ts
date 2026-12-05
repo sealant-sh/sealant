@@ -19,6 +19,8 @@ import {
   ResourceInstanceRepo,
   SealantDB,
   WorkspaceEgressRepo,
+  ResourceLinkRepo,
+  ResourceNetworkRepo,
 } from "@sealant/db";
 import {
   consumeScoped,
@@ -325,6 +327,8 @@ const makeAssembly: Effect.Effect<
   | WorkerCredentialCipher
   | SealantDB
   | ResourceInstanceRepo
+  | ResourceLinkRepo
+  | ResourceNetworkRepo
   | ResourceDomainRepo
   | WorkerServices
   | BoatWorker
@@ -480,6 +484,7 @@ const makeAssembly: Effect.Effect<
       : parseDockerRegistryMirrors(env.SEALANT_DOCKER_REGISTRY_MIRRORS);
   const dockerMemory = parseDockerMemoryPolicy(env);
   const resourceInstances = yield* ResourceInstanceRepo;
+  const resourceNetwork = yield* ResourceNetworkRepo;
   // Per-workspace egress (Deliverable 0 of the workspace isolation plan): each Docker workspace on
   // its own network from sealant's subnet pool, behind the private-range guard. A malformed value
   // fails the start rather than run without a protection.
@@ -500,7 +505,7 @@ const makeAssembly: Effect.Effect<
             });
             return {
               policy,
-              subnets: workspaceEgressSubnets(resourceInstances, policy.pool),
+              subnets: workspaceEgressSubnets(resourceNetwork, policy.pool),
               ...(env.SEALANT_DOCKER_WORKSPACE_MIRROR_CONTAINERS === undefined
                 ? {}
                 : {
@@ -535,6 +540,8 @@ const makeAssembly: Effect.Effect<
       ? undefined
       : makeResourceReconciler({
           repo: resourceInstances,
+          links: yield* ResourceLinkRepo,
+          network: resourceNetwork,
           budgets: yield* ResourceDomainRepo,
           runtime: resourceHost.runtime,
           externalReach: async () => (boat?.reach === undefined ? [] : boat.reach()),

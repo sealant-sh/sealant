@@ -1,4 +1,4 @@
-import { parseSubnetPool, type ResourceInstanceRepoService, type SubnetPool } from "@sealant/db";
+import { parseSubnetPool, type ResourceNetworkRepoService, type SubnetPool } from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 
 import type { DockerWorkspaceSubnets } from "../runtime/docker-runtime-adapter.js";
@@ -24,7 +24,7 @@ export const resourceSubnetPools = (ranges: {
 
 /** The runtime's subnets, held in sealant's table by the repository. */
 export const repositorySubnets = (
-  repo: ResourceInstanceRepoService,
+  repo: ResourceNetworkRepoService,
   pools: ResourceSubnetPools,
 ): ResourceSubnets => ({
   allocate: async ({ name, kind, owner }) => {
@@ -46,7 +46,7 @@ export const repositorySubnets = (
  * held in the same table as the resource networks, so no two of any kind overlap.
  */
 export const workspaceEgressSubnets = (
-  repo: ResourceInstanceRepoService,
+  repo: ResourceNetworkRepoService,
   pool: SubnetPool,
 ): DockerWorkspaceSubnets => ({
   allocate: async ({ name, owner }) => {
