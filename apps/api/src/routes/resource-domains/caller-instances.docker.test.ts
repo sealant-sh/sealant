@@ -5,7 +5,6 @@ import { promisify } from "node:util";
 import { ResourceInstanceKey } from "@sealant/api-contracts";
 import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
 import {
-  makeSealantDBs,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   ResourceInstanceRepo,
@@ -16,6 +15,7 @@ import {
   ResourceLinkRepo,
   ResourceNetworkRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, type ScopeInstanceSpec } from "@sealant/sdk";
 import {
   DockerResourceRuntime,
@@ -112,13 +112,14 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         subnets: repositorySubnets(
           networkRepo,
           resourceSubnetPools({ reach: "10.229.0.0/16", egress: "10.230.0.0/16" }),
+          Effect.runPromise,
         ),
         callers: parseResourceCallers(
           JSON.stringify([
             { kind: "docker", name: "mend", container: client, callbackPorts: [4401] },
           ]),
         ),
-        cipher,
+        openSecrets: (sealed: string) => Effect.runPromise(cipher.decrypt(sealed)),
         readyTimeoutMs: 15_000,
       });
       const provides = Layer.mergeAll(
@@ -315,6 +316,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
       ).toBe(0);
       await docker("kill", workload);
       const reconciler = makeResourceReconciler({
+        run: Effect.runPromise,
         repo,
         links,
         network: networkRepo,

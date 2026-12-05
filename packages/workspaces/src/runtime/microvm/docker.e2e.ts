@@ -29,6 +29,7 @@ import {
   type SealantTarget,
 } from "../../sealantd/runtime.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
+import { testControlChannel } from "../control-channel.fixture.js";
 import { parseMicrovmLaunchInput, type RuntimeAdapterLaunchResult } from "../runtime-adapter.js";
 import { MicrovmRuntimeAdapter } from "./adapter.js";
 import { createLiveMicrovmApi, type MicrovmApi } from "./api.js";
@@ -528,7 +529,7 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
       },
       createAuthToken: liveApi.createAuthToken,
     };
-    const adapter = new MicrovmRuntimeAdapter({ config, api });
+    const adapter = new MicrovmRuntimeAdapter({ controlChannel: testControlChannel, config, api });
     const image = `${fixtureId}:fixture`;
     const composeProject = `${fixtureId}-compose`;
     const httpContainer = `${fixtureId}-http`;

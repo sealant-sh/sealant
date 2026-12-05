@@ -28,13 +28,12 @@
 import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
-import { runObservedPromise } from "@sealant/observability";
 import { StreamKind } from "@sealant/runtime-client";
 import { Effect, Schedule } from "effect";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import {
   SealantRuntime,
-  SealantRuntimeControlLive,
   type SealantTarget,
   type SealantWebSocketClientTls,
 } from "../../sealantd/runtime.js";
@@ -118,8 +117,11 @@ export interface KubernetesRuntimeAdapterOptions {
   readonly stopTerminationMarginMs?: number;
   /** Test seam: how long one managed-Pod LIST answers concurrent `inspect` calls. */
   readonly listCoalesceMs?: number;
-  /** Test seam: override the control-channel probe (health + credential files). */
-  readonly controlChannel?: ControlChannel;
+  /**
+   * The control-channel probe (health + credential files): `liveControlChannel` on the worker's
+   * runtime, a fake in tests.
+   */
+  readonly controlChannel: ControlChannel;
   readonly now?: () => number;
 }
 
@@ -153,44 +155,52 @@ const LIST_COALESCE_MS = 250;
 const WATCH_RECONNECT_MIN_MS = 1_000;
 const WATCH_RECONNECT_MAX_MS = 30_000;
 
-/** Live control channel: the same Effect runtime + transport every worker path uses. */
-export const liveControlChannel: ControlChannel = {
-  health: (target) =>
-    runObservedPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(target);
-          yield* session.health;
-        }),
-      ).pipe(Effect.provide(SealantRuntimeControlLive)),
-    ),
-  writeCredentialFiles: (target, files) =>
-    runObservedPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const runtime = yield* SealantRuntime;
-          const session = yield* runtime.connect(target);
-          for (const file of files) {
-            // The script as the exec's only argument, the content on its stdin (never recorded).
-            const { exitCode: code } = yield* runHomeScriptInSession(
-              session,
-              buildCredentialFileWriteScript(file),
-              file.contentBase64,
-            );
-            if (code !== 0) {
-              return yield* Effect.fail(
-                createAdapterError(
-                  "credential-file-injection-failed",
-                  `Writing credential file '${file.path}' exited with ${String(code)}.`,
-                ),
-              );
-            }
-          }
-        }),
-      ).pipe(Effect.provide(SealantRuntimeControlLive)),
-    ),
-};
+/** A run's daemon answers its health check over its control connection. */
+export const controlHealth = (target: SealantTarget) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const runtime = yield* SealantRuntime;
+      const session = yield* runtime.connect(target);
+      yield* session.health;
+    }),
+  );
+
+/** Writes credential files into a run's workspace over its control connection, one exec each. */
+export const writeControlCredentialFiles = (
+  target: SealantTarget,
+  files: readonly CredentialFileInjection[],
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const runtime = yield* SealantRuntime;
+      const session = yield* runtime.connect(target);
+      for (const file of files) {
+        // The script as the exec's only argument, the content on its stdin (never recorded).
+        const { exitCode: code } = yield* runHomeScriptInSession(
+          session,
+          buildCredentialFileWriteScript(file),
+          file.contentBase64,
+        );
+        if (code !== 0) {
+          return yield* Effect.fail(
+            createAdapterError(
+              "credential-file-injection-failed",
+              `Writing credential file '${file.path}' exited with ${String(code)}.`,
+            ),
+          );
+        }
+      }
+    }),
+  );
+
+/**
+ * The live control channel for Promise code (the adapters): each call runs on `run`, which its
+ * owner captured from a graph holding the worker's `SealantRuntime`.
+ */
+export const liveControlChannel = (run: EffectRunner<SealantRuntime>): ControlChannel => ({
+  health: (target) => run(controlHealth(target)),
+  writeCredentialFiles: (target, files) => run(writeControlCredentialFiles(target, files)),
+});
 
 // Keep the StreamKind import meaningful for readers comparing with `execInWorkspace`.
 void StreamKind;
@@ -413,7 +423,7 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
     this.#pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
     this.#stopTerminationMarginMs = options.stopTerminationMarginMs ?? STOP_TERMINATION_MARGIN_MS;
     this.#listCoalesceMs = options.listCoalesceMs ?? LIST_COALESCE_MS;
-    this.#control = options.controlChannel ?? liveControlChannel;
+    this.#control = options.controlChannel;
     this.#now = options.now ?? Date.now;
   }
 

@@ -13,15 +13,16 @@ import {
   nativeImageScopeSchema,
   type NativePublication,
 } from "@sealant/validators";
-import { Cause, type Context, Effect, Layer, Option, Redacted, Result } from "effect";
+import { Cause, Effect, Option, Redacted, Result } from "effect";
 import { z } from "zod";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
 import { nativeLaunchBootEntries } from "../../images/boat/recipe.js";
 import { SealantControlError } from "../../sealantd/runtime.js";
 import { BoatReadiness } from "../../worker/boat-readiness.js";
 import { withLaunchTelemetry, type DaemonSentryConfig } from "../daemon-telemetry.js";
-import { liveControlChannel, type ControlChannel } from "../kubernetes/adapter.js";
+import type { ControlChannel } from "../kubernetes/adapter.js";
 import {
   completeReadyLaunch,
   failLaunch,
@@ -166,11 +167,6 @@ export const boatAdapterSupports = (
   return { supported: true as const };
 };
 
-/** Whether an adapter's owners are a layer each call provides, rather than a built context. */
-const isOwnersLayer = (
-  services: Context.Context<BoatAdapterServices> | Layer.Layer<BoatAdapterServices, Error>,
-): services is Layer.Layer<BoatAdapterServices, Error> => Layer.isLayer(services);
-
 /** Ordinary capture workspaces use the same durable owners as reconciliation. */
 export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
   readonly id = "boat" as const;
@@ -186,14 +182,14 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       /** The stored Boat account this adapter launches in; absent: the install's default one. */
       readonly accountId?: string | undefined;
       /**
-       * The account's Boat owners, with the worker's observers: every call of this adapter runs on
-       * them. Either built already, or a layer each call provides: the worker's keyed map of each
-       * account's owners, which builds them on first use and shares them while they are used.
+       * Runs each of the adapter's steps on the account's Boat owners, with the worker's observers:
+       * the owner of this adapter (the worker's stack of the account) captured them once, and
+       * gives each step its account's owners from the keyed map that builds them on first use and
+       * shares them while they are used.
        */
-      readonly services:
-        | Context.Context<BoatAdapterServices>
-        | Layer.Layer<BoatAdapterServices, Error>;
-      readonly control?: ControlChannel;
+      readonly run: EffectRunner<BoatAdapterServices>;
+      /** The control channel for credential files: `liveControlChannel`, a fake in tests. */
+      readonly control: ControlChannel;
       /**
        * Whether this deployment has a resource gateway (default: it has). Without one, only a
        * workspace created never to be linked to resources (`runtime.resources: "none"`) launches;
@@ -216,11 +212,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
    * the step: a launch its caller gave up stops waiting on Boat and starts no later step.
    */
   #run<A, E>(effect: Effect.Effect<A, E, BoatAdapterServices>, signal?: AbortSignal): Promise<A> {
-    const services = this.options.services;
-    const options = signal === undefined ? undefined : { signal };
-    return isOwnersLayer(services)
-      ? Effect.runPromise(Effect.provide(effect, services), options)
-      : Effect.runPromiseWith(services)(effect, options);
+    return this.options.run(effect, signal === undefined ? undefined : { signal });
   }
 
   /** When `inspect` last read Boat for a VM and answered `running`, by VM id. This process only. */
@@ -355,10 +347,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           // A launch its caller gave up writes nothing more into the workspace.
           signal?.throwIfAborted();
           if (input.credentialFiles !== undefined && input.credentialFiles.length > 0)
-            await (this.options.control ?? liveControlChannel).writeCredentialFiles(
-              control,
-              input.credentialFiles,
-            );
+            await this.options.control.writeCredentialFiles(control, input.credentialFiles);
           return { ...readyIdentity, status: "ready" as const };
         },
       });

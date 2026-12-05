@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
+import { ManagedRuntime } from "effect";
 import { z } from "zod";
 
 import {
@@ -18,7 +19,7 @@ import {
   MendProofClient,
   runBoatLiveCheck,
 } from "../src/operator/boat-live-check.js";
-import { makeBoatProofCore } from "../src/operator/boat-proof-core.js";
+import { boatProofServices, makeBoatProofCore } from "../src/operator/boat-proof-core.js";
 import { BoatProofProvider } from "../src/operator/boat-proof-provider.js";
 import { HttpBoatApi } from "../src/runtime/boat/api.js";
 import { loadBoatCredential } from "../src/runtime/boat/credential.js";
@@ -83,12 +84,21 @@ const main = async () => {
   closeSync(parent);
   const mend = new MendProofClient(config.origin, token);
   const provider = new BoatProofProvider(credential.value);
+  // This process's one runtime: every read and withdrawal of the proof runs on it.
+  const runtime = ManagedRuntime.make(
+    boatProofServices({
+      config,
+      databaseUrl,
+      builderOwner,
+      journalDirectory: join(stateDirectory, "native-builds"),
+      api: api.value,
+    }),
+  );
   const core = makeBoatProofCore({
     config,
-    databaseUrl,
     builderOwner,
-    journalDirectory: join(stateDirectory, "native-builds"),
     api: api.value,
+    run: (effect, options) => runtime.runPromise(effect, options),
   });
   try {
     const services = {
@@ -105,7 +115,7 @@ const main = async () => {
     record({ event: "completed", mode });
     process.stdout.write(`Boat proof ${mode} completed. Ledger: ${path}\n`);
   } finally {
-    await core.dispose();
+    await runtime.dispose();
     closeSync(descriptor);
   }
 };

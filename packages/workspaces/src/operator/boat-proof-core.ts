@@ -20,8 +20,9 @@ import {
   WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { Effect, Layer } from "effect";
 
+import type { EffectRunner } from "../effect-runner.js";
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
 import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
 import { BoatNativeCatalog, BoatNativeCatalogTarget } from "../images/boat/catalog.js";
@@ -34,14 +35,20 @@ import {
   type BoatProofInventory,
 } from "./boat-live-check.js";
 
-/** A separate operator process, without a queue consumer or a guest-launch capability. */
-export const makeBoatProofCore = (input: {
+/** What the proof reads and withdraws through: the run's records and the account's image catalog. */
+interface BoatProofInput {
   readonly config: BoatProofConfig;
-  readonly databaseUrl: string;
   readonly builderOwner: string;
-  readonly journalDirectory: string;
   readonly api: BoatApi;
-}) => {
+}
+
+/**
+ * The proof's services over one database, for the operator process's own runtime: built from the
+ * process's arguments (its database, its builder's journals), as a one-shot command's are.
+ */
+export const boatProofServices = (
+  input: BoatProofInput & { readonly databaseUrl: string; readonly journalDirectory: string },
+) => {
   const DB = makeSealantDBLayer(input.databaseUrl);
   const Repos = Layer.mergeAll(
     BoatRunRepoLayer.layer,
@@ -66,7 +73,20 @@ export const makeBoatProofCore = (input: {
       }),
     ]),
   );
-  const runtime = ManagedRuntime.make(Layer.merge(Repos, Catalog));
+  return Layer.merge(Repos, Catalog);
+};
+
+/** What {@link boatProofServices} gives the proof. */
+export type BoatProofServices = Layer.Success<ReturnType<typeof boatProofServices>>;
+
+/**
+ * A separate operator process, without a queue consumer or a guest-launch capability. `run` runs
+ * each read on the process's one runtime over {@link boatProofServices}.
+ */
+export const makeBoatProofCore = (
+  input: BoatProofInput & { readonly run: EffectRunner<BoatProofServices> },
+) => {
+  const runOn = input.run;
   const publication = (publicationId: string) =>
     Effect.gen(function* () {
       const record = yield* (yield* NativePublicationRepo).get(publicationId);
@@ -80,9 +100,8 @@ export const makeBoatProofCore = (input: {
       return { ownership: record.ownership, publication: record.publication };
     });
   return {
-    dispose: () => runtime.dispose(),
     publication: (session: ProofSession) =>
-      runtime.runPromise(
+      runOn(
         Effect.gen(function* () {
           if (session.sealantWorkspaceId === null) return undefined;
           const workspace = yield* (yield* WorkspaceRepo).getWorkspaceById(
@@ -120,20 +139,18 @@ export const makeBoatProofCore = (input: {
     failure: (session: ProofSession) =>
       findProofFailure(session, input.config.ownerId, {
         workspace: (id) =>
-          runtime.runPromise(Effect.flatMap(WorkspaceRepo, (repo) => repo.getWorkspaceById(id))),
+          runOn(Effect.flatMap(WorkspaceRepo, (repo) => repo.getWorkspaceById(id))),
         attempt: (id) =>
-          runtime.runPromise(
-            Effect.flatMap(WorkspaceAttemptRepo, (repo) => repo.getAttemptById(id)),
-          ),
+          runOn(Effect.flatMap(WorkspaceAttemptRepo, (repo) => repo.getAttemptById(id))),
         runtime: (runId) =>
-          runtime.runPromise(
+          runOn(
             Effect.flatMap(WorkspaceRuntimeInstanceRepo, (repo) =>
               repo.getRuntimeInstanceByRunId(runId),
             ),
           ),
       }),
     runtime: (session: ProofSession) =>
-      runtime.runPromise(
+      runOn(
         Effect.gen(function* () {
           if (session.sealantRunId === null) return undefined;
           const attempt = yield* (yield* WorkspaceAttemptRepo).getAttemptById(session.sealantRunId);
@@ -176,7 +193,7 @@ export const makeBoatProofCore = (input: {
         }),
       ),
     accountInventory: (inventory: BoatProofInventory): Promise<BoatProofInventory> =>
-      runtime.runPromise(
+      runOn(
         Effect.gen(function* () {
           const repo = yield* NativePublicationRetentionRepo;
           const retainedSnapshots: { publicationId: string; name: string }[] = [];
@@ -216,7 +233,7 @@ export const makeBoatProofCore = (input: {
         }),
       ),
     snapshotName: (id: string) =>
-      runtime.runPromise(
+      runOn(
         publication(id).pipe(
           Effect.map((record) => {
             return record.publication.snapshot.identity.name;
@@ -224,7 +241,7 @@ export const makeBoatProofCore = (input: {
         ),
       ),
     withdraw: (id: string) =>
-      runtime.runPromise(
+      runOn(
         Effect.gen(function* () {
           const record = yield* publication(id);
           yield* (yield* BoatNativeCatalog).withdraw(record.ownership);

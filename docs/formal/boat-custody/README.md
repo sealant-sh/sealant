@@ -82,7 +82,15 @@ model change. Read again at `e1eabd5a` (SLNT-1529, 2026-12-05): `vm.ts` split in
 create's resolution, a launch's preparation, presence and the sweep of unresolved creates) and the
 worker's `boat-assembly.ts` into `boat/` (`sweepKeyProofs` in `key-checks/`, `reconcileRemovals` in
 `removals/`), each function moved verbatim with only its callees renamed to the piece that now owns
-them. No statement, call, guard or order changed; no model change.
+them. No statement, call, guard or order changed; no model change. Read again at `84886054`
+(SLNT-1530, 2026-12-05): the Promise code that ran its store calls through the process's global
+observers (`runObservedPromise`) or a layer provided per call now takes a runner its Effect-built
+owner captured once (`FiberSet.makeRuntimePromise`): `accounts.ts` and `key-proof.ts` take their
+repositories' runner, `adapter.ts` runs each step through the stack's runner on the account's owners
+from the keyed map, and `process-workspace-build-job.ts` runs the launch's hooks on the launch's own
+scope. The same statements and calls run in the same order under the same guards; a step still
+running when its owner's scope closes is interrupted, which the model already takes as the worker's
+crash at that step (`LCrash`, and for a removal its claim lapsing, `RLapse`). No model change.
 
 ## The two promises
 

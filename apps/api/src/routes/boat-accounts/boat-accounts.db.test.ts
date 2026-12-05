@@ -6,7 +6,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -21,6 +20,7 @@ import {
   BoatObjectWalletRepoLayer,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
 import { HttpBoatApi } from "@sealant/workspaces";
 import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";

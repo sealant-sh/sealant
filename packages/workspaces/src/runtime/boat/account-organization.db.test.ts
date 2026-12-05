@@ -6,7 +6,8 @@
 import { randomUUID } from "node:crypto";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, makeSealantDBs, SealantDB, BoatAccountRepoLayer } from "@sealant/db";
+import { BoatAccountRepo, SealantDB, BoatAccountRepoLayer } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -14,6 +15,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
 import { BoatAccountDirectory } from "./accounts.js";
 import { HttpBoatApi } from "./api.js";
+import { boatAccountReposRunner } from "./repo-runners.fixture.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -62,7 +64,7 @@ describe.skipIf(databaseUrl === undefined)("a stored account's organization", ()
           ),
         );
         const directory = new BoatAccountDirectory({
-          db,
+          run: boatAccountReposRunner(db),
           cipher,
           clientFor: (credential, options) =>
             HttpBoatApi.create({

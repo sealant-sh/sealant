@@ -22,6 +22,7 @@ import {
   type BoatAccountId,
   type BoatAccountProvider,
   type BoatTunnelCarrier,
+  type EffectRunner,
 } from "@sealant/workspaces";
 import { Effect, Layer, LayerMap } from "effect";
 
@@ -198,4 +199,4 @@ export const imageCatalog = (key: string) =>
 export type AssemblyContext = AssemblyServices | BoatAccountOwners | BoatImageCatalogs;
 
 /** Runs one effect on the assembly's services: the bridge for the Promise-shaped callers. */
-export type RunAssembly = <A, E>(effect: Effect.Effect<A, E, AssemblyContext>) => Promise<A>;
+export type RunAssembly = EffectRunner<AssemblyContext>;

@@ -1,6 +1,7 @@
 import { Effect, Redacted, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testControlChannel } from "../control-channel.fixture.js";
 import { daemonSentryConfigFromEnv } from "../daemon-telemetry.js";
 import {
   BoatAccountRouterAdapter,
@@ -56,8 +57,9 @@ describe("Boat daemon telemetry propagation", () => {
     // Only the router receives `daemonTelemetry`, and `stacks.launching` awaits before delegating:
     // `bootEnv` receives the trace and Sentry config only if the router captured both synchronously.
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services,
+      run: Effect.runPromiseWith(services),
       resourceGateway: false,
     });
     const router = new BoatAccountRouterAdapter({
@@ -91,8 +93,9 @@ describe("Boat daemon telemetry propagation", () => {
       pushedBootEnv = bootEnv;
     });
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services,
+      run: Effect.runPromiseWith(services),
       resourceGateway: false,
       ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
     });
@@ -122,8 +125,9 @@ describe("Boat daemon telemetry propagation", () => {
       pushedBootEnv = bootEnv;
     });
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services,
+      run: Effect.runPromiseWith(services),
       resourceGateway: false,
     });
     const router = new BoatAccountRouterAdapter({

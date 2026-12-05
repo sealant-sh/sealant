@@ -40,6 +40,7 @@ import { z } from "zod";
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { boatFailureInMessage } from "../../runtime/boat/failure.js";
 import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
+import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderFixture } from "./builder.fixture.js";
 import {
   BoatNativeCatalog,
@@ -293,7 +294,7 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               expect(f.refusedCreates()).toBe(2);
               // A check that clears another cause (a free snapshot slot) does not reopen it.
               yield* Effect.promise(() =>
-                reopenBoatQuarantine(db, "local-stage2a", new Date(), [
+                reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
                   "native-boat-snapshot-allowance-full",
                 ]),
               );
@@ -301,7 +302,7 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               // The wallet is funded, and a check of the account says it can start: reopened.
               expect(
                 yield* Effect.promise(() =>
-                  reopenBoatQuarantine(db, "local-stage2a", new Date(), [
+                  reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
                     "native-boat-billing-required",
                   ]),
                 ),
@@ -310,7 +311,7 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               // A second check reopens nothing more: one rebuild per event, never a loop.
               expect(
                 yield* Effect.promise(() =>
-                  reopenBoatQuarantine(db, "local-stage2a", new Date(), [
+                  reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
                     "native-boat-billing-required",
                   ]),
                 ),
@@ -358,7 +359,9 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               const pin = (yield* nativeConsumerRows(db, consumers[0]!.runId))[0];
               if (pin === undefined) throw new Error("missing pin");
               // Its cleanup is still pending: reopened, but not replaced until the cleanup is done.
-              yield* Effect.promise(() => reopenBoatQuarantine(db, "local-stage2a"));
+              yield* Effect.promise(() =>
+                reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a"),
+              );
               expect((yield* repo.get(pin.publicationId))?.reopenedAt).toBeInstanceOf(Date);
               const refused = f.refusedCreates();
               const blocked = yield* Effect.flip(

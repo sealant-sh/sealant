@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import { type DB, makeSealantDBs } from "@sealant/db";
+import { type DB } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { parseWorkerEnv } from "@sealant/validators/env";
 import {

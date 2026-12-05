@@ -11,8 +11,8 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
-import { makeSealantDBs } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { ConfigProvider, Effect, Exit, Layer, Scope } from "effect";
 
 import { WorkerMainLayer } from "./worker-layer.js";

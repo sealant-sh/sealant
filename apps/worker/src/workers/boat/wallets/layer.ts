@@ -2,7 +2,6 @@ import {
   BoatObjectWalletRepo,
   BoatWalletRepo,
   NativePublicationRepo,
-  SealantDB,
   type BoatWalletOwner,
   type BoatWalletResolution,
 } from "@sealant/db";
@@ -16,7 +15,7 @@ import {
   type BoatApi,
   type BoatSecret,
 } from "@sealant/workspaces";
-import { Effect, Layer, Option, Result } from "effect";
+import { Effect, FiberSet, Layer, Option, Result, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
@@ -28,15 +27,15 @@ import { BoatWalletResolver, type BoatWalletResolverService } from "./service.js
 export const make: Effect.Effect<
   BoatWalletResolverService,
   never,
-  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext
+  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext | Scope.Scope
 > = Effect.gen(function* () {
   const { envAccount, launches, credentialCipher, directory } = yield* BoatAccounts;
   const input = yield* BoatAssemblyInputs;
   const stacks = yield* BoatStacks;
   const { fallback } = stacks;
-  const db = yield* SealantDB;
-  const context = yield* Effect.context<AssemblyContext>();
-  const runAssembly = Effect.runPromiseWith(context);
+  // Promise code (the sweeps' passes, the adapters) runs on the assembly's services, as fibers
+  // this layer's scope interrupts when it closes.
+  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
   const checkClient = boatCheckClient(input);
 
   /** Every owner of Boat objects here: the install's own key, and each stored account. */
@@ -188,7 +187,8 @@ export const make: Effect.Effect<
         owner: { accountId: account.id },
         deploymentId: account.deploymentId,
         credential: async () =>
-          (await openStoredBoatKey({ db, cipher: credentialCipher }, account.id))?.credential,
+          (await openStoredBoatKey({ run: runAssembly, cipher: credentialCipher }, account.id))
+            ?.credential,
         desired: undefined,
       })),
     ];

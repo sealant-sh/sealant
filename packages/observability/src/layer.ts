@@ -4,23 +4,12 @@
  * exporter receives only redacted data.
  *
  * An Effect-launched process (the API, the worker) provides {@link processObservedLive}: its
- * observers for its own fibers, installed too for the Effect roots its libraries start from
- * Promise code. A process that is not launched as Effect (the SSH gateway) calls
- * {@link installProcessObservability} once at startup. Either way each Effect root that starts
- * from Promise code runs through {@link withProcessObservers}.
+ * observers for every fiber of its graph. Promise code inside such a process runs its effects
+ * through a runner its owner captured from that graph, never as a root of its own. A process that
+ * is not launched as Effect (the SSH gateway) makes its {@link ProcessErrors} once at startup and
+ * hands its capture to its boundaries.
  */
-import {
-  Context,
-  Duration,
-  Effect,
-  ErrorReporter,
-  Exit,
-  Layer,
-  Option,
-  References,
-  Scope,
-  Tracer,
-} from "effect";
+import { Duration, Effect, ErrorReporter, Layer, Option, References, Tracer } from "effect";
 import { FetchHttpClient } from "effect/http";
 import { OtlpLogger, OtlpSerialization, OtlpTracer } from "effect/observability";
 
@@ -166,92 +155,44 @@ export const describeSetting = (setting: ObservabilitySetting): string => {
   }
 };
 
-// ---------------------------------------------------------------------------------------------
-// Promise-hosted processes
-// ---------------------------------------------------------------------------------------------
-
-/** A process's installed observers, for its Effect roots and its Promise-side error boundaries. */
-export interface ProcessObservability {
-  readonly setting: ObservabilitySetting;
-  /** The observers' services, provided to each Effect root by {@link withProcessObservers}. */
-  readonly context: Context.Context<never>;
-  /** Report one failure a Promise boundary caught, redacted, with its span and safe tags. */
-  readonly captureError: (error: unknown, context?: CaptureContext) => void;
-  /** Flush (bounded by {@link SHUTDOWN_FLUSH}) and stop every exporter. */
-  readonly shutdown: () => Promise<void>;
-}
-
 /**
- * The process's observers, once installed. Process-wide on purpose: like Effect's own default
- * tracer, it is decided once at the composition root, and the libraries whose Effect roots start
- * from Promise callbacks (`@sealant/jobs`, `@sealant/workspaces`) read it rather than have every
- * Promise API take it as an argument.
+ * `setting`'s observers for an Effect-launched process (the API, the worker), provided to every
+ * fiber of the graph above it. Provide it last, so it is released last: its release flushes and
+ * stops every exporter. A build that fails leaves telemetry off, and says so: a process whose
+ * telemetry is off should not look healthy.
  */
-let installed: ProcessObservability | undefined;
-
-/**
- * Build `setting`'s observers for this process and install them. Call once, from the process's
- * entry point, before any Effect root runs. Never rejects: a build failure leaves telemetry off.
- */
-export const installProcessObservability = async (
-  setting: ObservabilitySetting,
-): Promise<ProcessObservability> => {
-  const sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined;
-  const scope = Effect.runSync(Scope.make());
-  const context = await Effect.runPromise(
-    Layer.buildWithScope(observedLive(setting, sentry), scope).pipe(
-      // Never rejects, but says so: a process whose telemetry is off should not look healthy.
-      Effect.catchCause((cause) =>
+export const processObservedLive = (setting: ObservabilitySetting): Layer.Layer<never> =>
+  Layer.unwrap(Effect.sync(() => observedLive(setting))).pipe(
+    Layer.catchCause((cause) =>
+      Layer.unwrap(
         Effect.logWarning("Telemetry could not start; this process runs with it off.", cause).pipe(
-          Effect.andThen(Layer.buildWithScope(TracingOffLive, scope)),
+          Effect.as(TracingOffLive),
         ),
       ),
     ),
   );
-  const process: ProcessObservability = {
+
+/**
+ * What a process that is not launched as Effect (the SSH gateway) reports: the failures its
+ * Promise boundaries catch, to Sentry and redacted. It runs no Effect program, so it has no spans
+ * or log lines to export.
+ */
+export interface ProcessErrors {
+  readonly setting: ObservabilitySetting;
+  /** Report one failure a Promise boundary caught, redacted, with its span and safe tags. */
+  readonly captureError: (error: unknown, context?: CaptureContext) => void;
+  /** Wait (at most {@link SHUTDOWN_FLUSH}) for the errors still queued to leave. */
+  readonly shutdown: () => Promise<void>;
+}
+
+/** `setting`'s error capture for a process not launched as Effect. Call once, at its entry point. */
+export const makeProcessErrors = (setting: ObservabilitySetting): ProcessErrors => {
+  const sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined;
+  return {
     setting,
-    // The build's own memo map stays behind: provided to a process's graph (`processObservedLive`),
-    // it would replace the graph's, and every layer built beneath it would be built again.
-    context: Context.omit(Layer.CurrentMemoMap)(context),
     captureError: sentry?.captureError ?? (() => undefined),
-    shutdown: () => Effect.runPromise(Scope.close(scope, Exit.void)),
+    shutdown: async () => {
+      await sentry?.flush(Duration.toMillis(SHUTDOWN_FLUSH));
+    },
   };
-  installed = process;
-  return process;
-};
-
-/**
- * `setting`'s observers for an Effect-launched process (the API, the worker): installed for the
- * Effect roots its libraries start from Promise code ({@link withProcessObservers}), and provided
- * to every fiber of the graph above it. Provide it last, so it is released last: its release
- * flushes and stops every exporter.
- */
-export const processObservedLive = (setting: ObservabilitySetting): Layer.Layer<never> =>
-  Layer.unwrap(
-    Effect.map(
-      Effect.acquireRelease(
-        Effect.promise(() => installProcessObservability(setting)),
-        (observability) => Effect.promise(() => observability.shutdown()),
-      ),
-      (observability) => Layer.succeedContext(observability.context),
-    ),
-  );
-
-/** `effect` with the installed observers; as it is when none are installed. */
-export const withProcessObservers = <A, E, R>(
-  effect: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
-  installed === undefined ? effect : Effect.provideContext(effect, installed.context);
-
-/**
- * Run `effect` for Promise code, with the installed observers: the host bridge of a library method
- * that non-Effect callers await (a runtime adapter's, a store's). Effect code yields the effect
- * instead, and keeps its caller's span, scope and interruption.
- */
-export const runObservedPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
-  Effect.runPromise(withProcessObservers(effect));
-
-/** Report a failure a Promise boundary caught to the installed client, if any. */
-export const captureProcessError = (error: unknown, context?: CaptureContext): void => {
-  installed?.captureError(error, context);
 };

@@ -19,7 +19,6 @@ import { randomUUID } from "node:crypto";
 import { ControlPlaneAPI } from "@sealant/api-contracts";
 import {
   type DB,
-  makeSealantDBs,
   RunExecDispatchRepo,
   RunExecDispatchRepoLive,
   RunRepoLive,
@@ -39,6 +38,7 @@ import {
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { Sealant } from "@sealant/sdk";
 import {

@@ -22,7 +22,6 @@ import {
   ConnectedAccountRepo,
   CredentialPlacementRepo,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceCredentialHomeRepo,
@@ -38,8 +37,9 @@ import {
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
-import type { PushCredentialCopyInput } from "@sealant/workspaces";
+import { type PushCredentialCopyInput, SealantRuntime } from "@sealant/workspaces";
 import { Effect, Fiber, Layer } from "effect";
 import { TestClock } from "effect/testing";
 import { beforeAll } from "vitest";
@@ -112,6 +112,8 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
     return Layer.mergeAll(
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountSyncRepoLayer.layer,
+      // Nothing here reaches a workspace's daemon: a call to it fails the test by name.
+      Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
       Layer.mergeAll(
         Layer.succeed(
           WorkspaceRuntimeInstanceRepo,

@@ -33,7 +33,6 @@ import { Effect, Option, Stream } from "effect";
 
 import {
   SealantRuntime,
-  SealantRuntimeControlLive,
   type SealantError,
   type SealantSession,
   type SealantTarget,
@@ -281,11 +280,11 @@ export interface DotfilesStageChannel {
     target: SealantTarget,
     script: string,
     stdin: string,
-  ) => Effect.Effect<DotfilesStageResult, SealantError>;
+  ) => Effect.Effect<DotfilesStageResult, SealantError, SealantRuntime>;
   readonly run: (
     target: SealantTarget,
     script: string,
-  ) => Effect.Effect<number | undefined, SealantError>;
+  ) => Effect.Effect<number | undefined, SealantError, SealantRuntime>;
 }
 
 /** stdin goes in pieces well under the control channel's 8 MiB frame. */
@@ -324,7 +323,10 @@ const runScript = (session: SealantSession, script: string, stdin: string) =>
       : undefined;
   });
 
-/** The live channel: one connection per call; the capability read and the stage share it. */
+/**
+ * The live channel, over the caller's `SealantRuntime`: one connection per call; the capability
+ * read and the stage share it.
+ */
 export const liveDotfilesStageChannel: DotfilesStageChannel = {
   stage: (target, script, stdin) =>
     Effect.scoped(
@@ -338,7 +340,7 @@ export const liveDotfilesStageChannel: DotfilesStageChannel = {
         const exitCode = yield* runScript(session, script, stdin);
         return { supported: true, exitCode } satisfies DotfilesStageResult;
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
   run: (target, script) =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -346,5 +348,5 @@ export const liveDotfilesStageChannel: DotfilesStageChannel = {
         const session = yield* runtime.connect(target);
         return yield* runScript(session, script, "");
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
 };

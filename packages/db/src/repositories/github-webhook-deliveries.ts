@@ -35,13 +35,6 @@ export interface GitHubWebhookDeliveryClaim {
   readonly delivery: GitHubWebhookDelivery;
 }
 
-/** @deprecated Use GitHubWebhookDeliveryRepo + GitHubWebhookDeliveryRepoLive instead. */
-export const createGitHubWebhookDeliveryRepository = (): never => {
-  throw new Error(
-    "createGitHubWebhookDeliveryRepository is disabled during the Effect transition.",
-  );
-};
-
 /** @deprecated Use GitHubWebhookDeliveryRepoService instead. */
 export type GitHubWebhookDeliveryRepository = GitHubWebhookDeliveryRepoService;
 

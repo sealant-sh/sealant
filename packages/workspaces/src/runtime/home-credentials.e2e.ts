@@ -24,6 +24,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
+import { type SealantRuntime, SealantRuntimeControlLive } from "../sealantd/runtime.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import {
   buildHomeCredentialScript,
@@ -35,6 +36,10 @@ import {
 } from "./home-credentials.js";
 import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "./index.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+
+/** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
+const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive));
 
 const IMAGE_REF =
   process.env["SEALANT_HOME_CREDENTIALS_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
@@ -65,7 +70,7 @@ const runHomeScript = (input: {
   }>;
 }) => {
   token += 1;
-  return Effect.runPromise(
+  return runLive(
     liveHomeCredentialChannel.run(
       sealantTargetForDockerContainer(containerId),
       buildHomeCredentialScript({

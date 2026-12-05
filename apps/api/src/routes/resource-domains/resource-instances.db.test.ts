@@ -13,7 +13,6 @@ import {
 } from "@sealant/api-contracts";
 import {
   type DB,
-  makeSealantDBs,
   parseSubnetPool,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
@@ -30,6 +29,7 @@ import {
   ResourceNetworkRepo,
   type ResourceNetworkRepoService,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

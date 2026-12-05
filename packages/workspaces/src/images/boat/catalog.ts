@@ -239,7 +239,7 @@ const logQuarantine = (id: string, reason: string, identity: NativeIdentityMisma
         )
       : Effect.void;
 
-const make: Effect.Effect<
+export const make: Effect.Effect<
   BoatNativeCatalog["Service"],
   never,
   | NativePublicationRepo

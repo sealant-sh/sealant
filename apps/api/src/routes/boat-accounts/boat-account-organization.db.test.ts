@@ -16,7 +16,6 @@ import {
   BoatKeyProofRepoLive,
   BoatRunRepo,
   type DB,
-  makeSealantDBs,
   schema,
   SealantDB,
   user,
@@ -39,6 +38,7 @@ import {
   BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";

@@ -72,6 +72,7 @@ import {
 } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
+import { boatAccountReposRunner } from "@sealant/workspaces/testing/repo-runners";
 import { Context, Effect, Exit, Layer, Result, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -770,7 +771,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         });
         // A process that reads the key's revision once a minute.
         const directory = new BoatAccountDirectory({
-          db: c.db,
+          run: boatAccountReposRunner(c.db),
           cipher,
           clientFor: c.clientFor,
           revisionCheckMs: 60_000,
@@ -1063,7 +1064,7 @@ const startsPinned = async (c: AfterUpgrade, accountId: string, wallet: string) 
  */
 const accountClient = async (db: DB, fake: FakeBoat, accountId: string) => {
   const directory = new BoatAccountDirectory({
-    db,
+    run: boatAccountReposRunner(db),
     cipher,
     clientFor: (credential, options) =>
       HttpBoatApi.create({

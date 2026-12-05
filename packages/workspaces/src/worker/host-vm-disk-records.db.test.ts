@@ -10,7 +10,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -24,6 +23,7 @@ import {
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -81,6 +81,21 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
     return runId;
   };
 
+  /** The adapter's owner's runner: the run's rows over this test's database. */
+  const records = () =>
+    databaseHostVmDiskRecords((effect, options) =>
+      Effect.runPromise(
+        Effect.provide(
+          effect,
+          Layer.mergeAll(
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+        ),
+        options,
+      ),
+    );
+
   beforeAll(async () => {
     db = await databases.open(DATABASE_URL ?? "");
     await Effect.runPromise(
@@ -90,17 +105,17 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
 
   it("keeps a run's disks on its row for its recovery, until and after its removal", async () => {
     const runId = await pendingRun();
-    const records = databaseHostVmDiskRecords(db);
+    const store = records();
     const dataDiskPath = `/var/lib/mend/vm-data/sealant-vm-${runId}/data.img`;
-    expect(await records.load(runId)).toBeUndefined();
+    expect(await store.load(runId)).toBeUndefined();
 
-    await records.record({
+    await store.record({
       runId,
       dataDiskPath,
       baseImageDigest: DIGEST,
       runnerEgress: { mode: "restricted", allowTcpPorts: [5432] },
     });
-    expect(await records.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
+    expect(await store.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
     // The runner's firewall, for a policy applied while it runs.
     expect(
       (await repo((instances) => instances.getRuntimeInstanceByRunId(runId)))?.hostVmRunnerEgress,
@@ -125,7 +140,7 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
       }),
     );
     await repo((instances) => instances.markRemoved({ runId, resourceId: `sealant-vm-${runId}` }));
-    expect(await records.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
+    expect(await store.load(runId)).toEqual({ dataDiskPath, baseImageDigest: DIGEST });
     expect(await mine()).toEqual([{ runId, dataDiskPath, baseImageDigest: DIGEST, removed: true }]);
   });
 
@@ -148,7 +163,7 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
 
   it("refuses to record disks for a run with no launch row", async () => {
     await expect(
-      databaseHostVmDiskRecords(db).record({
+      records().record({
         runId: `run_missing_${randomUUID()}`,
         dataDiskPath: "/x/data.img",
         baseImageDigest: DIGEST,

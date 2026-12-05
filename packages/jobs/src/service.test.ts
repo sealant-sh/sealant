@@ -6,7 +6,7 @@
  *     -e POSTGRES_USER=jobs -e POSTGRES_DB=jobs postgres:17-alpine
  *   SEALANT_JOBS_TEST_DATABASE_URL=postgresql://jobs:jobs@127.0.0.1:55432/jobs pnpm vitest run
  */
-import { Option, Schema, type Tracer } from "effect";
+import { Effect, Option, Schema, type Tracer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { createJobQueueService } from "./service.js";
@@ -30,14 +30,17 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     const received: Array<{ readonly id: string }> = [];
     const { promise: delivered, resolve: resolveDelivered } = Promise.withResolvers<void>();
 
-    const consumer = await jobs.consumeJson<{ readonly id: string }>({
-      queue,
-      parseMessage: decodeIdMessage,
-      onMessage: async ({ message }) => {
-        received.push(message);
-        resolveDelivered();
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly id: string }, never>({
+        queue,
+        parseMessage: decodeIdMessage,
+        onMessage: ({ message }) =>
+          Effect.promise(async () => {
+            received.push(message);
+            resolveDelivered();
+          }),
+      }),
+    );
 
     const startedAt = Date.now();
     await jobs.publishJson({ queue, message: { id: "one" } });
@@ -63,16 +66,19 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     const { promise: delivered, resolve: resolveDelivered } =
       Promise.withResolvers<Tracer.AnySpan>();
 
-    const consumer = await jobs.consumeJson<{ readonly id: string }>({
-      queue,
-      parseMessage: (input) => {
-        parsed.push(input);
-        return decodeIdMessage(input);
-      },
-      onMessage: async ({ span }) => {
-        resolveDelivered(span);
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly id: string }, never>({
+        queue,
+        parseMessage: (input) => {
+          parsed.push(input);
+          return decodeIdMessage(input);
+        },
+        onMessage: ({ span }) =>
+          Effect.promise(async () => {
+            resolveDelivered(span);
+          }),
+      }),
+    );
     await jobs.publishJson({
       queue,
       message: { id: "traced" },
@@ -97,14 +103,17 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     let handled = 0;
     const { promise: bothHandled, resolve: resolveBoth } = Promise.withResolvers<void>();
 
-    const consumer = await jobs.consumeJson<{ readonly n: number }>({
-      queue,
-      parseMessage: Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number })),
-      onMessage: async () => {
-        handled += 1;
-        if (handled === 2) resolveBoth();
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly n: number }, never>({
+        queue,
+        parseMessage: Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number })),
+        onMessage: () =>
+          Effect.promise(async () => {
+            handled += 1;
+            if (handled === 2) resolveBoth();
+          }),
+      }),
+    );
 
     // Wait until the worker's first fetch came back empty, so it is asleep until a NOTIFY or
     // its polling backstop.
@@ -132,15 +141,18 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     let attempts = 0;
     const { promise: failed, resolve: resolveFailed } = Promise.withResolvers<void>();
 
-    const consumer = await jobs.consumeJson<{ readonly id: string }>({
-      queue,
-      parseMessage: decodeIdMessage,
-      onMessage: async () => {
-        attempts += 1;
-        resolveFailed();
-        throw new Error("boom");
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly id: string }, never>({
+        queue,
+        parseMessage: decodeIdMessage,
+        onMessage: () =>
+          Effect.promise(async () => {
+            attempts += 1;
+            resolveFailed();
+            throw new Error("boom");
+          }),
+      }),
+    );
 
     await jobs.publishJson({ queue, message: { id: "two" } });
     await failed;
@@ -165,14 +177,17 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     const onError = (error: unknown) => bossErrors.push(error);
     boss.on("error", onError);
 
-    const consumer = await jobs.consumeJson<{ readonly id: string }>({
-      queue,
-      parseMessage: decodeIdMessage,
-      onMessage: async () => {
-        // How the run-exec worker failed: a telemetry query error with bigint parameters.
-        throw new Error("appendBatch failed", { cause: { params: ["evt_1", 257n] } });
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly id: string }, never>({
+        queue,
+        parseMessage: decodeIdMessage,
+        onMessage: () =>
+          Effect.promise(async () => {
+            // How the run-exec worker failed: a telemetry query error with bigint parameters.
+            throw new Error("appendBatch failed", { cause: { params: ["evt_1", 257n] } });
+          }),
+      }),
+    );
 
     await jobs.publishJson({ queue, message: { id: "three" } });
     let failed: Awaited<ReturnType<typeof boss.findJobs>> = [];
@@ -218,20 +233,23 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     // One delivery at a time: while the first is held, nothing else can be taken, so what waits
     // is exactly what was published. (With a second slot free, a new message for the held key is
     // taken at once and no longer waits, which is correct and made this assertion a race.)
-    const consumer = await jobs.consumeJson<{ readonly key: string }>({
-      queue,
-      concurrency: 1,
-      parseMessage: Schema.decodeUnknownSync(Schema.Struct({ key: Schema.String })),
-      onMessage: async ({ message }) => {
-        if (!held) {
-          held = true;
-          resolveFirstTaken(message.key);
-          await release;
-        }
-        handled.push(message.key);
-        if (handled.length === 3) resolveAll();
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly key: string }, never>({
+        queue,
+        concurrency: 1,
+        parseMessage: Schema.decodeUnknownSync(Schema.Struct({ key: Schema.String })),
+        onMessage: ({ message }) =>
+          Effect.promise(async () => {
+            if (!held) {
+              held = true;
+              resolveFirstTaken(message.key);
+              await release;
+            }
+            handled.push(message.key);
+            if (handled.length === 3) resolveAll();
+          }),
+      }),
+    );
     try {
       const taken = await firstTaken;
       // While a delivery for the key is being handled, a new message for it is kept (the handler
@@ -257,16 +275,21 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     let handled = 0;
     const { promise: bothHandled, resolve: resolveBoth } = Promise.withResolvers<void>();
 
-    const consumer = await jobs.consumeJson<{ readonly args: readonly string[] }>({
-      queue,
-      deleteOnPickup: true,
-      parseMessage: Schema.decodeUnknownSync(Schema.Struct({ args: Schema.Array(Schema.String) })),
-      onMessage: async ({ message }) => {
-        handled += 1;
-        if (handled === 2) resolveBoth();
-        if (message.args[0] === "fail") throw new Error("boom");
-      },
-    });
+    const consumer = await Effect.runPromise(
+      jobs.consumeJson<{ readonly args: readonly string[] }, never>({
+        queue,
+        deleteOnPickup: true,
+        parseMessage: Schema.decodeUnknownSync(
+          Schema.Struct({ args: Schema.Array(Schema.String) }),
+        ),
+        onMessage: ({ message }) =>
+          Effect.promise(async () => {
+            handled += 1;
+            if (handled === 2) resolveBoth();
+            if (message.args[0] === "fail") throw new Error("boom");
+          }),
+      }),
+    );
 
     await jobs.publishJson({ queue, message: { args: ["ok", secret] } });
     await jobs.publishJson({ queue, message: { args: ["fail", secret] } });

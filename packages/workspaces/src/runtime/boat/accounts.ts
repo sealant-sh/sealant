@@ -1,25 +1,19 @@
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  SealantDB,
   createBoatWalletOf,
   type BoatAccountRecord,
   type BoatCreateWallet,
   type BoatObjectRef,
   type BoatObjectWallet,
   type BoatWalletOwner,
-  type DB,
-  BoatAccountRepoLayer,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
   BoatAccountRemovalRepo,
   BoatWalletRepo,
   BoatObjectWalletRepo,
 } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Option } from "effect";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import { HttpBoatApi, type BoatApi, type BoatDiscovery } from "./api.js";
 import {
   BoatApiError,
@@ -421,8 +415,16 @@ const buildRouter = (router: BoatObjectRouter, publicationId: string): BoatObjec
   record: (_ref, found) => router.record({ publication: publicationId }, found),
 });
 
+/** The repositories the directory reads an install's accounts and their objects' wallets through. */
+export type BoatAccountRepos =
+  | BoatAccountRepo
+  | BoatAccountRemovalRepo
+  | BoatWalletRepo
+  | BoatObjectWalletRepo;
+
 export interface BoatAccountDirectoryOptions {
-  readonly db: DB;
+  /** Runs the repositories' and the cipher's effects on the directory's owner's services. */
+  readonly run: EffectRunner<BoatAccountRepos>;
   readonly cipher: CredentialCipherService;
   /** The install's default account, from its env; absent when the install has no env key. */
   readonly defaultAccount?: {
@@ -460,26 +462,8 @@ export class BoatAccountDirectory {
     this.#options = options;
   }
 
-  #run<A, E>(
-    effect: Effect.Effect<
-      A,
-      E,
-      BoatAccountRepo | BoatAccountRemovalRepo | BoatWalletRepo | BoatObjectWalletRepo
-    >,
-  ): Promise<A> {
-    return runObservedPromise(
-      effect.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            BoatAccountRepoLayer.layer,
-            BoatAccountRemovalRepoLayer.layer,
-            BoatWalletRepoLayer.layer,
-            BoatObjectWalletRepoLayer.layer,
-          ),
-        ),
-        Effect.provideService(SealantDB, this.#options.db),
-      ),
-    );
+  #run<A, E>(effect: Effect.Effect<A, E, BoatAccountRepos>): Promise<A> {
+    return this.#options.run(effect);
   }
 
   /** The stored account, whatever its state, removed included; never its key. */
@@ -648,7 +632,7 @@ export class BoatAccountDirectory {
       Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)),
     );
     if (sealed === undefined) return { ok: false, error: keyUnavailable("credential") };
-    const opened = await runObservedPromise(
+    const opened = await this.#run(
       this.#options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option),
     );
     if (Option.isNone(opened)) return { ok: false, error: keyUnavailable("credential") };
@@ -672,7 +656,8 @@ export class BoatAccountDirectory {
  * install's rows record it (`StoredAccountApi`).
  */
 export const installBoatApi = (options: {
-  readonly db: DB;
+  /** Runs the wallet repositories' effects on the client's owner's services. */
+  readonly run: EffectRunner<BoatWalletRepo | BoatObjectWalletRepo>;
   readonly credential: BoatSecret;
   /** The install's own deployment: whose images are the install's. */
   readonly deploymentId: string;
@@ -688,20 +673,7 @@ export const installBuildApi = (
 const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjectRouter => {
   const apis = new Map<string, BoatApi>();
   const owner: BoatWalletOwner = { install: { deploymentId: options.deploymentId } };
-  const repo = <A, E>(effect: Effect.Effect<A, E, BoatWalletRepo | BoatObjectWalletRepo>) =>
-    runObservedPromise(
-      effect.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            BoatAccountRepoLayer.layer,
-            BoatAccountRemovalRepoLayer.layer,
-            BoatWalletRepoLayer.layer,
-            BoatObjectWalletRepoLayer.layer,
-          ),
-        ),
-        Effect.provideService(SealantDB, options.db),
-      ),
-    );
+  const repo = options.run;
   return {
     clientIn: (wallet) => {
       const known = apis.get(wallet ?? "");

@@ -12,7 +12,6 @@ import {
   DatabaseTransaction,
   DatabaseTransactionLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -33,12 +32,13 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import { reconcileRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
@@ -144,7 +144,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           runtimeAdapters: [adapter],
           resourceIds: [resourceId],
           captureDrain: {
-            ledger: databaseCaptureDrainLedger({ db, owner: "db-test", leaseMs: 60_000 }),
+            ledger: captureDrainLedgerOn(db, { owner: "db-test", leaseMs: 60_000 }),
             settings: {
               pollIntervalMs: 5,
               stallWindowMs: 60_000,
@@ -224,7 +224,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               runtimeAdapters: [adapter],
               resourceIds: [resourceId],
               captureDrain: {
-                ledger: databaseCaptureDrainLedger({ db, owner: "failure-test", leaseMs: 60_000 }),
+                ledger: captureDrainLedgerOn(db, { owner: "failure-test", leaseMs: 60_000 }),
                 settings: {
                   pollIntervalMs: 5,
                   stallWindowMs: 60_000,

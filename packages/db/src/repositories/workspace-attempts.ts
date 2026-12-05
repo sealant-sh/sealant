@@ -70,11 +70,6 @@ export interface ListWorkspaceAttemptsInput {
   readonly limit?: number;
 }
 
-/** @deprecated Use WorkspaceAttemptRepo + WorkspaceAttemptRepoLive instead. */
-export const createWorkspaceAttemptRepository = (): never => {
-  throw new Error("createWorkspaceAttemptRepository is disabled during the Effect transition.");
-};
-
 /** @deprecated Use WorkspaceAttemptRepoService instead. */
 export type WorkspaceAttemptRepository = WorkspaceAttemptRepoService;
 

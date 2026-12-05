@@ -6,7 +6,7 @@ import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } f
  * stay in the worker: the API never needs a Docker socket (or, later, kube credentials).
  */
 import type { TraceCarrier } from "@sealant/observability";
-import { Predicate } from "effect";
+import { type Effect, Predicate } from "effect";
 
 export const workspaceLifecycleQueueName = "workspace-lifecycle";
 export const workspaceLifecycleDeadLetterQueueName = "workspace-lifecycle.dlq";
@@ -89,15 +89,17 @@ export const publishWorkspaceStopRequested = async (
 export type WorkspaceLifecycleConsumerMessage =
   JobQueueConsumerMessage<WorkspaceStopRequestedMessage>;
 
-export interface ConsumeWorkspaceLifecycleJobsOptions {
+export interface ConsumeWorkspaceLifecycleJobsOptions<R> {
   readonly databaseUrl: string;
   readonly concurrency?: number;
-  /** Throwing fails the delivery (dead-lettered, never retried). */
-  readonly onMessage: (message: WorkspaceLifecycleConsumerMessage) => Promise<void>;
+  /** Failing fails the delivery (dead-lettered, never retried). */
+  readonly onMessage: (
+    message: WorkspaceLifecycleConsumerMessage,
+  ) => Effect.Effect<void, unknown, R>;
 }
 
-export const consumeWorkspaceLifecycleJobs = async (
-  options: ConsumeWorkspaceLifecycleJobsOptions,
+export const consumeWorkspaceLifecycleJobs = <R>(
+  options: ConsumeWorkspaceLifecycleJobsOptions<R>,
 ) => {
   const jobs = createJobQueueService(options.databaseUrl);
   return jobs.consumeJson({

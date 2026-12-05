@@ -13,7 +13,7 @@ import {
   type ResourceRuntime,
   type ResourceSubnets,
 } from "@sealant/workspaces";
-import { Context, Effect, Layer, Option } from "effect";
+import { Context, Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
 
@@ -31,7 +31,7 @@ export class ResourceHost extends Context.Service<ResourceHost, Option.Option<Re
 const make: Effect.Effect<
   Option.Option<ResourceHostShape>,
   never,
-  WorkerSettings | WorkerCredentialCipher | ResourceNetworkRepo
+  WorkerSettings | WorkerCredentialCipher | ResourceNetworkRepo | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
   if (
@@ -43,6 +43,13 @@ const make: Effect.Effect<
   )
     return Option.none();
   const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
+  // The resource runtime is Promise code: its database and cipher calls run on this graph's
+  // services and observers, as fibers this layer's scope interrupts when it closes.
+  const run = yield* FiberSet.makeRuntimePromise();
+  const openSecrets =
+    credentialCipher === undefined
+      ? {}
+      : { openSecrets: (sealed: string) => run(credentialCipher.decrypt(sealed)) };
   const callers = parseResourceCallers(env.SEALANT_RESOURCE_CALLERS);
   if (env.DEFAULT_RUNTIME_ADAPTER === "k8s" || env.DEFAULT_RUNTIME_ADAPTER === "k3s")
     return Option.some({
@@ -50,7 +57,7 @@ const make: Effect.Effect<
         namespace: env.SEALANT_RESOURCE_K8S_NAMESPACE,
         callers,
         networkPolicyEnforced: env.SEALANT_RESOURCE_K8S_NETWORK_POLICY,
-        ...(credentialCipher === undefined ? {} : { cipher: credentialCipher }),
+        ...openSecrets,
         ...(env.SEALANT_RESOURCE_K8S_KUBECONFIG === undefined
           ? {}
           : { kubeconfigPath: env.SEALANT_RESOURCE_K8S_KUBECONFIG }),
@@ -63,6 +70,7 @@ const make: Effect.Effect<
       reach: env.SEALANT_RESOURCE_REACH_SUBNETS,
       egress: env.SEALANT_RESOURCE_EGRESS_SUBNETS,
     }),
+    run,
   );
   return Option.some({
     subnets,
@@ -70,7 +78,7 @@ const make: Effect.Effect<
       callers,
       subnets,
       dockerSocketPath: env.DOCKER_SOCKET_PATH,
-      ...(credentialCipher === undefined ? {} : { cipher: credentialCipher }),
+      ...openSecrets,
       ...(env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE === undefined
         ? {}
         : { callerGuardImage: env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE }),

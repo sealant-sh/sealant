@@ -68,6 +68,7 @@ const probeFailure = (origin: string) =>
       const transport = createBoatGuestTransport(
         { get: unused, execute: unused, hostControl: unused },
         runtime,
+        Effect.runPromise,
       );
       return yield* Effect.promise(() =>
         transport

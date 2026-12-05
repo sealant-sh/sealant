@@ -578,7 +578,7 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
   const runtime = await Effect.runPromise(
     SealantRuntime.pipe(Effect.provide(SealantRuntimeControlLive)),
   );
-  const real = createBoatGuestTransport(providerApi(vm, t), runtime);
+  const real = createBoatGuestTransport(providerApi(vm, t), runtime, Effect.runPromise);
   // The daemon probe crosses the agent's WebSocket relay into sealantd's own protocol, which the
   // fake daemon does not speak; its refusal path is checked for real below, its answer is stubbed.
   const transport: BoatGuestTransport = {

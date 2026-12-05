@@ -20,6 +20,7 @@ import {
   runtimeRunsProcessesAsUser,
   type ProcessUserChannel,
   type ProcessUserRefusal,
+  type SealantRuntime,
   type SealantTarget,
 } from "@sealant/workspaces";
 import { Duration, Effect, Result } from "effect";
@@ -88,7 +89,7 @@ export const checkProcessUser = (input: {
   readonly user: string;
   /** For tests; defaults to the live channel. */
   readonly channel?: ProcessUserChannel;
-}): Effect.Effect<ProcessUserVerdict> =>
+}): Effect.Effect<ProcessUserVerdict, never, SealantRuntime> =>
   Effect.gen(function* () {
     const { workspaceId, instance, user } = input;
     if (instance.adapter === null || !runtimeRunsProcessesAsUser(instance.adapter)) {

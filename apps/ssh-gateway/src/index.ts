@@ -1,7 +1,7 @@
 import {
   bundledRelease,
   describeSetting,
-  installProcessObservability,
+  makeProcessErrors,
   observabilitySettingFromEnv,
 } from "@sealant/observability";
 import { targetDerivationOptionsFromEnv } from "@sealant/workspaces";
@@ -42,7 +42,7 @@ console.log("[ssh-gateway] starting", {
 
 const main = async () => {
   // Errors at the gateway's boundaries go to Sentry when SENTRY_DSN is set, redacted.
-  const observability = await installProcessObservability(
+  const observability = makeProcessErrors(
     observabilitySettingFromEnv(process.env, {
       serviceName: "sealant-ssh-gateway",
       buildRelease: bundledRelease(),
@@ -72,6 +72,7 @@ const main = async () => {
       perSourceKeyLookupsPerMinute: env.SSH_GATEWAY_PER_SOURCE_KEY_LOOKUPS_PER_MINUTE,
     },
     keyRecheckIntervalMs: env.SSH_GATEWAY_KEY_RECHECK_SECONDS * 1000,
+    captureError: observability.captureError,
   }).catch(async (error: unknown) => {
     // A gateway that cannot listen is down: report it before the process dies of it.
     observability.captureError(error, { tags: { "sealant.boundary": "ssh.start" } });

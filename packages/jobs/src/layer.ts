@@ -1,6 +1,6 @@
 import { Config, Context, Effect, Layer, Redacted, Schedule, Schema, type Scope } from "effect";
 
-import type { JobQueueConsumer } from "./consumer.js";
+import { type JobQueueConsumer, JobQueueConsumerStartError } from "./consumer.js";
 import { leaseJobQueue, type JobQueueSingleton } from "./singleton.js";
 
 export class JobQueueStartError extends Schema.TaggedError<JobQueueStartError>()(
@@ -8,10 +8,7 @@ export class JobQueueStartError extends Schema.TaggedError<JobQueueStartError>()
   { cause: Schema.Defect() },
 ) {}
 
-export class JobQueueConsumerStartError extends Schema.TaggedError<JobQueueConsumerStartError>()(
-  "JobQueueConsumerStartError",
-  { queue: Schema.String, cause: Schema.Defect() },
-) {}
+export { JobQueueConsumerStartError };
 
 /**
  * The process's started pg-boss, owned by a layer scope: started when the layer is built and
@@ -93,31 +90,26 @@ export const CONSUMER_DRAIN_BOUND = "30 seconds";
  * siblings in parallel), so every consumer stops fetching at once: cancelled one after another, the
  * later ones would keep taking deliveries while the first drains.
  */
-export const consumeScoped = (
+export const consumeScoped = <R>(
   queue: string,
-  start: () => Promise<JobQueueConsumer>,
-): Effect.Effect<void, JobQueueConsumerStartError, JobQueue | Scope.Scope> =>
+  start: Effect.Effect<JobQueueConsumer, JobQueueConsumerStartError, R>,
+): Effect.Effect<void, JobQueueConsumerStartError, R | JobQueue | Scope.Scope> =>
   Effect.gen(function* () {
     yield* JobQueue;
-    yield* Effect.acquireRelease(
-      Effect.tryPromise({
-        try: start,
-        catch: (cause) => new JobQueueConsumerStartError({ queue, cause }),
-      }),
-      (consumer) =>
-        Effect.promise(() => consumer.cancel()).pipe(
-          Effect.timeoutOrElse({
-            duration: CONSUMER_DRAIN_BOUND,
-            orElse: () =>
-              Effect.logWarning(
-                "Job consumer did not finish its delivery in time; stopping without it",
-              ).pipe(Effect.annotateLogs({ queue, bound: CONSUMER_DRAIN_BOUND })),
-          }),
-          Effect.catchCause((cause) =>
-            Effect.logError("Job consumer did not stop cleanly", cause).pipe(
-              Effect.annotateLogs({ queue }),
-            ),
+    yield* Effect.acquireRelease(start, (consumer) =>
+      Effect.promise(() => consumer.cancel()).pipe(
+        Effect.timeoutOrElse({
+          duration: CONSUMER_DRAIN_BOUND,
+          orElse: () =>
+            Effect.logWarning(
+              "Job consumer did not finish its delivery in time; stopping without it",
+            ).pipe(Effect.annotateLogs({ queue, bound: CONSUMER_DRAIN_BOUND })),
+        }),
+        Effect.catchCause((cause) =>
+          Effect.logError("Job consumer did not stop cleanly", cause).pipe(
+            Effect.annotateLogs({ queue }),
           ),
         ),
+      ),
     );
   });

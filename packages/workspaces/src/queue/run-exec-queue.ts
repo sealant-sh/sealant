@@ -18,6 +18,7 @@ import {
  * deploy.
  */
 import type { TraceCarrier } from "@sealant/observability";
+import { Effect, Semaphore } from "effect";
 
 import { processUserProblem } from "../runtime/process-user.js";
 
@@ -435,44 +436,19 @@ export const publishRunExecWakeUp = async (
 
 export type RunExecConsumerMessage = JobQueueConsumerMessage<RunExecRequestedMessage>;
 
-export interface ConsumeRunExecJobsOptions {
+export interface ConsumeRunExecJobsOptions<R> {
   readonly databaseUrl: string;
   readonly concurrency?: number;
-  /** A wake-up for a dispatched run. Throwing fails the delivery; the dispatch stays as it is. */
-  readonly onWakeUp: (message: JobQueueConsumerMessage<RunExecWakeUpMessage>) => Promise<void>;
+  /** A wake-up for a dispatched run. Failing fails the delivery; the dispatch stays as it is. */
+  readonly onWakeUp: (
+    message: JobQueueConsumerMessage<RunExecWakeUpMessage>,
+  ) => Effect.Effect<void, unknown, R>;
   /**
-   * A whole command an older API queued (the legacy queues). Throwing fails the delivery
+   * A whole command an older API queued (the legacy queues). Failing fails the delivery
    * (dead-lettered, never retried).
    */
-  readonly onMessage: (message: RunExecConsumerMessage) => Promise<void>;
+  readonly onMessage: (message: RunExecConsumerMessage) => Effect.Effect<void, unknown, R>;
 }
-
-/**
- * A counting limit shared by callers: at most `permits` tasks run at once, the rest wait in order.
- * Both run-exec queues run under one, so the second queue does not add to how many runs a worker
- * executes at once.
- */
-export const sharedConcurrencyLimit = (permits: number) => {
-  if (!Number.isInteger(permits) || permits < 1) {
-    throw new Error("A concurrency limit is a positive integer.");
-  }
-  let free = permits;
-  const waiting: Array<() => void> = [];
-  return async <A>(task: () => Promise<A>): Promise<A> => {
-    if (free > 0) {
-      free -= 1;
-    } else {
-      await new Promise<void>((resolve) => waiting.push(resolve));
-    }
-    try {
-      return await task();
-    } finally {
-      const next = waiting.shift();
-      if (next === undefined) free += 1;
-      else next();
-    }
-  };
-};
 
 /**
  * Consumes the dispatch queue and both older run-exec queues under ONE concurrency limit:
@@ -480,41 +456,45 @@ export const sharedConcurrencyLimit = (permits: number) => {
  * while the limit is full waits its turn here, before its run is claimed, so a run starts only when
  * it has a slot.
  */
-export const consumeRunExecJobs = async (options: ConsumeRunExecJobsOptions) => {
-  const jobs = createJobQueueService(options.databaseUrl);
-  const limit = sharedConcurrencyLimit(options.concurrency ?? 1);
-  const concurrency = options.concurrency === undefined ? {} : { concurrency: options.concurrency };
-  const onMessage = (message: RunExecConsumerMessage) => limit(() => options.onMessage(message));
-  const consumeLegacy = (
-    queue: typeof runExecQueue,
-    parseMessage: (input: unknown) => RunExecRequestedMessage,
-  ) =>
-    jobs.consumeJson({
-      queue,
-      ...concurrency,
-      parseMessage,
-      // An older API's message carries a command's arguments, which can carry secrets (a token, a
-      // file's bytes), so its row goes the moment the worker takes it. `sweepRunExecJobRows`
-      // removes what a failed delete or an older worker left.
-      deleteOnPickup: true,
-      onMessage,
-    });
-  const consumers = [
-    await jobs.consumeJson({
-      queue: runExecDispatchQueue,
-      ...concurrency,
-      parseMessage: parseRunExecWakeUpMessage,
-      onMessage: (message) => limit(() => options.onWakeUp(message)),
-    }),
-    await consumeLegacy(runExecQueue, parseRunExecRequestedMessage),
-    await consumeLegacy(runExecAsUserQueue, parseRunExecAsUserRequestedMessage),
-  ];
-  return {
-    cancel: async () => {
-      await Promise.all(consumers.map((consumer) => consumer.cancel()));
-    },
-  };
-};
+export const consumeRunExecJobs = <R>(options: ConsumeRunExecJobsOptions<R>) =>
+  Effect.gen(function* () {
+    const jobs = createJobQueueService(options.databaseUrl);
+    // One limit across the three queues: the second and third do not add to how many runs a
+    // worker executes at once. A delivery taken while it is full waits here, in order.
+    const limit = (yield* Semaphore.make(options.concurrency ?? 1)).withPermits(1);
+    const concurrency =
+      options.concurrency === undefined ? {} : { concurrency: options.concurrency };
+    const onMessage = (message: RunExecConsumerMessage) => limit(options.onMessage(message));
+    const consumeLegacy = (
+      queue: typeof runExecQueue,
+      parseMessage: (input: unknown) => RunExecRequestedMessage,
+    ) =>
+      jobs.consumeJson({
+        queue,
+        ...concurrency,
+        parseMessage,
+        // An older API's message carries a command's arguments, which can carry secrets (a token,
+        // a file's bytes), so its row goes the moment the worker takes it. `sweepRunExecJobRows`
+        // removes what a failed delete or an older worker left.
+        deleteOnPickup: true,
+        onMessage,
+      });
+    const consumers = [
+      yield* jobs.consumeJson({
+        queue: runExecDispatchQueue,
+        ...concurrency,
+        parseMessage: parseRunExecWakeUpMessage,
+        onMessage: (message) => limit(options.onWakeUp(message)),
+      }),
+      yield* consumeLegacy(runExecQueue, parseRunExecRequestedMessage),
+      yield* consumeLegacy(runExecAsUserQueue, parseRunExecAsUserRequestedMessage),
+    ];
+    return {
+      cancel: async () => {
+        await Promise.all(consumers.map((consumer) => consumer.cancel()));
+      },
+    };
+  });
 
 /**
  * Deletes run-exec job rows that should not exist: a worker deletes each job when it takes it, so

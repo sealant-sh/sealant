@@ -8,6 +8,7 @@ import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } f
  * link, so a message that is lost, dropped or failed costs a short delay and nothing else.
  */
 import type { TraceCarrier } from "@sealant/observability";
+import type { Effect } from "effect";
 
 export const boatResourceLinkQueueName = "boat-resource-links";
 
@@ -75,14 +76,14 @@ export const publishBoatResourceLinkChanged = async (
 export type BoatResourceLinkConsumerMessage =
   JobQueueConsumerMessage<BoatResourceLinkChangedMessage>;
 
-export interface ConsumeBoatResourceLinkJobsOptions {
+export interface ConsumeBoatResourceLinkJobsOptions<R> {
   readonly databaseUrl: string;
   readonly concurrency?: number;
-  /** Throwing fails the delivery (dead-lettered, never retried); the sweep still applies the link. */
-  readonly onMessage: (message: BoatResourceLinkConsumerMessage) => Promise<void>;
+  /** Failing fails the delivery (dead-lettered, never retried); the sweep still applies the link. */
+  readonly onMessage: (message: BoatResourceLinkConsumerMessage) => Effect.Effect<void, unknown, R>;
 }
 
-export const consumeBoatResourceLinkJobs = async (options: ConsumeBoatResourceLinkJobsOptions) => {
+export const consumeBoatResourceLinkJobs = <R>(options: ConsumeBoatResourceLinkJobsOptions<R>) => {
   const jobs = createJobQueueService(options.databaseUrl);
   return jobs.consumeJson({
     queue: boatResourceLinkQueue,

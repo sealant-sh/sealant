@@ -5,7 +5,7 @@ import {
   ResourceNetworkRepo,
 } from "@sealant/db";
 import { makeResourceReconciler } from "@sealant/workspaces";
-import { Effect, Layer, Option } from "effect";
+import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../../../settings.js";
 import { BoatRunSweeps } from "../../boat/run-sweeps/service.js";
@@ -22,6 +22,7 @@ export const make: Effect.Effect<
   | ResourceNetworkRepo
   | ResourceDomainRepo
   | BoatRunSweeps
+  | Scope.Scope
 > = Effect.gen(function* () {
   const resourceHost = Option.getOrUndefined(yield* ResourceHost);
   if (resourceHost === undefined) return Option.none();
@@ -35,6 +36,9 @@ export const make: Effect.Effect<
       budgets: yield* ResourceDomainRepo,
       runtime: resourceHost.runtime,
       externalReach: async () => (reach === undefined ? [] : reach()),
+      // The reconciler is Promise code: its repository calls run on this graph's services and
+      // observers, as fibers this layer's scope interrupts when it closes.
+      run: yield* FiberSet.makeRuntimePromise(),
     }),
   );
 });

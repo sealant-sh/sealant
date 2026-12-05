@@ -56,7 +56,10 @@ message and markers. No ledger transaction, runtime call, guard or order changed
 split into four services (`workspace-capture-drains/`: the drain record, observations, deletion and
 recovery), each ledger transaction moved verbatim into one of them, and the stop path, the drain and
 the sweeps yield the piece that owns each transaction. No ledger transaction, runtime call, guard or
-order changed; no model change.
+order changed; no model change. Read again at `84886054` (SLNT-1530, 2026-12-05): the database
+ledger is built on the repositories of the graph that builds it, captured once, instead of a layer
+over a database handle provided to each call; every ledger transaction and its fail-safe answer are
+as before. No model change.
 
 ## The promise
 

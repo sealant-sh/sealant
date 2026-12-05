@@ -8,7 +8,6 @@
 import { spawn } from "node:child_process";
 
 import type { ResourceInstanceState, ResourceInstanceVolume } from "@sealant/api-contracts";
-import type { CredentialCipherService } from "@sealant/credentials";
 import type { ResourceInstanceRecord, ResourceNetworkKind } from "@sealant/db";
 
 import { sortCidrs, type Cidr } from "../runtime/cidr.js";
@@ -174,7 +173,11 @@ export interface ResourceRuntime {
 
 export interface DockerResourceRuntimeOptions {
   readonly callers?: ResourceCallerConfig;
-  readonly cipher?: CredentialCipherService;
+  /**
+   * Opens an instance's sealed secret environment (the credential cipher's `decrypt`, run by the
+   * runtime's owner). Absent: an instance with sealed secrets cannot start.
+   */
+  readonly openSecrets?: (sealed: string) => Promise<string>;
   readonly callerGuardImage?: string;
   readonly subnets: ResourceSubnets;
   readonly dockerSocketPath?: string;
@@ -268,7 +271,7 @@ export class DockerResourceRuntime implements ResourceRuntime {
     this.caller = new DockerCallerRuntime({
       subnets: options.subnets,
       callers: options.callers ?? [],
-      ...(options.cipher === undefined ? {} : { cipher: options.cipher }),
+      ...(options.openSecrets === undefined ? {} : { openSecrets: options.openSecrets }),
       ...(options.dockerSocketPath === undefined
         ? {}
         : { dockerSocketPath: options.dockerSocketPath }),

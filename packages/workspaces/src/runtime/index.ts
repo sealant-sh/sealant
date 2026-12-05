@@ -361,6 +361,7 @@ export {
   openStoredBoatKey,
   refreshBoatKeyReports,
   reopenBoatQuarantine,
+  type BoatKeyRepos,
   type BoatKeyRefreshOptions,
   type BoatKeyRefreshOutcome,
 } from "./boat/key-refresh.js";

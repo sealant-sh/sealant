@@ -4,7 +4,6 @@ import { CredentialCipher, type CredentialCipherService } from "@sealant/credent
 import {
   ConnectedAccountRepo,
   type DB,
-  makeSealantDBs,
   ProfileRepo,
   ProfileRepoLive,
   SealantDB,
@@ -13,6 +12,7 @@ import {
   ConnectedAccountBindingRepoLayer,
   ConnectedAccountBindingRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

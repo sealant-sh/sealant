@@ -4,7 +4,7 @@ import type { AuthContext, Connection, PseudoTtyInfo } from "ssh2";
 import ssh2 from "ssh2";
 const { Server, utils } = ssh2;
 
-import { captureProcessError } from "@sealant/observability";
+import type { CaptureContext } from "@sealant/observability";
 import {
   type Channel,
   ConnectionLostError,
@@ -100,6 +100,11 @@ export interface SshGatewayServerConfig {
    * its connection is ended, with the shells and commands it ran.
    */
   readonly keepaliveIntervalMs?: number;
+  /**
+   * Where a failure a boundary caught is reported (the process's Sentry capture, redacted). Absent:
+   * nowhere beyond the log line each boundary writes.
+   */
+  readonly captureError?: (error: unknown, context?: CaptureContext) => void;
 }
 
 /** Default for `keepaliveIntervalMs`: a vanished client is let go after about 90 s. */
@@ -566,7 +571,7 @@ const bindClientConnection = (
           fingerprint: computeSshPublicKeyFingerprint(offered.data),
           error: lookup.message,
         });
-        captureProcessError(new Error(`principal lookup failed: ${lookup.message}`), {
+        config.captureError?.(new Error(`principal lookup failed: ${lookup.message}`), {
           tags: { "sealant.boundary": "ssh.principal-lookup" },
         });
         return undefined;
@@ -803,7 +808,7 @@ const bindClientConnection = (
               workspaceId,
               error: error instanceof Error ? error.message : String(error),
             });
-            captureProcessError(error, {
+            config.captureError?.(error, {
               tags: {
                 "sealant.boundary": "ssh.shell",
                 "sealant.workspace_id": workspaceId,
@@ -850,7 +855,7 @@ const bindClientConnection = (
               workspaceId,
               error: error instanceof Error ? error.message : String(error),
             });
-            captureProcessError(error, {
+            config.captureError?.(error, {
               tags: {
                 "sealant.boundary": "ssh.exec",
                 "sealant.workspace_id": workspaceId,
@@ -911,7 +916,7 @@ const bindClientConnection = (
               workspaceId,
               error: error instanceof Error ? error.message : String(error),
             });
-            captureProcessError(error, {
+            config.captureError?.(error, {
               tags: {
                 "sealant.boundary": "ssh.sftp",
                 "sealant.workspace_id": workspaceId,
@@ -1070,7 +1075,7 @@ export const startSshGatewayServer = (config: SshGatewayServerConfig) => {
     console.error("[ssh-gateway] server error", {
       error: error.message,
     });
-    captureProcessError(error, { tags: { "sealant.boundary": "ssh.server" } });
+    config.captureError?.(error, { tags: { "sealant.boundary": "ssh.server" } });
   });
 
   // Every accepted socket until it closes, so `stop()` can close what is still open at its deadline.

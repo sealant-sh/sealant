@@ -14,8 +14,12 @@ import { env } from "../runtime-env.js";
  */
 export const requestTargetOptions = Effect.gen(function* () {
   const boat = yield* Effect.serviceOption(BoatRunControl);
+  if (Option.isNone(boat)) return targetDerivationOptionsFromEnv(env);
+  // Target derivation is Promise code: the read runs on this request's services, span and
+  // observers, captured here once.
+  const run = Effect.runPromiseWith(yield* Effect.context());
   return {
     ...targetDerivationOptionsFromEnv(env),
-    ...(Option.isNone(boat) ? {} : { boatConnectMaterial: boatConnectMaterial(boat.value) }),
+    boatConnectMaterial: boatConnectMaterial(boat.value, run),
   };
 });

@@ -1,6 +1,5 @@
 import { createSealantAuth, type SealantAuth } from "@sealant/auth/server";
 import { getAuthSession, type MaybeAuthSession } from "@sealant/auth/session";
-import { openSealantDBFromEnv, type DB } from "@sealant/db";
 import type { FetchCreateContextFnOptions } from "@trpc/server/adapters/fetch";
 
 import { createCoreApiClient, type CoreApiClient } from "@/lib/api/core-api-client";
@@ -8,7 +7,6 @@ import { traceHeadersFrom } from "@/lib/telemetry/trace-headers";
 
 interface TrpcServerResources {
   readonly auth: SealantAuth;
-  readonly db: DB;
   readonly coreApi: CoreApiClient;
 }
 
@@ -42,12 +40,10 @@ let trpcServerResourcesPromise: Promise<TrpcServerResources> | undefined;
 
 const getTrpcServerResources = (): Promise<TrpcServerResources> => {
   trpcServerResourcesPromise ??= (async () => {
-    // One pool for the server's whole life, made on the first request; it ends with the process.
-    const { db } = await openSealantDBFromEnv();
     const auth = await createSealantAuth();
     const coreApi = createCoreApiClient();
 
-    return { auth, coreApi, db };
+    return { auth, coreApi };
   })();
 
   return trpcServerResourcesPromise;
@@ -55,7 +51,6 @@ const getTrpcServerResources = (): Promise<TrpcServerResources> => {
 
 export interface TrpcContext {
   readonly auth: SealantAuth;
-  readonly db: DB;
   readonly coreApi: CoreApiClient;
   readonly session: MaybeAuthSession;
   readonly headers: Headers;
@@ -75,7 +70,6 @@ export const createTrpcContext = async (
     auth: resources.auth,
     // The browser's trace context goes on to the API, so the API's spans join the browser's trace.
     coreApi: resources.coreApi.withTraceHeaders(traceHeadersFrom(options.req.headers)),
-    db: resources.db,
     session,
     headers: options.req.headers,
     cookies: parseCookies(cookieHeader),

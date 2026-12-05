@@ -6,10 +6,10 @@ import {
   BoatRunRepoLayer,
   WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect, Layer, Redacted } from "effect";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import type { WebSocketConnectMaterial } from "../../sealantd/runtime.js";
 import type { SealantTargetDerivationOptions } from "../../sealantd/target.js";
 import { boatGuestControlWorkerLayer } from "../../worker/boat-allocation.js";
@@ -183,9 +183,11 @@ export const boatControlMaterialLayer: Layer.Layer<
 export const boatConnectMaterial =
   (
     service: BoatControlMaterial["Service"],
+    /** Runs the read on the hook's owner's services and observers. */
+    run: EffectRunner,
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    runObservedPromise(service.connectMaterial(runId, sandboxId));
+    run(service.connectMaterial(runId, sandboxId));
 
 /**
  * The same hook for the worker's own drains (the stop consumer, the reapers, the recovery sweep
@@ -194,6 +196,8 @@ export const boatConnectMaterial =
 export const boatDrainConnectMaterial =
   (
     service: BoatControlMaterial["Service"],
+    /** Runs the read on the hook's owner's services and observers. */
+    run: EffectRunner,
   ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
   (runId, sandboxId) =>
-    runObservedPromise(service.drainMaterial(runId, sandboxId));
+    run(service.drainMaterial(runId, sandboxId));

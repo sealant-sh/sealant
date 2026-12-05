@@ -59,8 +59,7 @@ const Infrastructure = Layer.mergeAll(
 
 /**
  * The observers (traces, logs and errors to Sentry when SENTRY_DSN is set; the credential
- * redaction always), installed for the Promise-hosted libraries' roots too, and provided to every
- * fiber of this graph. Released last.
+ * redaction always), provided to every fiber of this graph. Released last.
  */
 const ObservabilityLayer: Layer.Layer<never> = Layer.unwrap(
   Effect.sync(() => {

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 
-import { type BoatInstallRepo, SealantDB } from "@sealant/db";
+import type { BoatInstallRepo } from "@sealant/db";
 import {
   BoatAccountDirectory,
   boatProviderFromEnv,
@@ -8,9 +8,10 @@ import {
   installWalletApi,
   readBoatInstallNames,
   type BoatAccountId,
+  type BoatAccountRepos,
   type BoatApi,
 } from "@sealant/workspaces";
-import { Effect, Option } from "effect";
+import { Effect, FiberSet, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher } from "../../../settings.js";
 import {
@@ -35,11 +36,13 @@ export const makeBoatAccounts = (
 ): Effect.Effect<
   Option.Option<BoatAccountsService>,
   BoatAssemblyError,
-  SealantDB | WorkerCredentialCipher | BoatInstallRepo
+  WorkerCredentialCipher | BoatInstallRepo | BoatAccountRepos | Scope.Scope
 > =>
   Effect.gen(function* () {
     const { env } = input;
-    const db = yield* SealantDB;
+    // The account directory and the install's client are Promise code: their reads run on the
+    // Boat graph's services and observers, as fibers its scope interrupts when it closes.
+    const run = yield* FiberSet.makeRuntimePromise<BoatAccountRepos>();
     const envAccount = boatProviderFromEnv(env);
     const gateway = yield* Effect.try({
       try: () => boatGatewayHost(env, input.docker),
@@ -85,7 +88,7 @@ export const makeBoatAccounts = (
         : {
             deploymentId: names.deploymentId,
             api: installBoatApi({
-              db,
+              run,
               credential: envAccount.credential,
               deploymentId: names.deploymentId,
               ...(input.clientFor === undefined ? {} : { clientFor: input.clientFor }),
@@ -102,7 +105,7 @@ export const makeBoatAccounts = (
             ...(names === undefined ? {} : { deploymentId: names.deploymentId }),
           };
     const directory = new BoatAccountDirectory({
-      db,
+      run,
       cipher: credentialCipher,
       ...(defaultProvider === undefined ? {} : { defaultAccount: defaultProvider }),
       ...(input.clientFor === undefined ? {} : { clientFor: input.clientFor }),

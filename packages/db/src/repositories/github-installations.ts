@@ -54,11 +54,6 @@ export interface ListGitHubInstallationsForUserInput {
   readonly status?: GitHubInstallationStatus;
 }
 
-/** @deprecated Use GitHubInstallationRepo + GitHubInstallationRepoLive instead. */
-export const createGitHubInstallationRepository = (): never => {
-  throw new Error("createGitHubInstallationRepository is disabled during the Effect transition.");
-};
-
 /** @deprecated Use GitHubInstallationRepoService instead. */
 export type GitHubInstallationRepository = GitHubInstallationRepoService;
 

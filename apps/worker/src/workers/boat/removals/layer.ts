@@ -1,5 +1,5 @@
 import { BoatRunRepo, NativePublicationRepo, NativePublicationRetentionRepo } from "@sealant/db";
-import { Effect, Layer, Option, Result } from "effect";
+import { Effect, FiberSet, Layer, Option, Result, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAccountOwners, type AssemblyContext } from "../owners.js";
@@ -10,12 +10,13 @@ import { BoatAccountRemovals, type BoatAccountRemovalsService } from "./service.
 export const make: Effect.Effect<
   BoatAccountRemovalsService,
   never,
-  BoatAccounts | BoatStacks | AssemblyContext
+  BoatAccounts | BoatStacks | AssemblyContext | Scope.Scope
 > = Effect.gen(function* () {
   const { directory } = yield* BoatAccounts;
   const stacks = yield* BoatStacks;
-  const context = yield* Effect.context<AssemblyContext>();
-  const runAssembly = Effect.runPromiseWith(context);
+  // Promise code (the sweeps' passes, the adapters) runs on the assembly's services, as fibers
+  // this layer's scope interrupts when it closes.
+  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
 
   /**
    * One pass of the removals asked for: each such account's saved images are deleted from its Boat

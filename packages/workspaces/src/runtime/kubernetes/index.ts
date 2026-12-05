@@ -1,6 +1,8 @@
 export {
   KubernetesRuntimeAdapter,
+  controlHealth,
   liveControlChannel,
+  writeControlCredentialFiles,
   supportForKubernetes,
   type ControlChannel,
   type KubernetesAdapterId,

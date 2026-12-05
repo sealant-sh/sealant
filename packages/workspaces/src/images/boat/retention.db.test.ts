@@ -15,7 +15,6 @@ import { join } from "node:path";
 
 import {
   type DB,
-  makeSealantDBs,
   NativePublicationRepo,
   type NativePublicationRepoService,
   schema,
@@ -26,6 +25,7 @@ import {
   NativePublicationRetentionRepo,
   type NativePublicationRetentionRepoService,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { expireNativeClaim } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import {
@@ -46,6 +46,7 @@ import { HttpBoatApi, type BoatApi } from "../../runtime/boat/api.js";
 import { BoatSecret } from "../../runtime/boat/config.js";
 import { observeBoatKey } from "../../runtime/boat/key-check.js";
 import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
+import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderProbe } from "./builder.fixture.js";
 import { BoatSnapshotBuilder, type IBoatSnapshotBuilder } from "./builder.js";
 import {
@@ -542,7 +543,9 @@ describe.skipIf(databaseUrl === undefined || bundleDirectory === undefined)(
         expect((await Effect.runPromise(c.repo.get(quarantined)))?.reason).toBe(
           "native-boat-billing-required",
         );
-        expect(await reopenBoatQuarantine(c.db, c.catalog.deploymentId)).toBe(1);
+        expect(await reopenBoatQuarantine(boatKeyReposRunner(c.db), c.catalog.deploymentId)).toBe(
+          1,
+        );
         // A control: an image nothing holds or wants, removed by the same pass.
         const unused = await c.build(environment("unused"), person);
         await c.release(unused.pin, unused.publicationId);

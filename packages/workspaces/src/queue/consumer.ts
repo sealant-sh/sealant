@@ -1,4 +1,5 @@
 import { createJobQueueService, type JobQueueConsumerMessage } from "@sealant/jobs";
+import type { Effect } from "effect";
 
 import {
   parseWorkspaceBuildJobRequestedMessage,
@@ -15,17 +16,19 @@ export type WorkspaceBuildJobConsumerMessage =
 /**
  * Runtime options for workspace build queue consumption.
  */
-export interface ConsumeWorkspaceBuildJobsOptions {
+export interface ConsumeWorkspaceBuildJobsOptions<R> {
   readonly databaseUrl: string;
   readonly concurrency?: number;
-  /** Throwing fails the delivery (dead-lettered, never retried). */
-  readonly onMessage: (message: WorkspaceBuildJobConsumerMessage) => Promise<void>;
+  /** Failing fails the delivery (dead-lettered, never retried). */
+  readonly onMessage: (
+    message: WorkspaceBuildJobConsumerMessage,
+  ) => Effect.Effect<void, unknown, R>;
 }
 
 /**
  * Starts consuming workspace build job messages.
  */
-export const consumeWorkspaceBuildJobs = async (options: ConsumeWorkspaceBuildJobsOptions) => {
+export const consumeWorkspaceBuildJobs = <R>(options: ConsumeWorkspaceBuildJobsOptions<R>) => {
   const jobs = createJobQueueService(options.databaseUrl);
 
   return jobs.consumeJson({

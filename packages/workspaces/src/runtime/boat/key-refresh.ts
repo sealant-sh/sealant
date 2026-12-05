@@ -7,20 +7,11 @@ import type { BoatKeyReport } from "@sealant/api-contracts";
  * Boat, and no key reaches a report, a log or an error.
  */
 import type { CredentialCipherService } from "@sealant/credentials";
-import {
-  BoatAccountRepo,
-  SealantDB,
-  type DB,
-  BoatAccountRepoLayer,
-  BoatWalletRepoLayer,
-  BoatInstallRepoLayer,
-  BoatWalletRepo,
-  BoatInstallRepo,
-} from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
+import { BoatAccountRepo, BoatInstallRepo, BoatWalletRepo } from "@sealant/db";
 import type { NativeReopenReason } from "@sealant/validators";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Option } from "effect";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret, type BoatResult } from "./config.js";
 import { observeBoatKey, type BoatKeyCheckClient } from "./key-check.js";
@@ -67,31 +58,26 @@ export const boatReopenableReasons = (report: BoatKeyReport): readonly NativeReo
  * key rotation). Answers how many were reopened.
  */
 export const reopenBoatQuarantine = (
-  db: DB,
+  run: EffectRunner<BoatKeyRepos>,
   deploymentId: string,
   at: Date = new Date(),
   reasons?: readonly NativeReopenReason[],
 ) =>
-  runObservedPromise(
+  run(
     Effect.flatMap(BoatInstallRepo, (repo) =>
       repo.reopenQuarantined({ deploymentId, at, ...(reasons === undefined ? {} : { reasons }) }),
-    ).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          BoatAccountRepoLayer.layer,
-          BoatWalletRepoLayer.layer,
-          BoatInstallRepoLayer.layer,
-        ),
-      ),
-      Effect.provideService(SealantDB, db),
     ),
   );
+
+/** The repositories a key's check and its report are read and stored through. */
+export type BoatKeyRepos = BoatAccountRepo | BoatWalletRepo | BoatInstallRepo;
 
 /** The account id of the install's own key in `boat_key_reports`. */
 const DEFAULT_ACCOUNT = "default";
 
 export interface BoatKeyRefreshOptions {
-  readonly db: DB;
+  /** Runs the repositories' and the cipher's effects on the pass's owner's services. */
+  readonly run: EffectRunner<BoatKeyRepos>;
   readonly cipher: CredentialCipherService;
   /** The install's own key and the organization it names; absent: the install has none. */
   readonly defaultKey?: {
@@ -122,27 +108,16 @@ export interface BoatKeyRefreshOutcome {
 
 /** Opens a stored account's sealed key, with its organization; `undefined` when it does not open. */
 export const openStoredBoatKey = async (
-  options: { readonly db: DB; readonly cipher: CredentialCipherService },
+  options: { readonly run: EffectRunner<BoatKeyRepos>; readonly cipher: CredentialCipherService },
   accountId: string,
 ): Promise<
   { readonly credential: BoatSecret; readonly organization: string | undefined } | undefined
 > => {
-  const sealed = await runObservedPromise(
-    Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          BoatAccountRepoLayer.layer,
-          BoatWalletRepoLayer.layer,
-          BoatInstallRepoLayer.layer,
-        ),
-      ),
-      Effect.provideService(SealantDB, options.db),
-    ),
+  const sealed = await options.run(
+    Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)),
   );
   if (sealed === undefined) return undefined;
-  const opened = await runObservedPromise(
-    options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option),
-  );
+  const opened = await options.run(options.cipher.decrypt(sealed.sealedKey).pipe(Effect.option));
   if (Option.isNone(opened)) return undefined;
   const credential = BoatSecret.parse(opened.value);
   return credential.ok
@@ -168,21 +143,7 @@ export const refreshBoatKeyReports = async (
   const now = options.now ?? (() => new Date());
   const everyMs = options.everyMs ?? BOAT_KEY_REFRESH_MS;
   const clientFor = options.clientFor ?? defaultClientFor;
-  const run = <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatWalletRepo | BoatInstallRepo>,
-  ) =>
-    runObservedPromise(
-      effect.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            BoatAccountRepoLayer.layer,
-            BoatWalletRepoLayer.layer,
-            BoatInstallRepoLayer.layer,
-          ),
-        ),
-        Effect.provideService(SealantDB, options.db),
-      ),
-    );
+  const run = options.run;
   const [reports, accounts] = await Promise.all([
     run(Effect.flatMap(BoatInstallRepo, (repo) => repo.reports())),
     run(Effect.flatMap(BoatAccountRepo, (repo) => repo.list())),
@@ -230,7 +191,7 @@ export const refreshBoatKeyReports = async (
       }
       const cleared = boatReopenableReasons(report);
       if (deploymentId !== undefined && cleared.length > 0)
-        await reopenBoatQuarantine(options.db, deploymentId, now(), cleared).catch(() => 0);
+        await reopenBoatQuarantine(run, deploymentId, now(), cleared).catch(() => 0);
       return { account, outcome: "refreshed" };
     } catch {
       return { account, outcome: "unavailable" };

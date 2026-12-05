@@ -33,7 +33,7 @@ import {
   type HomeCredentialProvider,
   type HomeOwner,
 } from "../runtime/home-credentials.js";
-import type { SealantTarget } from "../sealantd/runtime.js";
+import type { SealantRuntime, SealantTarget } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -55,7 +55,7 @@ export const runHomeScript = (input: {
   readonly home: string;
   readonly script: string;
   readonly stdin?: string;
-}): Effect.Effect<HomeScriptRun> =>
+}): Effect.Effect<HomeScriptRun, never, SealantRuntime> =>
   input.channel.run(input.target, input.script, input.stdin ?? "").pipe(
     Effect.timeout(WRITE_TIMEOUT),
     Effect.result,

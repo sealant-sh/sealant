@@ -6,7 +6,6 @@ import {
   ConnectedAccountRepo,
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -32,6 +31,7 @@ import {
   WorkspaceRuntimeLaunchRepoLayer,
   WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
   seedImageScope,
@@ -62,7 +62,7 @@ import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
 import * as BoatImageInspectionLayer from "../images/boat/inspection.js";
 import { BoatImageInspection, BoatInspectionBundle } from "../images/boat/inspection.js";
 import { boatProofConfigSchema } from "../operator/boat-live-check.js";
-import { makeBoatProofCore } from "../operator/boat-proof-core.js";
+import { testBoatProofCore } from "../operator/boat-proof-core.fixture.js";
 import type { RegistryClient } from "../registry/client.js";
 import { BoatAdapterError } from "../runtime/boat/adapter.js";
 import { BoatApiError } from "../runtime/boat/config.js";
@@ -288,7 +288,7 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
       await processWorkspaceBuildJob(s.options(job.id));
       const publication = s.launches[0];
       if (publication === undefined) throw new Error("missing ready publication");
-      const core = makeBoatProofCore({
+      const core = testBoatProofCore({
         config: boatProofConfigSchema.parse({
           origin: "https://mend.example.invalid",
           projectId: "proof",

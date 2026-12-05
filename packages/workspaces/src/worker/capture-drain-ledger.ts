@@ -9,19 +9,13 @@ import { randomUUID } from "node:crypto";
 
 import {
   executorOriginFromStored,
-  SealantDB,
   WorkspaceCaptureDrainRepo,
-  type DB,
   type WorkspaceCaptureDrain,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect } from "effect";
 import { z } from "zod";
 
 import type { CaptureFlushReport } from "../sealantd/runtime.js";
@@ -172,7 +166,6 @@ export const storedCaptureStatus = (
 });
 
 export interface DatabaseCaptureDrainLedgerOptions {
-  readonly db: DB;
   /** This worker's identity on the lease (`WORKER_ID` plus a per-process suffix). */
   readonly owner: string;
   /** How long a claim lasts without renewal. */
@@ -181,25 +174,30 @@ export interface DatabaseCaptureDrainLedgerOptions {
   readonly deletionHoldMs?: number;
 }
 
-/** The ledger over `workspace_capture_drains`; every repository failure is logged and fails safe. */
+/** The repositories the ledger records drains, observations, removals and recoveries in. */
+export type CaptureDrainRepos =
+  | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
+  | WorkspaceCaptureDeletionRepo
+  | WorkspaceCaptureRecoveryRepo;
+
+/**
+ * The ledger over `workspace_capture_drains`, on the repositories of the graph that builds it;
+ * every repository failure is logged and fails safe.
+ */
 export const databaseCaptureDrainLedger = (
   options: DatabaseCaptureDrainLedgerOptions,
-): CaptureDrainLedger => {
-  const layer = Layer.mergeAll(
-    WorkspaceCaptureDrainRepoLayer.layer,
-    WorkspaceCaptureObservationRepoLayer.layer,
-    WorkspaceCaptureDeletionRepoLayer.layer,
-    WorkspaceCaptureRecoveryRepoLayer.layer,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
-  return captureDrainLedgerFromRepo(
-    {
-      owner: options.owner,
-      leaseMs: options.leaseMs,
-      ...(options.deletionHoldMs === undefined ? {} : { deletionHoldMs: options.deletionHoldMs }),
-    },
-    (effect) => effect.pipe(Effect.provide(layer)),
+): Effect.Effect<CaptureDrainLedger, never, CaptureDrainRepos> =>
+  Effect.map(Effect.context<CaptureDrainRepos>(), (repos) =>
+    captureDrainLedgerFromRepo(
+      {
+        owner: options.owner,
+        leaseMs: options.leaseMs,
+        ...(options.deletionHoldMs === undefined ? {} : { deletionHoldMs: options.deletionHoldMs }),
+      },
+      (effect) => Effect.provideContext(effect, repos),
+    ),
   );
-};
 
 /**
  * The ledger over any `WorkspaceCaptureDrainRepo` (the database one, or a test double): `run`
@@ -216,16 +214,7 @@ export const captureDrainLedgerFromRepo = (
     readonly leaseMs: number;
     readonly deletionHoldMs?: number;
   },
-  run: <A, E>(
-    effect: Effect.Effect<
-      A,
-      E,
-      | WorkspaceCaptureDrainRepo
-      | WorkspaceCaptureObservationRepo
-      | WorkspaceCaptureDeletionRepo
-      | WorkspaceCaptureRecoveryRepo
-    >,
-  ) => Effect.Effect<A, E>,
+  run: <A, E>(effect: Effect.Effect<A, E, CaptureDrainRepos>) => Effect.Effect<A, E>,
 ): CaptureDrainLedger => ({
   claim: (runId) =>
     run(

@@ -3,6 +3,7 @@ import { join as joinPath } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { testControlChannel } from "./control-channel.fixture.js";
 import { cases, publishedImage } from "./docker-runtime-adapter.golden-fixture.js";
 import {
   hostVmEgressFlags,
@@ -157,6 +158,7 @@ describe("HostVmRuntimeAdapter.launch", () => {
     expect(
       () =>
         new HostVmRuntimeAdapter({
+          controlChannel: testControlChannel,
           storage: h.storage,
           diskRecords: { record: async () => undefined, load: async () => undefined },
           commandRunner: async () => ({ stdout: "", stderr: "" }),

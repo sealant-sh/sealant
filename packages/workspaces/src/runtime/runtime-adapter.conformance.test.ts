@@ -30,6 +30,7 @@ import type { MicrovmImageDescription } from "../images/microvm/image-api.js";
 import { CloudflareRuntimeAdapter } from "./cloudflare/adapter.js";
 import { bridgeLaunchRequestSchema } from "./cloudflare/bridge-contract.js";
 import { cloudflareRuntimeConfigSchema } from "./cloudflare/config.js";
+import { testControlChannel } from "./control-channel.fixture.js";
 import { cases, publishedImage } from "./docker-runtime-adapter.golden-fixture.js";
 import { DockerRuntimeAdapter } from "./docker-runtime-adapter.js";
 import {
@@ -275,6 +276,7 @@ const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
     if (config === undefined) throw new Error("the MicroVM runtime is not configured");
     const runs: MicrovmRunInput[] = [];
     const adapter = new MicrovmRuntimeAdapter({
+      controlChannel: testControlChannel,
       config,
       api: {
         runMicrovm: async (input) => {
@@ -616,6 +618,7 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
     };
     const pushes: unknown[] = [];
     const adapter = new MicrovmRuntimeAdapter({
+      controlChannel: testControlChannel,
       config,
       api: {
         runMicrovm: async () => running,

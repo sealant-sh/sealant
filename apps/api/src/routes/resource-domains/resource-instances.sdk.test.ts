@@ -10,7 +10,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
   type DB,
-  makeSealantDBs,
   ResourceDomainRepoLive,
   type ResourceInstanceRecord,
   schema,
@@ -20,6 +19,7 @@ import {
   ResourceLinkRepoLayer,
   ResourceNetworkRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {

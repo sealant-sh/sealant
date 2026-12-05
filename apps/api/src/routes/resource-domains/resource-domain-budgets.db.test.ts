@@ -7,13 +7,13 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   type ResourceDomainBudget,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   schema,
   SealantDB,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Deferred, Effect, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

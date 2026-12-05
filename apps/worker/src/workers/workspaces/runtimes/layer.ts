@@ -3,7 +3,8 @@ import {
   type ResourceInstanceRepo,
   type ResourceLinkRepo,
   ResourceNetworkRepo,
-  SealantDB,
+  type WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { createGitHubSourceIntegration } from "@sealant/source-integrations";
@@ -26,6 +27,7 @@ import {
   hostVmDirectoryFor,
   HostVmRuntimeAdapter,
   HostVmStorage,
+  liveControlChannel,
   K3sRuntimeAdapter,
   K8sRuntimeAdapter,
   kubernetesBuildConfigFromEnv,
@@ -43,9 +45,10 @@ import {
   probeMacVmdHealth,
   processImagePlatform,
   type RuntimeAdapterLifecycle,
+  type SealantRuntime,
   workspaceEgressSubnets,
 } from "@sealant/workspaces";
-import { Effect, Layer, Option, type Scope } from "effect";
+import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
 import { type WorkerCredentialCipher, WorkerSettings } from "../../../settings.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
@@ -63,11 +66,14 @@ import * as WorkspaceTargetsLayer from "../targets/layer.js";
 import { WorkspaceTargets } from "../targets/service.js";
 import { WorkspaceRuntimes } from "./service.js";
 
+/** What the adapters' Promise code runs on: the disk records' rows, the control runtime. */
+type AdapterServices = WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo | SealantRuntime;
+
 export const make: Effect.Effect<
   WorkspaceRuntimes["Service"],
   WorkspaceAssemblyError,
   | WorkerSettings
-  | SealantDB
+  | AdapterServices
   | ResourceNetworkRepo
   | BoatLaunching
   | WorkspaceTargets
@@ -75,8 +81,11 @@ export const make: Effect.Effect<
   | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
-  const db = yield* SealantDB;
   const targets = yield* WorkspaceTargets;
+  // The adapters are Promise code: their database and control calls run on this graph's services
+  // and observers, as fibers this layer's scope interrupts when it closes.
+  const run = yield* FiberSet.makeRuntimePromise<AdapterServices>();
+  const controlChannel = liveControlChannel(run);
 
   // Where workspace daemons report (`SEALANTD_SENTRY_DSN`); unset, they export nothing.
   const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
@@ -118,6 +127,7 @@ export const make: Effect.Effect<
               config: microvmConfig,
               api,
               tokens,
+              controlChannel,
             }),
             imageBuilder: new MicrovmWorkspaceImageBuilder({
               api: imageApi,
@@ -162,6 +172,7 @@ export const make: Effect.Effect<
             config: kubernetesConfig,
             api,
             clientTls: targets.targetOptions.websocketTls,
+            controlChannel,
           };
           return [new K8sRuntimeAdapter(shared), new K3sRuntimeAdapter(shared)];
         })();
@@ -227,7 +238,7 @@ export const make: Effect.Effect<
             });
             return {
               policy,
-              subnets: workspaceEgressSubnets(resourceNetwork, policy.pool),
+              subnets: workspaceEgressSubnets(resourceNetwork, policy.pool, run),
               ...(env.SEALANT_DOCKER_WORKSPACE_MIRROR_CONTAINERS === undefined
                 ? {}
                 : {
@@ -410,7 +421,8 @@ export const make: Effect.Effect<
     });
     const adapter = new HostVmRuntimeAdapter({
       storage,
-      diskRecords: databaseHostVmDiskRecords(db),
+      diskRecords: databaseHostVmDiskRecords(run),
+      controlChannel,
       commandRunner,
       ...(env.SEALANT_VM_RUNNER_IMAGE === undefined
         ? {}
@@ -518,7 +530,7 @@ export const layerNoDeps: Layer.Layer<
   WorkspaceRuntimes,
   WorkspaceAssemblyError,
   | WorkerSettings
-  | SealantDB
+  | AdapterServices
   | ResourceNetworkRepo
   | BoatLaunching
   | WorkspaceTargets
@@ -531,7 +543,7 @@ export const layer: Layer.Layer<
   WorkspaceAssemblyError,
   | WorkerSettings
   | WorkerCredentialCipher
-  | SealantDB
+  | AdapterServices
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | ResourceNetworkRepo

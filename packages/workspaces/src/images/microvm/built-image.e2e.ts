@@ -37,6 +37,7 @@ import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testControlChannel } from "../../runtime/control-channel.fixture.js";
 import {
   DOTFILES_E2E_FOREGROUND,
   DOTFILES_PROBE_SCRIPT,
@@ -241,7 +242,12 @@ describe.skipIf(!E2E_ENABLED)(
           refreshMarginMs: config.endpointTokenRefreshMarginMs,
           webSocketAuth: config.endpointWebSocketAuth,
         });
-        const adapter = new MicrovmRuntimeAdapter({ config, api: microvmApi, tokens });
+        const adapter = new MicrovmRuntimeAdapter({
+          controlChannel: testControlChannel,
+          config,
+          api: microvmApi,
+          tokens,
+        });
 
         try {
           // 1. The managed build of the blueprint's own recipe.

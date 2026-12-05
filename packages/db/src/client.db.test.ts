@@ -8,7 +8,7 @@ import { sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { openSealantDB } from "./client.js";
+import { openSealantDB } from "./testing/handles.fixture.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

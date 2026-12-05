@@ -49,6 +49,10 @@ import {
   processUserCheckOutcome,
 } from "./process-user.js";
 
+/** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
+const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive));
+
 const IMAGE_REF =
   process.env["SEALANT_PROCESS_USER_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
 /** A sealantd from before `exec.user` (0.20.0-next.150), copied over the image's own. */
@@ -323,9 +327,7 @@ afterAll(async () => {
 
 describe.skipIf(!runsAsUser)("a process as a person, on a per-person image", () => {
   const check = (user: string) =>
-    Effect.runPromise(
-      liveProcessUserChannel.check(sealantTargetForDockerContainer(personContainer), user),
-    );
+    runLive(liveProcessUserChannel.check(sealantTargetForDockerContainer(personContainer), user));
 
   it("passes a person in the range by name or uid, and refuses the rest with their reason", async () => {
     expect(await check(ALICE.name)).toEqual({ supported: true, exitCode: 0 });
@@ -492,7 +494,7 @@ describe.skipIf(!runsAsUser)("a process as a person, on a per-person image", () 
     );
     expect(await imageSupports(OLD_IMAGE)).toEqual([]);
     const old = await launchPlain(OLD_IMAGE);
-    const answer = await Effect.runPromise(
+    const answer = await runLive(
       liveProcessUserChannel.check(sealantTargetForDockerContainer(old), "m4lice000"),
     );
     expect(answer).toEqual({ supported: false, exitCode: undefined });

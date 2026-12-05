@@ -4,6 +4,7 @@
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import { type DB, SealantDB } from "@sealant/db";
+import { SealantRuntimeControlLive } from "@sealant/workspaces";
 import { Context, Effect, Exit, Layer, Option, Scope } from "effect";
 
 import { WorkerCredentialCipher } from "../settings.js";
@@ -53,7 +54,14 @@ export const assembleBoatFor = async (
   try {
     const built = await Effect.runPromise(
       Layer.buildWithScope(
-        layerNoDeps.pipe(Layer.provide([services, Layer.succeed(BoatAssemblyInputs, input)])),
+        layerNoDeps.pipe(
+          Layer.provide([
+            services,
+            // The worker's control runtime, as its data access gives the Boat assembly.
+            SealantRuntimeControlLive,
+            Layer.succeed(BoatAssemblyInputs, input),
+          ]),
+        ),
         scope,
       ),
     );

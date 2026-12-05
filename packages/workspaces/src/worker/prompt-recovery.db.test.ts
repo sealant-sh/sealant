@@ -13,7 +13,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -34,12 +33,13 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import { notifyingRetention } from "./capture-drain.js";
 import { reconcileRuntimeExitsEffect } from "./reconcile-runtime-exits.js";
 import { recoverRetainedExecutorsEffect } from "./recover-retained-executors.js";
@@ -160,7 +160,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       // The worker's wiring: recording a retention starts a sweep at once.
       const sweeps: Array<Promise<unknown>> = [];
       const ledger = notifyingRetention(
-        databaseCaptureDrainLedger({ db, owner: "db-test", leaseMs: 60_000 }),
+        captureDrainLedgerOn(db, { owner: "db-test", leaseMs: 60_000 }),
         (retainedRunId) => {
           sweeps.push(
             run(

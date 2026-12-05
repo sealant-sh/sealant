@@ -518,10 +518,12 @@ export const proveBoatAccount = (boatAccountId: string) =>
     if (walletUnresolved(account)) return yield* unpinned(boatAccountId);
     const client = yield* openClient(credential, account.organization);
     const proofs = yield* BoatKeyProofRepo;
+    // The check is Promise code: its ledger writes run on this request's services and span.
+    const run = Effect.runPromiseWith(yield* Effect.context());
     // Recorded in the wallet the client names, and started only if the account creates there now.
     const proven = yield* Effect.tryPromise({
       try: () =>
-        proveBoatKey({ proofs, account: account.id, client, wallet: account.organization }),
+        proveBoatKey({ proofs, run, account: account.id, client, wallet: account.organization }),
       catch: internal("Failed to record the Boat account's full check."),
     });
     if (proven.kind === "wallet-changed")

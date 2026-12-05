@@ -1,12 +1,16 @@
 import { CredentialCipher } from "@sealant/credentials";
 import {
+  BoatAccountRemovalRepoLayer,
+  BoatAccountRepoLayer,
   type BoatInstallRepo,
   BoatInstallRepoLayer,
+  BoatObjectWalletRepoLayer,
   BoatRunRepo,
-  SealantDB,
   BoatRunRepoLayer,
+  BoatWalletRepoLayer,
+  type SealantDB,
 } from "@sealant/db";
-import { Context, Effect, Layer, RcMap, type Scope } from "effect";
+import { Context, Effect, FiberSet, Layer, RcMap, type Scope } from "effect";
 
 import { runtimeCall } from "../runtime-call.js";
 import { boatAccountControl } from "./account-router.js";
@@ -14,6 +18,7 @@ import {
   BoatAccountDirectory,
   installBoatApi,
   type BoatAccountId,
+  type BoatAccountRepos,
   type BoatClientFactory,
 } from "./accounts.js";
 import type { BoatSecret } from "./config.js";
@@ -65,12 +70,15 @@ const make: Effect.Effect<
   | CredentialCipher
   | BoatRunRepo
   | BoatInstallRepo
+  | BoatAccountRepos
   | BoatRunControlSettings
   | Scope.Scope
 > = Effect.gen(function* () {
   const options = yield* BoatRunControlSettings;
-  const db = yield* SealantDB;
   const cipher = yield* CredentialCipher;
+  // The directory and the install's client are Promise code: their reads run on this layer's
+  // services and observers, as fibers its scope interrupts when it closes.
+  const runOnRepos = yield* FiberSet.makeRuntimePromise<BoatAccountRepos>();
   const runs = yield* BoatRunRepo;
   // Each account's subgraph is built from the services this layer was given, never from a
   // second copy of them.
@@ -89,7 +97,7 @@ const make: Effect.Effect<
       ? undefined
       : {
           api: installBoatApi({
-            db,
+            run: runOnRepos,
             credential: fallback.credential,
             deploymentId: fallbackDeployment,
             ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
@@ -97,7 +105,7 @@ const make: Effect.Effect<
           deploymentId: fallbackDeployment,
         };
   const directory = new BoatAccountDirectory({
-    db,
+    run: runOnRepos,
     cipher,
     ...(defaultAccount === undefined ? {} : { defaultAccount }),
     ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
@@ -151,7 +159,12 @@ const make: Effect.Effect<
 export const layerNoDeps: Layer.Layer<
   BoatRunControl,
   never,
-  SealantDB | CredentialCipher | BoatRunRepo | BoatInstallRepo | BoatRunControlSettings
+  | SealantDB
+  | CredentialCipher
+  | BoatRunRepo
+  | BoatInstallRepo
+  | BoatAccountRepos
+  | BoatRunControlSettings
 > = Layer.effect(BoatRunControl, make);
 
 export const layer: Layer.Layer<
@@ -159,5 +172,14 @@ export const layer: Layer.Layer<
   never,
   SealantDB | CredentialCipher | BoatRunControlSettings
 > = layerNoDeps.pipe(
-  Layer.provide(Layer.mergeAll(BoatRunRepoLayer.layer, BoatInstallRepoLayer.layer)),
+  Layer.provide(
+    Layer.mergeAll(
+      BoatRunRepoLayer.layer,
+      BoatInstallRepoLayer.layer,
+      BoatAccountRepoLayer.layer,
+      BoatAccountRemovalRepoLayer.layer,
+      BoatWalletRepoLayer.layer,
+      BoatObjectWalletRepoLayer.layer,
+    ),
+  ),
 );

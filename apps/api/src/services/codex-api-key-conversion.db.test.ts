@@ -13,7 +13,6 @@ import {
   ConnectedAccountRepo,
   CredentialPlacementRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   ConnectedAccountRepoLayer,
@@ -21,6 +20,7 @@ import {
   ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
