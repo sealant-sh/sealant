@@ -383,12 +383,12 @@ const makeLayer = (store: Store) => {
       decrypt: () => Effect.die("unused"),
     }),
     Layer.succeed(WorkspaceBuildJobPublisherService, {
-      publishRequested: () => Promise.resolve(),
+      publishRequested: () => Effect.void,
     }),
     Layer.succeed(WorkspaceLifecyclePublisherService, {
       publishStopRequested: ({ runId }) => {
         store.stops.push(runId);
-        return Promise.resolve();
+        return Effect.void;
       },
     }),
   );

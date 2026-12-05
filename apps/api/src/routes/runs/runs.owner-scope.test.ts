@@ -73,9 +73,10 @@ const world = (run = ownedRun()) => {
     Layer.succeed(
       RunExecPublisherService,
       fakeService({
-        wake: async () => {
-          writes.push("wake");
-        },
+        wake: () =>
+          Effect.sync(() => {
+            writes.push("wake");
+          }),
       }),
     ),
   );

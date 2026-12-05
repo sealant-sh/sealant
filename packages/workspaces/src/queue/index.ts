@@ -16,12 +16,6 @@ export {
 export { publishWorkspaceBuildJobRequested } from "./publisher.js";
 
 export {
-  closeJobQueueSingleton,
-  getJobQueueSingleton,
-  type JobQueueSingleton,
-} from "@sealant/jobs";
-
-export {
   ensureWorkspaceBuildQueueTopology,
   workspaceBuildDeadLetterQueueName,
   workspaceBuildQueue,

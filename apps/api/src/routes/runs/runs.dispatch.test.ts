@@ -20,6 +20,7 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, workspaceRow } from "@sealant/db/testing/rows";
+import { JobQueuePublishError } from "@sealant/jobs";
 import { TelemetryQuery } from "@sealant/telemetry";
 import { parseRunExecDispatchPayload } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
@@ -108,12 +109,19 @@ const world = () => {
       Layer.succeed(WorkspaceRepo, workspaces),
       Layer.succeed(TelemetryQuery, fakeService({})),
       Layer.succeed(RunExecPublisherService, {
-        wake: async ({ runId }) => {
+        wake: ({ runId }) => {
           if (wakeFailures > 0) {
             wakeFailures -= 1;
-            throw new Error("queue down");
+            return Effect.fail(
+              new JobQueuePublishError({
+                queue: "test",
+                message: "queue down",
+                cause: new Error("queue down"),
+              }),
+            );
           }
           wakes.push(runId);
+          return Effect.void;
         },
       }),
     ),

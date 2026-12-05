@@ -1,5 +1,5 @@
-import { createJobQueueService, type JobQueueConsumerMessage } from "@sealant/jobs";
-import type { Effect } from "effect";
+import { JobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
+import { Effect } from "effect";
 
 import {
   parseWorkspaceBuildJobRequestedMessage,
@@ -17,7 +17,6 @@ export type WorkspaceBuildJobConsumerMessage =
  * Runtime options for workspace build queue consumption.
  */
 export interface ConsumeWorkspaceBuildJobsOptions<R> {
-  readonly databaseUrl: string;
   readonly concurrency?: number;
   /** Failing fails the delivery (dead-lettered, never retried). */
   readonly onMessage: (
@@ -28,13 +27,12 @@ export interface ConsumeWorkspaceBuildJobsOptions<R> {
 /**
  * Starts consuming workspace build job messages.
  */
-export const consumeWorkspaceBuildJobs = <R>(options: ConsumeWorkspaceBuildJobsOptions<R>) => {
-  const jobs = createJobQueueService(options.databaseUrl);
-
-  return jobs.consumeJson({
-    queue: workspaceBuildQueue,
-    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-    parseMessage: parseWorkspaceBuildJobRequestedMessage,
-    onMessage: options.onMessage,
-  });
-};
+export const consumeWorkspaceBuildJobs = <R>(options: ConsumeWorkspaceBuildJobsOptions<R>) =>
+  Effect.flatMap(JobQueue, (jobs) =>
+    jobs.consume({
+      queue: workspaceBuildQueue,
+      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      parseMessage: parseWorkspaceBuildJobRequestedMessage,
+      onMessage: options.onMessage,
+    }),
+  );

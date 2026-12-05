@@ -16,11 +16,7 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { CredentialCipherError } from "@sealant/credentials";
 import { SealantDBLayer } from "@sealant/db";
-import {
-  JobQueueLayer,
-  type JobQueueConsumerStartError,
-  type JobQueueStartError,
-} from "@sealant/jobs";
+import { JobQueueLayer, type JobQueueConsumerStartError } from "@sealant/jobs";
 import {
   bundledRelease,
   describeSetting,
@@ -48,7 +44,10 @@ const PgLayer = PgClient.layerConfig({ url: DatabaseUrl });
 /** The drizzle client over the one pool. */
 const SqlLayer = SealantDBLayer.layer.pipe(Layer.provide(PgLayer));
 
-/** pg-boss, in the same database; a database that is not up yet is waited for. */
+/**
+ * pg-boss, in the same database: started on first use, so the consumers start it, and a database
+ * that is not up yet is waited for. Stopped when the worker shuts down.
+ */
 const QueueLayer = JobQueueLayer.layerConfig({ databaseUrl: DatabaseUrl });
 
 const Infrastructure = Layer.mergeAll(
@@ -120,7 +119,6 @@ export type WorkerStartupError =
   | Config.ConfigError
   | SqlError
   | CredentialCipherError
-  | JobQueueStartError
   | JobQueueConsumerStartError
   | WorkerConfigError
   | BoatAssemblyError

@@ -249,7 +249,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             // A stop asks nothing of the daemon; it only lets its pooled connections go.
             Layer.mock(DaemonConnections, { evict: () => Effect.void }),
             Layer.succeed(WorkspaceLifecyclePublisherService, {
-              publishStopRequested: async () => undefined,
+              publishStopRequested: () => Effect.void,
             }),
           );
           const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof serviceLayer>>) =>

@@ -48,6 +48,7 @@ import {
   sessionRow,
   workspaceRow,
 } from "@sealant/db/testing/rows";
+import { JobQueuePublishError } from "@sealant/jobs";
 import { TelemetryQuery } from "@sealant/telemetry";
 import { capabilitiesReport } from "@sealant/telemetry/testing";
 import {
@@ -336,9 +337,16 @@ describe("a process as a Linux user", () => {
       ),
       Layer.succeed(capabilities.RunExecPublisherService, {
         wake: ({ runId }) => {
-          if (options.wakeFails === true) return Promise.reject(new Error("queue down"));
+          if (options.wakeFails === true)
+            return Effect.fail(
+              new JobQueuePublishError({
+                queue: "test",
+                message: "queue down",
+                cause: new Error("queue down"),
+              }),
+            );
           wakes.push(runId);
-          return Promise.resolve();
+          return Effect.void;
         },
       }),
       Layer.mergeAll(

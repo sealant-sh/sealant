@@ -15,6 +15,7 @@ import {
   type BoatApi,
   type BoatSecret,
 } from "@sealant/workspaces";
+import { captureServices } from "@sealant/workspaces";
 import { Cause, Deferred, Effect, Layer, Option, Result, Schema, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
@@ -37,7 +38,7 @@ export const make: Effect.Effect<
   const input = yield* BoatAssemblyInputs;
   const stacks = yield* BoatStacks;
   const { fallback } = stacks;
-  const context = yield* Effect.context<AssemblyContext>();
+  const context = yield* captureServices<AssemblyContext>();
   /** One read or write on the assembly's repositories. */
   const onAssembly = <A, E>(effect: Effect.Effect<A, E, AssemblyContext>): StackCall<A> =>
     effect.pipe(Effect.provideContext(context), Effect.mapError(stackFailure));

@@ -1,4 +1,5 @@
 import { PackageResolutionCacheRepo } from "@sealant/db";
+import { JobQueue } from "@sealant/jobs";
 import {
   publishBoatResourceLinkChanged,
   publishRunExecWakeUp,
@@ -9,7 +10,7 @@ import { Effect, Layer } from "effect";
 import { ApiEnv } from "../../config/service.js";
 import { createApiPackageStandardizer } from "../../lib/create-package-standardizer.js";
 import { createRegistryClient } from "../../lib/create-registry-client.js";
-import { createWorkspaceBuildJobPublisher } from "../../lib/create-workspace-build-job-publisher.js";
+import { makeWorkspaceBuildJobPublisher } from "../../lib/create-workspace-build-job-publisher.js";
 import {
   BoatResourceLinkPublisherService,
   PackageStandardizerService,
@@ -41,34 +42,36 @@ const registryClient: Layer.Layer<RegistryClientService, never, ApiEnv> = Layer.
   Effect.map(ApiEnv, createRegistryClient),
 );
 
-const workspaceBuildJobPublisher: Layer.Layer<WorkspaceBuildJobPublisherService, never, ApiEnv> =
-  Layer.effect(
-    WorkspaceBuildJobPublisherService,
-    Effect.map(ApiEnv, createWorkspaceBuildJobPublisher),
-  );
+const workspaceBuildJobPublisher: Layer.Layer<WorkspaceBuildJobPublisherService, never, JobQueue> =
+  Layer.effect(WorkspaceBuildJobPublisherService, makeWorkspaceBuildJobPublisher);
 
-const runExecPublisher: Layer.Layer<RunExecPublisherService, never, ApiEnv> = Layer.effect(
+// Each publisher closes over the process's one job queue, which the API's root provides.
+const runExecPublisher: Layer.Layer<RunExecPublisherService, never, JobQueue> = Layer.effect(
   RunExecPublisherService,
-  Effect.map(ApiEnv, (env) => ({
-    wake: ({ runId, trace }) => publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
+  Effect.map(JobQueue, (jobs) => ({
+    wake: ({ runId, trace }) =>
+      publishRunExecWakeUp(runId, trace).pipe(Effect.provideService(JobQueue, jobs)),
   })),
 );
 
-const workspaceLifecyclePublisher: Layer.Layer<WorkspaceLifecyclePublisherService, never, ApiEnv> =
-  Layer.effect(
-    WorkspaceLifecyclePublisherService,
-    Effect.map(ApiEnv, (env) => ({
-      publishStopRequested: ({ trace, ...input }) =>
-        publishWorkspaceStopRequested(env.DATABASE_URL, input, trace),
-    })),
-  );
+const workspaceLifecyclePublisher: Layer.Layer<
+  WorkspaceLifecyclePublisherService,
+  never,
+  JobQueue
+> = Layer.effect(
+  WorkspaceLifecyclePublisherService,
+  Effect.map(JobQueue, (jobs) => ({
+    publishStopRequested: ({ trace, ...input }) =>
+      publishWorkspaceStopRequested(input, trace).pipe(Effect.provideService(JobQueue, jobs)),
+  })),
+);
 
-const boatResourceLinkPublisher: Layer.Layer<BoatResourceLinkPublisherService, never, ApiEnv> =
+const boatResourceLinkPublisher: Layer.Layer<BoatResourceLinkPublisherService, never, JobQueue> =
   Layer.effect(
     BoatResourceLinkPublisherService,
-    Effect.map(ApiEnv, (env) => ({
+    Effect.map(JobQueue, (jobs) => ({
       publishLinkChanged: ({ trace, ...input }) =>
-        publishBoatResourceLinkChanged(env.DATABASE_URL, input, trace),
+        publishBoatResourceLinkChanged(input, trace).pipe(Effect.provideService(JobQueue, jobs)),
     })),
   );
 
@@ -81,7 +84,7 @@ export const layer: Layer.Layer<
   | WorkspaceLifecyclePublisherService
   | BoatResourceLinkPublisherService,
   never,
-  PackageResolutionCacheRepo | ApiEnv
+  PackageResolutionCacheRepo | ApiEnv | JobQueue
 > = Layer.mergeAll(
   packageStandardizer,
   registryClient,

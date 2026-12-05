@@ -126,7 +126,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         assembly,
         Layer.succeed(ResourceRuntimeHost, { kind: "docker", runtime }),
         // No workspace here runs on Boat: the link route has nothing to tell the worker.
-        Layer.succeed(BoatResourceLinkPublisherService, { publishLinkChanged: async () => {} }),
+        Layer.succeed(BoatResourceLinkPublisherService, { publishLinkChanged: () => Effect.void }),
       );
       const groups: ReadonlyArray<"resourceDomains" | "resourceInstances"> = [
         "resourceDomains",

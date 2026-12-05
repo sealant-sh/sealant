@@ -1,4 +1,5 @@
-import { createJobQueueService, defineJobQueue } from "@sealant/jobs";
+import { defineJobQueue, JobQueue } from "@sealant/jobs";
+import { Effect } from "effect";
 
 /**
  * Primary queue used for workspace build job orchestration.
@@ -22,8 +23,6 @@ export const workspaceBuildQueue = defineJobQueue(workspaceBuildQueueName, {
 /**
  * Ensures the workspace build queue (and its dead-letter queue) exists.
  */
-export const ensureWorkspaceBuildQueueTopology = async (databaseUrl: string) => {
-  const jobs = createJobQueueService(databaseUrl);
-
-  await jobs.ensureQueue(workspaceBuildQueue);
-};
+export const ensureWorkspaceBuildQueueTopology = Effect.flatMap(JobQueue, (jobs) =>
+  jobs.ensureQueue(workspaceBuildQueue),
+);

@@ -18,6 +18,7 @@ import {
 import { NonEmpty } from "@sealant/validators/schema";
 import { Effect, Result, Schema } from "effect";
 
+import { captureServices } from "../captured-services.js";
 import type { CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
   claimLeaseOwner,
@@ -190,7 +191,7 @@ export type CaptureDrainRepos =
 export const databaseCaptureDrainLedger = (
   options: DatabaseCaptureDrainLedgerOptions,
 ): Effect.Effect<CaptureDrainLedger, never, CaptureDrainRepos> =>
-  Effect.map(Effect.context<CaptureDrainRepos>(), (repos) =>
+  Effect.map(captureServices<CaptureDrainRepos>(), (repos) =>
     captureDrainLedgerFromRepo(
       {
         owner: options.owner,

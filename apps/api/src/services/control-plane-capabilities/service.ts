@@ -1,10 +1,11 @@
+import type { JobQueuePublishError } from "@sealant/jobs";
 import { type TraceCarrier } from "@sealant/observability";
 import {
   type PackageStandardizer,
   type RegistryClient,
   type WorkspaceStopReason,
 } from "@sealant/workspaces";
-import { Context } from "effect";
+import { Context, type Effect } from "effect";
 
 import type { WorkspaceBuildJobPublisher } from "../../lib/types.js";
 
@@ -32,7 +33,7 @@ export interface RunExecPublisher {
     readonly runId: string;
     /** The request's trace, which the run's execution continues (`currentTraceCarrier`). */
     readonly trace?: TraceCarrier | undefined;
-  }) => Promise<void>;
+  }) => Effect.Effect<void, JobQueuePublishError>;
 }
 
 export class RunExecPublisherService extends Context.Service<
@@ -48,7 +49,7 @@ export interface WorkspaceLifecyclePublisher {
     readonly stopReason: WorkspaceStopReason;
     /** The request's trace, which the stop continues (`currentTraceCarrier`). */
     readonly trace?: TraceCarrier | undefined;
-  }) => Promise<void>;
+  }) => Effect.Effect<void, JobQueuePublishError>;
 }
 
 export class WorkspaceLifecyclePublisherService extends Context.Service<
@@ -67,7 +68,7 @@ export interface BoatResourceLinkPublisher {
     readonly runId: string;
     /** The request's trace, which applying the link continues (`currentTraceCarrier`). */
     readonly trace?: TraceCarrier | undefined;
-  }) => Promise<void>;
+  }) => Effect.Effect<void, JobQueuePublishError>;
 }
 
 export class BoatResourceLinkPublisherService extends Context.Service<

@@ -2090,53 +2090,49 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
   const requestTrace = yield* currentTraceCarrier;
 
-  yield* Effect.tryPromise({
-    try: () =>
-      workspaceBuildJobPublisher.publishRequested({
-        jobId,
-        trace: requestTrace,
-      }),
-    catch: (cause) => buildJobPublishError(cause),
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        yield* Effect.all(
-          [
-            jobStates.markJobFailed({
-              id: jobId,
-              errorCode: "queue_publish_failed",
-              errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-            }),
-            workspaceAttempts.markAttemptFailed({
-              id: runId,
-            }),
-            // Only the queued workspace this attempt made: a stop or a restart since keeps its
-            // status.
-            workspaces.setWorkspaceStatus({
-              id: workspaceId,
-              status: "failed",
-              ifLatestRunId: runId,
-              ifStatusIn: ["queued"],
-            }),
-          ],
-          {
-            concurrency: "unbounded",
-          },
-        ).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-              cause,
+  yield* workspaceBuildJobPublisher
+    .publishRequested({ jobId, trace: requestTrace })
+    .pipe(Effect.mapError((cause) => buildJobPublishError(cause)))
+    .pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* Effect.all(
+            [
+              jobStates.markJobFailed({
+                id: jobId,
+                errorCode: "queue_publish_failed",
+                errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+              }),
+              workspaceAttempts.markAttemptFailed({
+                id: runId,
+              }),
+              // Only the queued workspace this attempt made: a stop or a restart since keeps its
+              // status.
+              workspaces.setWorkspaceStatus({
+                id: workspaceId,
+                status: "failed",
+                ifLatestRunId: runId,
+                ifStatusIn: ["queued"],
+              }),
+            ],
+            {
+              concurrency: "unbounded",
+            },
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
+                cause,
+              ),
             ),
-          ),
-        );
+          );
 
-        return yield* new WorkspaceBadGatewayError({
-          message: `Workspace ${workspaceId} was recorded but could not be queued.`,
-        });
-      }),
-    ),
-  );
+          return yield* new WorkspaceBadGatewayError({
+            message: `Workspace ${workspaceId} was recorded but could not be queued.`,
+          });
+        }),
+      ),
+    );
 
   return {
     ...acceptedWorkspaceResponse(workspaceId, workspaceName, {
@@ -3894,21 +3890,23 @@ export const stopWorkspace = Effect.fn("sealant.workspace.stop")(function* (inpu
 
   const publisher = yield* WorkspaceLifecyclePublisherService;
   const requestTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () =>
-      publisher.publishStopRequested({
-        workspaceId: workspace.id,
-        runId: latestRunId,
-        stopReason: "user",
-        trace: requestTrace,
-      }),
-    catch: (error) =>
-      // The intent is already recorded, so even on 502 the reaper converges the container;
-      // the error still surfaces because the broker being down is worth knowing about.
-      new WorkspaceBadGatewayError({
-        message: toErrorMessage(error, "Failed to enqueue the workspace stop."),
-      }),
-  });
+  yield* publisher
+    .publishStopRequested({
+      workspaceId: workspace.id,
+      runId: latestRunId,
+      stopReason: "user",
+      trace: requestTrace,
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          // The intent is already recorded, so even on 502 the reaper converges the container;
+          // the error still surfaces because the broker being down is worth knowing about.
+          new WorkspaceBadGatewayError({
+            message: toErrorMessage(error, "Failed to enqueue the workspace stop."),
+          }),
+      ),
+    );
 
   const response: StopWorkspaceResponse = {
     workspaceId: workspace.id,
@@ -4121,19 +4119,21 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   // Stop the old runtime first (idempotent in the worker even if it already stopped/failed).
   const lifecyclePublisher = yield* WorkspaceLifecyclePublisherService;
   const requestTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () =>
-      lifecyclePublisher.publishStopRequested({
-        workspaceId: workspace.id,
-        runId: previousRunId,
-        stopReason: "user",
-        trace: requestTrace,
-      }),
-    catch: (error) =>
-      new WorkspaceBadGatewayError({
-        message: toErrorMessage(error, "Failed to enqueue the workspace stop for restart."),
-      }),
-  });
+  yield* lifecyclePublisher
+    .publishStopRequested({
+      workspaceId: workspace.id,
+      runId: previousRunId,
+      stopReason: "user",
+      trace: requestTrace,
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkspaceBadGatewayError({
+            message: toErrorMessage(error, "Failed to enqueue the workspace stop for restart."),
+          }),
+      ),
+    );
 
   const runId = yield* randomId;
   const jobId = yield* randomId;
@@ -4190,43 +4190,43 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
   // The restart's stop half (above) and its new build share this request's trace.
   const buildTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () => workspaceBuildJobPublisher.publishRequested({ jobId, trace: buildTrace }),
-    catch: (cause) => buildJobPublishError(cause),
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        yield* Effect.all(
-          [
-            workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
-              id: jobId,
-              errorCode: "queue_publish_failed",
-              errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-            }),
-            workspaceAttempts.markAttemptFailed({ id: runId }),
-            workspaces.setWorkspaceStatus({
-              id: workspace.id,
-              status: "failed",
-              ifLatestRunId: runId,
-              ifStatusIn: ["queued"],
-            }),
-          ],
-          { concurrency: "unbounded" },
-        ).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
-              cause,
+  yield* workspaceBuildJobPublisher
+    .publishRequested({ jobId, trace: buildTrace })
+    .pipe(Effect.mapError((cause) => buildJobPublishError(cause)))
+    .pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          yield* Effect.all(
+            [
+              workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
+                id: jobId,
+                errorCode: "queue_publish_failed",
+                errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+              }),
+              workspaceAttempts.markAttemptFailed({ id: runId }),
+              workspaces.setWorkspaceStatus({
+                id: workspace.id,
+                status: "failed",
+                ifLatestRunId: runId,
+                ifStatusIn: ["queued"],
+              }),
+            ],
+            { concurrency: "unbounded" },
+          ).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
+                cause,
+              ),
             ),
-          ),
-        );
+          );
 
-        return yield* new WorkspaceBadGatewayError({
-          message: `Workspace ${workspace.id} restart was recorded but could not be queued.`,
-        });
-      }),
-    ),
-  );
+          return yield* new WorkspaceBadGatewayError({
+            message: `Workspace ${workspace.id} restart was recorded but could not be queued.`,
+          });
+        }),
+      ),
+    );
 
   const response: RestartWorkspaceResponse = {
     workspaceId: workspace.id,

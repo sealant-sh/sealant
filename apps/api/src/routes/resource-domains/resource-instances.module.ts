@@ -580,10 +580,9 @@ const announceBoatLink = (workspaceId: string) =>
     const publisher = yield* BoatResourceLinkPublisherService;
     const trace = yield* currentTraceCarrier;
     for (const runId of yield* repo.liveBoatRuns(workspaceId)) {
-      yield* Effect.tryPromise({
-        try: () => publisher.publishLinkChanged({ workspaceId, runId, trace }),
-        catch: (cause) => new BoatLinkAnnouncementError({ runId, cause }),
-      });
+      yield* publisher
+        .publishLinkChanged({ workspaceId, runId, trace })
+        .pipe(Effect.mapError((cause) => new BoatLinkAnnouncementError({ runId, cause })));
     }
   }).pipe(
     Effect.catch(() =>

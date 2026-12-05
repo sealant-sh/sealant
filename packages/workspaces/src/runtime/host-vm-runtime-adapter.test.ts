@@ -1,7 +1,7 @@
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
-import { Effect } from "effect";
+import { Effect, Fiber } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { testControlChannel } from "./control-channel.fixture.js";
@@ -442,6 +442,19 @@ describe("HostVmRuntimeAdapter · staged secrets (review R1)", () => {
     // Kept for its work, and its secrets are not.
     expect(await exists(joinPath(h.dataDir, name, "data.img"))).toBe(true);
     expect(await exists(joinPath(h.controlDir, name, "boot-env.json"))).toBe(false);
+  });
+
+  it("leaves no boot-env.json behind a launch interrupted while its VM boots", async () => {
+    const h = await make();
+    const name = "sealant-vm-run-golden-4";
+    const bootEnv = joinPath(h.controlDir, name, "boot-env.json");
+    h.neverReady = true;
+    const launch = Effect.runFork(h.runtimeAdapter.launch(onHostVm(cases.capture)));
+    // The runner started on the staged secrets, and the launch now waits for its daemon.
+    await expect.poll(() => h.stagedAtRun.length, { timeout: 5_000, interval: 10 }).toBe(1);
+    expect(await exists(bootEnv)).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(launch));
+    expect(await exists(bootEnv)).toBe(false);
   });
 
   it("takes the capture token back off disk when a recovery runner never starts", async () => {

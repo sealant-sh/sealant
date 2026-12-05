@@ -1,37 +1,52 @@
 /**
- * Round-trips a message through pg-boss against a real Postgres. Gated on
- * SEALANT_JOBS_TEST_DATABASE_URL so the unit suite stays hermetic:
- *
- *   docker run -d --rm --name jobs-pg -p 127.0.0.1:55432:5432 -e POSTGRES_PASSWORD=jobs \
- *     -e POSTGRES_USER=jobs -e POSTGRES_DB=jobs postgres:17-alpine
- *   SEALANT_JOBS_TEST_DATABASE_URL=postgresql://jobs:jobs@127.0.0.1:55432/jobs pnpm vitest run
+ * Round-trips messages through pg-boss against a real Postgres. Gated on
+ * SEALANT_JOBS_TEST_DATABASE_URL so the unit suite stays hermetic (`pnpm verify db database` sets
+ * it).
  */
-import { Effect, Option, Schema, type Tracer } from "effect";
+import { Context, Effect, Exit, Layer, Option, Redacted, Schema, Scope, type Tracer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { closeJobQueueSingleton, getJobQueueSingleton } from "../singleton.js";
-import { defineJobQueue } from "../topology.js";
-import { createJobQueueService } from "./layer.js";
+import * as JobQueueLayer from "./layer.js";
+import { type ConsumeJobsOptions, JobQueue, type PublishJobInput } from "./service.js";
+import { defineJobQueue } from "./topology.js";
 
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
 const decodeIdMessage = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));
 
 describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
-  const url = databaseUrl ?? "";
   const suffix = Date.now().toString(36);
+  const scope = Effect.runSync(Scope.make());
+  const queue = Effect.runPromise(
+    Layer.buildWithScope(
+      JobQueueLayer.layer({ databaseUrl: Redacted.make(databaseUrl ?? "") }),
+      scope,
+    ).pipe(Effect.map((context) => Context.get(context, JobQueue))),
+  );
+  /** The suite's queue, in the shapes the tests below call it with. */
+  const jobs = {
+    publishJson: async (input: PublishJobInput) => Effect.runPromise((await queue).publish(input)),
+    /** A consumer held in a scope of its own, which `cancel` closes. */
+    consumeJson: <TMessage>(options: ConsumeJobsOptions<TMessage, never>) =>
+      Effect.gen(function* () {
+        const consumer = yield* Scope.make();
+        const jobQueue = yield* Effect.promise(() => queue);
+        yield* jobQueue.consume(options).pipe(Scope.provide(consumer));
+        return { cancel: () => Effect.runPromise(Scope.close(consumer, Exit.void)) };
+      }),
+  };
+  const bossOf = async () => Effect.runPromise((await queue).boss);
 
   afterAll(async () => {
-    await closeJobQueueSingleton();
+    await Effect.runPromise(Scope.close(scope, Exit.void));
   });
 
   it("delivers a published message to a consumer and completes it", async () => {
     const queue = defineJobQueue(`test-roundtrip-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
     const received: Array<{ readonly id: string }> = [];
     const { promise: delivered, resolve: resolveDelivered } = Promise.withResolvers<void>();
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly id: string }, never>({
+      jobs.consumeJson<{ readonly id: string }>({
         queue,
         parseMessage: decodeIdMessage,
         onMessage: ({ message }) =>
@@ -52,14 +67,13 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     expect(latencyMs).toBeLessThan(1000);
 
     await consumer.cancel();
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     const [completed] = await boss.findJobs(queue.name);
     expect(completed?.state).toBe("completed");
   });
 
   it("continues the sender's trace in the delivery's span, and parses the message without it", async () => {
     const queue = defineJobQueue(`test-trace-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
     const traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
     const senderSpanId = "00f067aa0ba902b7";
     const parsed: unknown[] = [];
@@ -67,7 +81,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
       Promise.withResolvers<Tracer.AnySpan>();
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly id: string }, never>({
+      jobs.consumeJson<{ readonly id: string }>({
         queue,
         parseMessage: (input) => {
           parsed.push(input);
@@ -98,13 +112,12 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
 
   it("delivers two messages that share one wake-up without waiting out pg-boss's NOTIFY backstop", async () => {
     const queue = defineJobQueue(`test-shared-wakeup-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     let handled = 0;
     const { promise: bothHandled, resolve: resolveBoth } = Promise.withResolvers<void>();
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly n: number }, never>({
+      jobs.consumeJson<{ readonly n: number }>({
         queue,
         parseMessage: Schema.decodeUnknownSync(Schema.Struct({ n: Schema.Number })),
         onMessage: () =>
@@ -137,12 +150,11 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
 
   it("dead-letters a delivery whose handler throws, without retrying it", async () => {
     const queue = defineJobQueue(`test-dlq-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
     let attempts = 0;
     const { promise: failed, resolve: resolveFailed } = Promise.withResolvers<void>();
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly id: string }, never>({
+      jobs.consumeJson<{ readonly id: string }>({
         queue,
         parseMessage: decodeIdMessage,
         onMessage: () =>
@@ -157,7 +169,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     await jobs.publishJson({ queue, message: { id: "two" } });
     await failed;
     // Give pg-boss a moment to settle the failure and copy it to the DLQ.
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     let dlq: Array<{ readonly data: { readonly id: string } }> = [];
     for (let i = 0; i < 50 && dlq.length === 0; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -171,14 +183,13 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
 
   it("records a failure whose error carries a bigint", async () => {
     const queue = defineJobQueue(`test-bigint-failure-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     const bossErrors: unknown[] = [];
     const onError = (error: unknown) => bossErrors.push(error);
     boss.on("error", onError);
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly id: string }, never>({
+      jobs.consumeJson<{ readonly id: string }>({
         queue,
         parseMessage: decodeIdMessage,
         onMessage: () =>
@@ -211,8 +222,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
       activeTimeoutSeconds: 60,
       collapseWaiting: true,
     });
-    const jobs = createJobQueueService(url);
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     const waiting = async (key: string) =>
       (await boss.findJobs<{ readonly key: string }>(queue.name)).filter(
         (job) => job.state === "created" && job.data.key === key,
@@ -234,7 +244,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     // is exactly what was published. (With a second slot free, a new message for the held key is
     // taken at once and no longer waits, which is correct and made this assertion a race.)
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly key: string }, never>({
+      jobs.consumeJson<{ readonly key: string }>({
         queue,
         concurrency: 1,
         parseMessage: Schema.decodeUnknownSync(Schema.Struct({ key: Schema.String })),
@@ -270,13 +280,12 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
 
   it("keeps no row of a delivery taken with deleteOnPickup, whether it succeeds or fails", async () => {
     const queue = defineJobQueue(`test-delete-on-pickup-${suffix}`, { activeTimeoutSeconds: 60 });
-    const jobs = createJobQueueService(url);
     const secret = `ghp_${suffix}SecretLookingArgument0123456789`;
     let handled = 0;
     const { promise: bothHandled, resolve: resolveBoth } = Promise.withResolvers<void>();
 
     const consumer = await Effect.runPromise(
-      jobs.consumeJson<{ readonly args: readonly string[] }, never>({
+      jobs.consumeJson<{ readonly args: readonly string[] }>({
         queue,
         deleteOnPickup: true,
         parseMessage: Schema.decodeUnknownSync(
@@ -298,7 +307,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     // no row) before it returns.
     await consumer.cancel();
 
-    const { boss } = await getJobQueueSingleton(url);
+    const boss = await bossOf();
     expect(handled).toBe(2);
     expect(await boss.findJobs(queue.name)).toEqual([]);
     expect(await boss.findJobs(queue.deadLetterQueueName)).toEqual([]);

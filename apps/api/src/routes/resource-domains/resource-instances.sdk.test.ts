@@ -20,18 +20,17 @@ import {
   ResourceDomainRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
+import { JobQueue, JobQueueLayer, JobQueuePublishError } from "@sealant/jobs";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
   boatResourceLinkQueue,
-  closeJobQueueSingleton,
-  getJobQueueSingleton,
   publishBoatResourceLinkChanged,
   type ReachAttachment,
   type ResourceExecCommand,
   type ResourceRuntime,
 } from "@sealant/workspaces";
-import { Effect, Layer, Schema, Tracer } from "effect";
+import { Context, Effect, Exit, Layer, Redacted, Schema, Scope, Tracer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -154,16 +153,37 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   /** `told`, by the run each message names. */
   const toldRuns = () => told.map(({ workspaceId, runId }) => ({ workspaceId, runId }));
   let queueDown = false;
+  /** The real queue every message is also sent to, released after the suite. */
+  const queueScope = Effect.runSync(Scope.make());
+  const queue = Effect.runPromise(
+    Layer.buildWithScope(
+      JobQueueLayer.layer({ databaseUrl: Redacted.make(DATABASE_URL ?? "") }),
+      queueScope,
+    ).pipe(Effect.map((context) => Context.get(context, JobQueue))),
+  );
+  const bossOf = async () => Effect.runPromise((await queue).boss);
   const publisher = Layer.succeed(BoatResourceLinkPublisherService, {
-    publishLinkChanged: async (input) => {
-      if (queueDown) throw new Error("the job queue is down");
-      told.push(input);
-      await publishBoatResourceLinkChanged(DATABASE_URL ?? "", input);
-    },
+    publishLinkChanged: (input) =>
+      queueDown
+        ? Effect.fail(
+            new JobQueuePublishError({
+              queue: boatResourceLinkQueue.name,
+              message: "the job queue is down",
+              cause: new Error("the job queue is down"),
+            }),
+          )
+        : Effect.promise(() => queue).pipe(
+            Effect.flatMap((jobs) => {
+              told.push(input);
+              return publishBoatResourceLinkChanged(input).pipe(
+                Effect.provideService(JobQueue, jobs),
+              );
+            }),
+          ),
   });
   /** The messages waiting in the queue for one run. */
   const waiting = async (runId: string) => {
-    const { boss } = await getJobQueueSingleton(DATABASE_URL ?? "");
+    const boss = await bossOf();
     return (await boss.findJobs<{ readonly runId: string }>(boatResourceLinkQueue.name))
       .filter((job) => job.state === "created" && job.data.runId === runId)
       .map((job) => job.data);
@@ -213,7 +233,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   afterAll(async () => {
     for (const client of clients) await client.close();
     for (const api of apis) await api.close();
-    await closeJobQueueSingleton();
+    await Effect.runPromise(Scope.close(queueScope, Exit.void));
   });
 
   const newScope = async () =>
@@ -340,7 +360,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
     expect(told).toHaveLength(4);
     expect(toldRuns().at(-1)).toEqual({ workspaceId, runId });
     expect(await waiting(runId)).toEqual([expect.objectContaining(message)]);
-    const { boss } = await getJobQueueSingleton(DATABASE_URL ?? "");
+    const boss = await bossOf();
     for (const job of await boss.findJobs<{ readonly runId: string }>(boatResourceLinkQueue.name))
       if (job.data.runId === runId) await boss.deleteJob(boatResourceLinkQueue.name, job.id);
   });

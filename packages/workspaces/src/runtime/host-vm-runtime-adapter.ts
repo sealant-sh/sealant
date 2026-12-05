@@ -1047,37 +1047,34 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         bootEnvPath,
         state,
       }).pipe(
+        // However the launch ends (ready, failed, or interrupted while the VM boots), its secrets
+        // never stay on disk: a runner that boots later reads none, and a kept executor is
+        // recovered from the secret-free template.
+        Effect.ensuring(adapterTry(() => rm(bootEnvPath, { force: true })).pipe(Effect.ignore)),
         Effect.catch((error) =>
-          // Whatever failed, the launch's secrets never stay on disk: a runner that boots later
-          // reads none, and a kept executor is recovered from the secret-free template.
-          adapterTry(() => rm(bootEnvPath, { force: true })).pipe(
-            Effect.ignore,
-            Effect.andThen(
-              failLaunch({
-                blueprint: parsed.blueprint,
-                identity: state.executor === undefined ? undefined : identity,
-                runtime: state.executor?.ended === true ? "exited" : "running",
-                error,
-                cleanup: Effect.gen({ self: this }, function* () {
-                  const owned = state.owned;
-                  if (owned.container)
-                    yield* adapterTry(() => this.#run("docker", ["rm", "-f", name])).pipe(
-                      Effect.ignore,
-                    );
-                  if (owned.proxy) yield* egressProxy.proxies.remove(name).pipe(Effect.ignore);
-                  // The caller's sockets stay bound for the next launch of this executor.
-                  if (owned.disk) {
-                    yield* adapterTry(() =>
-                      this.#storage.removeExecutor(name, {
-                        controlScope: scope,
-                        keepCallerSockets: true,
-                      }),
-                    ).pipe(Effect.ignore);
-                  }
-                }),
-              }),
-            ),
-          ),
+          failLaunch({
+            blueprint: parsed.blueprint,
+            identity: state.executor === undefined ? undefined : identity,
+            runtime: state.executor?.ended === true ? "exited" : "running",
+            error,
+            cleanup: Effect.gen({ self: this }, function* () {
+              const owned = state.owned;
+              if (owned.container)
+                yield* adapterTry(() => this.#run("docker", ["rm", "-f", name])).pipe(
+                  Effect.ignore,
+                );
+              if (owned.proxy) yield* egressProxy.proxies.remove(name).pipe(Effect.ignore);
+              // The caller's sockets stay bound for the next launch of this executor.
+              if (owned.disk) {
+                yield* adapterTry(() =>
+                  this.#storage.removeExecutor(name, {
+                    controlScope: scope,
+                    keepCallerSockets: true,
+                  }),
+                ).pipe(Effect.ignore);
+              }
+            }),
+          }),
         ),
       );
     });
@@ -1196,18 +1193,22 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
           ...flags,
         };
         const dockerService = parsed.blueprint.tooling.services?.docker?.enabled === true;
-        yield* adapterTry(() =>
-          this.#startNormalRunner(parsed, {
-            name,
-            scope,
-            runId,
-            digest,
-            base,
-            egress,
-            dockerService,
-            executorCaPem: proxy.caCertPem,
-            owned,
-          }),
+        // Staging writes the boot's secrets and does not stop when interrupted, so it runs to the
+        // end before an interruption lands: the launch's `ensuring` then removes what it wrote.
+        yield* Effect.uninterruptible(
+          adapterTry(() =>
+            this.#startNormalRunner(parsed, {
+              name,
+              scope,
+              runId,
+              digest,
+              base,
+              egress,
+              dockerService,
+              executorCaPem: proxy.caCertPem,
+              owned,
+            }),
+          ),
         );
       }
       state.executor = { ended: false };

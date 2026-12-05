@@ -1,4 +1,4 @@
-import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
+import { defineJobQueue, JobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
 /**
  * The Boat resource-link queue. A Boat run reaches its project's resources through a gateway that
  * only the worker configures, so a link the API writes changes nothing a session can reach until
@@ -8,7 +8,7 @@ import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } f
  * link, so a message that is lost, dropped or failed costs a short delay and nothing else.
  */
 import type { TraceCarrier } from "@sealant/observability";
-import type { Effect } from "effect";
+import { Effect } from "effect";
 
 export const boatResourceLinkQueueName = "boat-resource-links";
 
@@ -53,42 +53,36 @@ export const parseBoatResourceLinkChangedMessage = (
 };
 
 /** Publishes "this run's link changed" (called by the API's link and domain-archive routes). */
-export const publishBoatResourceLinkChanged = async (
-  databaseUrl: string,
+export const publishBoatResourceLinkChanged = (
   input: { readonly workspaceId: string; readonly runId: string },
   /** The sender's trace, which applying the link continues. */
   trace?: TraceCarrier,
-): Promise<void> => {
+) => {
   const message: BoatResourceLinkChangedMessage = {
     kind: boatResourceLinkChangedMessageKind,
     workspaceId: input.workspaceId,
     runId: input.runId,
   };
-  const jobs = createJobQueueService(databaseUrl);
-  await jobs.publishJson({
-    queue: boatResourceLinkQueue,
-    message,
-    collapseKey: input.runId,
-    trace,
-  });
+  return Effect.flatMap(JobQueue, (jobs) =>
+    jobs.publish({ queue: boatResourceLinkQueue, message, collapseKey: input.runId, trace }),
+  );
 };
 
 export type BoatResourceLinkConsumerMessage =
   JobQueueConsumerMessage<BoatResourceLinkChangedMessage>;
 
 export interface ConsumeBoatResourceLinkJobsOptions<R> {
-  readonly databaseUrl: string;
   readonly concurrency?: number;
   /** Failing fails the delivery (dead-lettered, never retried); the sweep still applies the link. */
   readonly onMessage: (message: BoatResourceLinkConsumerMessage) => Effect.Effect<void, unknown, R>;
 }
 
-export const consumeBoatResourceLinkJobs = <R>(options: ConsumeBoatResourceLinkJobsOptions<R>) => {
-  const jobs = createJobQueueService(options.databaseUrl);
-  return jobs.consumeJson({
-    queue: boatResourceLinkQueue,
-    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-    parseMessage: parseBoatResourceLinkChangedMessage,
-    onMessage: options.onMessage,
-  });
-};
+export const consumeBoatResourceLinkJobs = <R>(options: ConsumeBoatResourceLinkJobsOptions<R>) =>
+  Effect.flatMap(JobQueue, (jobs) =>
+    jobs.consume({
+      queue: boatResourceLinkQueue,
+      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      parseMessage: parseBoatResourceLinkChangedMessage,
+      onMessage: options.onMessage,
+    }),
+  );

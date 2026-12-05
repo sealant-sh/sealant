@@ -19,12 +19,7 @@ import {
   SealantDB,
   WorkspaceEgressRepo,
 } from "@sealant/db";
-import {
-  consumeScoped,
-  type JobQueue,
-  type JobQueueConsumer,
-  type JobQueueConsumerStartError,
-} from "@sealant/jobs";
+import { JobQueue, type JobQueueConsumerStartError } from "@sealant/jobs";
 import { logFailure } from "@sealant/observability";
 import { deleteExpiredRunRecords } from "@sealant/telemetry";
 import {
@@ -60,6 +55,7 @@ import {
   workspaceBuildJobRequestedMessageKind,
   runtimeCallError,
 } from "@sealant/workspaces";
+import { captureServices } from "@sealant/workspaces";
 import {
   Clock,
   Duration,
@@ -69,6 +65,7 @@ import {
   Option,
   Queue,
   Schedule,
+  type Scope,
   Semaphore,
 } from "effect";
 
@@ -190,22 +187,19 @@ type ConsumerRequirements =
  * on the domain rows by the handlers themselves.
  */
 const consumerLayer = <R>(
-  queue: string,
   start: Effect.Effect<
-    Effect.Effect<JobQueueConsumer, JobQueueConsumerStartError, WorkerServices>,
+    Effect.Effect<void, JobQueueConsumerStartError, WorkerServices | JobQueue | Scope.Scope>,
     never,
     R
   >,
 ): Layer.Layer<never, JobQueueConsumerStartError, R | WorkerServices | JobQueue> =>
-  Layer.effectDiscard(Effect.flatMap(start, (consume) => consumeScoped(queue, consume)));
+  Layer.effectDiscard(Effect.flatten(start));
 
 const BuildConsumer = consumerLayer(
-  "workspace-build",
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
     const options = yield* buildOptions;
     return consumeWorkspaceBuildJobs({
-      databaseUrl: env.DATABASE_URL,
       concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
       onMessage: ({ message, span }) =>
         processWorkspaceBuildJobEffect({
@@ -230,13 +224,11 @@ const BuildConsumer = consumerLayer(
 // exec framing) or for dotfiles, then wakes a worker here; an older API's whole-command messages
 // are drained too.
 const RunExecConsumer = consumerLayer(
-  "run-exec",
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
     const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
     const { targetOptions } = yield* WorkspaceTargets;
     return consumeRunExecJobs({
-      databaseUrl: env.DATABASE_URL,
       concurrency: env.RUN_EXEC_QUEUE_CONCURRENCY,
       onWakeUp: ({ message, span }) =>
         processRunExecDispatchEffect({
@@ -280,12 +272,10 @@ const RunExecConsumer = consumerLayer(
 // container via the runtime adapter and record the terminal "stopped" state. Runtime mutations stay
 // in the worker so the API never needs a Docker socket.
 const LifecycleConsumer = consumerLayer(
-  "workspace-lifecycle",
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
     const stops = yield* WorkspaceStops;
     return consumeWorkspaceLifecycleJobs({
-      databaseUrl: env.DATABASE_URL,
       concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
       onMessage: ({ message, span }) =>
         boundLifecycleStop(
@@ -337,10 +327,8 @@ const BoatLinkConsumer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerR
       return applyLink === undefined
         ? Layer.empty
         : consumerLayer(
-            "boat-resource-link",
-            Effect.map(WorkerSettings, (env) =>
+            Effect.sync(() =>
               consumeBoatResourceLinkJobs({
-                databaseUrl: env.DATABASE_URL,
                 concurrency: BOAT_RESOURCE_PASS.linkJobs,
                 onMessage: ({ message }) =>
                   fromEffect("boat_resource_link", applyLink(message.runId)).pipe(
@@ -416,7 +404,8 @@ type SweepRequirements =
   | WorkerSettings
   | WorkerCredentialCipher
   | SealantDB
-  | WorkerServices;
+  | WorkerServices
+  | JobQueue;
 
 /** The sweeps every workspace worker runs, whatever its runtimes. */
 const RuntimeSweeps = Layer.effectDiscard(
@@ -425,6 +414,10 @@ const RuntimeSweeps = Layer.effectDiscard(
     const runtimes = yield* WorkspaceRuntimes;
     const { drainTargetOptions } = yield* WorkspaceTargets;
     const drain = (yield* WorkspaceStops).captureDrain;
+    // The redrive and the wake-ups below are callbacks the reapers run on their own services.
+    const jobs = yield* JobQueue;
+    const onQueue = <A, E>(effect: Effect.Effect<A, E, JobQueue>) =>
+      Effect.provideService(effect, JobQueue, jobs);
     const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
     const options = yield* buildOptions;
     const lifecycle = {
@@ -450,11 +443,14 @@ const RuntimeSweeps = Layer.effectDiscard(
       reapStaleWorkspaceBuildJobsEffect({
         ...options,
         redrive: (jobId) =>
-          fromPromise("build_job_redrive", () =>
-            publishWorkspaceBuildJobRequested(env.DATABASE_URL, {
-              kind: workspaceBuildJobRequestedMessageKind,
-              jobId,
-            }),
+          fromEffect(
+            "build_job_redrive",
+            onQueue(
+              publishWorkspaceBuildJobRequested({
+                kind: workspaceBuildJobRequestedMessageKind,
+                jobId,
+              }),
+            ),
           ),
       }),
     );
@@ -467,9 +463,7 @@ const RuntimeSweeps = Layer.effectDiscard(
       { every: STRANDED_RUN_REAPER_INTERVAL },
       reapStrandedRunsEffect({
         wake: (runId, trace) =>
-          fromPromise("stranded_run_wake", () =>
-            publishRunExecWakeUp(env.DATABASE_URL, runId, trace),
-          ),
+          fromEffect("stranded_run_wake", onQueue(publishRunExecWakeUp(runId, trace))),
       }).pipe(
         Effect.tap((report) =>
           report.workerLost + report.woken + report.neverClaimed > 0
@@ -704,7 +698,7 @@ const RetentionSweeps = Layer.effectDiscard(
         every: RUN_EXEC_JOB_SWEEP_INTERVAL,
         firstAfter: RUN_EXEC_JOB_SWEEP_BOOT_DELAY,
       },
-      fromPromise("run_exec_job_rows", () => sweepRunExecJobRows(env.DATABASE_URL)).pipe(
+      fromEffect("run_exec_job_rows", sweepRunExecJobRows).pipe(
         Effect.tap((deleted) =>
           deleted > 0
             ? Effect.logInfo("Run-exec job sweep").pipe(Effect.annotateLogs({ deleted }))
@@ -846,7 +840,7 @@ const BoatSweeps = Layer.effectDiscard(
     const accountRemovals = Option.getOrUndefined(yield* BoatAccountRemovals);
     const reaper = Option.getOrUndefined(yield* BoatImageReaper);
     // Boat's convergence calls back into the shared stop, on the root's services.
-    const workerServices = yield* Effect.context<WorkerServices>();
+    const workerServices = yield* captureServices<WorkerServices>();
 
     // What this worker does for Boat, written at start (before the first consumer takes a job,
     // since this layer is built beside them) and every minute after: the API answers "can this

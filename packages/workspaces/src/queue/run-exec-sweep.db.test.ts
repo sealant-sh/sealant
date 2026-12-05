@@ -7,7 +7,8 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { closeJobQueueSingleton, getJobQueueSingleton, jobQueueSchemaName } from "@sealant/jobs";
+import { JobQueue, JobQueueLayer, jobQueueSchemaName } from "@sealant/jobs";
+import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 import {
@@ -20,17 +21,29 @@ import {
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
 
 describe.skipIf(databaseUrl === undefined)("the run-exec job sweep (pg-boss)", () => {
-  const url = databaseUrl!;
+  const scope = Effect.runSync(Scope.make());
+  const built = Effect.runPromise(
+    Layer.buildWithScope(
+      JobQueueLayer.layer({ databaseUrl: Redacted.make(databaseUrl ?? "") }),
+      scope,
+    ),
+  );
+  const run = async <A, E>(effect: Effect.Effect<A, E, JobQueue>) =>
+    Effect.runPromise(effect.pipe(Effect.provideContext(await built)));
 
   afterAll(async () => {
-    await closeJobQueueSingleton();
+    await Effect.runPromise(Scope.close(scope, Exit.void));
   });
 
   it("deletes finished, dead-lettered and stale active jobs, and keeps jobs not yet taken", async () => {
-    const singleton = await getJobQueueSingleton(url);
-    await singleton.ensureQueue(runExecQueue);
-    await singleton.ensureQueue(runExecAsUserQueue);
-    const { boss } = singleton;
+    const boss = await run(
+      Effect.gen(function* () {
+        const jobs = yield* JobQueue;
+        yield* jobs.ensureQueue(runExecQueue);
+        yield* jobs.ensureQueue(runExecAsUserQueue);
+        return yield* jobs.boss;
+      }),
+    );
     const tag = randomUUID();
     const send = async (queue: string, label: string) => {
       const id = await boss.send(queue, { runId: `run_${label}_${tag}`, secret: `argv-${tag}` });
@@ -59,7 +72,7 @@ describe.skipIf(databaseUrl === undefined)("the run-exec job sweep (pg-boss)", (
     await setState(staleActive, "active", 30);
     await setState(freshActive, "active", 1);
 
-    expect(await sweepRunExecJobRows(url)).toBeGreaterThanOrEqual(5);
+    expect(await run(sweepRunExecJobRows)).toBeGreaterThanOrEqual(5);
 
     const left = await db.executeSql(
       `SELECT id FROM ${jobQueueSchemaName}.job WHERE data->>'secret' = $1`,
