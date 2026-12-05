@@ -140,13 +140,17 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
   it("answers busy, retryably, when another write holds the home past the wait", async () => {
     const runId = await launch("ready");
     const home = "/home/m4busy000";
-    const quick = WorkspaceCredentialHomeRepoLive.pipe(
-      Layer.provide([
-        Layer.succeed(SealantDB, db),
-        ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ SEALANT_CREDENTIAL_HOME_LOCK_TIMEOUT_MS: 200 }),
-        ),
-      ]),
+    // Fresh on purpose: `run` already built the repository with the production wait, and a
+    // provide nested in it would reuse that instance instead of building one with this wait.
+    const quick = Layer.fresh(
+      WorkspaceCredentialHomeRepoLive.pipe(
+        Layer.provide([
+          Layer.succeed(SealantDB, db),
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({ SEALANT_CREDENTIAL_HOME_LOCK_TIMEOUT_MS: 200 }),
+          ),
+        ]),
+      ),
     );
     const outcome = await run(
       Effect.gen(function* () {
