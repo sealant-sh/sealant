@@ -4,7 +4,6 @@ import { credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
   SealantDB,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
   schema,
@@ -18,6 +17,10 @@ import {
   NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationRetentionRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -261,7 +264,10 @@ const test = async (
       NativePublicationConsumerRepoLayer.layer,
       NativePublicationRetentionRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
     );
     const Test = Layer.mergeAll(
       boatVmLayerNoDeps.pipe(Layer.provide(boatExecutionLayer)),

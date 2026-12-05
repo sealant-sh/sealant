@@ -18,10 +18,16 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   workspaceRuntimeInstances,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -65,7 +71,10 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
   const repos = () =>
     Layer.mergeAll(
       WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
       WorkspaceAttemptRepoLive,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
 
@@ -73,7 +82,12 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     effect: Effect.Effect<
       A,
       E,
-      WorkspaceRuntimeInstanceRepo | WorkspaceCaptureDrainRepo | WorkspaceAttemptRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceCaptureDrainRepo
+      | WorkspaceCaptureObservationRepo
+      | WorkspaceCaptureDeletionRepo
+      | WorkspaceCaptureRecoveryRepo
+      | WorkspaceAttemptRepo
     >,
   ) => Effect.runPromise(effect.pipe(Effect.provide(repos())));
 
@@ -197,7 +211,7 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     const state = await run(
       Effect.gen(function* () {
         const instances = yield* WorkspaceRuntimeInstanceRepo;
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* WorkspaceCaptureRecoveryRepo;
         return {
           rows: yield* instances.listRuntimeInstancesByRunIds([lost, ended, live, legacy]),
           retainedLaunches: (yield* instances.listRetainedLaunches()).map((row) => row.runId),

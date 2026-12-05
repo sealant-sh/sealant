@@ -62,6 +62,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceCaptureDrain,
   type WorkspaceRuntimeInstance,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
@@ -879,7 +880,7 @@ const driveOne = (
       );
     }
     if (instance.status === "failed" && instance.errorCode !== LAUNCH_RETAINED_ERROR_CODE) {
-      const drains = yield* WorkspaceCaptureDrainRepo;
+      const drains = yield* WorkspaceCaptureRecoveryRepo;
       const due = yield* drains.requestRecovery(instance.runId);
       if (due === undefined) {
         return "not-driven" as const;

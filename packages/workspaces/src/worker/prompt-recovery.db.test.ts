@@ -20,9 +20,15 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -57,7 +63,12 @@ describe.skipIf(DATABASE_URL === undefined)(
       effect: Effect.Effect<
         A,
         E,
-        WorkspaceRuntimeInstanceRepo | WorkspaceCaptureDrainRepo | WorkspaceAttemptRepo
+        | WorkspaceRuntimeInstanceRepo
+        | WorkspaceCaptureDrainRepo
+        | WorkspaceCaptureObservationRepo
+        | WorkspaceCaptureDeletionRepo
+        | WorkspaceCaptureRecoveryRepo
+        | WorkspaceAttemptRepo
       >,
     ) =>
       Effect.runPromise(
@@ -65,7 +76,10 @@ describe.skipIf(DATABASE_URL === undefined)(
           Effect.provide(
             Layer.mergeAll(
               WorkspaceRuntimeInstanceRepoLive,
-              WorkspaceCaptureDrainRepoLive,
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
               WorkspaceAttemptRepoLive,
             ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
           ),

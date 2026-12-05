@@ -8,7 +8,6 @@ import {
   BoatRunRepo,
   NativePublicationRepo,
   SealantDB,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
   createBoatWalletOf,
   type BoatCreateWallet,
@@ -30,6 +29,10 @@ import {
   NativePublicationRetentionRepo,
   NativePublicationConsumerRepo,
   NativePublicationConsumerRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -303,7 +306,10 @@ const AssemblyRepos = Layer.mergeAll(
   NativePublicationRepoLayer.layer,
   NativePublicationConsumerRepoLayer.layer,
   NativePublicationRetentionRepoLayer.layer,
-  WorkspaceCaptureDrainRepoLive,
+  WorkspaceCaptureDrainRepoLayer.layer,
+  WorkspaceCaptureObservationRepoLayer.layer,
+  WorkspaceCaptureDeletionRepoLayer.layer,
+  WorkspaceCaptureRecoveryRepoLayer.layer,
   WorkspaceRuntimeInstanceRepoLive,
 );
 

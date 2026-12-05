@@ -14,7 +14,6 @@ import {
   DatabaseTransactionLive,
   LAUNCH_RETAINED_ERROR_CODE,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   boatTunnelRepoLayer,
   ResourceInstanceRepo,
   NativePublicationRepo,
@@ -46,6 +45,17 @@ import {
   ResourceNetworkRepoLayer,
   ResourceLinkRepo,
   ResourceNetworkRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -190,6 +200,27 @@ import {
 } from "./removal.js";
 import { BoatTunnelCarrier, type BoatTunnelCarrierInput } from "./tunnel-carrier.js";
 import { BoatAllocationError, BoatVm, boatVmLayer, boatVmLayerNoDeps } from "./vm.js";
+
+/** The 4 repositories that replaced `WorkspaceCaptureDrainRepo`, as one handle for the tests below. */
+type CaptureLedger = WorkspaceCaptureDrainRepoService &
+  WorkspaceCaptureObservationRepoService &
+  WorkspaceCaptureDeletionRepoService &
+  WorkspaceCaptureRecoveryRepoService;
+const CaptureLedger: Effect.Effect<
+  CaptureLedger,
+  never,
+  | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
+  | WorkspaceCaptureDeletionRepo
+  | WorkspaceCaptureRecoveryRepo
+> = Effect.gen(function* () {
+  return {
+    ...(yield* WorkspaceCaptureDrainRepo),
+    ...(yield* WorkspaceCaptureObservationRepo),
+    ...(yield* WorkspaceCaptureDeletionRepo),
+    ...(yield* WorkspaceCaptureRecoveryRepo),
+  };
+});
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -345,7 +376,7 @@ const sharedPaths = (input: {
   readonly vm: BoatVm["Service"];
   readonly convergence: BoatConvergence["Service"];
   readonly control: BoatControlMaterial["Service"];
-  readonly canonical: WorkspaceCaptureDrainRepo["Service"];
+  readonly canonical: CaptureLedger;
   readonly runtimes: WorkspaceRuntimeInstanceRepo["Service"];
 }) =>
   Effect.gen(function* () {
@@ -451,7 +482,10 @@ const sharedPaths = (input: {
       Layer.mergeAll(
         WorkspaceRepoLive,
         WorkspaceAttemptRepoLive,
-        WorkspaceCaptureDrainRepoLive,
+        WorkspaceCaptureDrainRepoLayer.layer,
+        WorkspaceCaptureObservationRepoLayer.layer,
+        WorkspaceCaptureDeletionRepoLayer.layer,
+        WorkspaceCaptureRecoveryRepoLayer.layer,
         ConnectedAccountRepoLayer.layer,
         ConnectedAccountSyncRepoLayer.layer,
         ConnectedAccountBindingRepoLayer.layer,
@@ -572,7 +606,7 @@ const test = async (
     executor: BoatExecution["Service"];
     resourceOwner: BoatResources["Service"];
     readiness: BoatReadiness["Service"];
-    canonical: WorkspaceCaptureDrainRepo["Service"];
+    canonical: CaptureLedger;
     /**
      * The worker's shared paths over this run's fixtures, with the Boat adapter: the shared stop,
      * the recovery sweep, the exit reconciler and Boat's convergence sweep, and the daemon they
@@ -640,7 +674,10 @@ const test = async (
       BoatRunDeletionRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
       boatTunnelRepoLayer,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
     ).pipe(Layer.provideMerge(DBLayer));
     await Effect.runPromise(
       Effect.gen(function* () {
@@ -653,7 +690,7 @@ const test = async (
         const deletions = yield* BoatRunDeletionRepo;
         const runtimes = yield* WorkspaceRuntimeInstanceRepo;
         const tunnels = yield* BoatTunnelRepo;
-        const captureRepo = yield* WorkspaceCaptureDrainRepo;
+        const captureRepo = yield* CaptureLedger;
         const seeded = yield* seed(db, catalog);
         const input =
           options.resources === undefined
@@ -857,7 +894,12 @@ const test = async (
                         ),
                       ),
                   }),
-                  Layer.succeed(WorkspaceCaptureDrainRepo, captureRepo),
+                  Layer.mergeAll(
+                    Layer.succeed(WorkspaceCaptureDrainRepo, captureRepo),
+                    Layer.succeed(WorkspaceCaptureObservationRepo, captureRepo),
+                    Layer.succeed(WorkspaceCaptureDeletionRepo, captureRepo),
+                    Layer.succeed(WorkspaceCaptureRecoveryRepo, captureRepo),
+                  ),
                   Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
                   Layer.succeed(BoatExecution, executor),
                   Layer.succeed(SealantDB, db),
@@ -890,7 +932,12 @@ const test = async (
                     Layer.succeed(BoatRunCreateRepo, creates),
                     Layer.succeed(BoatRunLaunchRepo, launches),
                     Layer.succeed(BoatRunDeletionRepo, deletions),
-                    Layer.succeed(WorkspaceCaptureDrainRepo, captureRepo),
+                    Layer.mergeAll(
+                      Layer.succeed(WorkspaceCaptureDrainRepo, captureRepo),
+                      Layer.succeed(WorkspaceCaptureObservationRepo, captureRepo),
+                      Layer.succeed(WorkspaceCaptureDeletionRepo, captureRepo),
+                      Layer.succeed(WorkspaceCaptureRecoveryRepo, captureRepo),
+                    ),
                     Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
                   ),
                 );

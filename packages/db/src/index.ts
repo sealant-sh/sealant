@@ -176,14 +176,31 @@ export {
 } from "./capture-evidence-order.js";
 
 export {
-  WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCaptureDrainRepoUnexpectedError,
   type WorkspaceCaptureDrainProgress,
   type WorkspaceCaptureDrainRepoError,
-  type WorkspaceCaptureDrainRepoService,
   type WorkspaceCaptureDrainSchedule,
-} from "./repositories/workspace-capture-drains.js";
+} from "./repositories/workspace-capture-drains/shared.js";
+export {
+  WorkspaceCaptureDrainRepo,
+  type WorkspaceCaptureDrainRepoService,
+} from "./repositories/workspace-capture-drains/drain/service.js";
+export * as WorkspaceCaptureDrainRepoLayer from "./repositories/workspace-capture-drains/drain/layer.js";
+export {
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+} from "./repositories/workspace-capture-drains/observation/service.js";
+export * as WorkspaceCaptureObservationRepoLayer from "./repositories/workspace-capture-drains/observation/layer.js";
+export {
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+} from "./repositories/workspace-capture-drains/deletion/service.js";
+export * as WorkspaceCaptureDeletionRepoLayer from "./repositories/workspace-capture-drains/deletion/layer.js";
+export {
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+} from "./repositories/workspace-capture-drains/recovery/service.js";
+export * as WorkspaceCaptureRecoveryRepoLayer from "./repositories/workspace-capture-drains/recovery/layer.js";
 
 export {
   DEFAULT_UNOWNED_LAUNCH_GRACE_MS,

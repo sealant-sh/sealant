@@ -47,6 +47,9 @@ import {
   ConnectedAccountBindingRepo,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -481,7 +484,12 @@ const makeRecordingLayer = (
     Layer.succeed(WorkspaceBuildJobRepo, buildJobRepo),
     Layer.succeed(WorkspaceBuildJobStateRepo, buildJobRepo),
     // No capture drain is recorded: nothing is retained.
-    Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+      Layer.mock(WorkspaceCaptureObservationRepo, {}),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
     // No spec here has a network policy or brokered secrets: nothing is stored for egress.
     Layer.mock(WorkspaceEgressRepo, {}),
     Layer.mock(WorkspaceRuntimeInstanceRepo, {

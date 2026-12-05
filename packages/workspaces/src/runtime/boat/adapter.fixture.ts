@@ -7,6 +7,13 @@ import {
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
   BoatRunLaunchRepo,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
@@ -205,7 +212,21 @@ export const fakeAdapterServices = (
       fakeService<BoatRunRepo["Service"]>({ get: () => Effect.succeed(undefined), ...fakes.runs }),
     ),
     Layer.succeed(BoatRunLaunchRepo, fakeService<BoatRunLaunchRepo["Service"]>({})),
-    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService<WorkspaceCaptureDrainRepo["Service"]>({})),
+    Layer.mergeAll(
+      Layer.succeed(WorkspaceCaptureDrainRepo, fakeService<WorkspaceCaptureDrainRepoService>({})),
+      Layer.succeed(
+        WorkspaceCaptureObservationRepo,
+        fakeService<WorkspaceCaptureObservationRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureDeletionRepo,
+        fakeService<WorkspaceCaptureDeletionRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureRecoveryRepo,
+        fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+      ),
+    ),
     logged === undefined
       ? Layer.empty
       : Logger.layer([

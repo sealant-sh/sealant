@@ -103,6 +103,8 @@ import {
   type WorkspaceCaptureDrain as WorkspaceCaptureDrainRecord,
   ConnectedAccountBindingRepo,
   WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
@@ -3258,7 +3260,7 @@ const API_CAPTURE_ROUND_TRIP_MS = 55 * 60_000;
  */
 const apiObservationRecorder = (runId: string) =>
   Effect.gen(function* () {
-    const drains = yield* WorkspaceCaptureDrainRepo;
+    const drains = yield* WorkspaceCaptureObservationRepo;
     return {
       open: Effect.gen(function* () {
         const token = randomUUID();
@@ -3888,7 +3890,7 @@ export const recoverWorkspace = Effect.fn("sealant.workspace.recover")(function*
       message: `Workspace ${input.workspaceId} has never launched a runtime.`,
     });
   }
-  const drains = yield* WorkspaceCaptureDrainRepo;
+  const drains = yield* WorkspaceCaptureRecoveryRepo;
   const row = yield* withInternalError(
     drains.requestRecovery(latestRunId),
     "Failed to request the recovery of the workspace's retained executor.",

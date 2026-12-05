@@ -47,6 +47,9 @@ import {
   ConnectedAccountBindingRepo,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -345,7 +348,12 @@ const makeLayer = (store: Store) => {
       canUseImages: () => Effect.sync(() => store.scopeAllowed === true),
     }),
     // No capture drain is recorded: nothing is retained.
-    Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+      Layer.mock(WorkspaceCaptureObservationRepo, {}),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
     // No create here has a network policy or brokered secrets: a restart reads what a test pins.
     Layer.mock(WorkspaceEgressRepo, {
       getPolicy: () => Effect.succeed(store.egressPolicy),

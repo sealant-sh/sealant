@@ -60,6 +60,9 @@ import {
   ConnectedAccountBindingRepo,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -918,7 +921,12 @@ describe("createWorkspace · network policy and brokered secrets", () => {
       Layer.mock(ProfileRepo, {}),
       Layer.mock(UserRepo, {}),
       Layer.mock(ResourceDomainRepo, {}),
-      Layer.mock(WorkspaceCaptureDrainRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(WorkspaceCaptureDrainRepo, {}),
+        Layer.mock(WorkspaceCaptureObservationRepo, {}),
+        Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+        Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+      ),
       Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
       Layer.mock(WorkspaceCreateReservationRepo, {}),
       Layer.succeed(

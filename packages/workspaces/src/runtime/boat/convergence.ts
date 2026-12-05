@@ -2,7 +2,6 @@ import {
   BoatRunRepo,
   NativePublicationRepo,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
@@ -13,6 +12,9 @@ import {
   NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationConsumerRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureObservationRepo,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer } from "effect";
@@ -144,6 +146,7 @@ type Dependencies =
   | NativePublicationConsumerRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
   | BoatRemoval
   | BoatResourcesHost;
 
@@ -154,6 +157,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
     const catalog = yield* NativePublicationConsumerRepo;
     const runtimes = yield* WorkspaceRuntimeInstanceRepo;
     const canonical = yield* WorkspaceCaptureDrainRepo;
+    const observations = yield* WorkspaceCaptureObservationRepo;
     const removal = yield* BoatRemoval;
     const host = yield* BoatResourcesHost;
     /** Whether a kept run, or an unresolved create, is due its hourly line. This process only. */
@@ -192,7 +196,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           record.captureTokenSealed === null
         )
           return;
-        yield* canonical.recordObservation({
+        yield* observations.recordObservation({
           runId,
           state,
           detail:
@@ -270,7 +274,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           if (record?.discardRequestedAt != null) {
             yield* runtimes.markStopped({ runId, stopReason: "user" });
             if (record.state !== "discarded")
-              yield* canonical.recordObservation({
+              yield* observations.recordObservation({
                 runId,
                 state: "discarded",
                 detail:
@@ -415,7 +419,8 @@ export const boatConvergenceLayer: Layer.Layer<
       BoatRunCreateRepoLayer.layer,
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
     ),
   ),

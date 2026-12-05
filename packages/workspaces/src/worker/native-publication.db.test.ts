@@ -13,7 +13,6 @@ import {
   WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoUnexpectedError,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoLive,
   WorkspaceRepo,
@@ -26,6 +25,10 @@ import {
   WorkspaceBuildJobRepoLayer,
   WorkspaceBuildJobStateRepoLayer,
   WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -138,7 +141,10 @@ const setup = async (
     WorkspaceRuntimeInstanceRepoLive,
     WorkspaceRepoLive,
     WorkspaceCredentialHomeRepoLive,
-    WorkspaceCaptureDrainRepoLive,
+    WorkspaceCaptureDrainRepoLayer.layer,
+    WorkspaceCaptureObservationRepoLayer.layer,
+    WorkspaceCaptureDeletionRepoLayer.layer,
+    WorkspaceCaptureRecoveryRepoLayer.layer,
   ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
   const repos = await Effect.runPromise(
     Effect.gen(function* () {

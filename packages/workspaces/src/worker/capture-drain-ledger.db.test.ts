@@ -16,10 +16,19 @@ import {
   workspaceAttempts,
   type WorkspaceCaptureDeletionRequest,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
-  type WorkspaceCaptureDrainRepoService,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import * as ledgerWrites from "@sealant/db/testing/capture-ledger-writes";
 import * as review9 from "@sealant/db/testing/review9-capture-drains";
@@ -38,6 +47,27 @@ import {
   removeUnderDeletion,
   type CaptureDrainLedger,
 } from "./capture-drain.js";
+
+/** The 4 repositories that replaced `WorkspaceCaptureDrainRepo`, as one handle for the tests below. */
+type CaptureLedger = WorkspaceCaptureDrainRepoService &
+  WorkspaceCaptureObservationRepoService &
+  WorkspaceCaptureDeletionRepoService &
+  WorkspaceCaptureRecoveryRepoService;
+const CaptureLedger: Effect.Effect<
+  CaptureLedger,
+  never,
+  | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
+  | WorkspaceCaptureDeletionRepo
+  | WorkspaceCaptureRecoveryRepo
+> = Effect.gen(function* () {
+  return {
+    ...(yield* WorkspaceCaptureDrainRepo),
+    ...(yield* WorkspaceCaptureObservationRepo),
+    ...(yield* WorkspaceCaptureDeletionRepo),
+    ...(yield* WorkspaceCaptureRecoveryRepo),
+  };
+});
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -183,7 +213,10 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
     const runId = await newRun();
     const layer = Layer.mergeAll(
       WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const result = await Effect.runPromise(
       Effect.gen(function* () {
@@ -211,10 +244,15 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("keeps the first discard request as the audit, and reads it back through the ledger", async () => {
     const runId = await newRun();
-    const layer = WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
+    const layer = Layer.mergeAll(
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
+    ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const [first, second] = await Effect.runPromise(
       Effect.gen(function* () {
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* CaptureLedger;
         const a = yield* drains.requestDiscard({ runId, requestedBy: "user_owner" });
         const b = yield* drains.requestDiscard({ runId, requestedBy: "someone_else" });
         return [a, b] as const;
@@ -231,18 +269,23 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
     const saved = await newRun();
     const discarded = await newRun();
     const plain = await newRun();
-    const layer = WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
+    const layer = Layer.mergeAll(
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
+    ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const row = (runId: string) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          const stored = yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);
+          const stored = yield* (yield* CaptureLedger).getByRunId(runId);
           return { state: stored?.state, detail: stored?.detail };
         }).pipe(Effect.provide(layer)),
       );
     const requestDiscard = (runId: string) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          yield* (yield* WorkspaceCaptureDrainRepo).requestDiscard({
+          yield* (yield* CaptureLedger).requestDiscard({
             runId,
             requestedBy: "user_owner",
           });
@@ -317,13 +360,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("records a retained executor, lists it due, counts attempts, and releases it when stopped", async () => {
     const runId = await newRun();
-    const layer = WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
+    const layer = Layer.mergeAll(
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
+    ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const ledger = worker(dbB, "worker-b");
     await Effect.runPromise(ledger.markRetained(runId, "executor exited · exit 75"));
     await Effect.runPromise(ledger.markRetained(runId, "executor exited · again"));
     const due = await Effect.runPromise(
       Effect.gen(function* () {
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* CaptureLedger;
         return yield* drains.listRetainedDue({ limit: 1_000 });
       }).pipe(Effect.provide(layer)),
     );
@@ -332,7 +380,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
     const later = new Date(Date.now() + 60_000);
     await Effect.runPromise(
       Effect.gen(function* () {
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* CaptureLedger;
         yield* drains.recordRecoveryAttempt({
           runId,
           error: "docker start failed",
@@ -349,7 +397,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
     });
     const notDue = await Effect.runPromise(
       Effect.gen(function* () {
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* CaptureLedger;
         return yield* drains.listRetainedDue({ limit: 1_000 });
       }).pipe(Effect.provide(layer)),
     );
@@ -365,13 +413,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
     "retains a %s executor touching only its retention: the first instant and the schedule stand",
     async (adapter) => {
       const runId = await newRun();
-      const repo = <A, E>(use: (drains: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>) =>
+      const repo = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
         Effect.runPromise(
           Effect.gen(function* () {
-            return yield* use(yield* WorkspaceCaptureDrainRepo);
+            return yield* use(yield* CaptureLedger);
           }).pipe(
             Effect.provide(
-              WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+              Layer.mergeAll(
+                WorkspaceCaptureDrainRepoLayer.layer,
+                WorkspaceCaptureObservationRepoLayer.layer,
+                WorkspaceCaptureDeletionRepoLayer.layer,
+                WorkspaceCaptureRecoveryRepoLayer.layer,
+              ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
             ),
           ),
         );
@@ -493,10 +546,15 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("reads a completion attestation back through the ledger", async () => {
     const runId = await newRun();
-    const layer = WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
+    const layer = Layer.mergeAll(
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
+    ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     await Effect.runPromise(
       Effect.gen(function* () {
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const drains = yield* CaptureLedger;
         yield* drains.attestCompletion({
           runId,
           executorId: "container-1",
@@ -518,10 +576,15 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
   it("keeps when each status was read and when a seal was made, and weighs them at consumption (review 4 #1)", async () => {
     const runId = await newRun();
     const sealedAt = new Date(Date.now() - 60 * 60_000);
-    const layer = WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
+    const layer = Layer.mergeAll(
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
+    ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     await Effect.runPromise(
       Effect.gen(function* () {
-        yield* (yield* WorkspaceCaptureDrainRepo).attestCompletion({
+        yield* (yield* CaptureLedger).attestCompletion({
           runId,
           executorId: "container-1",
           epoch: 1,
@@ -708,13 +771,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("voids a removal whose hold lapsed (its deleter died) by what it admits", async () => {
     const runId = await newRun();
-    const repo = <A, E>(use: (drains: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>) =>
+    const repo = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          return yield* use(yield* WorkspaceCaptureDrainRepo);
+          return yield* use(yield* CaptureLedger);
         }).pipe(
           Effect.provide(
-            WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+            Layer.mergeAll(
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
           ),
         ),
       );
@@ -821,13 +889,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
   });
 
   it("settles an issued removal whose issuer died from what the runtime says (review 8 #7)", async () => {
-    const repo = <A, E>(use: (drains: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>) =>
+    const repo = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          return yield* use(yield* WorkspaceCaptureDrainRepo);
+          return yield* use(yield* CaptureLedger);
         }).pipe(
           Effect.provide(
-            WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+            Layer.mergeAll(
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
           ),
         ),
       );
@@ -983,13 +1056,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("keeps an unsaved answer no later one covers, so a delayed older answer cannot revive a seal (review 9 #4)", async () => {
     const runId = await newRun();
-    const repo = <A, E>(use: (drains: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>) =>
+    const repo = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          return yield* use(yield* WorkspaceCaptureDrainRepo);
+          return yield* use(yield* CaptureLedger);
         }).pipe(
           Effect.provide(
-            WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+            Layer.mergeAll(
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
           ),
         ),
       );
@@ -1133,11 +1211,22 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
   it("lists the soonest-ending retained executor first and holds one recovery attempt per executor (review 9 #8)", async () => {
     const layer = Layer.mergeAll(
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLive,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const run = <A, E>(
-      effect: Effect.Effect<A, E, WorkspaceCaptureDrainRepo | WorkspaceRuntimeInstanceRepo>,
+      effect: Effect.Effect<
+        A,
+        E,
+        | WorkspaceCaptureDrainRepo
+        | WorkspaceCaptureObservationRepo
+        | WorkspaceCaptureDeletionRepo
+        | WorkspaceCaptureRecoveryRepo
+        | WorkspaceRuntimeInstanceRepo
+      >,
     ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
     const older = await newRun();
     const urgent = await newRun();
@@ -1168,7 +1257,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
       (
         await run(
           Effect.gen(function* () {
-            return yield* (yield* WorkspaceCaptureDrainRepo).listRetainedDue({
+            return yield* (yield* CaptureLedger).listRetainedDue({
               limit: 1_000,
               runIds: [older, urgent],
             });
@@ -1310,15 +1399,18 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           ),
         ),
       );
-    const current = <A, E>(
-      use: (drains: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>,
-    ) =>
+    const current = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
       Effect.runPromise(
         Effect.gen(function* () {
-          return yield* use(yield* WorkspaceCaptureDrainRepo);
+          return yield* use(yield* CaptureLedger);
         }).pipe(
           Effect.provide(
-            WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+            Layer.mergeAll(
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
           ),
         ),
       );

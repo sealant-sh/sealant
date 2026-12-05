@@ -20,6 +20,12 @@ import {
   type WorkspaceRuntimeInstanceRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -140,32 +146,49 @@ const harness = (
           ),
       }),
     ),
-    Layer.succeed(
-      WorkspaceCaptureDrainRepo,
-      fakeService<WorkspaceCaptureDrainRepoService>({
-        requestDiscard: (input: { runId: string; requestedBy: string }) => {
-          discards.push(input);
-          return Effect.succeed(captureDrainRow({}));
-        },
-        getByRunId: () =>
-          Effect.succeed(
-            options.observedEpoch === undefined
-              ? undefined
-              : captureDrainRow({
-                  runId: "run_1",
-                  lastStatus: { epoch: options.observedEpoch, ...options.observedStatus },
-                  lastStatusAt: options.observedAt ?? null,
-                }),
-          ),
-        attestCompletion: (input: { runId: string; executorId: string; epoch: number }) => {
-          attestations.push(input);
-          return Effect.succeed(captureDrainRow({}));
-        },
-        requestRecovery: (runId: string) => {
-          recoveries.push(runId);
-          return Effect.succeed(options.retained === true ? captureDrainRow({ runId }) : undefined);
-        },
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceCaptureDrainRepo,
+        fakeService<WorkspaceCaptureDrainRepoService>({
+          requestDiscard: (input: { runId: string; requestedBy: string }) => {
+            discards.push(input);
+            return Effect.succeed(captureDrainRow({}));
+          },
+          getByRunId: () =>
+            Effect.succeed(
+              options.observedEpoch === undefined
+                ? undefined
+                : captureDrainRow({
+                    runId: "run_1",
+                    lastStatus: { epoch: options.observedEpoch, ...options.observedStatus },
+                    lastStatusAt: options.observedAt ?? null,
+                  }),
+            ),
+          attestCompletion: (input: { runId: string; executorId: string; epoch: number }) => {
+            attestations.push(input);
+            return Effect.succeed(captureDrainRow({}));
+          },
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureObservationRepo,
+        fakeService<WorkspaceCaptureObservationRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureDeletionRepo,
+        fakeService<WorkspaceCaptureDeletionRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureRecoveryRepo,
+        fakeService<WorkspaceCaptureRecoveryRepoService>({
+          requestRecovery: (runId: string) => {
+            recoveries.push(runId);
+            return Effect.succeed(
+              options.retained === true ? captureDrainRow({ runId }) : undefined,
+            );
+          },
+        }),
+      ),
     ),
     Layer.succeed(WorkspaceLifecyclePublisherService, {
       publishStopRequested: ({ runId }) => {

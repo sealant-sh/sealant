@@ -19,9 +19,15 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -49,6 +55,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         E,
         | WorkspaceRuntimeInstanceRepo
         | WorkspaceCaptureDrainRepo
+        | WorkspaceCaptureObservationRepo
+        | WorkspaceCaptureDeletionRepo
+        | WorkspaceCaptureRecoveryRepo
         | WorkspaceAttemptRepo
         | DatabaseTransaction
       >,
@@ -58,7 +67,10 @@ describe.skipIf(DATABASE_URL === undefined)(
           Effect.provide(
             Layer.mergeAll(
               WorkspaceRuntimeInstanceRepoLive,
-              WorkspaceCaptureDrainRepoLive,
+              WorkspaceCaptureDrainRepoLayer.layer,
+              WorkspaceCaptureObservationRepoLayer.layer,
+              WorkspaceCaptureDeletionRepoLayer.layer,
+              WorkspaceCaptureRecoveryRepoLayer.layer,
               WorkspaceAttemptRepoLive,
               DatabaseTransactionLive,
             ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
@@ -83,6 +95,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         Effect.gen(function* () {
           const instances = yield* WorkspaceRuntimeInstanceRepo;
           const drains = yield* WorkspaceCaptureDrainRepo;
+          const recoveries = yield* WorkspaceCaptureRecoveryRepo;
           yield* instances.upsertRuntimeInstance({
             runId,
             status: "ready",
@@ -92,7 +105,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             sourceKind: "capture",
           });
           yield* drains.storeCaptureToken({ runId, sealed: "sealed-capture-token" });
-          yield* drains.markRetained({ runId, reason: "executor exited · exit 75" });
+          yield* recoveries.markRetained({ runId, reason: "executor exited · exit 75" });
           // The control plane attested a sealed final capture of THIS executor.
           yield* drains.attestCompletion({
             runId,
@@ -148,7 +161,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       });
       const due = await run(
         Effect.gen(function* () {
-          return yield* (yield* WorkspaceCaptureDrainRepo).listRetainedDue({ limit: 1000 });
+          return yield* (yield* WorkspaceCaptureRecoveryRepo).listRetainedDue({ limit: 1000 });
         }),
       );
       expect(due.map((entry) => entry.runId)).not.toContain(runId);
@@ -218,10 +231,14 @@ describe.skipIf(DATABASE_URL === undefined)(
             Effect.gen(function* () {
               const instances = yield* WorkspaceRuntimeInstanceRepo;
               const drains = yield* WorkspaceCaptureDrainRepo;
+              const drainsWorkspaceCaptureRecovery = yield* WorkspaceCaptureRecoveryRepo;
               return {
                 instance: yield* instances.getRuntimeInstanceByRunId(runId),
                 drain: yield* drains.getByRunId(runId),
-                due: yield* drains.listRetainedDue({ limit: 1000, runIds: [runId] }),
+                due: yield* drainsWorkspaceCaptureRecovery.listRetainedDue({
+                  limit: 1000,
+                  runIds: [runId],
+                }),
               };
             }),
           );

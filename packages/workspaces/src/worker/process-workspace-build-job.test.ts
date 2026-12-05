@@ -42,6 +42,12 @@ import {
   type ConnectedAccountBindingRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -410,13 +416,21 @@ const provideRepos = (stubs: {
       ConnectedAccountBindingRepoService
   >;
   /** Where a capture launch keeps its recovery credential; default: every write succeeds. */
-  readonly captureDrains?: Partial<WorkspaceCaptureDrainRepoService>;
+  readonly captureDrains?: Partial<
+    WorkspaceCaptureDrainRepoService &
+      WorkspaceCaptureObservationRepoService &
+      WorkspaceCaptureDeletionRepoService &
+      WorkspaceCaptureRecoveryRepoService
+  >;
 }) =>
   Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceCaptureDrainRepo,
-      fakeService(stubs.captureDrains ?? { storeCaptureToken: () => Effect.void }),
-    ),
+    ((stub) =>
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceCaptureDrainRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureObservationRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureDeletionRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureRecoveryRepo, fakeService(stub)),
+      ))(stubs.captureDrains ?? { storeCaptureToken: () => Effect.void }),
     Layer.mergeAll(
       Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
       Layer.succeed(WorkspaceBuildJobStateRepo, fakeService(stubs.jobs)),

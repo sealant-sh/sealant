@@ -23,6 +23,12 @@ import {
   type WorkspaceRuntimeInstanceRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -162,12 +168,26 @@ const harness = (input: {
         listRuntimeInstancesByRunIds: () => Effect.succeed(new Map([["run_1", runtime]])),
       }),
     ),
-    Layer.succeed(
-      WorkspaceCaptureDrainRepo,
-      fakeService<WorkspaceCaptureDrainRepoService>({
-        getByRunId: () => Effect.succeed(drain),
-        listByRunIds: () => Effect.succeed(new Map([["run_1", drain]])),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceCaptureDrainRepo,
+        fakeService<WorkspaceCaptureDrainRepoService>({
+          getByRunId: () => Effect.succeed(drain),
+          listByRunIds: () => Effect.succeed(new Map([["run_1", drain]])),
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureObservationRepo,
+        fakeService<WorkspaceCaptureObservationRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureDeletionRepo,
+        fakeService<WorkspaceCaptureDeletionRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureRecoveryRepo,
+        fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+      ),
     ),
   );
 };

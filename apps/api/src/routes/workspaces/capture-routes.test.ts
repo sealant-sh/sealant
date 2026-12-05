@@ -18,6 +18,9 @@ import {
   type WorkspaceRuntimeInstanceRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -162,23 +165,28 @@ const flushHarness = (
     ),
     // Every relayed answer is recorded against the run's executor (review 5 #3), under an
     // observation fence opened before it was asked for and resolved by the record (review 6 #5).
-    Layer.mock(WorkspaceCaptureDrainRepo, {
-      openObservation: (input) =>
-        Effect.sync(() => {
-          fences.push(`open ${input.token}`);
-          return { openedAt: new Date() };
-        }),
-      closeObservation: (input) =>
-        Effect.sync(() => {
-          fences.push(`close ${input.token}`);
-        }),
-      recordStatus: (input) =>
-        Effect.sync(() => {
-          recorded.push({ runId: input.runId, status: input.status });
-          fences.push(`record ${input.fence ?? "unfenced"}`);
-          return true;
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, {}),
+      Layer.mock(WorkspaceCaptureObservationRepo, {
+        openObservation: (input) =>
+          Effect.sync(() => {
+            fences.push(`open ${input.token}`);
+            return { openedAt: new Date() };
+          }),
+        closeObservation: (input) =>
+          Effect.sync(() => {
+            fences.push(`close ${input.token}`);
+          }),
+        recordStatus: (input) =>
+          Effect.sync(() => {
+            recorded.push({ runId: input.runId, status: input.status });
+            fences.push(`record ${input.fence ?? "unfenced"}`);
+            return true;
+          }),
+      }),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
   );
   const flush = (payload: Omit<FlushWorkspaceCaptureRequest, "ownerUserId">) =>
     Effect.runPromise(

@@ -7,7 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 
 import type { DB } from "../client.js";
-import { markCurrentWriter } from "../repositories/workspace-capture-drains.js";
+import { markCurrentWriter } from "../repositories/workspace-capture-drains/shared.js";
 import { workspaceCaptureDrains, type WorkspaceCaptureDeletionRequest } from "../schema.js";
 
 /** Give the run's removal up with `requests` on the row, as a current writer, bypassing the repo. */

@@ -14,7 +14,6 @@ import {
   SealantDB,
   WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
@@ -25,6 +24,10 @@ import {
   ConnectedAccountBindingRepoLayer,
   WorkspaceBuildJobRepoLayer,
   WorkspaceBuildJobStateRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer, type Tracer } from "effect";
 
@@ -50,7 +53,10 @@ const repositoriesOver = (db: DB) =>
     WorkspaceRuntimeInstanceRepoLive,
     WorkspaceRepoLive,
     WorkspaceAttemptRepoLive,
-    WorkspaceCaptureDrainRepoLive,
+    WorkspaceCaptureDrainRepoLayer.layer,
+    WorkspaceCaptureObservationRepoLayer.layer,
+    WorkspaceCaptureDeletionRepoLayer.layer,
+    WorkspaceCaptureRecoveryRepoLayer.layer,
     workspaceEgressRepoLayer,
     GitHubInstallationRepoLive,
     GitHubInstallationRepositoryCacheRepoLive,

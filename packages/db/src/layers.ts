@@ -32,7 +32,10 @@ import { UserRepoLive } from "./repositories/users.js";
 import { WorkspaceAttemptRepoLive } from "./repositories/workspace-attempts.js";
 import * as WorkspaceBuildJobRepoLayer from "./repositories/workspace-build-jobs/job/layer.js";
 import * as WorkspaceBuildJobStateRepoLayer from "./repositories/workspace-build-jobs/state/layer.js";
-import { WorkspaceCaptureDrainRepoLive } from "./repositories/workspace-capture-drains.js";
+import * as WorkspaceCaptureDeletionRepoLayer from "./repositories/workspace-capture-drains/deletion/layer.js";
+import * as WorkspaceCaptureDrainRepoLayer from "./repositories/workspace-capture-drains/drain/layer.js";
+import * as WorkspaceCaptureObservationRepoLayer from "./repositories/workspace-capture-drains/observation/layer.js";
+import * as WorkspaceCaptureRecoveryRepoLayer from "./repositories/workspace-capture-drains/recovery/layer.js";
 import { WorkspaceCreateReservationRepoLive } from "./repositories/workspace-create-reservations.js";
 import { WorkspaceCredentialHomeRepoLive } from "./repositories/workspace-credential-homes.js";
 import { CredentialPlacementRepoLive } from "./repositories/workspace-credential-placements.js";
@@ -71,7 +74,10 @@ export const ControlPlaneDataAccessLive = Layer.mergeAll(
   WorkspaceRuntimeInstanceRepoLive,
   WorkspaceCredentialHomeRepoLive,
   CredentialPlacementRepoLive,
-  WorkspaceCaptureDrainRepoLive,
+  WorkspaceCaptureDrainRepoLayer.layer,
+  WorkspaceCaptureObservationRepoLayer.layer,
+  WorkspaceCaptureDeletionRepoLayer.layer,
+  WorkspaceCaptureRecoveryRepoLayer.layer,
   WorkspaceCreateReservationRepoLive,
   DatabaseTransactionLive,
   WorkspaceBuildJobRepoLayer.layer,
