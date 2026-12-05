@@ -1,22 +1,20 @@
-import { NodeRuntime, NodeServices } from "@effect/platform-node";
-import { Effect, Layer } from "effect";
+import { NodeRuntime } from "@effect/platform-node";
+import { Effect } from "effect";
 import { CliError, Command } from "effect/cli";
 
 import packageJson from "../package.json" with { type: "json" };
-import * as ControlPlaneClientLayer from "./api-client/layer.js";
 import { configCommand } from "./commands/config.js";
 import { profilesCommand } from "./commands/profiles.js";
 import { authRemoveCommand } from "./commands/remove.js";
 import { authStatusCommand } from "./commands/status.js";
-import * as CliConfigStoreLayer from "./config-store/layer.js";
 import { ApiUrlFlag, OwnerFlag } from "./config.js";
 import { CliFailure, describeUnknown } from "./errors.js";
+import { MainLayer } from "./main-layer.js";
 import { authAntigravityCommand } from "./providers/antigravity.js";
 import { authClaudeCommand } from "./providers/claude.js";
 import { authCodexCommand } from "./providers/codex.js";
 import { authGithubCommand } from "./providers/github.js";
 import { isTerminal, makePalette } from "./render.js";
-import * as ExternalToolsLayer from "./tools/layer.js";
 
 const authCommand = Command.make("auth").pipe(
   Command.withDescription("Connect and manage AI-subscription and GitHub credentials"),
@@ -36,13 +34,6 @@ const rootCommand = Command.make("sealant").pipe(
   ),
   Command.withSubcommands([authCommand, profilesCommand, configCommand]),
   Command.withGlobalFlags([ApiUrlFlag, OwnerFlag]),
-);
-
-const MainLayer = Layer.mergeAll(
-  NodeServices.layer,
-  CliConfigStoreLayer.layer,
-  ControlPlaneClientLayer.layer,
-  ExternalToolsLayer.layer,
 );
 
 /**

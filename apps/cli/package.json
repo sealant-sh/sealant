@@ -21,6 +21,7 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@effect/vitest": "catalog:",
     "@sealant/typescript": "workspace:*",
     "vitest": "catalog:"
   }

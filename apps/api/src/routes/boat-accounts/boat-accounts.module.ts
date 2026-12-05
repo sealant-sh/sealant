@@ -54,12 +54,8 @@ import { Cause, Effect, Fiber, Option, Result, Schema } from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
-import {
-  BoatConfigured,
-  BoatDefaultKey,
-  BoatKeyClients,
-  type BoatKeyClient,
-} from "../../services/boat-availability.js";
+import { BoatConfigured, BoatDefaultKey } from "../../services/boat-availability.js";
+import { BoatKeyClients, type BoatKeyClient } from "../../services/boat-key-clients/service.js";
 
 /** `unreachable`: the saved images Boat has in none of the key's wallets, by name. */
 const unreachableWire = (unreachable: BoatUnreachableObjects | undefined) =>

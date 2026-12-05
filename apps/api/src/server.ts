@@ -85,11 +85,9 @@ import { parseAllowedCaptureOrigins } from "./routes/workspaces/credential-desti
 import { captureUpgradeHeads } from "./routes/workspaces/forward-upgrade.js";
 import { WorkspaceForwardV2Route } from "./routes/workspaces/workspaces.forward-v2.js";
 import { WorkspaceForwardRoute } from "./routes/workspaces/workspaces.ws.js";
-import {
-  BoatKeyClients,
-  BoatKeyClientsLayer,
-  BoatSettingsLayer,
-} from "./services/boat-availability.js";
+import { BoatSettingsLayer } from "./services/boat-availability.js";
+import * as BoatKeyClientsLayer from "./services/boat-key-clients/layer.js";
+import type { BoatKeyClients } from "./services/boat-key-clients/service.js";
 import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
 import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
@@ -357,7 +355,7 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     controlPlaneEventBusLayer,
     // The install's Boat settings and how callers authenticate, from the API's settings.
     BoatSettingsLayer,
-    BoatKeyClientsLayer,
+    BoatKeyClientsLayer.layer,
     // What executors said yes to, kept a while: one set per process.
     ExecutorAnswersLayer.layer,
     // How requests reach a daemon, with the process's one MicroVM endpoint-token store.

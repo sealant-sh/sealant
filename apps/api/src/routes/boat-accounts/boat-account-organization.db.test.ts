@@ -48,7 +48,7 @@ import { Effect, Exit, Layer, Redacted, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
-import type { BoatKeyClients } from "../../services/boat-availability.js";
+import { BoatKeyClients } from "../../services/boat-key-clients/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 /** Fixture keys only: the fake Boat accepts the account key; the install key is another. */
@@ -159,7 +159,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           ),
           Effect.provideService(availability.BoatConfigured, true),
           Effect.provideService(availability.BoatDefaultKey, () => BoatSecret.parse(INSTALL_KEY)),
-          Effect.provideService(availability.BoatKeyClients, (credential, options) =>
+          Effect.provideService(BoatKeyClients, (credential, options) =>
             HttpBoatApi.create({
               credential,
               baseUrl: credential.reveal() === OTHER_KEY ? other.baseUrl : boat.baseUrl,

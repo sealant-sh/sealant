@@ -54,13 +54,11 @@ export const makeWith = <E>(
       }),
     );
 
+    // A LISTEN the database refused is tried again; a defect is a bug, not a refusal, and stops
+    // the listening with an error logged (below) rather than being retried.
     const listen = listenOnce.pipe(
-      Effect.sandbox,
-      Effect.tapError((cause) =>
-        Effect.logWarning(
-          "could not listen for control-plane events; retrying",
-          Cause.pretty(cause),
-        ),
+      Effect.tapError((error) =>
+        Effect.logWarning("could not listen for control-plane events; retrying", error),
       ),
       Effect.retry(reconnect),
       Effect.flatMap((ended) =>
@@ -79,7 +77,14 @@ export const makeWith = <E>(
       Effect.forever,
       Effect.annotateLogs({ channel: CONTROL_PLANE_EVENTS_CHANNEL }),
     );
-    yield* Effect.forkScoped(listen);
+    yield* listen.pipe(
+      Effect.tapCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.void
+          : Effect.logError("stopped listening for control-plane events", cause),
+      ),
+      Effect.forkScoped,
+    );
 
     return ControlPlaneEventBus.of({ subscribe: hub.subscribe });
   });

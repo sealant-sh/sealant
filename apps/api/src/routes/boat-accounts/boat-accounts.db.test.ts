@@ -29,7 +29,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
-import type { BoatKeyClients } from "../../services/boat-availability.js";
+import { BoatKeyClients } from "../../services/boat-key-clients/service.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -111,7 +111,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
         Effect.provide(layer()),
         Effect.provideService(availability.BoatConfigured, configured),
         // A key the recorded Boats do not know goes to A's Boat, which refuses it.
-        Effect.provideService(availability.BoatKeyClients, (credential) =>
+        Effect.provideService(BoatKeyClients, (credential) =>
           HttpBoatApi.create({
             credential,
             baseUrl: urls.get(credential.reveal()) ?? urls.get(KEY_A) ?? "",
