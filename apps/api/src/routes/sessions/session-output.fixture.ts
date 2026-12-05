@@ -40,6 +40,7 @@ import {
 } from "@sealant/workspaces";
 import { type Context, type Duration, Effect, Layer, Option, Queue, Stream } from "effect";
 
+import { testApiServices } from "../../config/api-env.fixture.js";
 import {
   PING_EVERY,
   SEND_HIGH_WATER_BYTES,
@@ -281,8 +282,10 @@ export interface Served {
 }
 
 /** The services the session output routes read, answering as `served` says. */
-export const sessionOutputServices = (served: Served) =>
+/** What the session output routes need, with the API's settings naming `serviceKey` when given. */
+export const sessionOutputServices = (served: Served, serviceKey?: string) =>
   Layer.mergeAll(
+    testApiServices(serviceKey === undefined ? {} : { SEALANT_SERVICE_KEYS: serviceKey }),
     Layer.succeed(
       WorkspaceSessionRepo,
       fakeService({ getSessionById: () => Effect.succeed(served.session) }),

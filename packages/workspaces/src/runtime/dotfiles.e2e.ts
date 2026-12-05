@@ -24,6 +24,7 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
+  bakedImagesFromEnv,
   compileWorkspaceBuildSpec,
   type BuildkitCommandRunner,
 } from "../buildkit/buildkit-builder.js";
@@ -119,6 +120,7 @@ describe.skipIf(!E2E_ENABLED)(
 
       const buildStarted = Date.now();
       const built = await compileWorkspaceBuildSpec({
+        images: bakedImagesFromEnv(process.env),
         platform: processImagePlatform(),
         blueprint,
         options: { commandRunner: buildkit },

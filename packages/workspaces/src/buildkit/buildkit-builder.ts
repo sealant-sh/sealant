@@ -24,6 +24,7 @@ import {
   type WorkspaceImageProbe,
 } from "@sealant/validators";
 
+import { childProcessEnv } from "../child-process-env.js";
 import {
   getHarnessIntegration,
   imageHarnessIntegrations,
@@ -193,10 +194,7 @@ export const runBuildkitCommand: BuildkitCommandRunner = (command, args, options
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
       cwd: options?.cwd,
-      env: {
-        ...process.env,
-        DOCKER_BUILDKIT: "1",
-      },
+      env: childProcessEnv({ set: { DOCKER_BUILDKIT: "1" } }),
       stdio: ["ignore", "pipe", "pipe"],
     });
 
@@ -429,14 +427,38 @@ const renderBase = (plan: ResolvedImagePlan, platform: WorkspaceImagePlatform): 
  *
  * Pinned to a digest-or-tag here (single source of truth) so the multi-stage copy stays
  * deterministic and easy to bump. The binary is multi-arch (amd64+arm64) so we inherit both without
- * bundling a local build context. `SEALANT_SEALANTD_IMAGE` overrides the pin for daemon
- * development: bake an unreleased local sealantd build (e.g. `sealantd-dev:mount`) into workspace
- * images without touching the released pin.
+ * bundling a local build context. A process overrides the pin with `SEALANT_SEALANTD_IMAGE`
+ * ({@link bakedImagesFromEnv}) for daemon development: bake an unreleased local sealantd build
+ * (e.g. `sealantd-dev:mount`) into workspace images without touching the released pin.
  */
 export const sealantdImageReference =
-  process.env["SEALANT_SEALANTD_IMAGE"] ??
   "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.240@sha256:2029a028dd8a03f83dcc48586a603f256f4a1ad08afea5e4d55f9660c1cc7a04";
-const dockerCliImageReference = process.env["SEALANT_DOCKER_CLI_IMAGE"] ?? "docker:27.5.1-cli";
+
+/** The images a workspace image copies sealant's own binaries from. */
+export interface BakedImages {
+  /** sealantd and its static socat relay. */
+  readonly sealantd: string;
+  /** The Docker CLI and its compose plugin, for a workspace with the Docker service. */
+  readonly dockerCli: string;
+}
+
+/** The pinned images. */
+export const defaultBakedImages: BakedImages = {
+  sealantd: sealantdImageReference,
+  dockerCli: "docker:27.5.1-cli",
+};
+
+/**
+ * The images a process's settings name (`SEALANT_SEALANTD_IMAGE`, `SEALANT_DOCKER_CLI_IMAGE`),
+ * the pins where unset. The API and the worker must name the same ones: they are part of the plan.
+ */
+export const bakedImagesFromEnv = (env: {
+  readonly SEALANT_SEALANTD_IMAGE?: string | undefined;
+  readonly SEALANT_DOCKER_CLI_IMAGE?: string | undefined;
+}): BakedImages => ({
+  sealantd: env.SEALANT_SEALANTD_IMAGE ?? defaultBakedImages.sealantd,
+  dockerCli: env.SEALANT_DOCKER_CLI_IMAGE ?? defaultBakedImages.dockerCli,
+});
 
 /**
  * In-container control socket `sealantd boot` listens on. Build-static; promoted to
@@ -1429,7 +1451,7 @@ const renderChezmoiInstallStep = (plan: ResolvedImagePlan): string | undefined =
  *
  * `COPY --chmod` is used instead of a chmod RUN so nothing here assumes coreutils in the base.
  */
-const renderCustomBaseContainerfile = (plan: ResolvedImagePlan): string => {
+const renderCustomBaseContainerfile = (plan: ResolvedImagePlan, images: BakedImages): string => {
   const releases = catalogExtras(plan).releases;
   const packageInstallStep = renderCustomBasePackageInstallCommand(
     normalizeInstallPackages([
@@ -1451,8 +1473,8 @@ const renderCustomBaseContainerfile = (plan: ResolvedImagePlan): string => {
     // sealantd is the mandatory PID-1 entrypoint; socat is its host<->control-socket relay.
     // Both are fully static binaries vendored in the sealantd image, so any Linux base can host
     // them without package-manager involvement.
-    `COPY --chmod=755 --from=${sealantdImageReference} /usr/local/bin/sealantd /usr/local/bin/sealantd`,
-    `COPY --chmod=755 --from=${sealantdImageReference} /usr/local/bin/socat /usr/local/bin/socat`,
+    `COPY --chmod=755 --from=${images.sealantd} /usr/local/bin/sealantd /usr/local/bin/sealantd`,
+    `COPY --chmod=755 --from=${images.sealantd} /usr/local/bin/socat /usr/local/bin/socat`,
     // Not every base has /usr/local/bin on PATH (nixos/nix ships only its profile dirs), and
     // everything we bake lands there: in-container name lookups (docker, socat, sealantd's own
     // manager detection) must resolve regardless of the base's PATH. The ENTRYPOINT is absolute
@@ -1462,8 +1484,8 @@ const renderCustomBaseContainerfile = (plan: ResolvedImagePlan): string => {
     ...(plan.blueprint.tooling.services?.docker?.enabled === true
       ? [
           "",
-          `COPY --chmod=755 --from=${dockerCliImageReference} /usr/local/bin/docker /usr/local/bin/docker`,
-          `COPY --chmod=755 --from=${dockerCliImageReference} /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose`,
+          `COPY --chmod=755 --from=${images.dockerCli} /usr/local/bin/docker /usr/local/bin/docker`,
+          `COPY --chmod=755 --from=${images.dockerCli} /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose`,
         ]
       : []),
     ...(plan.blueprint.sources.workspace.kind === "mount"
@@ -1492,9 +1514,13 @@ const renderCustomBaseContainerfile = (plan: ResolvedImagePlan): string => {
   ].join("\n");
 };
 
-const renderContainerfile = (plan: ResolvedImagePlan, platform: WorkspaceImagePlatform): string => {
+const renderContainerfile = (
+  plan: ResolvedImagePlan,
+  platform: WorkspaceImagePlatform,
+  images: BakedImages,
+): string => {
   if (plan.osFamily === "custom") {
-    return renderCustomBaseContainerfile(plan);
+    return renderCustomBaseContainerfile(plan, images);
   }
 
   const distro = distroDefinitions[plan.osFamily];
@@ -1531,7 +1557,7 @@ const renderContainerfile = (plan: ResolvedImagePlan, platform: WorkspaceImagePl
     // The sealantd binary is the mandatory PID-1 entrypoint. We bake it in from the public GHCR
     // image via a multi-stage `COPY --from` so we inherit its multi-arch (amd64+arm64) binary
     // without bundling a local build context.
-    `COPY --from=${sealantdImageReference} /usr/local/bin/sealantd /usr/local/bin/sealantd`,
+    `COPY --from=${images.sealantd} /usr/local/bin/sealantd /usr/local/bin/sealantd`,
     "RUN chmod 755 /usr/local/bin/sealantd",
     // /usr/local/bin (sealantd, the docker CLI below) must be reachable by name on every family.
     // Redundant where the base already has it, and on nix, whose package step prepends it for the
@@ -1541,8 +1567,8 @@ const renderContainerfile = (plan: ResolvedImagePlan, platform: WorkspaceImagePl
     ...(plan.blueprint.tooling.services?.docker?.enabled === true
       ? [
           "",
-          `COPY --from=${dockerCliImageReference} /usr/local/bin/docker /usr/local/bin/docker`,
-          `COPY --from=${dockerCliImageReference} /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose`,
+          `COPY --from=${images.dockerCli} /usr/local/bin/docker /usr/local/bin/docker`,
+          `COPY --from=${images.dockerCli} /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose`,
           "RUN chmod 755 /usr/local/bin/docker /usr/local/libexec/docker/cli-plugins/docker-compose",
         ]
       : []),
@@ -1870,6 +1896,8 @@ export const planWorkspaceImageBuild = (input: {
   readonly platform: WorkspaceImagePlatform;
   readonly options?: Pick<BuildkitCompilerOptions, "autoOsFamilyOrder">;
   readonly extend?: ContainerfileExtender;
+  /** The images sealant's binaries are copied from; the pins when unset. */
+  readonly images?: BakedImages;
 }): PlannedWorkspaceImageBuild => {
   const parsed = parseBuildkitOsBuilderCompileInput({
     blueprint: parseWorkspaceBlueprint(input.blueprint),
@@ -1881,7 +1909,11 @@ export const planWorkspaceImageBuild = (input: {
       : { autoOsFamilyOrder: input.options.autoOsFamilyOrder }),
   });
   const imagePlan = mapBlueprintToResolvedImagePlan(parsed.blueprint, osFamily, input.platform);
-  const rendered = renderContainerfile(imagePlan, input.platform);
+  const rendered = renderContainerfile(
+    imagePlan,
+    input.platform,
+    input.images ?? defaultBakedImages,
+  );
   const extension = input.extend?.(osFamily, parsed.blueprint);
   if (extension !== undefined && !FINAL_ENTRYPOINT.test(rendered)) {
     throw new Error("The planned Containerfile has no ENTRYPOINT line to extend before.");
@@ -1913,6 +1945,8 @@ export const compileWorkspaceBuildSpec = async (input: {
   readonly platform: WorkspaceImagePlatform;
   readonly options?: BuildkitCompilerOptions;
   readonly extend?: ContainerfileExtender;
+  /** The images sealant's binaries are copied from; the pins when unset. */
+  readonly images?: BakedImages;
 }): Promise<BuildkitOsBuilderCompileResult> => {
   const planned = planWorkspaceImageBuild(input);
   const { osFamily, imagePlan, platform } = planned;

@@ -41,6 +41,7 @@ import {
 import { Effect, Layer, Result, Schema, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { flushWorkspaceCapture, replanWorkspaceCapture } from "./workspaces.module.js";
 
 const REPORT: CaptureFlushReport = {
@@ -208,7 +209,7 @@ const flushHarness = (
       flushWorkspaceCapture({
         workspaceId: "ws_1",
         payload: { ownerUserId: "usr_owner", ...payload },
-      }).pipe(Effect.provide(layer)),
+      }).pipe(Effect.provide(Layer.merge(layer, testApiEnv()))),
     );
   const replan = (payload: Omit<ReplanWorkspaceCaptureRequest, "ownerUserId">) =>
     Effect.runPromise(
@@ -216,7 +217,7 @@ const flushHarness = (
         replanWorkspaceCapture({
           workspaceId: "ws_1",
           payload: { ownerUserId: "usr_owner", ...payload },
-        }).pipe(Effect.provide(layer)),
+        }).pipe(Effect.provide(Layer.merge(layer, testApiEnv()))),
       ),
     );
   return { flush, replan, flushRequests, calls, recorded, fences };

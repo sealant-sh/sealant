@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@sealant/api-contracts": "workspace:*",
-    "@t3-oss/env-core": "catalog:",
+    "effect": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {

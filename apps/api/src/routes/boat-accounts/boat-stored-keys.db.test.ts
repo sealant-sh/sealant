@@ -30,11 +30,13 @@ import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+import type { ApiEnv } from "../../config/service.js";
+
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
 afterAll(() => databases.close());
 
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 delete process.env["SEALANT_BOAT_API_KEY"];
 delete process.env["SEALANT_BOAT_API_KEY_FILE"];
 
@@ -101,6 +103,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         | BoatInstallRepo
         | BoatKeyProofRepo
         | CredentialCipher
+        | ApiEnv
         | SealantDB
       >,
     ) =>
@@ -119,10 +122,13 @@ describe.skipIf(DATABASE_URL === undefined)(
             ).pipe(
               Layer.provideMerge(Layer.succeed(SealantDB, db)),
               Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
+              Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
             ),
           ),
           // The API started long ago: a missing worker report is an answer, not a start-up gap.
           Effect.provideService(availability.BoatApiStartedAt, 0),
+          // The API holds the credential key, so it can take part in Boat.
+          Effect.provideService(availability.BoatConfigured, true),
           Effect.provideService(availability.BoatKeyClients, (credential, options) =>
             HttpBoatApi.create({
               credential,
@@ -146,6 +152,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         | BoatInstallRepo
         | BoatKeyProofRepo
         | CredentialCipher
+        | ApiEnv
         | SealantDB
       >,
     ) => run(Effect.flip(effect));
@@ -299,6 +306,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             | BoatInstallRepo
             | BoatKeyProofRepo
             | CredentialCipher
+            | ApiEnv
             | SealantDB
           >,
         ) => run(effect.pipe(Effect.provideService(availability.BoatApiStartedAt, Date.now())));

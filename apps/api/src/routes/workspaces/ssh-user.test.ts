@@ -4,7 +4,7 @@
  * names; after create it can only go back to root (`DELETE .../ssh-user`). The gateway's target
  * always states it (`sessionUser`, `null` for root), and a workspace with a user answers no target
  * to a gateway that does not say it runs sessions as one (it would run them as root). The gateway
- * token is set before the dynamic imports because runtime-env parses process.env at module load.
+ * token is the API's setting, given through a test `ConfigProvider` (`testApiEnv`).
  */
 import {
   WorkspaceConflictError,
@@ -29,7 +29,7 @@ import { runtimeInstanceRow, sshKeyRow, workspaceRow } from "@sealant/db/testing
 import { Effect, Layer, Result } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
-process.env["WORKSPACE_SSH_GATEWAY_TOKEN"] = "gateway-test-token";
+import { testApiEnv } from "../../config/api-env.fixture.js";
 
 let workspacesModule: typeof import("./workspaces.module.js");
 
@@ -60,6 +60,7 @@ const harness = (sshUser: string | null) => {
   };
   const keys = new Map<string, string>([[ALICE_KEY, OWNER]]);
   const layer = Layer.mergeAll(
+    testApiEnv({ WORKSPACE_SSH_GATEWAY_TOKEN: "gateway-test-token" }),
     Layer.succeed(
       SshKeyRepo,
       fakeService<SshKeyRepoService>({

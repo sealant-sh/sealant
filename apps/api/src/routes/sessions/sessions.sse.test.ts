@@ -6,7 +6,7 @@
  * body that stops without one means the stream was cut and the client reconnects. A stream held
  * open on a user access token ends with an `error` frame when the token is revoked or expires, and
  * a stream on another token goes on to its `end`. The service key
- * is set before the dynamic import because runtime-env parses process.env at module load.
+ * is the API's setting, given through a test `ConfigProvider`.
  */
 import { ControlPlaneEventBusLayer, ControlPlaneEventBusTest } from "@sealant/db";
 import type { SealantSessionOutput } from "@sealant/workspaces";
@@ -27,7 +27,6 @@ import {
 } from "./session-output.fixture.js";
 
 const SERVICE_KEY = "sse-end-frame-service-key";
-process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionOutputStreamRoute } = await import("./sessions.sse.js");
 const { admitEveryOwner, RequestOwnerAdmission } =
@@ -49,7 +48,7 @@ const read = async (
   const routes = SessionOutputStreamRoute.pipe(
     HttpRouter.provideRequest(
       Layer.merge(
-        sessionOutputServices(served),
+        sessionOutputServices(served, SERVICE_KEY),
         Layer.succeed(RequestOwnerAdmission, admitEveryOwner),
       ),
     ),

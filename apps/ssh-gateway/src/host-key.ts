@@ -1,23 +1,19 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 
-import { expandEnvironmentPath, sshGatewayCoreEnvSchema } from "@sealant/validators/env";
+import { expandEnvironmentPath, type SshGatewayHostKeyEnv } from "@sealant/validators/env";
 // Default import: ssh2 stays external to the esbuild bundle (native bindings), and as a CJS module
 // its named exports are not statically resolvable from ESM at runtime.
 import ssh2 from "ssh2";
 
-// First-boot host key provisioning. Must run before parseSshGatewayEnv, which reads the key file
+// First-boot host key provisioning. Must run before the gateway's settings are read
+// (`sshGatewayEnvConfig`), which reads the key file
 // eagerly and refuses to start without it — this is what lets the packaged compose boot on a fresh
 // volume with no host-side tooling (no ssh-keygen). Generation is opt-in
 // (SSH_GATEWAY_HOST_KEY_AUTOGENERATE). It writes a key when the file is missing, or when the file
 // holds a key ssh2 cannot parse: the gateway could never have started with that key, so it never
 // served as a host identity, and replacing it is what repairs an install stuck in a crash loop. A
 // key that parses is never overwritten, so the gateway's host identity is stable once created.
-
-const bootstrapEnvSchema = sshGatewayCoreEnvSchema.pick({
-  SSH_GATEWAY_HOST_KEY_PATH: true,
-  SSH_GATEWAY_HOST_KEY_AUTOGENERATE: true,
-});
 
 const MAX_GENERATE_ATTEMPTS = 16;
 
@@ -38,12 +34,8 @@ export const generateEd25519KeyPair = (): { readonly private: string; readonly p
   throw new Error(`ssh2 generated ${String(MAX_GENERATE_ATTEMPTS)} ed25519 keys it cannot parse`);
 };
 
-export const ensureSshGatewayHostKey = (processEnv: NodeJS.ProcessEnv): void => {
-  const env = bootstrapEnvSchema.parse({
-    SSH_GATEWAY_HOST_KEY_PATH: processEnv.SSH_GATEWAY_HOST_KEY_PATH || undefined,
-    SSH_GATEWAY_HOST_KEY_AUTOGENERATE: processEnv.SSH_GATEWAY_HOST_KEY_AUTOGENERATE || undefined,
-  });
-
+/** Writes the host key the settings name when they ask for one and it is missing or unusable. */
+export const ensureSshGatewayHostKey = (env: SshGatewayHostKeyEnv): void => {
   if (!env.SSH_GATEWAY_HOST_KEY_AUTOGENERATE) {
     return;
   }

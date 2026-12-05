@@ -48,7 +48,7 @@ const SAVED = "/workspace/harness-home/people/acct_a";
 const COPY = "sealant-copy-cannot-refresh";
 
 const imageAvailable = await isImagePresent(IMAGE_REF);
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 const temporaryDirectories = new Set<string>();
 let containerId = "";

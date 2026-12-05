@@ -9,28 +9,28 @@ import {
   type RegistryTagsResponse,
   type RegistryExtensionsResponse,
 } from "@sealant/api-contracts";
+import type { AppEnv } from "@sealant/validators/env";
 import { splitUrlUserinfo, urlForDisplay } from "@sealant/validators/url-for-display";
 import { RegistryClientHttpError } from "@sealant/workspaces";
 import { Effect } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { RegistryClientService } from "../../services/control-plane-capabilities.js";
 
 const toErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;
 };
 
-const ensureRegistry = (registryId: string) => {
-  if (registryId === env.REGISTRY_NAME) {
-    return Effect.void;
-  }
-
-  return Effect.fail(
-    new RegistriesNotFoundError({
-      message: `Unknown registry: ${registryId}`,
-    }),
+const ensureRegistry = (registryId: string) =>
+  Effect.flatMap(ApiEnv, (env) =>
+    registryId === env.REGISTRY_NAME
+      ? Effect.void
+      : Effect.fail(
+          new RegistriesNotFoundError({
+            message: `Unknown registry: ${registryId}`,
+          }),
+        ),
   );
-};
 
 const mapRegistryFailure = (error: unknown) => {
   if (error instanceof RegistryClientHttpError) {
@@ -52,12 +52,13 @@ const withRegistryFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
  * Whether the registry client sends a Basic credential: an explicit username and password, or the
  * `user:password@` of the base URL, which the client sends the same way (ZotRegistryClient).
  */
-const registrySendsBasicAuth = (): boolean =>
+const registrySendsBasicAuth = (env: AppEnv): boolean =>
   env.REGISTRY_USERNAME !== undefined ||
   (env.REGISTRY_BASE_URL !== undefined &&
     splitUrlUserinfo(env.REGISTRY_BASE_URL).username !== undefined);
 
 export const getRegistry = Effect.fn("sealant.registry.get")(function* (registryId: string) {
+  const env = yield* ApiEnv;
   yield* ensureRegistry(registryId);
 
   // No registry configured = the local Docker Engine store: images are tagged, not pushed.
@@ -65,11 +66,12 @@ export const getRegistry = Effect.fn("sealant.registry.get")(function* (registry
     name: env.REGISTRY_NAME,
     baseUrl: env.REGISTRY_BASE_URL === undefined ? "" : urlForDisplay(env.REGISTRY_BASE_URL),
     pushRegistry: env.REGISTRY_PUSH_REGISTRY ?? "docker-engine",
-    hasBasicAuth: registrySendsBasicAuth(),
+    hasBasicAuth: registrySendsBasicAuth(env),
   } satisfies RegistrySummary;
 });
 
 export const pingRegistry = Effect.fn("sealant.registry.ping")(function* (registryId: string) {
+  const env = yield* ApiEnv;
   const registryClient = yield* RegistryClientService;
   yield* ensureRegistry(registryId);
   yield* withRegistryFailure(

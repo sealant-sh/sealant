@@ -21,6 +21,7 @@ import type {
 } from "@sealant/validators";
 
 import {
+  type BakedImages,
   buildContextDirectoryOf,
   buildPlatformOf,
   compileWorkspaceBuildSpec,
@@ -131,6 +132,8 @@ export interface DockerWorkspaceImageBuilderOptions {
    * workspace, and the image carries none.
    */
   readonly guestDocker?: { readonly downloadScript: Uint8Array };
+  /** The images sealant's binaries are copied from (`bakedImagesFromEnv`); the pins when unset. */
+  readonly images?: BakedImages;
 }
 
 /**
@@ -207,6 +210,7 @@ export const createDockerWorkspaceImageBuilder = (
       platform: options.platform,
       options: compilerOptions,
       ...(extend === undefined ? {} : { extend }),
+      ...(options.images === undefined ? {} : { images: options.images }),
     });
   };
   // A custom compiler without a matching planner disables the short-circuit: the planner's hash
@@ -219,6 +223,7 @@ export const createDockerWorkspaceImageBuilder = (
             blueprint: spec,
             platform: options.platform,
             ...(extend === undefined ? {} : { extend }),
+            ...(options.images === undefined ? {} : { images: options.images }),
           })
       : undefined);
 

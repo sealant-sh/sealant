@@ -6,6 +6,8 @@ import { Effect, Exit, Layer, Scope, Tracer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
+import { testApiEnv } from "../config/api-env.fixture.js";
+import type { ApiEnv } from "../config/service.js";
 import {
   admitEveryOwner,
   CurrentPrincipal,
@@ -26,10 +28,12 @@ interface ControlPlaneOptions<Tested extends ControlPlaneGroupName, Provided> {
   readonly handlers?: Layer.Layer<
     HttpApiGroup.Service<"sealantControlPlaneApi", Tested>,
     never,
-    RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided>
+    RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided | ApiEnv>
   >;
   /** What the handlers need for each request, as the API provides it (`provideRequest`). */
   readonly provides: Layer.Layer<Provided>;
+  /** The API's settings, as variables; none set when absent. */
+  readonly env?: Readonly<Record<string, string>>;
   readonly groups?: ReadonlyArray<Tested>;
   readonly reached?: (endpoint: string) => void;
 }
@@ -63,13 +67,13 @@ const controlPlane = <Tested extends ControlPlaneGroupName, Provided>(
   const handlers: Layer.Layer<
     ControlPlaneHandlers,
     never,
-    RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided>
+    RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided | ApiEnv>
   > = Layer.mergeAll(Layer.empty, ...spies, options.handlers ?? Layer.empty);
   return HttpApiBuilder.layer(ControlPlaneAPI).pipe(
     Layer.provide(handlers),
     Layer.provide(RequestRefusalLive),
     Layer.provide(RequestBudgetLive),
-    HttpRouter.provideRequest(options.provides),
+    HttpRouter.provideRequest(Layer.merge(options.provides, testApiEnv(options.env))),
   );
 };
 

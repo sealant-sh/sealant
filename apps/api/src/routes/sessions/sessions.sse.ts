@@ -45,6 +45,7 @@ import { SealantRuntime } from "@sealant/workspaces";
 import { Cause, Effect, Exit, References, Stream, Tracer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
+import type { ApiEnv } from "../../config/service.js";
 import { lapseMessage, untilTokenLapses, type TokenLapse } from "./access-token-standing.js";
 import {
   connectToSessionDaemon,
@@ -107,6 +108,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
       // context — capture the context now and provide it into the stream.
       const context = yield* Effect.context<
         | AccessTokenRepo
+        | ApiEnv
         | DatabaseTransaction
         | ControlPlaneEventBus
         | TelemetryQuery

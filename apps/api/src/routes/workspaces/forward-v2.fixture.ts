@@ -16,8 +16,9 @@ import type { SealantRuntime } from "@sealant/workspaces";
 import { type Duration, Effect, Exit, Layer, Scope } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
+import { testApiServices } from "../../config/api-env.fixture.js";
+
 export const FORWARD_SERVICE_KEY = "slt_forward_v2_service_key";
-process.env["SEALANT_SERVICE_KEYS"] = FORWARD_SERVICE_KEY;
 
 export interface ServedCore {
   readonly baseUrl: string;
@@ -92,6 +93,7 @@ export const serveForwardRoutes = async (options: {
   ).pipe(
     HttpRouter.provideRequest(
       Layer.mergeAll(
+        testApiServices({ SEALANT_SERVICE_KEYS: FORWARD_SERVICE_KEY }),
         options.services,
         options.bus ?? ControlPlaneEventBusLayer.layerMemory,
         liveness,

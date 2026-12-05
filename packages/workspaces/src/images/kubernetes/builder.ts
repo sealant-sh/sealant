@@ -30,6 +30,7 @@ import {
 } from "@sealant/validators";
 
 import {
+  type BakedImages,
   ARCHLINUXARM_BUILDER_KEY,
   ARCHLINUXARM_KEY_FILE,
   buildPlatformOf,
@@ -92,6 +93,8 @@ export interface KubernetesWorkspaceImageBuilderOptions {
   readonly now?: () => number;
   /** Test seam: read a build secret file from the worker. */
   readonly readSecretFile?: (path: string) => Promise<Buffer>;
+  /** The images sealant's binaries are copied from (`bakedImagesFromEnv`); the pins when unset. */
+  readonly images?: BakedImages;
 }
 
 export class KubernetesImageBuildError extends Error {
@@ -437,6 +440,7 @@ export class KubernetesWorkspaceImageBuilder implements WorkspaceImageBuilder {
   readonly #pollIntervalMs: number;
   readonly #now: () => number;
   readonly #readSecretFile: (path: string) => Promise<Buffer>;
+  readonly #images: BakedImages | undefined;
 
   constructor(options: KubernetesWorkspaceImageBuilderOptions) {
     this.#config = options.config;
@@ -448,6 +452,7 @@ export class KubernetesWorkspaceImageBuilder implements WorkspaceImageBuilder {
     this.#pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
     this.#now = options.now ?? Date.now;
     this.#readSecretFile = options.readSecretFile ?? ((path) => readFile(path));
+    this.#images = options.images;
   }
 
   // A rootless BuildKit Job in its own namespace, with a service account of its own: recipe steps
@@ -455,7 +460,11 @@ export class KubernetesWorkspaceImageBuilder implements WorkspaceImageBuilder {
   readonly isolation = "isolated" as const;
 
   readonly plan = (spec: NewWorkspace): PlannedWorkspaceImageBuild =>
-    planWorkspaceImageBuild({ blueprint: spec, platform: this.#platform });
+    planWorkspaceImageBuild({
+      blueprint: spec,
+      platform: this.#platform,
+      ...(this.#images === undefined ? {} : { images: this.#images }),
+    });
 
   async buildAndPublish(input: BuildAndPublishInput): Promise<BuildAndPublishResult> {
     const config = this.#config;

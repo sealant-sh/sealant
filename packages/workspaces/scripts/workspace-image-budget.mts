@@ -38,7 +38,11 @@ import { parseArgs } from "node:util";
 import { parseWorkspaceBlueprint } from "@sealant/validators";
 
 import { ARCHLINUXARM_BUILDER_KEY, ARCHLINUXARM_KEY_FILE } from "../src/buildkit/archlinuxarm.js";
-import { planWorkspaceImageBuild, usesArchlinuxArm } from "../src/buildkit/buildkit-builder.js";
+import {
+  bakedImagesFromEnv,
+  planWorkspaceImageBuild,
+  usesArchlinuxArm,
+} from "../src/buildkit/buildkit-builder.js";
 import { dockerDaemonImagePlatform } from "../src/buildkit/platform.js";
 
 const run = (command: string, args: readonly string[], input = ""): Promise<string> =>
@@ -322,7 +326,11 @@ const summary = (samples: readonly number[]) =>
 const build = async (
   family: string,
 ): Promise<{ image: string; buildMs: number; planHash: string }> => {
-  const planned = planWorkspaceImageBuild({ blueprint: blueprintFor(family), platform });
+  const planned = planWorkspaceImageBuild({
+    images: bakedImagesFromEnv(process.env),
+    blueprint: blueprintFor(family),
+    platform,
+  });
   const context = mkdtempSync(join(tmpdir(), "image-budget-build-"));
   const image = `sealant-image-budget-${family}:${values.label}`;
   try {

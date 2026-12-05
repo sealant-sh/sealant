@@ -17,6 +17,7 @@
  *      and the daemon is told where to find them.
  */
 import { readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 
 import type { V1Secret } from "@kubernetes/client-node";
@@ -682,7 +683,7 @@ const expectedArchiveDir: Record<ConformanceFamily, string | undefined> = {
 
 describe("runtime adapter conformance: a blueprint's dotfiles", () => {
   afterAll(async () => {
-    await removeStagedDotfilesArchives(DOTFILES_RUN_ID);
+    await removeStagedDotfilesArchives(tmpdir(), DOTFILES_RUN_ID);
     await Promise.all(stagedHostDirs.map((dir) => rm(dir, { recursive: true, force: true })));
   });
 

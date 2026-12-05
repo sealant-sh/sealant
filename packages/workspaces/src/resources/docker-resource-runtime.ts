@@ -10,6 +10,7 @@ import { spawn } from "node:child_process";
 import type { ResourceInstanceState, ResourceInstanceVolume } from "@sealant/api-contracts";
 import type { ResourceInstanceRecord, ResourceNetworkKind } from "@sealant/db";
 
+import { childProcessEnv } from "../child-process-env.js";
 import { sortCidrs, type Cidr } from "../runtime/cidr.js";
 import { EGRESS_PROXY_BACKED_LABEL } from "../runtime/docker-egress-proxy.js";
 import {
@@ -805,7 +806,7 @@ export class DockerResourceRuntime implements ResourceRuntime {
           ),
         ],
         {
-          env: { ...process.env, DOCKER_HOST: `unix://${this.dockerSocketPath}` },
+          env: childProcessEnv({ set: { DOCKER_HOST: `unix://${this.dockerSocketPath}` } }),
           stdio: ["pipe", "pipe", "pipe"],
         },
       );

@@ -11,6 +11,7 @@ import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { validateClientSuppliedAuthRefs } from "./client-authrefs.js";
 
 /**
@@ -76,7 +77,7 @@ const run = (
 ) =>
   Effect.runPromise(
     validateClientSuppliedAuthRefs({ ownerUserId: "user_1", spec }).pipe(
-      Effect.provide(layers),
+      Effect.provide(Layer.merge(layers, testApiEnv())),
       Effect.result,
     ),
   );

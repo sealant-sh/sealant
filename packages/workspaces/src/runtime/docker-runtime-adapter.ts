@@ -15,6 +15,7 @@ import {
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import { wantsExecutorSockets } from "@sealant/validators";
 
+import { childProcessEnv } from "../child-process-env.js";
 import { getHarnessIntegration } from "../harness/integrations.js";
 import {
   CAPTURE_HARNESS_HOME_ENV,
@@ -585,10 +586,7 @@ export const createDockerCommandRunner = (dockerSocketPath: string): DockerComma
       maxBuffer: 1024 * 1024 * 10,
       ...(options?.timeoutMs === undefined ? {} : { timeout: options.timeoutMs }),
       ...(options?.signal === undefined ? {} : { signal: options.signal }),
-      env: {
-        ...process.env,
-        DOCKER_HOST: `unix://${dockerSocketPath}`,
-      },
+      env: childProcessEnv({ set: { DOCKER_HOST: `unix://${dockerSocketPath}` } }),
     });
 
     // promisify(execFile) exposes the spawned child on the returned promise; write the payload to
@@ -621,10 +619,7 @@ export const createDefaultEventStreamOpener = (
 ): DockerEventStreamOpener => {
   return ({ args, onLine, onEnd }) => {
     const child = spawn("docker", [...args], {
-      env: {
-        ...process.env,
-        DOCKER_HOST: `unix://${dockerSocketPath}`,
-      },
+      env: childProcessEnv({ set: { DOCKER_HOST: `unix://${dockerSocketPath}` } }),
       stdio: ["ignore", "pipe", "pipe"],
     });
     let ended = false;

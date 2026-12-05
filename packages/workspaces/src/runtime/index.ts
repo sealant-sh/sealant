@@ -149,6 +149,7 @@ export {
 
 export {
   buildDotfilesArchiveManifest,
+  createHostDirectoryLaunchMaterialStager,
   dotfilesStagingRoot,
   hasDotfilesArchives,
   hostDirectoryLaunchMaterialStager,

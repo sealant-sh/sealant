@@ -5,8 +5,7 @@
  * and a clean close when the session exits, and lets a `session:read` token watch but not type.
  * A socket held open on a user access token closes with 1008 when the token is revoked (on the
  * bus's event, or at the standing recheck when the event is lost) or expires, and no other socket
- * does. The service key is set before the dynamic import because runtime-env parses process.env at
- * module load.
+ * does. The service key is the API's setting, given through a test `ConfigProvider`.
  */
 import { createServer, type Server } from "node:http";
 
@@ -34,7 +33,6 @@ import {
 } from "./session-output.fixture.js";
 
 const SERVICE_KEY = "ws-attach-service-key";
-process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionAttachRoute } = await import("./sessions.ws.js");
 const { captureUpgradeHeads } = await import("../workspaces/forward-upgrade.js");
@@ -66,7 +64,7 @@ const serve = async (served: Served) => {
     SessionAttachRoute.pipe(
       HttpRouter.provideRequest(
         Layer.merge(
-          sessionOutputServices(served),
+          sessionOutputServices(served, SERVICE_KEY),
           Layer.succeed(RequestOwnerAdmission, admitEveryOwner),
         ),
       ),

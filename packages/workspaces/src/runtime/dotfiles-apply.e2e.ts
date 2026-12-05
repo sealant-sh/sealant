@@ -59,7 +59,7 @@ const OTHER = { name: "m8ob0000", uid: 40002, home: "/home/m8ob0000" };
 const execFileAsync = promisify(execFile);
 
 const imageAvailable = await isImagePresent(IMAGE_REF);
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 /** What the image's sealantd says it supports, without booting it. */
 const imageSupports = async (): Promise<readonly string[]> => {

@@ -53,7 +53,7 @@ import { Schema } from "effect";
 import { Effect } from "effect";
 
 import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities.js";
-import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
+import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 
 const internal = (message: string) => () => new ResourceDomainInternalServerError({ message });

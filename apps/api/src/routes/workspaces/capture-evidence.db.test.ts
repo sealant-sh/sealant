@@ -54,6 +54,7 @@ import { captureDrainLedgerOn } from "@sealant/workspaces/testing/capture-drain-
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities.js";
 import {
   flushWorkspaceCapture,
@@ -203,6 +204,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             : Effect.succeed(daemon),
         );
       const layer = Layer.mergeAll(
+        testApiEnv(),
         Layer.mock(WorkspaceRepo, {
           getWorkspaceById: () => Effect.succeed(workspace),
           setWorkspaceStatus: () => Effect.succeed(workspace),

@@ -21,7 +21,7 @@ import {
 import { UserRepo, type UserRecord } from "@sealant/db";
 import { Effect } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 
 const { withInternalError } = internalErrors((message) => new UserInternalServerError({ message }));
@@ -75,7 +75,7 @@ export const getUser = Effect.fn("sealant.user.get")(function* (userId: string) 
  */
 export const personBindingProblem = (
   person: PersonBindingWire,
-  homesRoot: string = env.SEALANT_PERSON_HOMES_ROOT,
+  homesRoot: string,
 ): string | undefined => {
   if (!CAPTURE_OWNER_MAP_ID_PATTERN.test(person.id)) {
     return "person id must be one owner-map id: letters, digits, '.', '_' or '-' (at most 128), not starting with '.' or '-'.";
@@ -110,7 +110,7 @@ export const bindUserPerson = Effect.fn("sealant.user.bind_person")(function* (
   userId: string,
   person: PersonBindingWire,
 ) {
-  const problem = personBindingProblem(person);
+  const problem = personBindingProblem(person, (yield* ApiEnv).SEALANT_PERSON_HOMES_ROOT);
   if (problem !== undefined) {
     return yield* new UserBadRequestError({ message: problem });
   }

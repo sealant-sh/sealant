@@ -22,6 +22,7 @@ import { spawn } from "node:child_process";
 import { parseWorkspaceBlueprint } from "@sealant/validators";
 
 import {
+  bakedImagesFromEnv,
   compileWorkspaceBuildSpec,
   runBuildkitCommand,
   type BuildkitCommandRunner,
@@ -82,6 +83,7 @@ const main = async () => {
 
   const startedAt = Date.now();
   const result = await compileWorkspaceBuildSpec({
+    images: bakedImagesFromEnv(process.env),
     blueprint,
     // The daemon's own architecture, as the worker builds for it.
     platform: await dockerDaemonImagePlatform(runBuildkitCommand),

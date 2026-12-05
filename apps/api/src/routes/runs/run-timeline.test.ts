@@ -10,6 +10,7 @@ import { TelemetryQuery, type TelemetryQueryService } from "@sealant/telemetry";
 import { Effect, Layer, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { getRunTimeline } from "./runs.module.js";
 
@@ -48,6 +49,7 @@ const readTimeline = async (query: { readonly limit?: string; readonly fromSeque
     getRunTimeline({ runId: run.id, query: { ownerUserId: "usr_a", ...query } }).pipe(
       Effect.provide(
         Layer.mergeAll(
+          testApiEnv(),
           Layer.succeed(
             RunRepo,
             fakeService<RunRepoService>({ getRunById: () => Effect.succeed(run) }),

@@ -201,7 +201,7 @@ const owners = async (containerId: string, paths: readonly string[]) => {
 };
 
 const imageAvailable = await isImagePresent(IMAGE_REF);
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 /** What the image's own probe recorded: only an image whose sealantd applies a map is tested. */
 const readImageProbe = async () => {

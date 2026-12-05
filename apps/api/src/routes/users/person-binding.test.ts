@@ -12,6 +12,7 @@ import { UserRepo, type BindPersonResult, type UserRepoService } from "@sealant/
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { bindUserPerson, personBindingProblem } from "./users.module.js";
 
 const ALICE = { id: "acct_alice", uid: 40001, home: "/home/m4lice000" };
@@ -36,7 +37,12 @@ const repoAnswering = (answer: BindPersonResult, exists = true) => {
 };
 
 const bind = (layer: Layer.Layer<UserRepo>, person = ALICE) =>
-  Effect.runPromise(bindUserPerson("usr_alice", person).pipe(Effect.result, Effect.provide(layer)));
+  Effect.runPromise(
+    bindUserPerson("usr_alice", person).pipe(
+      Effect.result,
+      Effect.provide(Layer.merge(layer, testApiEnv())),
+    ),
+  );
 
 describe("what a person binding may name", () => {
   it("takes an owner-map id, a uid in 40001–49999 and a normalised home under the root", () => {

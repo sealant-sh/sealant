@@ -4,8 +4,8 @@
  * never queued, and the settled run comes back with what each command printed. Its checks have
  * their own bound; its budget covers the run: past it no further command is sent and the run
  * fails. Driven against the telemetry package's scripted workspace and typed repositories, and
- * served through the contract's own two endpoints. A service key is configured before the dynamic
- * import because runtime-env parses process.env at module load.
+ * served through the contract's own two endpoints. The API's settings name a service key, through
+ * a test `ConfigProvider` (`testApiEnv`).
  */
 import { WorkspacesGroup } from "@sealant/api-contracts";
 import { credentialCipherLayer } from "@sealant/credentials";
@@ -21,7 +21,10 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiGroup } from "effect/http-api";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-process.env["SEALANT_SERVICE_KEYS"] = "svc-test";
+import { testApiEnv } from "../../config/api-env.fixture.js";
+
+/** The API's settings: a service key, and no credentials key unless a test adds one. */
+const SETTINGS = { SEALANT_SERVICE_KEYS: "svc-test" };
 
 let workspacesModule: typeof import("./workspaces.module.js");
 
@@ -37,7 +40,7 @@ const world = (
   options: FakeExecWorldOptions & { readonly ready?: boolean; readonly answers?: boolean } = {},
 ) => {
   const exec = fakeExecWorld(options);
-  const layer = Layer.mergeAll(
+  const services = Layer.mergeAll(
     exec.layer,
     credentialCipherLayer({ key: KEY }),
     fakeWorkspaceRepos(OWNER, {
@@ -45,10 +48,15 @@ const world = (
       ...(options.answers === undefined ? {} : { answers: options.answers }),
     }),
   );
-  const run = (args: readonly string[], bounds?: Bounds, module = workspacesModule) =>
+  const layer = Layer.merge(services, testApiEnv(SETTINGS));
+  const run = (
+    args: readonly string[],
+    bounds?: Bounds,
+    settings: Readonly<Record<string, string>> = SETTINGS,
+  ) =>
     Effect.runPromise(
       Effect.result(
-        module
+        workspacesModule
           .execWorkspaceInRequest({
             workspaceId: FAKE_WORKSPACE_ID,
             payload: {
@@ -57,7 +65,7 @@ const world = (
             },
             ...(bounds === undefined ? {} : { bounds }),
           })
-          .pipe(Effect.provide(layer)),
+          .pipe(Effect.provide(Layer.merge(services, testApiEnv(settings)))),
       ),
     );
   return { ...exec, layer, run };
@@ -137,25 +145,17 @@ describe("an exec run in its request", () => {
   });
 });
 
-/** The module as an API started with or without SEALANT_CREDENTIALS_KEY reads its config. */
-const moduleWithKey = async (key: string | undefined) => {
-  vi.resetModules();
-  if (key === undefined) delete process.env["SEALANT_CREDENTIALS_KEY"];
-  else process.env["SEALANT_CREDENTIALS_KEY"] = key;
-  return import("./workspaces.module.js");
-};
-
 describe("the credential sync-back after an exec in its request", () => {
   it("runs when the credentials key is configured", async () => {
     const w = world();
-    const answered = await w.run(["0"], undefined, await moduleWithKey(KEY));
+    const answered = await w.run(["0"], undefined, { ...SETTINGS, SEALANT_CREDENTIALS_KEY: KEY });
     expect(Result.isSuccess(answered)).toBe(true);
     expect(w.steps).toContain("sync-back");
   });
 
   it("does not run without the key, though the API always has a cipher", async () => {
     const w = world();
-    const answered = await w.run(["0"], undefined, await moduleWithKey(undefined));
+    const answered = await w.run(["0"], undefined, SETTINGS);
     expect(Result.isSuccess(answered)).toBe(true);
     expect(w.steps).not.toContain("sync-back");
   });

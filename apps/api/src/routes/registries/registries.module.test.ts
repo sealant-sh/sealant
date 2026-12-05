@@ -1,22 +1,24 @@
 /**
  * The registry summary reports what the registry client sends: a base URL's `user:password@` is a
  * Basic credential (ZotRegistryClient sends it as one), so the summary says Basic auth, and its
- * base URL never shows the credential. The environment is set before the dynamic import because
- * runtime-env parses process.env at module load.
+ * base URL never shows the credential. The registry settings come through a test
+ * `ConfigProvider` (`testApiEnv`).
  */
 import { createZotRegistryClient } from "@sealant/workspaces";
 import { Effect } from "effect";
 import { expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
+import { getRegistry } from "./registries.module.js";
+
 const SECRET = "registry_summary_credential";
-process.env["REGISTRY_BASE_URL"] = `http://robot:${SECRET}@127.0.0.1:5000`;
-process.env["REGISTRY_PUSH_REGISTRY"] = "127.0.0.1:5000";
-delete process.env["REGISTRY_USERNAME"];
-delete process.env["REGISTRY_PASSWORD"];
+const settings = testApiEnv({
+  REGISTRY_BASE_URL: `http://robot:${SECRET}@127.0.0.1:5000`,
+  REGISTRY_PUSH_REGISTRY: "127.0.0.1:5000",
+});
 
 it("says Basic auth when the base URL carries the credential the client sends", async () => {
-  const { getRegistry } = await import("./registries.module.js");
-  const summary = await Effect.runPromise(getRegistry("default"));
+  const summary = await Effect.runPromise(getRegistry("default").pipe(Effect.provide(settings)));
 
   let authorization: string | null = null;
   const client = createZotRegistryClient({

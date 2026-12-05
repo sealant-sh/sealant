@@ -1,5 +1,9 @@
 export {
   COMMAND_ABORTED_CODE,
+  bakedImagesFromEnv,
+  defaultBakedImages,
+  sealantdImageReference,
+  type BakedImages,
   COMMAND_IDLE_TIMEOUT_CODE,
   IMAGE_BUILD_STALLED_CODE,
   PLAN_HASH_LABEL,

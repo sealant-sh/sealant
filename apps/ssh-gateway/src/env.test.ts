@@ -2,63 +2,38 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterAll, describe, expect, it } from "vitest";
+import { sshGatewayEnvConfig } from "@sealant/validators/env";
+import { Config, ConfigProvider, Effect, Exit } from "effect";
+import { describe, expect, it } from "vitest";
 
-const bootstrapDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-bootstrap-"));
-const bootstrapHostKeyPath = join(bootstrapDirectory, "ssh_gateway_host_key");
-const bootstrapAllowedKeysPath = join(bootstrapDirectory, "authorized_keys");
+/** The gateway's settings read through `Config` from `env` alone: `process.env` is never read. */
+const read = (env: Record<string, string>) =>
+  Effect.runSync(Effect.exit(sshGatewayEnvConfig.parse(ConfigProvider.fromEnv({ env }))));
 
-writeFileSync(bootstrapHostKeyPath, "bootstrap-host-key\n", "utf8");
-writeFileSync(bootstrapAllowedKeysPath, "bootstrap-allowed-key\n", "utf8");
-
-const previousBootstrapEnv = {
-  WORKSPACE_SSH_GATEWAY_TOKEN: process.env.WORKSPACE_SSH_GATEWAY_TOKEN,
-  SSH_GATEWAY_HOST_KEY_PATH: process.env.SSH_GATEWAY_HOST_KEY_PATH,
-  SSH_GATEWAY_ALLOWED_KEYS_FILE: process.env.SSH_GATEWAY_ALLOWED_KEYS_FILE,
+const settings = (env: Record<string, string>) => {
+  const exit = read(env);
+  if (Exit.isFailure(exit)) throw new Error(`expected settings, got ${String(exit.cause)}`);
+  return exit.value;
 };
 
-process.env.WORKSPACE_SSH_GATEWAY_TOKEN =
-  process.env.WORKSPACE_SSH_GATEWAY_TOKEN ?? "bootstrap-token";
-process.env.SSH_GATEWAY_HOST_KEY_PATH =
-  process.env.SSH_GATEWAY_HOST_KEY_PATH ?? bootstrapHostKeyPath;
-process.env.SSH_GATEWAY_ALLOWED_KEYS_FILE =
-  process.env.SSH_GATEWAY_ALLOWED_KEYS_FILE ?? bootstrapAllowedKeysPath;
-
-const { parseSshGatewayEnv } = await import("@sealant/validators/env");
-
-afterAll(() => {
-  if (previousBootstrapEnv.WORKSPACE_SSH_GATEWAY_TOKEN === undefined) {
-    delete process.env.WORKSPACE_SSH_GATEWAY_TOKEN;
-  } else {
-    process.env.WORKSPACE_SSH_GATEWAY_TOKEN = previousBootstrapEnv.WORKSPACE_SSH_GATEWAY_TOKEN;
+const withKeyDirectory = (test: (directory: string) => void) => {
+  const directory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
+  try {
+    test(directory);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
   }
+};
 
-  if (previousBootstrapEnv.SSH_GATEWAY_HOST_KEY_PATH === undefined) {
-    delete process.env.SSH_GATEWAY_HOST_KEY_PATH;
-  } else {
-    process.env.SSH_GATEWAY_HOST_KEY_PATH = previousBootstrapEnv.SSH_GATEWAY_HOST_KEY_PATH;
-  }
-
-  if (previousBootstrapEnv.SSH_GATEWAY_ALLOWED_KEYS_FILE === undefined) {
-    delete process.env.SSH_GATEWAY_ALLOWED_KEYS_FILE;
-  } else {
-    process.env.SSH_GATEWAY_ALLOWED_KEYS_FILE = previousBootstrapEnv.SSH_GATEWAY_ALLOWED_KEYS_FILE;
-  }
-
-  rmSync(bootstrapDirectory, { force: true, recursive: true });
-});
-
-describe("parseSshGatewayEnv", () => {
+describe("the SSH gateway's settings", () => {
   it("hydrates key files into memory", () => {
-    const tempDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
-    const hostKeyPath = join(tempDirectory, "ssh_gateway_host_key");
-    const allowedKeysPath = join(tempDirectory, "authorized_keys");
-
-    try {
+    withKeyDirectory((directory) => {
+      const hostKeyPath = join(directory, "ssh_gateway_host_key");
+      const allowedKeysPath = join(directory, "authorized_keys");
       writeFileSync(hostKeyPath, "host-key\n", "utf8");
       writeFileSync(allowedKeysPath, "allowed-key\n", "utf8");
 
-      const env = parseSshGatewayEnv({
+      const env = settings({
         WORKSPACE_SSH_GATEWAY_TOKEN: "token",
         SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
         SSH_GATEWAY_ALLOWED_KEYS_FILE: allowedKeysPath,
@@ -68,84 +43,75 @@ describe("parseSshGatewayEnv", () => {
       expect(env.SSH_GATEWAY_ALLOWED_KEYS_FILE).toBe(allowedKeysPath);
       expect(env.SSH_GATEWAY_HOST_KEY).toBe("host-key\n");
       expect(env.SSH_GATEWAY_ALLOWED_KEYS).toBe("allowed-key\n");
-    } finally {
-      rmSync(tempDirectory, { force: true, recursive: true });
-    }
+    });
   });
 
   it("tolerates a missing allowlist file (API key lookup is the primary path)", () => {
-    const tempDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
-    const hostKeyPath = join(tempDirectory, "ssh_gateway_host_key");
-
-    try {
+    withKeyDirectory((directory) => {
+      const hostKeyPath = join(directory, "ssh_gateway_host_key");
       writeFileSync(hostKeyPath, "host-key\n", "utf8");
 
-      const env = parseSshGatewayEnv({
+      const env = settings({
         WORKSPACE_SSH_GATEWAY_TOKEN: "token",
         SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
-        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(tempDirectory, "does_not_exist"),
+        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(directory, "does_not_exist"),
       });
 
       expect(env.SSH_GATEWAY_ALLOWED_KEYS).toBe("");
-    } finally {
-      rmSync(tempDirectory, { force: true, recursive: true });
-    }
+    });
   });
 
   it("accepts the sandbox-era names a pre-rename compose still passes", () => {
-    const tempDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
-    const hostKeyPath = join(tempDirectory, "ssh_gateway_host_key");
-
-    try {
+    withKeyDirectory((directory) => {
+      const hostKeyPath = join(directory, "ssh_gateway_host_key");
       writeFileSync(hostKeyPath, "host-key\n", "utf8");
 
-      const env = parseSshGatewayEnv({
+      const env = settings({
         SANDBOX_SSH_GATEWAY_TOKEN: "legacy-token",
         SSH_GATEWAY_SANDBOX_USERNAME_PREFIX: "sbx",
         SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
-        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(tempDirectory, "does_not_exist"),
+        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(directory, "does_not_exist"),
       });
 
       expect(env.WORKSPACE_SSH_GATEWAY_TOKEN).toBe("legacy-token");
       expect(env.SSH_GATEWAY_WORKSPACE_USERNAME_PREFIX).toBe("sbx");
-    } finally {
-      rmSync(tempDirectory, { force: true, recursive: true });
-    }
+    });
   });
 
   it("prefers the workspace-era name when both are set", () => {
-    const tempDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
-    const hostKeyPath = join(tempDirectory, "ssh_gateway_host_key");
-
-    try {
+    withKeyDirectory((directory) => {
+      const hostKeyPath = join(directory, "ssh_gateway_host_key");
       writeFileSync(hostKeyPath, "host-key\n", "utf8");
 
-      const env = parseSshGatewayEnv({
+      const env = settings({
         SANDBOX_SSH_GATEWAY_TOKEN: "legacy-token",
         WORKSPACE_SSH_GATEWAY_TOKEN: "current-token",
         SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath,
-        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(tempDirectory, "does_not_exist"),
+        SSH_GATEWAY_ALLOWED_KEYS_FILE: join(directory, "does_not_exist"),
       });
 
       expect(env.WORKSPACE_SSH_GATEWAY_TOKEN).toBe("current-token");
-    } finally {
-      rmSync(tempDirectory, { force: true, recursive: true });
-    }
+    });
   });
 
-  it("still requires the host key file", () => {
-    const tempDirectory = mkdtempSync(join(tmpdir(), "sealant-ssh-gateway-keys-"));
-
-    try {
-      expect(() =>
-        parseSshGatewayEnv({
+  it("refuses to start without the host key file or the gateway token, as a ConfigError", () => {
+    withKeyDirectory((directory) => {
+      const hostKeyPath = join(directory, "ssh_gateway_host_key");
+      writeFileSync(hostKeyPath, "host-key\n", "utf8");
+      for (const env of [
+        {
           WORKSPACE_SSH_GATEWAY_TOKEN: "token",
-          SSH_GATEWAY_HOST_KEY_PATH: join(tempDirectory, "does_not_exist"),
-          SSH_GATEWAY_ALLOWED_KEYS_FILE: join(tempDirectory, "also_missing"),
-        }),
-      ).toThrow();
-    } finally {
-      rmSync(tempDirectory, { force: true, recursive: true });
-    }
+          SSH_GATEWAY_HOST_KEY_PATH: join(directory, "does_not_exist"),
+        },
+        { SSH_GATEWAY_HOST_KEY_PATH: hostKeyPath },
+      ]) {
+        const exit = read(env);
+        expect(Exit.isFailure(exit)).toBe(true);
+        const reason = Exit.isFailure(exit) ? exit.cause.reasons[0] : undefined;
+        expect(reason !== undefined && "error" in reason ? reason.error : undefined).toBeInstanceOf(
+          Config.ConfigError,
+        );
+      }
+    });
   });
 });

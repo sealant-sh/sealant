@@ -31,6 +31,7 @@ import {
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
+  childProcessEnv,
   persistCodexAuthJsonIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
@@ -92,13 +93,11 @@ const codexCommand = (): readonly string[] => {
 };
 
 /** Subprocess env: ambient OpenAI identities stripped, the provisioned home injected. */
-const buildEnv = (codexHome: string): Record<string, string | undefined> => {
-  const env: Record<string, string | undefined> = { ...process.env };
-  for (const name of providerLoginEnvNames.codex) delete env[name];
-  delete env["OPENAI_BASE_URL"];
-  env["CODEX_HOME"] = codexHome;
-  return env;
-};
+const buildEnv = (codexHome: string): Record<string, string | undefined> =>
+  childProcessEnv({
+    remove: [...providerLoginEnvNames.codex, "OPENAI_BASE_URL"],
+    set: { CODEX_HOME: codexHome },
+  });
 
 /**
  * Ask the official CLI to refresh the login in `codexHome`. Answers whether the CLI withheld the

@@ -10,6 +10,7 @@ import {
 import type { ResourceInstanceRecord } from "@sealant/db";
 import { Schema } from "effect";
 
+import { childProcessEnv } from "../child-process-env.js";
 import {
   createDockerCommandRunner,
   type DockerCommandRunner,
@@ -696,7 +697,7 @@ export class DockerCallerRuntime {
         ".",
       ],
       {
-        env: { ...process.env, DOCKER_HOST: `unix://${this.socket}` },
+        env: childProcessEnv({ set: { DOCKER_HOST: `unix://${this.socket}` } }),
         stdio: ["ignore", "pipe", "ignore"],
       },
     );

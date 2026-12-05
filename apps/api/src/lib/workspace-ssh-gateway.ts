@@ -1,9 +1,10 @@
+import type { AppEnv } from "@sealant/validators/env";
 import type { WorkspaceSshGatewayConfig } from "@sealant/workspaces";
 
-import { env } from "../runtime-env.js";
-
-/** Gateway connect coordinates from env; undefined when WORKSPACE_SSH_GATEWAY_HOST is unset. */
-export const resolveWorkspaceSshGatewayConfig = (): WorkspaceSshGatewayConfig | undefined => {
+/** Gateway connect coordinates from the API's settings; undefined when WORKSPACE_SSH_GATEWAY_HOST is unset. */
+export const resolveWorkspaceSshGatewayConfig = (
+  env: AppEnv,
+): WorkspaceSshGatewayConfig | undefined => {
   const host = env.WORKSPACE_SSH_GATEWAY_HOST?.trim();
 
   if (host === undefined || host.length === 0) {

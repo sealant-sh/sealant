@@ -32,7 +32,6 @@ import {
 import { session, sessionOutputServices } from "./session-output.fixture.js";
 
 const SERVICE_KEY = "ws-attach-daemon-key";
-process.env["SEALANT_SERVICE_KEYS"] = SERVICE_KEY;
 
 const { SessionAttachRoute } = await import("./sessions.ws.js");
 const { captureUpgradeHeads } = await import("../workspaces/forward-upgrade.js");
@@ -53,7 +52,10 @@ beforeAll(async () => {
   daemon = await startSealantd();
   // The fakes the route reads, with the session, its workspace and its daemon real.
   const services = Layer.mergeAll(
-    sessionOutputServices({ session: session(), journal: { firstAvailable: 0n, records: [] } }),
+    sessionOutputServices(
+      { session: session(), journal: { firstAvailable: 0n, records: [] } },
+      SERVICE_KEY,
+    ),
     liveDaemonServices(daemon, sessions),
     Layer.succeed(RequestOwnerAdmission, admitEveryOwner),
   );

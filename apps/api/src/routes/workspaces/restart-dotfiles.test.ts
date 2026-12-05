@@ -59,6 +59,7 @@ import { planWorkspaceImageBuild, type PackageStandardizer } from "@sealant/work
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import {
   PackageStandardizerService,
   WorkspaceBuildJobPublisherService,
@@ -308,6 +309,7 @@ const makeLayer = (store: Store) => {
   };
 
   return Layer.mergeAll(
+    testApiEnv(),
     Layer.mergeAll(
       Layer.mock(ConnectedAccountRepo, {}),
       Layer.mock(ConnectedAccountSyncRepo, {}),

@@ -48,7 +48,7 @@ import {
 import { redactProviderKeys } from "@sealant/observability";
 import { Effect, Exit } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { budgetLimits } from "../../services/budget-limits.js";
 import { budgetMessage, ceilingDecision, secondsUntilUtcMidnight } from "../../services/budgets.js";
 import {
@@ -75,6 +75,7 @@ const { withInternalError } = internalErrors(
 
 /** Same gate as connected-accounts: without the cipher key there are no credentials to resolve. */
 const requireCredentialsKey = Effect.gen(function* () {
+  const env = yield* ApiEnv;
   const key = env.SEALANT_CREDENTIALS_KEY?.trim();
   if (key === undefined || key.length === 0) {
     return yield* new InferenceUnavailableError({
@@ -690,7 +691,7 @@ export const respond = Effect.fn("sealant.inference.respond")(function* (
     payload.sessionId === undefined &&
     payload.toolResults === undefined;
   if (opensExchange) {
-    const limit = budgetLimits.ownerInferenceTokensPerDay;
+    const limit = (yield* budgetLimits).ownerInferenceTokensPerDay;
     if (limit > 0) {
       const spent = yield* usage
         .tokensOn(payload.ownerUserId, utcDay(now))

@@ -51,7 +51,7 @@ import {
 } from "@sealant/db";
 import { Effect, Schema } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 
 /** GitHub could not be asked about a token (DNS, a timeout, no outbound network). */
@@ -80,6 +80,7 @@ const { withInternalError, failInternal } = internalErrors(
  * answers 503 before reaching the cipher, which would refuse every call anyway (`index.ts`).
  */
 const requireCredentialsKey = Effect.gen(function* () {
+  const env = yield* ApiEnv;
   const key = env.SEALANT_CREDENTIALS_KEY?.trim();
 
   if (key === undefined || key.length === 0) {

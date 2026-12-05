@@ -48,11 +48,11 @@ const SEALANTD_COPY =
 export const sealantdImageOfContainerfile = (containerfile: string): string | undefined =>
   SEALANTD_COPY.exec(containerfile)?.[1];
 
-/** Image references the operator declares to have the recovery boot. */
-export const declaredRecoveryBootImages = (
-  env: Readonly<Record<string, string | undefined>> = process.env,
-): readonly string[] =>
-  (env["SEALANT_SEALANTD_RECOVERY_BOOT_IMAGES"] ?? "")
+/** Image references the operator declares to have the recovery boot (comma-separated). */
+export const declaredRecoveryBootImages = (env: {
+  readonly SEALANT_SEALANTD_RECOVERY_BOOT_IMAGES?: string | undefined;
+}): readonly string[] =>
+  (env.SEALANT_SEALANTD_RECOVERY_BOOT_IMAGES ?? "")
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
@@ -63,7 +63,7 @@ export const declaredRecoveryBootImages = (
  */
 export const sealantdHasRecoveryBoot = (
   image: string | undefined,
-  declared: readonly string[] = declaredRecoveryBootImages(),
+  declared: readonly string[],
 ): boolean | null => {
   if (image === undefined) {
     return null;

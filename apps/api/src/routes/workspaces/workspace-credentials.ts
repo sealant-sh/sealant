@@ -73,7 +73,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Option, Result, Semaphore } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
@@ -462,6 +462,7 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
     /** For tests; defaults to the live home channel. */
     readonly homeChannel?: HomeCredentialChannel;
   }) {
+    const env = yield* ApiEnv;
     yield* requireServiceKey;
     const payload = input.payload;
     yield* requireHome(payload.home);

@@ -18,22 +18,26 @@ import {
   type BoatResult,
   type BoatSecret,
 } from "@sealant/workspaces";
-import { Context, Effect } from "effect";
+import { Context, Effect, Layer } from "effect";
 
-import { env } from "../runtime-env.js";
+import { ApiEnv } from "../config/service.js";
 
 /**
  * Whether the API can take part in Boat at all: it can open sealed Boat keys and run bearers
  * (`SEALANT_CREDENTIALS_KEY`). Whether Boat can launch is the worker's to say (`boatLaunchable`).
+ * Unset, no: the API's own value comes from its settings ({@link BoatSettingsLayer}).
  */
-export const BoatConfigured = Context.Reference<boolean>("@sealant/api/BoatConfigured", {
-  defaultValue: () => env.SEALANT_CREDENTIALS_KEY !== undefined,
-});
+export const BoatConfigured = Context.Reference<boolean>(
+  "@sealant/api/services/boat-availability/BoatConfigured",
+  {
+    defaultValue: () => false,
+  },
+);
 
 /** The Boat organization the install's own key bills (`SEALANT_BOAT_ORGANIZATION`), if named. */
 export const BoatDefaultOrganization = Context.Reference<string | undefined>(
-  "@sealant/api/BoatDefaultOrganization",
-  { defaultValue: () => env.SEALANT_BOAT_ORGANIZATION },
+  "@sealant/api/services/boat-availability/BoatDefaultOrganization",
+  { defaultValue: () => undefined },
 );
 
 const storeFailed = () =>
@@ -41,9 +45,12 @@ const storeFailed = () =>
 
 /** When this API process started (milliseconds since the epoch, by its own clock). */
 const STARTED_AT = Date.now();
-export const BoatApiStartedAt = Context.Reference<number>("@sealant/api/BoatApiStartedAt", {
-  defaultValue: () => STARTED_AT,
-});
+export const BoatApiStartedAt = Context.Reference<number>(
+  "@sealant/api/services/boat-availability/BoatApiStartedAt",
+  {
+    defaultValue: () => STARTED_AT,
+  },
+);
 
 /**
  * What the workers that reported in the last five minutes (by the database's clock) do for Boat
@@ -106,7 +113,7 @@ export const BoatKeyClients = Context.Reference<
     credential: BoatSecret,
     options?: { readonly organization?: string },
   ) => BoatResult<BoatKeyClient>
->("@sealant/api/BoatKeyClients", {
+>("@sealant/api/services/boat-availability/BoatKeyClients", {
   defaultValue: () => (credential, options) =>
     HttpBoatApi.create({
       credential,
@@ -116,19 +123,29 @@ export const BoatKeyClients = Context.Reference<
 
 /**
  * The install's own Boat key (`SEALANT_BOAT_API_KEY` or its file), for its check; never returned.
- * `undefined`: the install has none.
+ * `undefined`: the install has none, as when nothing provides one.
  */
 export const BoatDefaultKey = Context.Reference<() => BoatResult<BoatSecret> | undefined>(
-  "@sealant/api/BoatDefaultKey",
-  {
-    defaultValue: () => () =>
-      env.SEALANT_BOAT_API_KEY === undefined && env.SEALANT_BOAT_API_KEY_FILE === undefined
-        ? undefined
-        : loadBoatCredential({
-            value: env.SEALANT_BOAT_API_KEY,
-            file: env.SEALANT_BOAT_API_KEY_FILE,
-          }),
-  },
+  "@sealant/api/services/boat-availability/BoatDefaultKey",
+  { defaultValue: () => () => undefined },
+);
+
+/** The install's Boat settings, from the API's: what {@link BoatConfigured} and its neighbours say. */
+export const BoatSettingsLayer: Layer.Layer<never, never, ApiEnv> = Layer.unwrap(
+  Effect.map(ApiEnv, (env) =>
+    Layer.mergeAll(
+      Layer.succeed(BoatConfigured, env.SEALANT_CREDENTIALS_KEY !== undefined),
+      Layer.succeed(BoatDefaultOrganization, env.SEALANT_BOAT_ORGANIZATION),
+      Layer.succeed(BoatDefaultKey, () =>
+        env.SEALANT_BOAT_API_KEY === undefined && env.SEALANT_BOAT_API_KEY_FILE === undefined
+          ? undefined
+          : loadBoatCredential({
+              value: env.SEALANT_BOAT_API_KEY,
+              file: env.SEALANT_BOAT_API_KEY_FILE,
+            }),
+      ),
+    ),
+  ),
 );
 
 /**

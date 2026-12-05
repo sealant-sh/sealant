@@ -26,7 +26,6 @@ import {
   type HttpServerResponse as HttpServerResponseType,
 } from "effect/http";
 
-import { env } from "../runtime-env.js";
 import {
   makeRateWindow,
   bearerSubject,
@@ -443,13 +442,3 @@ export const servicePrincipalMiddleware = (
     }),
   );
 };
-
-/** The deployment's service principals, resolved once from `SEALANT_SERVICE_KEYS`. */
-export const servicePrincipals: ServicePrincipals = makeServicePrincipals(env.SEALANT_SERVICE_KEYS);
-
-/** How this process authenticates, resolved once; `index.ts` exits on a refusal. */
-export const authPosture: AuthPosture = resolveAuthPosture({
-  serviceKeys: env.SEALANT_SERVICE_KEYS,
-  nodeEnv: env.NODE_ENV,
-  allowOpenApi: env.SEALANT_ALLOW_OPEN_API,
-});

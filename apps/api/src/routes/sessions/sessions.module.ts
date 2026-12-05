@@ -53,7 +53,7 @@ import {
 import { Clock, Effect, identity, Stream } from "effect";
 
 import { requestTargetOptions } from "../../services/control-target-options.js";
-import { authPosture, servicePrincipals } from "../../services/service-principals.js";
+import { ServiceAuth } from "../../services/service-auth/service.js";
 import { internalErrors } from "../internal-error.js";
 import {
   checkProcessUser,
@@ -148,9 +148,10 @@ export const authorize = (input: {
     if (input.assertedOwnerUserId !== undefined && isResourceDomainId(input.assertedOwnerUserId)) {
       return yield* new RequestRefusedError({ message: `ownerUserId ${NOT_A_PERSON}` });
     }
+    const { principals, posture } = yield* ServiceAuth;
     const header = input.headers.authorization?.trim();
     if (header === undefined || header.length === 0) {
-      if (authPosture.kind !== "open") {
+      if (posture.kind !== "open") {
         return yield* new SessionUnauthorizedError({
           message: "Present a user access token or a service key as a bearer token.",
         });
@@ -171,7 +172,7 @@ export const authorize = (input: {
     }
     const secret = match[1].trim();
     // A service principal (Mend) acts on behalf of the asserted owner — same as no token.
-    if (servicePrincipals.matches(secret)) {
+    if (principals.matches(secret)) {
       if (input.assertedOwnerUserId === undefined) {
         return yield* new SessionBadRequestError({
           message: "ownerUserId is required when authenticating as a service principal.",

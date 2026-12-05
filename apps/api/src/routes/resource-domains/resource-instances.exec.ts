@@ -15,7 +15,7 @@ import { ResourceInstanceRepo } from "@sealant/db";
 import { Effect, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
-import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
+import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
 
 /** The command could not run in the instance, or its input was cut off. */

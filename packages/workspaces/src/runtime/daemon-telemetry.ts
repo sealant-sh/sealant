@@ -53,10 +53,13 @@ const nonEmpty = (value: string | undefined): string | undefined => {
  * `SEALANTD_SENTRY_ENVIRONMENT` (else the worker's own `SENTRY_ENVIRONMENT`) and
  * `SEALANTD_SENTRY_RELEASE`. `undefined` when no DSN is set, or the DSN names no host.
  */
-export const daemonSentryConfigFromEnv = (
-  env: Readonly<Record<string, string | undefined>>,
-): DaemonSentryConfig | undefined => {
-  const sentryDsn = nonEmpty(env["SEALANTD_SENTRY_DSN"]);
+export const daemonSentryConfigFromEnv = (env: {
+  readonly SEALANTD_SENTRY_DSN?: string | undefined;
+  readonly SEALANTD_SENTRY_ENVIRONMENT?: string | undefined;
+  readonly SEALANTD_SENTRY_RELEASE?: string | undefined;
+  readonly SENTRY_ENVIRONMENT?: string | undefined;
+}): DaemonSentryConfig | undefined => {
+  const sentryDsn = nonEmpty(env.SEALANTD_SENTRY_DSN);
   if (sentryDsn === undefined) return undefined;
   let host: string;
   try {
@@ -67,9 +70,8 @@ export const daemonSentryConfigFromEnv = (
   if (host === "") return undefined;
   return {
     sentryDsn,
-    environment:
-      nonEmpty(env["SEALANTD_SENTRY_ENVIRONMENT"]) ?? nonEmpty(env["SENTRY_ENVIRONMENT"]),
-    release: nonEmpty(env["SEALANTD_SENTRY_RELEASE"]),
+    environment: nonEmpty(env.SEALANTD_SENTRY_ENVIRONMENT) ?? nonEmpty(env.SENTRY_ENVIRONMENT),
+    release: nonEmpty(env.SEALANTD_SENTRY_RELEASE),
     host,
   };
 };

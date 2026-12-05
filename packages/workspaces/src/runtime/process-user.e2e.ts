@@ -74,7 +74,7 @@ const OWNER_MAP = {
 };
 
 const imageAvailable = await isImagePresent(IMAGE_REF);
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 /** What the image's sealantd says it supports, without booting it. */
 const imageSupports = async (image: string): Promise<readonly string[]> => {

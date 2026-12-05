@@ -3,8 +3,8 @@
  * doc §6c): one person per home while it is held, a refusal for anyone else, GitHub as the CLI's
  * hosts.yml, `null` removing a provider, a release that removes the files, the home path's rules,
  * and only a service key. Everything runs against an in-memory store with the live repository's
- * locking and a recording home channel. SEALANT_CREDENTIALS_KEY is stubbed before the dynamic
- * import because runtime-env parses process.env at module load.
+ * locking and a recording home channel. The API's settings set SEALANT_CREDENTIALS_KEY through a
+ * test `ConfigProvider` (`testApiEnv`).
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
@@ -56,9 +56,8 @@ import {
 import { Effect, Fiber, Layer, Result } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { RequestPrincipal } from "../../services/service-principals.js";
-
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
 let routes: typeof import("./workspace-credentials.js");
 let CurrentPrincipal: (typeof import("../../services/service-principals.js"))["CurrentPrincipal"];
@@ -332,6 +331,7 @@ const newWorld = (
       }),
   };
   const layer = Layer.mergeAll(
+    testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
     Layer.succeed(CredentialCipher, fakeCipher),
     // The tests' own home channel stands in for the live one: no daemon is reached.
     Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),

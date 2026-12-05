@@ -45,6 +45,7 @@ import {
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiEnv } from "../../config/api-env.fixture.js";
 import { getWorkspace, listWorkspaceAttempts, listWorkspaces } from "./workspaces.module.js";
 
 const now = new Date("2026-09-28T01:00:00.000Z");
@@ -216,7 +217,7 @@ const read = (layer: ReturnType<typeof harness>) =>
         workspaceId: "ws_1",
         query: { ownerUserId: "user_owner" },
       }),
-    }).pipe(Effect.provide(layer)),
+    }).pipe(Effect.provide(Layer.merge(layer, testApiEnv()))),
   );
 
 describe("a retained executor reads `retained`", () => {

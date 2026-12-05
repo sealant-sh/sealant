@@ -8,13 +8,14 @@ import { AccessTokenRepo } from "@sealant/db";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testApiServices } from "../../config/api-env.fixture.js";
 import { authorize } from "./sessions.module.js";
 
 /**
  * The transport gate admits the session surface on ANY bearer, including a `?token=` the handler
  * never reads. `authorize` must therefore never treat a missing Authorization header as a trusted
  * caller: outside the development exception that would let `?token=x&ownerUserId=<victim>` act as
- * any owner. This process has no service keys and no exception, so it is not open.
+ * any owner. Its settings name no service keys and no exception, so it is not open.
  */
 describe("session authorize without a credential", () => {
   it("refuses instead of trusting the asserted owner", async () => {
@@ -36,6 +37,7 @@ describe("session authorize without a credential", () => {
           listTokens: () => touched,
           revokeToken: () => touched,
         }),
+        Effect.provide(testApiServices()),
       ),
     );
     expect(lookups).toBe(0);
@@ -69,6 +71,7 @@ describe("session authorize for a resource domain", () => {
           listTokens: () => touched,
           revokeToken: () => touched,
         }),
+        Effect.provide(testApiServices()),
       ),
     );
     expect(lookups).toBe(0);

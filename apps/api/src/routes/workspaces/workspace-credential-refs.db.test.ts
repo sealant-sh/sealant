@@ -16,11 +16,11 @@ import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
 afterAll(() => databases.close());
-
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -41,6 +41,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
 
   const layer = () =>
     Layer.mergeAll(
+      testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountBindingRepoLayer.layer,
       ProfileRepoLive,

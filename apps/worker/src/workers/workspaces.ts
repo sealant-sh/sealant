@@ -28,6 +28,7 @@ import {
 import { logFailure } from "@sealant/observability";
 import { deleteExpiredRunRecords } from "@sealant/telemetry";
 import {
+  declaredRecoveryBootImages,
   BOAT_RESOURCE_PASS,
   boatAllocationObligations,
   boatConvergenceObligations,
@@ -395,6 +396,7 @@ const buildOptions = Effect.gen(function* () {
     ...(runtimes.launchMaterialStager === undefined
       ? {}
       : { launchMaterialStager: runtimes.launchMaterialStager }),
+    recoveryBootImages: declaredRecoveryBootImages(env),
     onLaunchRetained: stops.onLaunchRetained,
     onLaunchStopRequested: stops.onLaunchStopRequested,
   };
@@ -753,8 +755,15 @@ const CredentialRefreshSweeps = Layer.effectDiscard(
   Effect.gen(function* () {
     const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
     if (credentialCipher === undefined) return;
+    const env = yield* WorkerSettings;
     const { targetOptions } = yield* WorkspaceTargets;
-    const options = { credentialCipher, targetOptions };
+    const options = {
+      credentialCipher,
+      targetOptions,
+      ...(env.ANTIGRAVITY_CLI_PATH === undefined
+        ? {}
+        : { antigravityCliPath: env.ANTIGRAVITY_CLI_PATH }),
+    };
     yield* sweep(
       "claude_session_refresh",
       {

@@ -43,6 +43,8 @@ import {
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
 afterAll(() => databases.close());
@@ -52,7 +54,6 @@ const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0
 
 let CurrentPrincipal: (typeof import("../../services/service-principals.js"))["CurrentPrincipal"];
 
-process.env["SEALANT_CREDENTIALS_KEY"] = Buffer.alloc(32, 7).toString("base64");
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const cipher: CredentialCipherService = {
   encrypt: (value) => Effect.succeed({ sealed: `sealed:${value}`, keyId: "fake" }),
@@ -156,6 +157,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
       Layer.provideMerge(Layer.succeed(CurrentPrincipal, { kind: "service" })),
       // The tests' own home channel stands in for the live one: no daemon is reached.
       Layer.provideMerge(Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({}))),
+      Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
     );
   const run = <A, E>(
     effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>,
@@ -792,7 +794,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
         Effect.gen(function* () {
           return yield* CredentialCipher;
         }),
-        credentialCipherLayer({ key: process.env["SEALANT_CREDENTIALS_KEY"] ?? "" }),
+        credentialCipherLayer({ key: TEST_CREDENTIALS_KEY }),
       ),
     );
     const f = await fixture();

@@ -52,7 +52,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect, Option, Schema } from "effect";
 
-import { env } from "../../runtime-env.js";
+import { ApiEnv } from "../../config/service.js";
 import {
   BoatConfigured,
   BoatDefaultKey,
@@ -166,6 +166,7 @@ const internal = (message: string) => () => new BoatAccountInternalServerError({
  * with or without a key of its own in its environment.
  */
 const requireBoatAccounts = Effect.gen(function* () {
+  const env = yield* ApiEnv;
   const key = (yield* BoatConfigured) ? env.SEALANT_CREDENTIALS_KEY?.trim() : undefined;
   if (key === undefined || key.length === 0)
     return yield* new BoatAccountServiceUnavailableError({
@@ -275,12 +276,11 @@ const reopenQuarantine = (deploymentId: string, reasons?: readonly NativeReopenR
   ).pipe(Effect.orElseSucceed(() => 0));
 
 /** The install's own deployment label, as the worker names its VMs and images with it. */
-const installDeployment = Effect.flatMap(BoatInstallRepo, (repo) =>
-  repo.installDeployment(env.SEALANT_BOAT_DEPLOYMENT_ID),
-).pipe(
-  Effect.map((stored) => env.SEALANT_BOAT_DEPLOYMENT_ID ?? stored),
-  Effect.mapError(internal("Failed to read the install's Boat deployment.")),
-);
+const installDeployment = Effect.gen(function* () {
+  const env = yield* ApiEnv;
+  const stored = yield* (yield* BoatInstallRepo).installDeployment(env.SEALANT_BOAT_DEPLOYMENT_ID);
+  return env.SEALANT_BOAT_DEPLOYMENT_ID ?? stored;
+}).pipe(Effect.mapError(internal("Failed to read the install's Boat deployment.")));
 
 /** The key's last stored report, as stored (`undefined`: none). */
 const lastReport = (account: string) =>

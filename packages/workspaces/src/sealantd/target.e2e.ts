@@ -129,7 +129,7 @@ const createBlueprint = (overrides: Record<string, unknown> = {}): unknown => {
 };
 
 const imageAvailable = await isImagePresent();
-assertImageRequirement(imageAvailable);
+assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
 
 describe.skipIf(!imageAvailable)(
   "P6 seam: DockerRuntimeAdapter container id -> SealantTarget -> execInWorkspace (real container)",

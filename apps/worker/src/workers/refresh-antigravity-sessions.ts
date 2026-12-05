@@ -25,6 +25,7 @@ import {
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
+  childProcessEnv,
   persistAntigravityTokenIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
@@ -80,16 +81,15 @@ export const antigravityDueForRefresh = (tokenJson: string, now: number): string
   });
 };
 
-const buildEnv = (home: string): Record<string, string | undefined> => {
-  const env: Record<string, string | undefined> = { ...process.env };
-  delete env["GOOGLE_API_KEY"];
-  delete env["GEMINI_API_KEY"];
-  delete env["ANTIGRAVITY_API_KEY"];
-  env["HOME"] = home;
-  env["XDG_CONFIG_HOME"] = join(home, ".config");
-  env["XDG_CACHE_HOME"] = join(home, ".cache");
-  return env;
-};
+const buildEnv = (home: string): Record<string, string | undefined> =>
+  childProcessEnv({
+    remove: ["GOOGLE_API_KEY", "GEMINI_API_KEY", "ANTIGRAVITY_API_KEY"],
+    set: {
+      HOME: home,
+      XDG_CONFIG_HOME: join(home, ".config"),
+      XDG_CACHE_HOME: join(home, ".cache"),
+    },
+  });
 
 export interface AntigravityRefreshCommandResult {
   readonly exitCode: number | null;
@@ -98,33 +98,36 @@ export interface AntigravityRefreshCommandResult {
 
 export type RunAntigravityRefresh = (home: string) => Promise<AntigravityRefreshCommandResult>;
 
-const defaultRunAntigravityRefresh: RunAntigravityRefresh = (home) =>
-  new Promise((resolve, reject) => {
-    const executable = process.env["ANTIGRAVITY_CLI_PATH"]?.trim() || "agy";
-    const child = spawn(executable, ["models"], {
-      env: buildEnv(home),
-      stdio: ["ignore", "ignore", "pipe"],
-    });
-    let stderr = "";
-    child.stderr.on("data", (chunk: Buffer) => {
-      if (stderr.length < 4096) stderr += chunk.toString("utf8");
-    });
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      reject(new Error("Antigravity refresh (`agy models`) timed out."));
-    }, REFRESH_TIMEOUT_MS);
-    child.on("error", (error) => {
-      clearTimeout(timer);
-      reject(error);
-    });
-    child.on("close", (exitCode) => {
-      clearTimeout(timer);
-      resolve({
-        exitCode,
-        refusedForGood: exitCode !== 0 && AUTH_REFUSED_PATTERN.test(stderr),
+/** The live refresh: `agy models` (or the CLI at `cliPath`) against the provisioned home. */
+const antigravityRefreshRunner =
+  (cliPath: string | undefined): RunAntigravityRefresh =>
+  (home) =>
+    new Promise((resolve, reject) => {
+      const executable = cliPath ?? "agy";
+      const child = spawn(executable, ["models"], {
+        env: buildEnv(home),
+        stdio: ["ignore", "ignore", "pipe"],
+      });
+      let stderr = "";
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (stderr.length < 4096) stderr += chunk.toString("utf8");
+      });
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        reject(new Error("Antigravity refresh (`agy models`) timed out."));
+      }, REFRESH_TIMEOUT_MS);
+      child.on("error", (error) => {
+        clearTimeout(timer);
+        reject(error);
+      });
+      child.on("close", (exitCode) => {
+        clearTimeout(timer);
+        resolve({
+          exitCode,
+          refusedForGood: exitCode !== 0 && AUTH_REFUSED_PATTERN.test(stderr),
+        });
       });
     });
-  });
 
 export type AntigravitySessionRefreshOutcome = KeepFreshOutcome;
 
@@ -159,6 +162,8 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
   readonly targetOptions: SealantTargetDerivationOptions;
   readonly now: number;
   readonly runRefresh?: RunAntigravityRefresh;
+  /** The Antigravity CLI (`ANTIGRAVITY_CLI_PATH`); `agy` on the PATH when unset. */
+  readonly cliPath?: string;
   /** For tests; defaults to the live control channel. */
   readonly controlChannel?: KeepFreshPush["controlChannel"];
 }) {
@@ -185,7 +190,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         ),
         (provisioned) =>
           Effect.gen(function* () {
-            const runRefresh = input.runRefresh ?? defaultRunAntigravityRefresh;
+            const runRefresh = input.runRefresh ?? antigravityRefreshRunner(input.cliPath);
             const result = yield* fromPromise("antigravity_refresh", () =>
               runRefresh(provisioned.home),
             ).pipe(
@@ -248,6 +253,8 @@ export interface RefreshAntigravitySessionCredentialsOptions {
   readonly credentialCipher: CredentialCipherService;
   /** How the push reaches running workspaces (the worker's own target derivation). */
   readonly targetOptions?: SealantTargetDerivationOptions;
+  /** The Antigravity CLI (`ANTIGRAVITY_CLI_PATH`); `agy` on the PATH when unset. */
+  readonly antigravityCliPath?: string;
 }
 
 /**
@@ -272,6 +279,7 @@ export const refreshAntigravitySessionCredentials = Effect.fn(
       credentialCipher: options.credentialCipher,
       targetOptions: options.targetOptions ?? {},
       now,
+      ...(options.antigravityCliPath === undefined ? {} : { cliPath: options.antigravityCliPath }),
     });
     if (outcome === "refreshed") refreshed += 1;
     if (outcome !== "skipped" && outcome !== "fresh") {
