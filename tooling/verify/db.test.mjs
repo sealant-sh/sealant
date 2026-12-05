@@ -9,7 +9,7 @@ import { REPO_ROOT } from "./repo.mjs";
 test("the database suite holds every database-gated test file and no other suite's", () => {
   const database = SUITES.database.files(REPO_ROOT);
   for (const file of [
-    "packages/jobs/src/service.test.ts",
+    "packages/jobs/src/job-queue-service/layer.test.ts",
     "packages/telemetry/src/telemetry.db.test.ts",
     "apps/api/src/routes/workspaces/idempotency-key.db.test.ts",
   ]) {

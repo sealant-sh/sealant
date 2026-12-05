@@ -8769,9 +8769,9 @@ describe.runIf(databaseUrl !== undefined).each([
       }
     }, options));
 
-  it.runIf(tunnelled)(
-    "the sweep's cleanup arriving while the stop's removal is at the gateway leaves the release to it: one gateway removal, and neither says anything",
-    () =>
+  // A run launched without resources has no gateway, so these two races exist only with a tunnel.
+  if (tunnelled) {
+    it("the sweep's cleanup arriving while the stop's removal is at the gateway leaves the release to it: one gateway removal, and neither says anything", () =>
       test(async (s) => {
         const f = await stopping(s);
         try {
@@ -8796,12 +8796,9 @@ describe.runIf(databaseUrl !== undefined).each([
         } finally {
           await f.runtime.dispose();
         }
-      }, options),
-  );
+      }, options));
 
-  it.runIf(tunnelled)(
-    "the stop's removal arriving while the sweep's cleanup is at the gateway leaves the release to the sweep: the stop ends at once, one gateway removal, and neither says anything",
-    () =>
+    it("the stop's removal arriving while the sweep's cleanup is at the gateway leaves the release to the sweep: the stop ends at once, one gateway removal, and neither says anything", () =>
       test(async (s) => {
         const f = await stopping(s);
         const removing = Promise.withResolvers<void>();
@@ -8840,8 +8837,8 @@ describe.runIf(databaseUrl !== undefined).each([
           stopped.resolve();
           await f.runtime.dispose();
         }
-      }, options),
-  );
+      }, options));
+  }
 
   it("the adapter's stop resolves in the same call when Boat's 404 is committed while its operation still reads processing", () =>
     test(async (s) => {

@@ -12,6 +12,7 @@ on:
       - packages/workspaces/src/runtime/boat/**
       - packages/workspaces/src/images/boat/**
       - packages/workspaces/src/worker/boat-*.ts
+      - packages/workspaces/src/worker/boat-*/**
       - packages/workspaces/src/worker/process-workspace-*.ts
       - packages/workspaces/src/resources/boat-tunnel.ts
       - packages/db/src/repositories/boat-*.ts
