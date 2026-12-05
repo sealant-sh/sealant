@@ -19,7 +19,7 @@ provider rejecting the credential).
 
 Each person has at most one default account per provider, the one the selector `default` (the
 SDK's `true`) means. Connecting a person's first account for a provider makes it the default;
-after that only `makeDefault` on a connect, or `setDefaultConnectedAccount`, changes it.
+after that only `makeDefault` on a connect, or `setConnectedAccountDefault`, changes it.
 Disconnecting the default leaves the person without one: no other account is chosen for them.
 */
 
@@ -278,7 +278,7 @@ export const ConnectedAccountsGroup = HttpApiGroup.make("connectedAccounts")
     }),
   )
   .add(
-    HttpApiEndpoint.put("setDefaultConnectedAccount", "/defaults/:provider", {
+    HttpApiEndpoint.put("setConnectedAccountDefault", "/defaults/:provider", {
       params: connectedAccountProviderParams,
       payload: setConnectedAccountDefaultRequestSchema,
       success: connectedAccountSummarySchema,

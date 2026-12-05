@@ -6,7 +6,7 @@ import {
   createConnectedAccount,
   listConnectedAccounts,
   markConnectedAccountInvalid,
-  setDefaultConnectedAccount,
+  chooseDefaultConnectedAccount,
 } from "./connected-accounts.module.js";
 
 export const ConnectedAccountsHandlers = HttpApiBuilder.group(
@@ -31,8 +31,8 @@ export const ConnectedAccountsHandlers = HttpApiBuilder.group(
           ...(payload.revision === undefined ? {} : { revision: payload.revision }),
         }),
       )
-      .handle("setDefaultConnectedAccount", ({ params, payload }) =>
-        setDefaultConnectedAccount({
+      .handle("setConnectedAccountDefault", ({ params, payload }) =>
+        chooseDefaultConnectedAccount({
           ownerUserId: payload.ownerUserId,
           provider: params.provider,
           connectedAccountId: payload.connectedAccountId,

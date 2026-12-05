@@ -453,7 +453,7 @@ export const setConnectedAccountDefaultOp = (
   payload: SetConnectedAccountDefaultRequest,
 ) =>
   Effect.flatMap(SealantApiClient, (client) =>
-    client.connectedAccounts.setDefaultConnectedAccount({ params: { provider }, payload }),
+    client.connectedAccounts.setConnectedAccountDefault({ params: { provider }, payload }),
   );
 
 export const markConnectedAccountInvalidOp = (

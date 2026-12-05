@@ -721,7 +721,7 @@ export const listConnectedAccounts = Effect.fn("sealant.connected_account.list")
   } satisfies ListConnectedAccountsResponse;
 });
 
-export const setDefaultConnectedAccount = Effect.fn("sealant.connected_account.set_default")(
+export const chooseDefaultConnectedAccount = Effect.fn("sealant.connected_account.set_default")(
   function* (input: {
     readonly ownerUserId: string;
     readonly provider: ConnectedAccountProvider;
