@@ -688,13 +688,7 @@ export const installBuildApi = (
 const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjectRouter => {
   const apis = new Map<string, BoatApi>();
   const owner: BoatWalletOwner = { install: { deploymentId: options.deploymentId } };
-  const repo = <A, E>(
-    effect: Effect.Effect<
-      A,
-      E,
-      BoatAccountRepo | BoatAccountRemovalRepo | BoatWalletRepo | BoatObjectWalletRepo
-    >,
-  ) =>
+  const repo = <A, E>(effect: Effect.Effect<A, E, BoatWalletRepo | BoatObjectWalletRepo>) =>
     runObservedPromise(
       effect.pipe(
         Effect.provide(

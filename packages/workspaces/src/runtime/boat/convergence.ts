@@ -1,6 +1,5 @@
 import {
   BoatRunRepo,
-  NativePublicationRepo,
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
   type SealantDB,
@@ -8,7 +7,6 @@ import {
   BoatRunRepoLayer,
   BoatRunCreateRepoLayer,
   BoatRunCreateRepo,
-  NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationConsumerRepo,
   WorkspaceCaptureDrainRepoLayer,
@@ -142,7 +140,6 @@ export const boatConvergenceObligations = (
 type Dependencies =
   | BoatRunRepo
   | BoatRunCreateRepo
-  | NativePublicationRepo
   | NativePublicationConsumerRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceCaptureDrainRepo
@@ -417,7 +414,6 @@ export const boatConvergenceLayer: Layer.Layer<
       boatRemovalLayer,
       BoatRunRepoLayer.layer,
       BoatRunCreateRepoLayer.layer,
-      NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,

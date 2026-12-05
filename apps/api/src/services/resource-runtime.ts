@@ -38,7 +38,7 @@ export class ResourceRuntimeHost extends Context.Service<
 export const ResourceRuntimeHostLive: Layer.Layer<
   ResourceRuntimeHost,
   never,
-  ResourceInstanceRepo | ResourceNetworkRepo | CredentialCipher
+  ResourceNetworkRepo | CredentialCipher
 > = Layer.effect(
   ResourceRuntimeHost,
   Effect.gen(function* () {

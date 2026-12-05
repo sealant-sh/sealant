@@ -326,9 +326,6 @@ const makeAssembly: Effect.Effect<
   | WorkerSettings
   | WorkerCredentialCipher
   | SealantDB
-  | ResourceInstanceRepo
-  | ResourceLinkRepo
-  | ResourceNetworkRepo
   | ResourceDomainRepo
   | WorkerServices
   | BoatWorker

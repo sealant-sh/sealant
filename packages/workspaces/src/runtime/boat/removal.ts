@@ -6,7 +6,6 @@ import {
   BoatTunnelRepo,
   BoatTunnelStoreError,
   boatTunnelRepoLayer,
-  NativePublicationRepo,
   WorkspaceRuntimeInstanceRepo,
   type SealantDB,
   BoatRunRepoLayer,
@@ -14,7 +13,6 @@ import {
   BoatRunDeletionRepoLayer,
   BoatRunLaunchRepo,
   BoatRunDeletionRepo,
-  NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationConsumerRepo,
   WorkspaceRuntimeInstanceRepoLayer,
@@ -183,7 +181,6 @@ type Dependencies =
   | BoatRunDeletionRepo
   | BoatTunnelRepo
   | WorkspaceRuntimeInstanceRepo
-  | NativePublicationRepo
   | NativePublicationConsumerRepo
   | BoatResourcesHost
   | BoatRemovalProvider
@@ -698,7 +695,6 @@ export const boatRemovalLayer: Layer.Layer<
       BoatRunLaunchRepoLayer.layer,
       BoatRunDeletionRepoLayer.layer,
       boatTunnelRepoLayer,
-      NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLayer.layer,
     ),

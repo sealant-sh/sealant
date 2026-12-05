@@ -9,9 +9,6 @@ import {
 import type { CredentialCipherService, CredentialInjection } from "@sealant/credentials";
 import {
   ResourceDomainRepo,
-  ConnectedAccountRepo,
-  GitHubInstallationRepo,
-  GitHubInstallationRepositoryCacheRepo,
   WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
   WorkspaceCaptureDrainRepo,
@@ -110,16 +107,10 @@ import { DEFAULT_CAPTURE_DEADLINE_SETTINGS } from "./preserve-before-deadline.js
 
 export { WorkspaceBuildJobProcessingError } from "./errors.js";
 
-/** Repository services the job pipeline resolves from context. */
-export type ProcessWorkspaceBuildJobRequirements =
-  | WorkspaceBuildJobRepo
-  | WorkspaceBuildJobStateRepo
-  | WorkspaceRuntimeInstanceRepo
-  | WorkspaceRuntimeLaunchRepo
-  | WorkspaceAttemptRepo
-  | GitHubInstallationRepo
-  | GitHubInstallationRepositoryCacheRepo
-  | ConnectedAccountRepo;
+/** The services the job pipeline resolves from context. */
+export type ProcessWorkspaceBuildJobRequirements = Effect.Services<
+  ReturnType<typeof processWorkspaceBuildJobEffect>
+>;
 
 /** Options for one build job's pipeline; its repositories come from context. */
 export interface ProcessWorkspaceBuildJobEffectOptions {
