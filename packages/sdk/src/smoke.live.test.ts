@@ -8,7 +8,7 @@
 import { Effect, Predicate } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantApiClient } from "./effect/api-client.js";
+import { SealantApiClient } from "./effect/api-client/service.js";
 import { getWorkspaceOp } from "./effect/operations.js";
 import { makeSdkRuntime } from "./effect/runtime.js";
 import { opencode, Sealant } from "./index.js";

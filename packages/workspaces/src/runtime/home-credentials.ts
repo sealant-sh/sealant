@@ -15,13 +15,7 @@ import { ControlErrorCode, type EventEnvelope } from "@sealant/runtime-protocol"
 import { Effect, Option, Stream } from "effect";
 
 import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
-import {
-  SealantControlError,
-  SealantRuntime,
-  type SealantError,
-  type SealantSession,
-  type SealantTarget,
-} from "../sealantd/runtime.js";
+import { SealantControlError, SealantRuntime, type SealantError, type SealantSession, type SealantTarget } from "../sealantd/runtime/service.js";
 
 /**
  * A SealantControlError keeps the daemon's code as a number (a newer daemon may send one this

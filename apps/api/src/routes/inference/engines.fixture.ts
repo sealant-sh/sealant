@@ -5,12 +5,10 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { type Config, ConfigProvider, Layer } from "effect";
 
-import { ClaudeEngineDriver, InferenceEngineLive, type InferenceEngine } from "./claude-engine.js";
-import {
-  CodexEngineCommand,
-  CodexInferenceEngineLive,
-  type CodexInferenceEngine,
-} from "./codex-engine.js";
+import { type InferenceEngine } from "./claude-engine/service.js";
+import * as InferenceEngineLayer from "./claude-engine/layer.js";
+import { CodexEngineCommand, type CodexInferenceEngine } from "./codex-engine/service.js";
+import * as CodexInferenceEngineLayer from "./codex-engine/layer.js";
 
 export interface ClaudeEngineTestOptions {
   readonly query?: typeof query;
@@ -24,9 +22,9 @@ export interface ClaudeEngineTestOptions {
 export const claudeEngineFor = (
   options: ClaudeEngineTestOptions = {},
 ): Layer.Layer<InferenceEngine, Config.ConfigError> =>
-  InferenceEngineLive.pipe(
+  InferenceEngineLayer.layer.pipe(
     Layer.provide([
-      Layer.succeed(ClaudeEngineDriver, {
+      Layer.succeed(InferenceEngineLayer.ClaudeEngineDriver, {
         query: options.query ?? query,
         ...(options.anthropicBaseUrl === undefined
           ? {}
@@ -57,7 +55,7 @@ export interface CodexEngineTestOptions {
 export const codexEngineFor = (
   options: CodexEngineTestOptions = {},
 ): Layer.Layer<CodexInferenceEngine, Config.ConfigError> =>
-  CodexInferenceEngineLive.pipe(
+  CodexInferenceEngineLayer.layer.pipe(
     Layer.provide([
       Layer.succeed(CodexEngineCommand, options.command),
       ConfigProvider.layer(

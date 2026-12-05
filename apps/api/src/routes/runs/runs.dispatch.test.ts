@@ -25,7 +25,7 @@ import { parseRunExecDispatchPayload } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { serveControlPlane } from "../control-plane.fixture.js";
 import { RunsHandlersLive } from "./runs.http-api.js";
 

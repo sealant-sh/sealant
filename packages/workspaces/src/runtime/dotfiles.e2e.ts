@@ -29,7 +29,7 @@ import {
   type BuildkitCommandRunner,
 } from "../buildkit/buildkit-builder.js";
 import { processImagePlatform } from "../buildkit/platform.js";
-import { SealantRuntimeControlLive } from "../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { execInWorkspace, sealantTargetForDockerContainer } from "../sealantd/target.js";
 import { DockerRuntimeAdapter, type DockerCommandRunner } from "./docker-runtime-adapter.js";
 import {
@@ -187,7 +187,7 @@ describe.skipIf(!E2E_ENABLED)(
         execInWorkspace(sealantTargetForDockerContainer(launched.resourceId), {
           executable: "sh",
           args: ["-c", DOTFILES_PROBE_SCRIPT],
-        }).pipe(Effect.provide(SealantRuntimeControlLive)),
+        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
       const findings = dotfilesProbeFindings(result.stdout);
       observed("inside the workspace", {

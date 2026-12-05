@@ -13,7 +13,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Fiber, Layer, Stream } from "effect";
 
-import { SealantDB, SealantDBLive } from "../client.js";
+import { SealantDB } from "../client/service.js";
+import * as SealantDBLayer from "../client/layer.js";
 import * as ControlPlaneEventBusLayer from "../control-plane-events/layer.js";
 import { ControlPlaneEventBus } from "../control-plane-events/service.js";
 import { user } from "../schema/auth.js";
@@ -31,7 +32,7 @@ const { layer: PgLayer, awaitListening } = ownPgClient(DATABASE_URL ?? "");
 const TestLayer = Layer.mergeAll(
   TelemetryIngestLeasesLayer.layer,
   ControlPlaneEventBusLayer.layer,
-).pipe(Layer.provideMerge(SealantDBLive), Layer.provideMerge(PgLayer));
+).pipe(Layer.provideMerge(SealantDBLayer.layer), Layer.provideMerge(PgLayer));
 
 const TTL = 30_000;
 

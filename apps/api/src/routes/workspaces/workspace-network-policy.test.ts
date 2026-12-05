@@ -22,11 +22,7 @@ import {
   type CreateWorkspaceRequest,
   type NetworkPolicy,
 } from "@sealant/api-contracts";
-import {
-  CredentialCipher,
-  credentialCipherLayer,
-  type CredentialCipherService,
-} from "@sealant/credentials";
+import { CredentialCipher, type CredentialCipherService, CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   ConnectedAccountRepo,
@@ -84,12 +80,12 @@ import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.j
 
 let workspaces: typeof import("./workspaces.module.js");
 let routes: typeof import("./workspace-network-policy.js");
-let capabilities: typeof import("../../services/control-plane-capabilities.js");
+let capabilities: typeof import("../../services/control-plane-capabilities/service.js");
 
 beforeAll(async () => {
   workspaces = await import("./workspaces.module.js");
   routes = await import("./workspace-network-policy.js");
-  capabilities = await import("../../services/control-plane-capabilities.js");
+  capabilities = await import("../../services/control-plane-capabilities/service.js");
 });
 
 const OWNER = "usr_owner";
@@ -98,7 +94,7 @@ const SECRET_VALUE = "Bearer vercel-real-secret";
 const cipher: CredentialCipherService = Effect.runSync(
   Effect.gen(function* () {
     return yield* CredentialCipher;
-  }).pipe(Effect.provide(credentialCipherLayer({ key: Buffer.alloc(32, 9).toString("base64") }))),
+  }).pipe(Effect.provide(CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 9).toString("base64") }))),
 );
 
 const vercelSecret = (secretId = "sec_vercel"): BrokeredSecret => ({

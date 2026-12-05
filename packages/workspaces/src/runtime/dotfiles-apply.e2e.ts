@@ -30,11 +30,8 @@ import { Effect, Result, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantSession,
-} from "../sealantd/runtime.js";
+import { SealantRuntime, type SealantSession } from "../sealantd/runtime/service.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import {
   buildDotfilesCleanupScript,
@@ -49,7 +46,7 @@ import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
 
 /** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
 const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
-  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive));
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeLayer.layer));
 
 const IMAGE_REF =
   process.env["SEALANT_DOTFILES_APPLY_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
@@ -100,7 +97,7 @@ const withDaemon = <A, E>(
         const session = yield* runtime.connect(sealantTargetForDockerContainer(containerId));
         return yield* use(session);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
   );
 
 /** A `.tar.gz` of `files` (relative path to content; `install.sh` executable), base64. */

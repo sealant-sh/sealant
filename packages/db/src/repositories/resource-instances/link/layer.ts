@@ -2,7 +2,7 @@ import { storedWorkspaceResources } from "@sealant/validators";
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import {
   resourceDomains,
   resourceWorkspaceLinks,

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { boatResourceObligations } from "./boat-resources.js";
+import { boatResourceObligations } from "./boat-resources/service.js";
 
 describe("Boat resource obligations", () => {
   it("never reports a run that was launched without resources", () => {

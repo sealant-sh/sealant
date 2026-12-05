@@ -10,7 +10,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB, SealantDBLive } from "../../client.js";
+import { SealantDB } from "../../client/service.js";
+import * as SealantDBLayer from "../../client/layer.js";
 import { user } from "../../schema/auth.js";
 import * as ConnectedAccountRepoLayer from "./account/layer.js";
 import { ConnectedAccountRepo } from "./account/service.js";
@@ -23,7 +24,7 @@ const TestLayer = Layer.mergeAll(
   ConnectedAccountRepoLayer.layer,
   ConnectedAccountSyncRepoLayer.layer,
 ).pipe(
-  Layer.provideMerge(SealantDBLive),
+  Layer.provideMerge(SealantDBLayer.layer),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
 

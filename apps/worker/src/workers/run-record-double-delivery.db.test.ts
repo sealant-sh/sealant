@@ -14,16 +14,9 @@
  * the sink alone. This one proves the whole path: both consumers, one copy of each event, the
  * run's exit observed.
  */
-import { makeSealantDBLayer, runs, SealantDB, user, workspaces } from "@sealant/db";
+import { runs, SealantDB, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
-import {
-  captureRun,
-  ExecutionRunResolverLive,
-  InlineByteaArtifactStoreLive,
-  PostgresTelemetrySinkLive,
-  TelemetryIngester,
-  TelemetryIngesterLive,
-} from "@sealant/telemetry";
+import { captureRun, TelemetryIngester, ExecutionRunResolverLayer, ArtifactStoreLayer, TelemetrySinkLayer, TelemetryIngesterLayer } from "@sealant/telemetry";
 import {
   capabilitiesReport,
   daemonEvent,
@@ -134,14 +127,14 @@ const daemonFor = (runtimeId: string) =>
     return { runtime, publish };
   });
 
-const dbLayer = DATABASE_URL === undefined ? undefined : makeSealantDBLayer(DATABASE_URL);
+const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
 
 describe.skipIf(DATABASE_URL === undefined)(
   "an exec run recorded by its job and the full-stream ingester at once (real Postgres)",
   () => {
     const db = dbLayer!;
-    const artifactLayer = InlineByteaArtifactStoreLive.pipe(Layer.provide(db));
-    const sinkLayer = PostgresTelemetrySinkLive.pipe(
+    const artifactLayer = ArtifactStoreLayer.layer.pipe(Layer.provide(db));
+    const sinkLayer = TelemetrySinkLayer.layer.pipe(
       Layer.provide(Layer.mergeAll(db, artifactLayer)),
     );
     const layerFor = (runtime: Effect.Success<ReturnType<typeof daemonFor>>["runtime"]) => {
@@ -150,12 +143,12 @@ describe.skipIf(DATABASE_URL === undefined)(
         db,
         sinkLayer,
         runtimeLayer,
-        TelemetryIngesterLive.pipe(
+        TelemetryIngesterLayer.layer.pipe(
           Layer.provide(
             Layer.mergeAll(
               runtimeLayer,
               sinkLayer,
-              ExecutionRunResolverLive.pipe(Layer.provide(db)),
+              ExecutionRunResolverLayer.layer.pipe(Layer.provide(db)),
             ),
           ),
         ),

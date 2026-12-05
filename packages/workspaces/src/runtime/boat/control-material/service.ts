@@ -1,0 +1,77 @@
+import { Context, Effect } from "effect";
+import type { EffectRunner } from "../../../effect-runner.js";
+import type { WebSocketConnectMaterial } from "../../../sealantd/runtime/service.js";
+import type { SealantTargetDerivationOptions } from "../../../sealantd/target.js";
+
+/**
+ * Why a Boat run's control connection was not opened. `refused`: the run is not this deployment's
+ * Boat run on that sandbox (for `connectMaterial`, its current one: ready and not stopping), or
+ * Boat reports a VM that is not the one sealant launched.
+ * `unavailable`: the database, the sealed record or Boat's API failed. The message never carries
+ * the provider key, the run's bearer or the hosted cookie.
+ */
+export class BoatControlError extends Error {
+  readonly _tag = "BoatControlError";
+  constructor(readonly reason: "refused" | "unavailable") {
+    super(`Boat interactive control ${reason}`);
+  }
+}
+
+/**
+ * Fresh connect material for one control connection to a running Boat run: the run's control URL,
+ * its bearer and the hosted-proxy headers, with the hosted cookie Boat issued the run (reused for
+ * a minute: Boat's hosted token is stable, SLNT-1410).
+ */
+export class BoatControlMaterial extends Context.Service<
+  BoatControlMaterial,
+  {
+    readonly connectMaterial: (
+      runId: string,
+      sandboxId: string,
+    ) => Effect.Effect<WebSocketConnectMaterial, BoatControlError>;
+    /**
+     * The same material for the worker's drains, which must reach a daemon whose run is stopping
+     * or never became ready: its FINAL flush is what they are there to ask for. It requires only
+     * this deployment's run, on this sandbox, with the bearer its launch sealed, and Boat's own
+     * labels on the VM. It opens nothing for another deployment's run or another sandbox. Never
+     * for a caller that acts for a user: exec jobs and the API use `connectMaterial`.
+     */
+    readonly drainMaterial: (
+      runId: string,
+      sandboxId: string,
+    ) => Effect.Effect<WebSocketConnectMaterial, BoatControlError>;
+  }
+>()("@sealant/workspaces/boat/BoatControlMaterial") {}
+
+/**
+ * Control material for any run of the install, opened with the key of the account the run was
+ * created under: the API's routing over each account's own {@link BoatControlMaterial}. A tag of its
+ * own, so a consumer that yields one account's control never gets the router, nor the reverse.
+ */
+export class BoatRunControl extends Context.Service<
+  BoatRunControl,
+  BoatControlMaterial["Service"]
+>()("@sealant/workspaces/boat/BoatRunControl") {}
+
+/** The target-derivation hook, one fresh connect material per WebSocket upgrade. */
+export const boatConnectMaterial =
+  (
+    service: BoatControlMaterial["Service"],
+    /** Runs the read on the hook's owner's services and observers. */
+    run: EffectRunner,
+  ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
+  (runId, sandboxId) =>
+    run(service.connectMaterial(runId, sandboxId));
+
+/**
+ * The same hook for the worker's own drains (the stop consumer, the reapers, the recovery sweep
+ * and the exit reconciler): it opens for a run that is stopping or never became ready.
+ */
+export const boatDrainConnectMaterial =
+  (
+    service: BoatControlMaterial["Service"],
+    /** Runs the read on the hook's owner's services and observers. */
+    run: EffectRunner,
+  ): NonNullable<SealantTargetDerivationOptions["boatConnectMaterial"]> =>
+  (runId, sandboxId) =>
+    run(service.drainMaterial(runId, sandboxId));

@@ -6,52 +6,8 @@ import {
   WorkspaceSshOwnerRefusedError,
   type CreateWorkspaceRequest,
 } from "@sealant/api-contracts";
-import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  DatabaseTransaction,
-  GitHubInstallationRepo,
-  GitHubInstallationRepositoryCacheRepo,
-  type PersonBinding,
-  ProfileRepo,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  SealantDB,
-  user,
-  UserRepo,
-  type Workspace,
-  type WorkspaceAttempt,
-  WorkspaceAttemptRepo,
-  type WorkspaceAttemptRepoService,
-  type WorkspaceAttemptSnapshot,
-  type WorkspaceBuildJob,
-  WorkspaceBuildJobRepo,
-  type WorkspaceBuildJobRepoService,
-  WorkspaceCaptureDrainRepo,
-  WorkspaceControlScopeTakenError,
-  type WorkspaceCreateReservation,
-  WorkspaceCreateReservationRepo,
-  WorkspaceEgressRepo,
-  WorkspaceRepo,
-  type WorkspaceRepoService,
-  WorkspaceRepoUnexpectedError,
-  type WorkspaceRuntimeInstance,
-  WorkspaceRuntimeInstanceRepo,
-  BoatInstallRepo,
-  BoatAccountRepo,
-  BoatAccountRemovalRepo,
-  BoatWalletRepo,
-  BoatObjectWalletRepo,
-  ConnectedAccountSyncRepo,
-  ConnectedAccountBindingRepo,
-  WorkspaceBuildJobStateRepo,
-  type WorkspaceBuildJobStateRepoService,
-  WorkspaceCaptureObservationRepo,
-  WorkspaceCaptureDeletionRepo,
-  WorkspaceCaptureRecoveryRepo,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
+import { ConnectedAccountRepo, DatabaseTransaction, GitHubInstallationRepo, GitHubInstallationRepositoryCacheRepo, type PersonBinding, ProfileRepo, ResourceDomainRepo, SealantDB, user, UserRepo, type Workspace, type WorkspaceAttempt, WorkspaceAttemptRepo, type WorkspaceAttemptRepoService, type WorkspaceAttemptSnapshot, type WorkspaceBuildJob, WorkspaceBuildJobRepo, type WorkspaceBuildJobRepoService, WorkspaceCaptureDrainRepo, WorkspaceControlScopeTakenError, type WorkspaceCreateReservation, WorkspaceCreateReservationRepo, WorkspaceEgressRepo, WorkspaceRepo, type WorkspaceRepoService, WorkspaceRepoUnexpectedError, type WorkspaceRuntimeInstance, WorkspaceRuntimeInstanceRepo, BoatInstallRepo, BoatAccountRepo, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, ConnectedAccountSyncRepo, ConnectedAccountBindingRepo, WorkspaceBuildJobStateRepo, type WorkspaceBuildJobStateRepoService, WorkspaceCaptureObservationRepo, WorkspaceCaptureDeletionRepo, WorkspaceCaptureRecoveryRepo, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -80,10 +36,7 @@ import { z } from "zod";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
-import {
-  PackageStandardizerService,
-  WorkspaceBuildJobPublisherService,
-} from "../../services/control-plane-capabilities.js";
+import { PackageStandardizerService, WorkspaceBuildJobPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { listWorkspaceRuntimes, runtimeInstall } from "../../services/runtime-support.js";
 import { CurrentPrincipal, type RequestPrincipal } from "../../services/service-principals.js";
 import { cancelWorkspaceCreate, createWorkspace, getWorkspaceCreate } from "./workspaces.module.js";
@@ -1325,7 +1278,7 @@ describe("createWorkspace image scope and Boat refusals", () => {
           { id: other, name: "other", email: `${other}@example.invalid` },
         ]),
       );
-      const authorization = ResourceDomainRepoLive.pipe(
+      const authorization = ResourceDomainRepoLayer.layer.pipe(
         Layer.provide(Layer.succeed(SealantDB, db)),
       );
       for (const kind of ["missing", "fenced", "archived", "unauthorized", "revoked"] as const) {
@@ -1734,7 +1687,7 @@ describe("createWorkspace credentials key", () => {
         createWorkspace({ payload: capturePayload("/workspace/harness-home"), headers: {} }),
       ).pipe(
         // The cipher the API holds without SEALANT_CREDENTIALS_KEY, over the recording one.
-        Effect.provide(CredentialCipherUnconfigured),
+        Effect.provide(CredentialCipherLayer.layerUnconfigured),
         Effect.provide(makeRecordingLayer(state)),
       ),
     );

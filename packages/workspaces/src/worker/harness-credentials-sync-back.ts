@@ -7,7 +7,7 @@ import { WorkspaceAttemptRepo, type WorkspaceLaunchCredentialInjection } from "@
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Redacted, Schedule } from "effect";
 
-import type { SealantTarget } from "../sealantd/runtime.js";
+import type { SealantTarget } from "../sealantd/runtime/service.js";
 import { readWorkspaceFileUnredacted } from "../sealantd/target.js";
 import { syncBackClaudeCredentials } from "./claude-credentials-sync-back.js";
 import { syncBackCodexAuthJson } from "./codex-auth-sync-back.js";

@@ -22,7 +22,8 @@ import { TelemetryIngester } from "@sealant/telemetry";
 import { Clock, Context, Effect, Exit, Layer, Option, Ref, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
-import * as TelemetryIngest from "./telemetry-ingest.js";
+import * as TelemetryIngest from "./telemetry-ingest/layer.js";
+import { RunTargets } from "./telemetry-ingest/service.js";
 
 const RUN = runRow({
   id: "run_1",
@@ -84,8 +85,8 @@ const RunRepoLayer = Layer.effect(
 );
 
 const RunTargetsLayer = Layer.succeed(
-  TelemetryIngest.RunTargets,
-  TelemetryIngest.RunTargets.of({
+  RunTargets,
+  RunTargets.of({
     resolve: () =>
       Effect.succeed(
         Option.some({ kind: "unix-socket" as const, socketPath: "/run/sealantd.sock" }),

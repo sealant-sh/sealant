@@ -41,7 +41,7 @@ import { Deferred, Effect, Exit, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { removalRefused } from "../runtime/runtime-adapter.js";
-import type { SealantTarget } from "../sealantd/runtime.js";
+import type { SealantTarget } from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import { storedCaptureStatus } from "./capture-drain-ledger.js";
@@ -1407,7 +1407,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           return yield* use(yield* review9.WorkspaceCaptureDrainRepo);
         }).pipe(
           Effect.provide(
-            review9.WorkspaceCaptureDrainRepoLive.pipe(
+            review9.layer.pipe(
               Layer.provide(Layer.succeed(SealantDB, dbB)),
             ),
           ),
@@ -1638,7 +1638,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           });
         }).pipe(
           Effect.provide(
-            review9.WorkspaceCaptureDrainRepoLive.pipe(
+            review9.layer.pipe(
               Layer.provide(Layer.succeed(SealantDB, dbB)),
             ),
           ),
@@ -1855,7 +1855,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           yield* repo.releaseDeletion({ runId, token: repeat.ticket.token });
         }).pipe(
           Effect.provide(
-            review11.WorkspaceCaptureDrainRepoLive.pipe(
+            review11.layer.pipe(
               Layer.provide(Layer.succeed(SealantDB, dbB)),
             ),
           ),
@@ -1959,7 +1959,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           });
         }).pipe(
           Effect.provide(
-            review9.WorkspaceCaptureDrainRepoLive.pipe(
+            review9.layer.pipe(
               Layer.provide(Layer.succeed(SealantDB, dbB)),
             ),
           ),

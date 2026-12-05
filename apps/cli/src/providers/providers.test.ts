@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { parseClearList } from "../commands/profiles.js";
-import { candidateExecutablePaths } from "../tools.js";
+import { candidateExecutablePaths } from "../tools/service.js";
 import { CLAUDE_TOKEN_PREFIX, validateClaudeToken } from "./claude.js";
 import { codexAuthPath, validateCodexAuthJson } from "./codex.js";
 import { parseOAuthScopes } from "./github.js";

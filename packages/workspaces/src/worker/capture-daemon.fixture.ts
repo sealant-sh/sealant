@@ -23,15 +23,7 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { Deferred, Effect, Layer } from "effect";
 import { vi } from "vitest";
 
-import {
-  SealantControlError,
-  SealantRuntime,
-  SealantUnexpectedError,
-  TransportError,
-  type CaptureFlushReport,
-  type CaptureFlushRequest,
-  type SealantSession,
-} from "../sealantd/runtime.js";
+import { SealantControlError, SealantRuntime, SealantUnexpectedError, TransportError, type CaptureFlushReport, type CaptureFlushRequest, type SealantSession } from "../sealantd/runtime/service.js";
 
 /**
  * `closed`: the connection opens and the request goes out, then the connection closes before any

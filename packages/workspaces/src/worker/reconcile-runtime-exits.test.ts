@@ -30,7 +30,7 @@ import {
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
-import { SealantRuntime, TransportError } from "../sealantd/runtime.js";
+import { SealantRuntime, TransportError } from "../sealantd/runtime/service.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger } from "./capture-drain.js";

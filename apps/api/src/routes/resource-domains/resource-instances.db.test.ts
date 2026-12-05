@@ -11,24 +11,7 @@ import {
   resourceInstanceSpecSchema,
   type ResourceInstanceSpec,
 } from "@sealant/api-contracts";
-import {
-  type DB,
-  parseSubnetPool,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  ResourceInstanceRepo,
-  type ResourceInstanceRepoService,
-  schema,
-  SealantDB,
-  user,
-  ResourceInstanceRepoLayer,
-  ResourceLinkRepoLayer,
-  ResourceNetworkRepoLayer,
-  ResourceLinkRepo,
-  type ResourceLinkRepoService,
-  ResourceNetworkRepo,
-  type ResourceNetworkRepoService,
-} from "@sealant/db";
+import { type DB, parseSubnetPool, ResourceDomainRepo, ResourceInstanceRepo, type ResourceInstanceRepoService, schema, SealantDB, user, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceLinkRepo, type ResourceLinkRepoService, ResourceNetworkRepo, type ResourceNetworkRepoService, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
@@ -104,7 +87,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource instances (Postgres)", () 
             ResourceInstanceRepoLayer.layer,
             ResourceLinkRepoLayer.layer,
             ResourceNetworkRepoLayer.layer,
-            ResourceDomainRepoLive,
+            ResourceDomainRepoLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),

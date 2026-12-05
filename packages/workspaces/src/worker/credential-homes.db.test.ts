@@ -10,24 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  CredentialPlacementRepo,
-  CredentialPlacementRepoLive,
-  type DB,
-  SealantDB,
-  user,
-  workspaceAttempts,
-  type WorkspaceCredentialHome,
-  WorkspaceCredentialHomeRepo,
-  WorkspaceCredentialHomeRepoLive,
-  workspaceCredentialPlacements,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { CredentialPlacementRepo, type DB, SealantDB, user, workspaceAttempts, type WorkspaceCredentialHome, WorkspaceCredentialHomeRepo, workspaceCredentialPlacements, WorkspaceRuntimeInstanceRepo, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, CredentialPlacementRepoLayer, WorkspaceCredentialHomeRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -67,11 +50,11 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
       effect.pipe(
         Effect.provide(
           Layer.mergeAll(
-            WorkspaceCredentialHomeRepoLive,
+            WorkspaceCredentialHomeRepoLayer.layer,
             WorkspaceRuntimeInstanceRepoLayer.layer,
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,
-            CredentialPlacementRepoLive,
+            CredentialPlacementRepoLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
@@ -143,7 +126,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
     // Fresh on purpose: `run` already built the repository with the production wait, and a
     // provide nested in it would reuse that instance instead of building one with this wait.
     const quick = Layer.fresh(
-      WorkspaceCredentialHomeRepoLive.pipe(
+      WorkspaceCredentialHomeRepoLayer.layer.pipe(
         Layer.provide([
           Layer.succeed(SealantDB, db),
           ConfigProvider.layer(

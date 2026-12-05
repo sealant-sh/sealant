@@ -14,7 +14,7 @@ import { Effect } from "effect";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import { READ_RETRY_BUDGET_MS } from "./effect/read-retry.js";
 import { SealantApiError } from "./errors.js";
 import type { SdkContext } from "./facade/context.js";

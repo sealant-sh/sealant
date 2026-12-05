@@ -8,7 +8,7 @@ import {
 } from "@sealant/validators";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
-import type { BoatNativeCatalogService } from "../images/boat/catalog.js";
+import type { BoatNativeCatalogService } from "../images/boat/catalog/service.js";
 import type { RegisteredRuntime } from "./registered-runtime.js";
 import type { RuntimeAdapter, RuntimeLaunch } from "./runtime-adapter.js";
 

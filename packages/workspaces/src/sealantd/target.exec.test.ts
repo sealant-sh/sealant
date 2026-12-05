@@ -7,12 +7,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer, Redacted, Stream } from "effect";
 
-import {
-  SealantRuntime,
-  type SealantAttachedExit,
-  type SealantExecOptions,
-  type SealantSession,
-} from "./runtime.js";
+import { SealantRuntime, type SealantAttachedExit, type SealantExecOptions, type SealantSession } from "./runtime/service.js";
 import {
   EXEC_IN_WORKSPACE_TIMEOUT_MS,
   ExecInWorkspaceTimeout,

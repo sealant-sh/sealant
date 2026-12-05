@@ -3,74 +3,45 @@
  * root's one `SealantDB`. The handlers and sweeps yield what they use; the root provides this
  * layer once, so the worker holds one instance of each and one Postgres pool.
  */
-import {
-  CredentialPlacementRepoLive,
-  DatabaseTransactionLive,
-  GitHubInstallationRepoLive,
-  GitHubInstallationRepositoryCacheRepoLive,
-  ResourceDomainRepoLive,
-  RunExecDispatchRepoLive,
-  RunRepoLive,
-  type SealantDB,
-  WorkspaceAttemptRepoLive,
-  WorkspaceCredentialHomeRepoLive,
-  workspaceEgressRepoLayer,
-  WorkspaceRepoLive,
-  WorkspaceSessionRepoLive,
-  ConnectedAccountRepoLayer,
-  ConnectedAccountSyncRepoLayer,
-  ConnectedAccountBindingRepoLayer,
-  ResourceInstanceRepoLayer,
-  ResourceLinkRepoLayer,
-  ResourceNetworkRepoLayer,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceBuildJobStateRepoLayer,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
-import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
-import { SealantRuntimeControlLive } from "@sealant/workspaces";
+import { type SealantDB, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, WorkspaceBuildJobRepoLayer, WorkspaceBuildJobStateRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, CredentialPlacementRepoLayer, DatabaseTransactionLayer, GitHubInstallationRepoLayer, GitHubInstallationRepositoryCacheRepoLayer, ResourceDomainRepoLayer, RunExecDispatchRepoLayer, RunRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceCredentialHomeRepoLayer, WorkspaceEgressRepoLayer, WorkspaceRepoLayer, WorkspaceSessionRepoLayer } from "@sealant/db";
+import { ArtifactStoreLayer, TelemetrySinkLayer } from "@sealant/telemetry";
+import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { type Config, Layer } from "effect";
 
 const Repositories = Layer.mergeAll(
   ConnectedAccountRepoLayer.layer,
   ConnectedAccountSyncRepoLayer.layer,
   ConnectedAccountBindingRepoLayer.layer,
-  CredentialPlacementRepoLive,
-  DatabaseTransactionLive,
-  GitHubInstallationRepoLive,
-  GitHubInstallationRepositoryCacheRepoLive,
-  ResourceDomainRepoLive,
+  CredentialPlacementRepoLayer.layer,
+  DatabaseTransactionLayer.layer,
+  GitHubInstallationRepoLayer.layer,
+  GitHubInstallationRepositoryCacheRepoLayer.layer,
+  ResourceDomainRepoLayer.layer,
   ResourceInstanceRepoLayer.layer,
   ResourceLinkRepoLayer.layer,
   ResourceNetworkRepoLayer.layer,
-  RunExecDispatchRepoLive,
-  RunRepoLive,
-  WorkspaceAttemptRepoLive,
+  RunExecDispatchRepoLayer.layer,
+  RunRepoLayer.layer,
+  WorkspaceAttemptRepoLayer.layer,
   WorkspaceBuildJobRepoLayer.layer,
   WorkspaceBuildJobStateRepoLayer.layer,
   WorkspaceCaptureDrainRepoLayer.layer,
   WorkspaceCaptureObservationRepoLayer.layer,
   WorkspaceCaptureDeletionRepoLayer.layer,
   WorkspaceCaptureRecoveryRepoLayer.layer,
-  WorkspaceCredentialHomeRepoLive,
-  workspaceEgressRepoLayer,
-  WorkspaceRepoLive,
+  WorkspaceCredentialHomeRepoLayer.layer,
+  WorkspaceEgressRepoLayer.layer,
+  WorkspaceRepoLayer.layer,
   WorkspaceRuntimeInstanceRepoLayer.layer,
   WorkspaceRuntimeLaunchRepoLayer.layer,
   WorkspaceRuntimeRemainsRepoLayer.layer,
-  WorkspaceSessionRepoLive,
+  WorkspaceSessionRepoLayer.layer,
 );
 
 /** The telemetry log an exec run records into, over the same pool. */
-const TelemetrySink = PostgresTelemetrySinkLive.pipe(Layer.provide(InlineByteaArtifactStoreLive));
+const TelemetrySink = TelemetrySinkLayer.layer.pipe(Layer.provide(ArtifactStoreLayer.layer));
 
-const WorkerDataAccessOpen = Layer.mergeAll(Repositories, TelemetrySink, SealantRuntimeControlLive);
+const WorkerDataAccessOpen = Layer.mergeAll(Repositories, TelemetrySink, SealantRuntimeLayer.layer);
 
 /** What the worker's handlers and sweeps may yield. */
 export type WorkerServices = Layer.Success<typeof WorkerDataAccessOpen>;

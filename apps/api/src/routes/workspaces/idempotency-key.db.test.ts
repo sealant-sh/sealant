@@ -6,19 +6,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  DatabaseTransaction,
-  DatabaseTransactionLive,
-  type DB,
-  SealantDB,
-  user,
-  WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
-  WorkspaceCreateReservationRepo,
-  WorkspaceCreateReservationRepoLive,
-  WorkspaceRepo,
-  WorkspaceRepoLive,
-} from "@sealant/db";
+import { DatabaseTransaction, type DB, SealantDB, user, WorkspaceAttemptRepo, WorkspaceCreateReservationRepo, WorkspaceRepo, DatabaseTransactionLayer, WorkspaceAttemptRepoLayer, WorkspaceCreateReservationRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -48,7 +36,7 @@ describe.skipIf(DATABASE_URL === undefined)("workspace idempotency key (Postgres
   const run = <A, E>(effect: Effect.Effect<A, E, WorkspaceRepo>) =>
     Effect.runPromise(
       effect.pipe(
-        Effect.provide(WorkspaceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+        Effect.provide(WorkspaceRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
       ),
     );
 
@@ -96,10 +84,10 @@ describe.skipIf(DATABASE_URL === undefined)("workspace idempotency key (Postgres
       effect.pipe(
         Effect.provide(
           Layer.mergeAll(
-            WorkspaceRepoLive,
-            WorkspaceAttemptRepoLive,
-            WorkspaceCreateReservationRepoLive,
-            DatabaseTransactionLive,
+            WorkspaceRepoLayer.layer,
+            WorkspaceAttemptRepoLayer.layer,
+            WorkspaceCreateReservationRepoLayer.layer,
+            DatabaseTransactionLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),

@@ -11,28 +11,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  type DB,
-  SealantDB,
-  user,
-  WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
-  workspaceAttempts,
-  WorkspaceCaptureDrainRepo,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
-  WorkspaceCaptureObservationRepo,
-  WorkspaceCaptureDeletionRepo,
-  WorkspaceCaptureRecoveryRepo,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { type DB, SealantDB, user, WorkspaceAttemptRepo, workspaceAttempts, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceCaptureObservationRepo, WorkspaceCaptureDeletionRepo, WorkspaceCaptureRecoveryRepo, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, WorkspaceAttemptRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -88,7 +67,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               WorkspaceCaptureObservationRepoLayer.layer,
               WorkspaceCaptureDeletionRepoLayer.layer,
               WorkspaceCaptureRecoveryRepoLayer.layer,
-              WorkspaceAttemptRepoLive,
+              WorkspaceAttemptRepoLayer.layer,
             ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
           ),
         ),

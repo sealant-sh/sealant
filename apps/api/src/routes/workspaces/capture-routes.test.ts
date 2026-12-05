@@ -30,7 +30,7 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
-  DaemonConnections,
+  DaemonConnectionsLayer,
   SealantRuntime,
   SealantUnexpectedError,
   type CaptureFlushReport,
@@ -171,7 +171,7 @@ const flushHarness = (
         fakeService<WorkspaceRuntimeRemainsRepoService>({}),
       ),
     ),
-    DaemonConnections.layer.pipe(
+    DaemonConnectionsLayer.layer.pipe(
       Layer.provideMerge(
         Layer.succeed(SealantRuntime, {
           connect: () => Effect.succeed(daemon),

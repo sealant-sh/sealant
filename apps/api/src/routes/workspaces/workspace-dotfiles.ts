@@ -37,7 +37,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Result } from "effect";
 
-import { wakeDispatchedRun } from "../../services/control-plane-capabilities.js";
+import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { mapRun } from "../runs/runs.module.js";

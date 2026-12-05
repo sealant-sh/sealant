@@ -5,12 +5,12 @@ import * as path from "node:path";
 import { Console, Effect, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 
-import { ControlPlaneClientService, toApiSettings } from "../api-client.js";
+import { ControlPlaneClientService, toApiSettings } from "../api-client/service.js";
 import { currentSettings } from "../config.js";
 import { CliFailure, describeUnknown } from "../errors.js";
 import { abortedByUser, confirmStep, isInteractive } from "../prompts.js";
 import { isColorEnabled, makePalette } from "../render.js";
-import { ExternalToolsService } from "../tools.js";
+import { ExternalToolsService } from "../tools/service.js";
 
 /** `~/.gemini/antigravity-cli/antigravity-oauth-token`. */
 export const antigravityTokenPath = (homeDirectory: string): string =>

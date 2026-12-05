@@ -15,7 +15,7 @@ import { RegistryClientHttpError } from "@sealant/workspaces";
 import { Effect } from "effect";
 
 import { ApiEnv } from "../../config/service.js";
-import { RegistryClientService } from "../../services/control-plane-capabilities.js";
+import { RegistryClientService } from "../../services/control-plane-capabilities/service.js";
 
 const toErrorMessage = (error: unknown, fallback: string): string => {
   return error instanceof Error ? error.message : fallback;

@@ -4,20 +4,7 @@
  * and its run settle together or not at all. Against a real Postgres, gated on
  * SEALANT_TEST_DATABASE_URL (or DATABASE_URL) like the other db suites.
  */
-import {
-  DatabaseTransactionLive,
-  makeSealantDBLayer,
-  RunRepo,
-  RunRepoLive,
-  RunRepoUnexpectedError,
-  runs,
-  SealantDB,
-  user,
-  WorkspaceSessionRepo,
-  WorkspaceSessionRepoLive,
-  workspaceSessions,
-  workspaces,
-} from "@sealant/db";
+import { RunRepo, RunRepoUnexpectedError, runs, SealantDB, user, WorkspaceSessionRepo, workspaceSessions, workspaces, DatabaseTransactionLayer, RunRepoLayer, WorkspaceSessionRepoLayer, SealantDBLayer } from "@sealant/db";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -34,8 +21,8 @@ const sessionRunId = `run_session_${TAG}`;
 const sessionId = `ses_${TAG}`;
 
 describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgres)", () => {
-  const db = makeSealantDBLayer(DATABASE_URL ?? "");
-  const layer = Layer.mergeAll(db, RunRepoLive.pipe(Layer.provide(db)));
+  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const layer = Layer.mergeAll(db, RunRepoLayer.layer.pipe(Layer.provide(db)));
 
   const cleanup = Effect.gen(function* () {
     const handle = yield* SealantDB;
@@ -114,8 +101,8 @@ describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgre
 });
 
 describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgres)", () => {
-  const db = makeSealantDBLayer(DATABASE_URL ?? "");
-  const repos = Layer.mergeAll(WorkspaceSessionRepoLive, RunRepoLive, DatabaseTransactionLive).pipe(
+  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const repos = Layer.mergeAll(WorkspaceSessionRepoLayer.layer, RunRepoLayer.layer, DatabaseTransactionLayer.layer).pipe(
     Layer.provideMerge(db),
   );
   /** The run repository, with the run's completion failing as an interrupted write would. */
@@ -134,11 +121,11 @@ describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgr
           ),
       }),
     ),
-  ).pipe(Layer.provide(RunRepoLive));
+  ).pipe(Layer.provide(RunRepoLayer.layer));
   const completionFails = Layer.mergeAll(
-    WorkspaceSessionRepoLive,
+    WorkspaceSessionRepoLayer.layer,
     failingRuns,
-    DatabaseTransactionLive,
+    DatabaseTransactionLayer.layer,
   ).pipe(Layer.provideMerge(db));
 
   const cleanup = Effect.gen(function* () {

@@ -6,20 +6,7 @@ import {
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  CredentialPlacementRepoLive,
-  type DB,
-  SealantDB,
-  user,
-  WorkspaceCredentialHomeRepoLive,
-  ConnectedAccountRepoLayer,
-  ConnectedAccountSyncRepoLayer,
-  ConnectedAccountBindingRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
+import { ConnectedAccountRepo, type DB, SealantDB, user, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, CredentialPlacementRepoLayer, WorkspaceCredentialHomeRepoLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import {
@@ -65,8 +52,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         WorkspaceRuntimeInstanceRepoLayer.layer,
         WorkspaceRuntimeLaunchRepoLayer.layer,
         WorkspaceRuntimeRemainsRepoLayer.layer,
-        WorkspaceCredentialHomeRepoLive,
-        CredentialPlacementRepoLive,
+        WorkspaceCredentialHomeRepoLayer.layer,
+        CredentialPlacementRepoLayer.layer,
         // Nothing here reaches a workspace's daemon: a call to it fails the test by name.
         Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));

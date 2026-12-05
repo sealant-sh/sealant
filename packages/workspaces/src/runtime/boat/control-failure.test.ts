@@ -4,12 +4,9 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 
-import {
-  SealantControlError,
-  SealantRuntime,
-  SealantRuntimeControlLive,
-} from "../../sealantd/runtime.js";
-import { BoatReadinessError } from "../../worker/boat-readiness.js";
+import { SealantControlError, SealantRuntime } from "../../sealantd/runtime/service.js";
+import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
+import { BoatReadinessError } from "../../worker/boat-readiness/service.js";
 import { LaunchRetainedError } from "../launch-retention.js";
 import { sealantRefusalBehind } from "./adapter.js";
 import { BoatSecret } from "./config.js";
@@ -78,7 +75,7 @@ const probeFailure = (origin: string) =>
             (error: unknown) => error,
           ),
       );
-    }).pipe(Effect.provide(SealantRuntimeControlLive)),
+    }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
   );
 
 describe("Boat control probe failure", () => {

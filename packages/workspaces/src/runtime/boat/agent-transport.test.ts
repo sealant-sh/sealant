@@ -16,7 +16,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
-import { credentialCipherLayer } from "@sealant/credentials";
+import { CredentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
   BoatRunStoreError,
@@ -35,7 +35,8 @@ import { Effect, Layer, Redacted } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { SealantRuntime, SealantRuntimeControlLive } from "../../sealantd/runtime.js";
+import { SealantRuntime } from "../../sealantd/runtime/service.js";
+import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
 import {
   BOAT_AGENT_GATEWAY_ADDRESS,
   boatAgentBindRecordSchema,
@@ -576,7 +577,7 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
   );
   const probe = { healthy: true };
   const runtime = await Effect.runPromise(
-    SealantRuntime.pipe(Effect.provide(SealantRuntimeControlLive)),
+    SealantRuntime.pipe(Effect.provide(SealantRuntimeLayer.layer)),
   );
   const real = createBoatGuestTransport(providerApi(vm, t), runtime, Effect.runPromise);
   // The daemon probe crosses the agent's WebSocket relay into sealantd's own protocol, which the
@@ -599,7 +600,7 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
             Layer.succeed(BoatRunLaunchRepo, repo),
             Layer.succeed(BoatRunDeletionRepo, repo),
             Layer.succeed(BoatGuestTransportService, transport),
-            credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
+            CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
           ),
         ),
       ),
@@ -748,7 +749,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
                 ...lossy,
                 probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),
               }),
-              credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
+              CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
             ),
           ),
         ),

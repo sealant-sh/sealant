@@ -1,31 +1,13 @@
 import { isDeepStrictEqual } from "node:util";
 
-import {
-  BoatRunRepo,
-  BoatTunnelRepo,
-  boatTunnelRepoLayer,
-  NativePublicationRepo,
-  WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
-  WorkspaceRepo,
-  WorkspaceRepoLive,
-  WorkspaceBuildJobRepo,
-  WorkspaceRuntimeInstanceRepo,
-  makeSealantDBLayer,
-  BoatRunRepoLayer,
-  NativePublicationRepoLayer,
-  NativePublicationRetentionRepoLayer,
-  NativePublicationRetentionRepo,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-} from "@sealant/db";
+import { BoatRunRepo, BoatTunnelRepo, NativePublicationRepo, WorkspaceAttemptRepo, WorkspaceRepo, WorkspaceBuildJobRepo, WorkspaceRuntimeInstanceRepo, BoatRunRepoLayer, NativePublicationRepoLayer, NativePublicationRetentionRepoLayer, NativePublicationRetentionRepo, WorkspaceBuildJobRepoLayer, WorkspaceRuntimeInstanceRepoLayer, BoatTunnelRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceRepoLayer, SealantDBLayer } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
 import { Effect, Layer } from "effect";
 
 import type { EffectRunner } from "../effect-runner.js";
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
-import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
-import { BoatNativeCatalog, BoatNativeCatalogTarget } from "../images/boat/catalog.js";
+import * as BoatNativeCatalogLayer from "../images/boat/catalog/layer.js";
+import { BoatNativeCatalog, BoatNativeCatalogTarget } from "../images/boat/catalog/service.js";
 import type { BoatApi } from "../runtime/boat/api.js";
 import {
   BoatProofError,
@@ -49,14 +31,14 @@ interface BoatProofInput {
 export const boatProofServices = (
   input: BoatProofInput & { readonly databaseUrl: string; readonly journalDirectory: string },
 ) => {
-  const DB = makeSealantDBLayer(input.databaseUrl);
+  const DB = SealantDBLayer.layerFromUrl(input.databaseUrl);
   const Repos = Layer.mergeAll(
     BoatRunRepoLayer.layer,
-    boatTunnelRepoLayer,
+    BoatTunnelRepoLayer.layer,
     NativePublicationRepoLayer.layer,
     NativePublicationRetentionRepoLayer.layer,
-    WorkspaceAttemptRepoLive,
-    WorkspaceRepoLive,
+    WorkspaceAttemptRepoLayer.layer,
+    WorkspaceRepoLayer.layer,
     WorkspaceBuildJobRepoLayer.layer,
     WorkspaceRuntimeInstanceRepoLayer.layer,
   ).pipe(Layer.provide(DB));

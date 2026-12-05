@@ -17,36 +17,12 @@
 import { randomUUID } from "node:crypto";
 
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import {
-  type DB,
-  RunExecDispatchRepo,
-  RunExecDispatchRepoLive,
-  RunRepoLive,
-  SealantDB,
-  user,
-  WorkspaceAttemptRepo,
-  WorkspaceBuildJobRepo,
-  WorkspaceCaptureDrainRepo,
-  WorkspaceRepo,
-  WorkspaceRuntimeInstanceRepo,
-  workspaces,
-  WorkspaceBuildJobStateRepo,
-  WorkspaceCaptureObservationRepo,
-  WorkspaceCaptureDeletionRepo,
-  WorkspaceCaptureRecoveryRepo,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { type DB, RunExecDispatchRepo, SealantDB, user, WorkspaceAttemptRepo, WorkspaceBuildJobRepo, WorkspaceCaptureDrainRepo, WorkspaceRepo, WorkspaceRuntimeInstanceRepo, workspaces, WorkspaceBuildJobStateRepo, WorkspaceCaptureObservationRepo, WorkspaceCaptureDeletionRepo, WorkspaceCaptureRecoveryRepo, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, RunExecDispatchRepoLayer, RunRepoLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { Sealant } from "@sealant/sdk";
-import {
-  InlineByteaArtifactStoreLive,
-  PostgresTelemetrySinkLive,
-  produceExecRun,
-  TelemetryQueryLive,
-} from "@sealant/telemetry";
+import { produceExecRun, ArtifactStoreLayer, TelemetrySinkLayer, TelemetryQueryLayer } from "@sealant/telemetry";
 import {
   type DaemonEventInit,
   daemonEvent,
@@ -67,7 +43,7 @@ import { Deferred, Effect, Layer, ManagedRuntime, PubSub, Stream } from "effect"
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { RunExecPublisherService } from "../../services/control-plane-capabilities.js";
+import { RunExecPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { RunsHandlersLive } from "../runs/runs.http-api.js";
 
@@ -250,15 +226,15 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
     const dbLayer = Layer.succeed(SealantDB, db);
     const storeLayer = Layer.mergeAll(
       dbLayer,
-      InlineByteaArtifactStoreLive.pipe(Layer.provide(dbLayer)),
+      ArtifactStoreLayer.layer.pipe(Layer.provide(dbLayer)),
     );
-    const sinkLayer = PostgresTelemetrySinkLive.pipe(Layer.provide(storeLayer));
+    const sinkLayer = TelemetrySinkLayer.layer.pipe(Layer.provide(storeLayer));
     // The worker's half: a woken exec run's dispatch is claimed and recorded as the worker
     // records it.
     const worker = ManagedRuntime.make(
       Layer.mergeAll(
-        RunRepoLive.pipe(Layer.provide(dbLayer)),
-        RunExecDispatchRepoLive.pipe(Layer.provide(dbLayer)),
+        RunRepoLayer.layer.pipe(Layer.provide(dbLayer)),
+        RunExecDispatchRepoLayer.layer.pipe(Layer.provide(dbLayer)),
         sinkLayer,
         Layer.succeed(SealantRuntime, daemon),
       ),
@@ -319,8 +295,8 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
         env: { SEALANT_SERVICE_KEYS: SERVICE_KEY },
         provides: Layer.mergeAll(
           dbLayer,
-          RunRepoLive.pipe(Layer.provide(dbLayer)),
-          TelemetryQueryLive.pipe(Layer.provide(storeLayer)),
+          RunRepoLayer.layer.pipe(Layer.provide(dbLayer)),
+          TelemetryQueryLayer.layer.pipe(Layer.provide(storeLayer)),
           publisher,
           Layer.succeed(SealantRuntime, daemon),
           Layer.mock(WorkspaceRepo, { getWorkspaceById: () => Effect.succeed(launched) }),

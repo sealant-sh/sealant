@@ -11,15 +11,18 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB, SealantDBLive } from "../client.js";
+import { SealantDB } from "../client/service.js";
+import * as SealantDBLayer from "../client/layer.js";
 import { user } from "../schema/auth.js";
-import { WorkspaceAttemptRepo, WorkspaceAttemptRepoLive } from "./workspace-attempts.js";
-import { WorkspaceRepo, WorkspaceRepoLive } from "./workspaces.js";
+import { WorkspaceAttemptRepo } from "./workspace-attempts/service.js";
+import * as WorkspaceAttemptRepoLayer from "./workspace-attempts/layer.js";
+import { WorkspaceRepo } from "./workspaces/service.js";
+import * as WorkspaceRepoLayer from "./workspaces/layer.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
-const TestLayer = Layer.mergeAll(WorkspaceRepoLive, WorkspaceAttemptRepoLive).pipe(
-  Layer.provideMerge(SealantDBLive),
+const TestLayer = Layer.mergeAll(WorkspaceRepoLayer.layer, WorkspaceAttemptRepoLayer.layer).pipe(
+  Layer.provideMerge(SealantDBLayer.layer),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
 

@@ -26,7 +26,7 @@ import type { EventEnvelope } from "@sealant/runtime-protocol";
 import { Effect, Option, Stream } from "effect";
 
 import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
-import { SealantRuntime, type SealantError, type SealantTarget } from "../sealantd/runtime.js";
+import { SealantRuntime, type SealantError, type SealantTarget } from "../sealantd/runtime/service.js";
 
 /** The capability a daemon names when it starts executions and sessions as a user. */
 export const PROCESS_USER_CAPABILITY = "exec.user";

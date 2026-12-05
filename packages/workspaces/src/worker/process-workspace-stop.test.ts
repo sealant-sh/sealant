@@ -26,7 +26,7 @@ import { Effect, Layer, Logger } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { removalPending, removalRefused, type RuntimeAdapter } from "../runtime/runtime-adapter.js";
-import { SealantRuntime } from "../sealantd/runtime.js";
+import { SealantRuntime } from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import {
   EMPTY_CAPTURE_DRAIN_ENTRY,

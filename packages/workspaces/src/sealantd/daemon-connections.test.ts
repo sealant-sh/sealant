@@ -8,19 +8,9 @@ import { describe, expect, it } from "@effect/vitest";
 import { Context, Deferred, Effect, Exit, Fiber, Layer, Scope, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
-import {
-  DAEMON_CONNECTION_LIMITS,
-  type DaemonAddress,
-  DaemonConnections,
-} from "./daemon-connections.js";
-import {
-  SealantControlError,
-  type SealantError,
-  SealantRuntime,
-  type SealantSession,
-  SealantUnexpectedError,
-  TransportError,
-} from "./runtime.js";
+import { DAEMON_CONNECTION_LIMITS, type DaemonAddress, DaemonConnections } from "./daemon-connections/service.js";
+import * as DaemonConnectionsLayer from "./daemon-connections/layer.js";
+import { SealantControlError, type SealantError, SealantRuntime, type SealantSession, SealantUnexpectedError, TransportError } from "./runtime/service.js";
 
 interface FakeConnection {
   readonly id: number;
@@ -137,7 +127,7 @@ const fakeDaemon = Effect.sync(() => {
 /** The service over a fresh scripted daemon, built in the test's own scope. */
 const setup = Effect.gen(function* () {
   const daemon = yield* fakeDaemon;
-  const context = yield* Layer.build(DaemonConnections.layer.pipe(Layer.provide(daemon.layer)));
+  const context = yield* Layer.build(DaemonConnectionsLayer.layer.pipe(Layer.provide(daemon.layer)));
   const connections = Context.get(context, DaemonConnections);
   const bind = (mountPath: string, address: DaemonAddress = ADDRESS) =>
     connections.withSession(address, (rpc) => rpc.bindMount(mountPath, ""));

@@ -4,28 +4,7 @@
  * The pieces are under `boat/`; `boat-assembly.ts` composes them onto the worker's graph.
  */
 import { CredentialCipher } from "@sealant/credentials";
-import {
-  BoatKeyProofRepoLive,
-  type SealantDB,
-  type ResourceWorkspaceLink,
-  BoatAccountRepoLayer,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
-  BoatInstallRepoLayer,
-  BoatRunRepoLayer,
-  BoatRunLaunchRepoLayer,
-  NativePublicationRepoLayer,
-  NativePublicationRetentionRepoLayer,
-  NativePublicationConsumerRepoLayer,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
+import { type SealantDB, type ResourceWorkspaceLink, BoatAccountRepoLayer, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatRunRepoLayer, BoatRunLaunchRepoLayer, NativePublicationRepoLayer, NativePublicationRetentionRepoLayer, NativePublicationConsumerRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
   BoatAllocationProvider,
@@ -66,7 +45,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Layer, Schema } from "effect";
 
-import type { WorkerCredentialCipher } from "../../settings.js";
+import type { WorkerCredentialCipher } from "../../settings/service.js";
 
 /** The Boat settings of the worker's environment that decide what this worker does for Boat. */
 export type BoatWorkerEnv = Pick<
@@ -247,7 +226,7 @@ export const AssemblyRepos = Layer.mergeAll(
   BoatWalletRepoLayer.layer,
   BoatObjectWalletRepoLayer.layer,
   BoatInstallRepoLayer.layer,
-  BoatKeyProofRepoLive,
+  BoatKeyProofRepoLayer.layer,
   BoatRunRepoLayer.layer,
   // The adapter's launch reads (`BoatAdapterServices`) run on the assembly's repositories.
   BoatRunLaunchRepoLayer.layer,

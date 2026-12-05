@@ -20,14 +20,8 @@ import {
   type WorkspaceRuntimeInstanceRepo,
   type WorkspaceSessionRepo,
 } from "@sealant/db";
-import {
-  ExecutionRunResolverLive,
-  InlineByteaArtifactStoreLive,
-  PostgresTelemetrySinkLive,
-  TelemetryIngesterLive,
-  TelemetryQueryLive,
-} from "@sealant/telemetry";
-import { SealantRuntimeControlLive } from "@sealant/workspaces";
+import { ExecutionRunResolverLayer, ArtifactStoreLayer, TelemetrySinkLayer, TelemetryIngesterLayer, TelemetryQueryLayer } from "@sealant/telemetry";
+import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { type Config, Effect, Layer } from "effect";
 
 import {
@@ -35,15 +29,15 @@ import {
   settleInteractiveRunsEffect,
 } from "./settle-interactive-runs.js";
 import { sweep } from "./sweep.js";
-import * as TelemetryIngest from "./telemetry-ingest.js";
+import * as TelemetryIngest from "./telemetry-ingest/layer.js";
 import { WorkspaceTargets } from "./workspaces/targets/service.js";
 
-const IngesterLayer = TelemetryIngesterLive.pipe(
+const IngesterLayer = TelemetryIngesterLayer.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
-      SealantRuntimeControlLive,
-      PostgresTelemetrySinkLive.pipe(Layer.provide(InlineByteaArtifactStoreLive)),
-      ExecutionRunResolverLive,
+      SealantRuntimeLayer.layer,
+      TelemetrySinkLayer.layer.pipe(Layer.provide(ArtifactStoreLayer.layer)),
+      ExecutionRunResolverLayer.layer,
     ),
   ),
 );
@@ -64,7 +58,7 @@ const SettleInteractiveRuns = Layer.effectDiscard(
       ),
     ),
   ),
-).pipe(Layer.provide(TelemetryQueryLive.pipe(Layer.provide(InlineByteaArtifactStoreLive))));
+).pipe(Layer.provide(TelemetryQueryLayer.layer.pipe(Layer.provide(ArtifactStoreLayer.layer))));
 
 export const layer: Layer.Layer<
   never,

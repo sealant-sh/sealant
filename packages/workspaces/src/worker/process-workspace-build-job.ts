@@ -53,7 +53,7 @@ import {
 } from "../buildkit/index.js";
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
 import type { EffectRunner } from "../effect-runner.js";
-import { NativeCatalogError } from "../images/boat/catalog.js";
+import { NativeCatalogError } from "../images/boat/catalog/service.js";
 import {
   parsePublishedReference,
   planImageCoordinates,

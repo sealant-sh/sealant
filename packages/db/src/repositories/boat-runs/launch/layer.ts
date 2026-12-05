@@ -9,7 +9,7 @@ import {
 import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { boatRuns } from "../../../schema/boat-runs.js";
 import { workspaceRuntimeInstances } from "../../../schema/workspace-build-jobs.js";
 import { BoatRunStoreError, stale, boundary, one, makeQueries } from "../shared.js";

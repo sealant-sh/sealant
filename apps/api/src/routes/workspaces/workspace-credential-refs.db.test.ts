@@ -1,17 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import {
-  ConnectedAccountRepo,
-  type DB,
-  ProfileRepo,
-  ProfileRepoLive,
-  SealantDB,
-  user,
-  ConnectedAccountRepoLayer,
-  ConnectedAccountBindingRepoLayer,
-  ConnectedAccountBindingRepo,
-} from "@sealant/db";
+import { ConnectedAccountRepo, type DB, ProfileRepo, SealantDB, user, ConnectedAccountRepoLayer, ConnectedAccountBindingRepoLayer, ConnectedAccountBindingRepo, ProfileRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -44,7 +34,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
       testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountBindingRepoLayer.layer,
-      ProfileRepoLive,
+      ProfileRepoLayer.layer,
       Layer.succeed(CredentialCipher, fakeCipher),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
   const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>) =>

@@ -47,7 +47,7 @@ import {
 } from "./command-output.js";
 import type { TelemetrySinkConflictError } from "./errors.js";
 import { normalizeEnvelope } from "./normalize.js";
-import { TelemetrySink } from "./sink.js";
+import { TelemetrySink } from "./sink/service.js";
 
 const WORKDIR = "/workspace/repo";
 const RECORD_BATCH_SIZE = 256;

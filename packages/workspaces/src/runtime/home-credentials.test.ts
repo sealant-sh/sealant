@@ -33,7 +33,7 @@ import {
 import { Effect, Exit, Stream } from "effect";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
-import { SealantControlError, type SealantExecOptions } from "../sealantd/runtime.js";
+import { SealantControlError, type SealantExecOptions } from "../sealantd/runtime/service.js";
 import {
   buildHomeCredentialScript,
   HOME_SCRIPT_EXIT,

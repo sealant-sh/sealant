@@ -16,7 +16,7 @@ import {
 import { Effect, FiberSet, Layer, Option, Queue, type Scope } from "effect";
 
 import type { WorkerServices } from "../../../data-access.js";
-import { WorkerCredentialCipher, WorkerSettings } from "../../../settings.js";
+import { WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import type { BoatLaunching } from "../../boat/launching/service.js";
 import type { BoatRunSweeps } from "../../boat/run-sweeps/service.js";
 import { observedPass } from "../../sweep.js";

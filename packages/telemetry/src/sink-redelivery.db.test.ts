@@ -14,24 +14,18 @@
  */
 import { create } from "@bufbuild/protobuf";
 import type { MessageInitShape } from "@bufbuild/protobuf";
-import {
-  makeSealantDBLayer,
-  runs,
-  SealantDB,
-  telemetryEvents,
-  user,
-  workspaces,
-} from "@sealant/db";
+import { runs, SealantDB, telemetryEvents, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { StreamKind } from "@sealant/runtime-client";
 import { EventEnvelopeSchema } from "@sealant/runtime-protocol";
 import { asc, eq } from "drizzle-orm";
 import { Cause, Deferred, Effect, Fiber, Layer, Logger, Result, Schedule } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { InlineByteaArtifactStoreLive } from "./artifact-store.js";
+import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import { TelemetrySinkConflictError } from "./errors.js";
 import { eventRow, normalizeEnvelope } from "./normalize.js";
-import { PostgresTelemetrySinkLive, TelemetrySink } from "./sink.js";
+import { TelemetrySink } from "./sink/service.js";
+import * as TelemetrySinkLayer from "./sink/layer.js";
 import type { NormalizedEvent } from "./types.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL ?? process.env.DATABASE_URL;
@@ -91,14 +85,14 @@ const rootCauseMessage = (error: unknown): string => {
 const events = (from: bigint, count: number) =>
   Array.from({ length: count }, (_, index) => event(from + BigInt(index)));
 
-const dbLayer = DATABASE_URL === undefined ? undefined : makeSealantDBLayer(DATABASE_URL);
+const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
 
 describe.skipIf(DATABASE_URL === undefined)("appendBatch re-delivery (real Postgres)", () => {
   const db = dbLayer!;
-  const artifactLayer = InlineByteaArtifactStoreLive.pipe(Layer.provide(db));
+  const artifactLayer = ArtifactStoreLayer.layer.pipe(Layer.provide(db));
   const layer = Layer.mergeAll(
     db,
-    PostgresTelemetrySinkLive.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer))),
+    TelemetrySinkLayer.layer.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer))),
   );
 
   const errors: string[] = [];

@@ -19,7 +19,8 @@ import {
   isImagePresent,
   type BootedSealantd,
 } from "./boot.js";
-import { SealantRuntime, SealantRuntimeControlLive, type SealantTarget } from "./runtime.js";
+import { SealantRuntime, type SealantTarget } from "./runtime/service.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 
 const imageAvailable = await isImagePresent();
 assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");
@@ -51,7 +52,7 @@ describe.skipIf(!imageAvailable)(
             const session = yield* runtime.connect(target);
             return yield* session.health;
           }),
-        ).pipe(Effect.provide(SealantRuntimeControlLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
 
       expect(health.state).toBe(RuntimeState.HEALTHY);
@@ -82,7 +83,7 @@ describe.skipIf(!imageAvailable)(
 
             return { accepted, events };
           }),
-        ).pipe(Effect.provide(SealantRuntimeControlLive)),
+        ).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
 
       expect(result.accepted.processId).toMatch(/^proc_/);

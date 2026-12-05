@@ -15,25 +15,7 @@ import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
 import { ResourceInstanceKey, ResourceWorktreeKey } from "@sealant/api-contracts";
-import {
-  type DB,
-  parseSubnetPool,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  type ResourceInstanceRecord,
-  ResourceInstanceRepo,
-  type ResourceInstanceRepoService,
-  schema,
-  SealantDB,
-  user,
-  ResourceInstanceRepoLayer,
-  ResourceLinkRepo,
-  ResourceLinkRepoLayer,
-  type ResourceLinkRepoService,
-  ResourceNetworkRepo,
-  ResourceNetworkRepoLayer,
-  type ResourceNetworkRepoService,
-} from "@sealant/db";
+import { type DB, parseSubnetPool, ResourceDomainRepo, type ResourceInstanceRecord, ResourceInstanceRepo, type ResourceInstanceRepoService, schema, SealantDB, user, ResourceInstanceRepoLayer, ResourceLinkRepo, ResourceLinkRepoLayer, type ResourceLinkRepoService, ResourceNetworkRepo, ResourceNetworkRepoLayer, type ResourceNetworkRepoService, ResourceDomainRepoLayer } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
@@ -109,7 +91,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
             ResourceInstanceRepoLayer.layer,
             ResourceLinkRepoLayer.layer,
             ResourceNetworkRepoLayer.layer,
-            ResourceDomainRepoLive,
+            ResourceDomainRepoLayer.layer,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),

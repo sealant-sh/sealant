@@ -43,7 +43,7 @@ import { DaemonConnections } from "@sealant/workspaces";
 import { Effect, Layer, Logger } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities.js";
+import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities/service.js";
 import { mapWorkspaceCaptureDrain, recoverWorkspace, stopWorkspace } from "./workspaces.module.js";
 
 const now = new Date("2026-09-27T12:00:00.000Z");

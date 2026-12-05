@@ -8,7 +8,7 @@ import type { Run as WireRun, TimelineEntry as WireTimelineEntry } from "@sealan
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeRunRecord } from "./facade/record.js";
 import { resolveInternalConfig } from "./internal/config.js";

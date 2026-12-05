@@ -2,14 +2,15 @@ import type { TimelineEntry } from "@sealant/api-contracts";
 import { Duration, Effect, Layer, Option, Stream } from "effect";
 import type { HttpClient } from "effect/http";
 
-import { SealantApiClient } from "../api-client.js";
-import { SealantConfig } from "../config.js";
+import { SealantApiClient } from "../api-client/service.js";
+import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { SealantWaitTimeoutError, transported } from "../errors.js";
 import * as SealantEventsLayer from "../events/layer.js";
 import { SealantEvents } from "../events/service.js";
 import { Runs, type StreamOptions, type TimelineOptions, type WaitOptions } from "./service.js";
 import { awaitRunSettled, TERMINAL_RUN_STATUSES, untraced } from "./wait.js";
+import * as SealantApiClientLayer from "../api-client/layer.js";
 
 /** How often a stream reads the record while the run is going: new entries are not pushed. */
 const STREAM_POLL = Duration.millis(500);
@@ -159,4 +160,4 @@ export const layerNoDeps: Layer.Layer<
 > = Layer.effect(Runs, make);
 
 export const layer: Layer.Layer<Runs, never, SealantConfig | HttpClient.HttpClient> =
-  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClient.layer]));
+  layerNoDeps.pipe(Layer.provide([SealantEventsLayer.layer, SealantApiClientLayer.layer]));

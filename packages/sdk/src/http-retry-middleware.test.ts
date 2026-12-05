@@ -18,9 +18,9 @@ import {
   getWorkspaceOp,
   resolveInternalConfig,
   retryTransientEffect,
-  sealantApiClientLayer,
 } from "./effect/index.js";
 import { opencode, Sealant, SealantApiError, SealantBudgetExceededError } from "./index.js";
+import * as SealantApiClientLayer from "./effect/api-client/layer.js";
 
 const now = "2026-11-28T00:00:00.000Z";
 const workspaceWire = {
@@ -127,7 +127,7 @@ describe("SDK HTTP retry & timeout middleware", () => {
       json(res, runWire, 200);
     });
 
-    const layer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: server.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: server.baseUrl }));
     try {
       const run = await Effect.runPromise(
         getRunOp("run_1", "alice").pipe(
@@ -150,7 +150,7 @@ describe("SDK HTTP retry & timeout middleware", () => {
       json(res, { _tag: "WorkspaceInternalServerError", message: "still broken" }, 500);
     });
 
-    const layer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: server.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: server.baseUrl }));
     try {
       const exit = await Effect.runPromiseExit(
         getWorkspaceOp("ws_1", "alice").pipe(
@@ -182,7 +182,7 @@ describe("SDK HTTP retry & timeout middleware", () => {
       json(res, workspaceWire, 200);
     });
 
-    const layer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: server.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: server.baseUrl }));
     try {
       const details = await Effect.runPromise(
         getWorkspaceOp("ws_1", "alice").pipe(
@@ -257,7 +257,7 @@ describe("SDK HTTP retry & timeout middleware", () => {
       );
     });
 
-    const layer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: transportDrop.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: transportDrop.baseUrl }));
     const payload = {
       name: "test",
       ownerUserId: "alice",
@@ -315,7 +315,7 @@ describe("SDK HTTP retry & timeout middleware", () => {
         503,
       );
     });
-    const refusedLayer = sealantApiClientLayer(resolveInternalConfig({ baseUrl: refused.baseUrl }));
+    const refusedLayer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: refused.baseUrl }));
     try {
       const exit = await Effect.runPromiseExit(
         createWorkspaceOp(payload, "idem-key-2").pipe(

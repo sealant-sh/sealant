@@ -19,7 +19,7 @@ import { Effect } from "effect";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import { execWorkspace, nextExecPollMs } from "./effect/exec-workspace.js";
 import { READ_RETRY_BUDGET_MS } from "./effect/read-retry.js";
 import { SealantApiError } from "./errors.js";

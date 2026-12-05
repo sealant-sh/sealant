@@ -6,7 +6,7 @@ import {
   nextUnsavedObservations,
   statusSupersedes,
 } from "../../../capture-evidence-order.js";
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import {
   workspaceCaptureDrains,
   type NewWorkspaceCaptureDrain,

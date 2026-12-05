@@ -1,77 +1,24 @@
-import { Context, Effect, Layer } from "effect";
+import { Context, type Redacted, Schema } from "effect";
 
-import {
-  consumeJobQueueJson,
-  type ConsumeJobQueueJsonOptions,
-  type JobQueueConsumer,
-  type JobQueueConsumerStartError,
-} from "./consumer.js";
-import { publishJobQueueJson, type PublishJobQueueJsonInput } from "./publisher.js";
-import {
-  closeJobQueueSingleton,
-  getJobQueueSingleton,
-  type JobQueueSingleton,
-} from "./singleton.js";
-import type { JobQueueDefinition } from "./topology.js";
+import { JobQueueConsumerStartError } from "./consumer.js";
+import type { JobQueueSingleton } from "./singleton.js";
+
+export class JobQueueStartError extends Schema.TaggedError<JobQueueStartError>()(
+  "JobQueueStartError",
+  { cause: Schema.Defect() },
+) {}
+
+export { JobQueueConsumerStartError };
 
 /**
- * Connection configuration injected into the job queue service layer. The queue lives in the
- * control-plane database, so this is the same URL the repositories use.
+ * The process's started pg-boss, owned by a layer scope: started when the layer is built and
+ * stopped (gracefully, in-flight handlers first) when the scope closes. Yielding it is how a
+ * consumer or a sweep says it needs the queue running; the consumers below are released before it.
  */
-export class JobQueueConnectionConfig extends Context.Service<
-  JobQueueConnectionConfig,
-  {
-    readonly databaseUrl: string;
-  }
->()("@sealant/jobs/JobQueueConnectionConfig") {}
+export class JobQueue extends Context.Service<JobQueue, JobQueueSingleton>()(
+  "@sealant/jobs/layer/JobQueue",
+) {}
 
-/**
- * Service contract for job queue operations used across publishers/consumers.
- */
-export class JobQueueServiceTag extends Context.Service<
-  JobQueueServiceTag,
-  {
-    readonly getSingleton: () => Promise<JobQueueSingleton>;
-    readonly publishJson: (input: Omit<PublishJobQueueJsonInput, "databaseUrl">) => Promise<void>;
-    readonly consumeJson: <TMessage, R>(
-      options: Omit<ConsumeJobQueueJsonOptions<TMessage, R>, "databaseUrl">,
-    ) => Effect.Effect<JobQueueConsumer, JobQueueConsumerStartError, R>;
-    readonly ensureQueue: (queue: JobQueueDefinition) => Promise<void>;
-    readonly close: () => Promise<void>;
-  }
->()("@sealant/jobs/JobQueueService") {}
-
-export type JobQueueService = Context.Service.Shape<typeof JobQueueServiceTag>;
-
-/** The queue's operations over one database; nothing is opened until the first is called. */
-const makeJobQueueService = (databaseUrl: string): JobQueueService => ({
-  getSingleton: () => getJobQueueSingleton(databaseUrl),
-  publishJson: (input) => publishJobQueueJson({ databaseUrl, ...input }),
-  consumeJson: (options) => consumeJobQueueJson({ databaseUrl, ...options }),
-  ensureQueue: async (queue) => {
-    const singleton = await getJobQueueSingleton(databaseUrl);
-    await singleton.ensureQueue(queue);
-  },
-  close: () => closeJobQueueSingleton(),
-});
-
-export const jobQueueServiceLiveLayer: Layer.Layer<
-  JobQueueServiceTag,
-  never,
-  JobQueueConnectionConfig
-> = Layer.effect(
-  JobQueueServiceTag,
-  Effect.map(JobQueueConnectionConfig, (config) => makeJobQueueService(config.databaseUrl)),
-);
-
-export const jobQueueServiceLayer = (databaseUrl: string): Layer.Layer<JobQueueServiceTag> => {
-  const configLayer = Layer.succeed(JobQueueConnectionConfig, { databaseUrl });
-
-  return jobQueueServiceLiveLayer.pipe(Layer.provide(configLayer));
-};
-
-/**
- * Materializes a synchronous service handle for imperative call sites.
- */
-export const createJobQueueService = (databaseUrl: string): JobQueueService =>
-  makeJobQueueService(databaseUrl);
+export interface JobQueueOptions {
+  readonly databaseUrl: Redacted.Redacted;
+}

@@ -17,7 +17,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Queue, Stream } from "effect";
 
-import { SealantDB, SealantDBLive } from "../client.js";
+import { SealantDB } from "../client/service.js";
+import * as SealantDBLayer from "../client/layer.js";
 import { user } from "../schema/auth.js";
 import {
   accessTokens,
@@ -37,7 +38,7 @@ const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 // Its own client: the backend it kills is this bus's listen, never another suite's on the server.
 const { layer: PgLayer, listenBackends, awaitListening } = ownPgClient(DATABASE_URL ?? "");
 
-const TestLayer = Layer.mergeAll(ControlPlaneEventBusLayer.layer, SealantDBLive).pipe(
+const TestLayer = Layer.mergeAll(ControlPlaneEventBusLayer.layer, SealantDBLayer.layer).pipe(
   Layer.provideMerge(PgLayer),
 );
 

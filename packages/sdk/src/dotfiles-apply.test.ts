@@ -14,7 +14,7 @@ import type {
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import { SealantError } from "./errors.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace } from "./facade/workspace.js";

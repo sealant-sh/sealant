@@ -53,7 +53,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
-import { type WorkerCredentialCipher, WorkerSettings } from "../../../settings.js";
+import { type WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
 import type { BoatRunSweeps } from "../../boat/run-sweeps/service.js";
 import { fromPromise } from "../../sweep.js";

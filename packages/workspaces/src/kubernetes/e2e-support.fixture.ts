@@ -22,7 +22,8 @@ import { kubernetesBuildConfigSchema } from "../images/kubernetes/config.js";
 import { createZotRegistryClient } from "../registry/client.js";
 import { testControlChannel } from "../runtime/control-channel.fixture.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
-import { SealantRuntimeControlLive, type SealantTarget } from "../sealantd/runtime.js";
+import { type SealantTarget } from "../sealantd/runtime/service.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { execInWorkspace } from "../sealantd/target.js";
 
 export const E2E_ENABLED = process.env["SEALANT_K8S_E2E"] === "1";
@@ -117,7 +118,7 @@ export const runIn = (
   withForwardedTarget(target, (forwarded) =>
     Effect.runPromise(
       execInWorkspace(forwarded, { executable: "sh", args: ["-c", command], cwd }).pipe(
-        Effect.provide(SealantRuntimeControlLive),
+        Effect.provide(SealantRuntimeLayer.layer),
       ),
     ),
   );

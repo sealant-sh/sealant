@@ -5,22 +5,7 @@
  * and removal refuse.
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import {
-  BoatAccountRepo,
-  BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
-  type DB,
-  SealantDB,
-  BoatAccountRepoLayer,
-  BoatAccountRemovalRepo,
-  BoatWalletRepo,
-  BoatObjectWalletRepo,
-  BoatInstallRepo,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
-  BoatInstallRepoLayer,
-} from "@sealant/db";
+import { BoatAccountRepo, BoatKeyProofRepo, type DB, SealantDB, BoatAccountRepoLayer, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatInstallRepo, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
@@ -111,7 +96,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
             BoatWalletRepoLayer.layer,
             BoatObjectWalletRepoLayer.layer,
             BoatInstallRepoLayer.layer,
-            BoatKeyProofRepoLive,
+            BoatKeyProofRepoLayer.layer,
           ).pipe(
             Layer.provideMerge(Layer.succeed(SealantDB, db)),
             Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),

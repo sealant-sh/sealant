@@ -13,7 +13,7 @@ import {
 } from "@sealant/workspaces";
 import { Effect, FiberSet, Option, type Scope } from "effect";
 
-import { WorkerCredentialCipher } from "../../../settings.js";
+import { WorkerCredentialCipher } from "../../../settings/service.js";
 import {
   BoatAssemblyError,
   boatGatewayHost,

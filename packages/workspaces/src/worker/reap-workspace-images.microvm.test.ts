@@ -2,15 +2,7 @@
  * Image retention for Lambda MicroVM images: the same keep rules as every other image, deleted with
  * `DeleteMicrovmImage` instead of through a registry, plus the builder's images no build job names.
  */
-import {
-  type DB,
-  type PublishedWorkspaceImage,
-  SealantDB,
-  type WorkspaceBuildJob,
-  WorkspaceRepoLive,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-} from "@sealant/db";
+import { type DB, type PublishedWorkspaceImage, SealantDB, type WorkspaceBuildJob, WorkspaceBuildJobRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";
@@ -84,15 +76,18 @@ vi.mock("@sealant/db", async (importOriginal) => {
   ]);
   return {
     ...actual,
-    WorkspaceRepoLive: effect.Layer.succeed(
-      actual.WorkspaceRepo,
-      fake({
-        listWorkspaces: () =>
-          effect.Effect.succeed([
-            workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
-          ]),
-      }),
-    ),
+    WorkspaceRepoLayer: {
+      ...actual.WorkspaceRepoLayer,
+      layer: effect.Layer.succeed(
+        actual.WorkspaceRepo,
+        fake({
+          listWorkspaces: () =>
+            effect.Effect.succeed([
+              workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
+            ]),
+        }),
+      ),
+    },
     WorkspaceRuntimeInstanceRepoLayer: {
       ...actual.WorkspaceRuntimeInstanceRepoLayer,
       layer: effect.Layer.succeed(
@@ -167,7 +162,7 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
     reapWorkspaceImagesEffect(options).pipe(
       Effect.provide(
         Layer.mergeAll(
-          WorkspaceRepoLive,
+          WorkspaceRepoLayer.layer,
           WorkspaceRuntimeInstanceRepoLayer.layer,
           WorkspaceBuildJobRepoLayer.layer,
         ).pipe(

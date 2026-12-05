@@ -3,19 +3,20 @@ import { Effect, Layer } from "effect";
 import { CliError, Command } from "effect/cli";
 
 import packageJson from "../package.json" with { type: "json" };
-import { ControlPlaneClientLive } from "./api-client.js";
+import * as ControlPlaneClientLayer from "./api-client/layer.js";
 import { configCommand } from "./commands/config.js";
 import { profilesCommand } from "./commands/profiles.js";
 import { authRemoveCommand } from "./commands/remove.js";
 import { authStatusCommand } from "./commands/status.js";
-import { ApiUrlFlag, CliConfigStoreLive, OwnerFlag } from "./config.js";
+import { ApiUrlFlag, OwnerFlag } from "./config.js";
+import * as CliConfigStoreLayer from "./config-store/layer.js";
 import { CliFailure, describeUnknown } from "./errors.js";
 import { authAntigravityCommand } from "./providers/antigravity.js";
 import { authClaudeCommand } from "./providers/claude.js";
 import { authCodexCommand } from "./providers/codex.js";
 import { authGithubCommand } from "./providers/github.js";
 import { isTerminal, makePalette } from "./render.js";
-import { ExternalToolsLive } from "./tools.js";
+import * as ExternalToolsLayer from "./tools/layer.js";
 
 const authCommand = Command.make("auth").pipe(
   Command.withDescription("Connect and manage AI-subscription and GitHub credentials"),
@@ -39,9 +40,9 @@ const rootCommand = Command.make("sealant").pipe(
 
 const MainLive = Layer.mergeAll(
   NodeServices.layer,
-  CliConfigStoreLive,
-  ControlPlaneClientLive,
-  ExternalToolsLive,
+  CliConfigStoreLayer.layer,
+  ControlPlaneClientLayer.layer,
+  ExternalToolsLayer.layer,
 );
 
 /**

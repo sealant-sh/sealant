@@ -20,13 +20,7 @@ import type { EventEnvelope } from "@sealant/runtime-protocol";
 import type { RuntimeAdapterId } from "@sealant/validators";
 import { Duration, Effect, Redacted, Schema, Stream } from "effect";
 
-import {
-  SealantRuntime,
-  type SealantError,
-  type SealantTarget,
-  type SealantWebSocketClientTls,
-  type WebSocketConnectMaterial,
-} from "./runtime.js";
+import { SealantRuntime, type SealantError, type SealantTarget, type SealantWebSocketClientTls, type WebSocketConnectMaterial } from "./runtime/service.js";
 
 /** Default control socket path the workspace entrypoint launches sealantd on (matches boot.ts). */
 export const DEFAULT_CONTROL_SOCKET_PATH = "/run/sealant/control.sock";

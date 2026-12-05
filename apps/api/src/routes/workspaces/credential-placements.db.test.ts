@@ -8,15 +8,10 @@ import type {
   PutWorkspaceCredentialsRequest,
   WorkspaceCredentialPlacementReceipt,
 } from "@sealant/api-contracts";
-import {
-  CredentialCipher,
-  credentialCipherLayer,
-  sha256Hex,
-  type CredentialCipherService,
-} from "@sealant/credentials";
+import { CredentialCipher, sha256Hex, type CredentialCipherService, CredentialCipherLayer } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ControlPlaneDataAccessLive,
+  ControlPlaneDataAccessLayer,
   CredentialPlacementRepo,
   type DB,
   SealantDB,
@@ -151,7 +146,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
     db = await databases.open(DATABASE_URL ?? "");
   });
   const layer = (using: CredentialCipherService = cipher) =>
-    ControlPlaneDataAccessLive.pipe(
+    ControlPlaneDataAccessLayer.pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, using)),
       Layer.provideMerge(Layer.succeed(CurrentPrincipal, { kind: "service" })),
@@ -794,7 +789,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
         Effect.gen(function* () {
           return yield* CredentialCipher;
         }),
-        credentialCipherLayer({ key: TEST_CREDENTIALS_KEY }),
+        CredentialCipherLayer.layerFromOptions({ key: TEST_CREDENTIALS_KEY }),
       ),
     );
     const f = await fixture();

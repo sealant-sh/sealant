@@ -10,7 +10,7 @@ import {
 import { and, asc, desc, eq, gt, inArray, isNull, ne, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { boatAccounts } from "../../../schema/boat-accounts.js";
 import { workspaces } from "../../../schema/control-plane.js";
 import {

@@ -6,7 +6,7 @@ import { boatRunLaunchPhase, type BoatExecutionTarget } from "@sealant/validator
 import { Effect, Layer, Redacted } from "effect";
 
 import { safeCommandTail } from "../../../../images/boat/command-diagnostics.js";
-import type { SealantTarget } from "../../../../sealantd/runtime.js";
+import type { SealantTarget } from "../../../../sealantd/runtime/service.js";
 import { AGENT_RECOVER_CONTRACT_VERSION } from "../../../microvm/agent-contract.js";
 import {
   BOAT_AGENT_RECOVER_REFUSALS,

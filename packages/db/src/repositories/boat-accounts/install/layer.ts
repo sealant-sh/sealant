@@ -4,7 +4,7 @@ import { NATIVE_REOPEN_BOAT_FAILURES } from "@sealant/validators";
 import { and, eq, gte, inArray, isNull, lt, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { boatInstall, boatKeyReports, boatLaunchReports } from "../../../schema/boat-accounts.js";
 import { nativePublications } from "../../../schema/native-publications.js";
 import {

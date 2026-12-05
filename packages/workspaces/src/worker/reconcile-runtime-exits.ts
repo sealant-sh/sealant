@@ -79,7 +79,7 @@ import {
   type RuntimeAdapterInspectResult,
 } from "../runtime/runtime-adapter.js";
 import { runtimeCall } from "../runtime/runtime-call.js";
-import type { SealantRuntime } from "../sealantd/runtime.js";
+import type { SealantRuntime } from "../sealantd/runtime/service.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,

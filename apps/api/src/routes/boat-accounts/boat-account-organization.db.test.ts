@@ -10,33 +10,7 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import {
-  BoatAccountRepo,
-  BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
-  BoatRunRepo,
-  type DB,
-  schema,
-  SealantDB,
-  user,
-  workspaceAttempts,
-  BoatAccountRepoLayer,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
-  BoatInstallRepoLayer,
-  BoatAccountRemovalRepo,
-  BoatWalletRepo,
-  BoatObjectWalletRepo,
-  BoatInstallRepo,
-  BoatRunRepoLayer,
-  BoatRunCreateRepo,
-  BoatRunLaunchRepo,
-  BoatRunDeletionRepo,
-  BoatRunCreateRepoLayer,
-  BoatRunLaunchRepoLayer,
-  BoatRunDeletionRepoLayer,
-} from "@sealant/db";
+import { BoatAccountRepo, BoatKeyProofRepo, BoatRunRepo, type DB, schema, SealantDB, user, workspaceAttempts, BoatAccountRepoLayer, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatInstallRepo, BoatRunRepoLayer, BoatRunCreateRepo, BoatRunLaunchRepo, BoatRunDeletionRepo, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -146,7 +120,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               BoatWalletRepoLayer.layer,
               BoatObjectWalletRepoLayer.layer,
               BoatInstallRepoLayer.layer,
-              BoatKeyProofRepoLive,
+              BoatKeyProofRepoLayer.layer,
               BoatRunRepoLayer.layer,
               BoatRunCreateRepoLayer.layer,
               BoatRunLaunchRepoLayer.layer,

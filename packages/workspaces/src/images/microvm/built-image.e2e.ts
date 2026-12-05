@@ -51,7 +51,7 @@ import { microvmRuntimeConfigFromEnv } from "../../runtime/microvm/config.js";
 import { MicrovmEndpointTokens } from "../../runtime/microvm/endpoint-tokens.js";
 import { parseMicrovmImageReference } from "../../runtime/microvm/image-reference.js";
 import { parseMicrovmLaunchInput } from "../../runtime/runtime-adapter.js";
-import { SealantRuntimeControlLive } from "../../sealantd/runtime.js";
+import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
 import { MicrovmWorkspaceImageBuilder } from "./builder.js";
 import { loadMicrovmContextFiles } from "./context-files.js";
@@ -356,7 +356,7 @@ describe.skipIf(!E2E_ENABLED)(
                     : []),
                 ].join("; "),
               ],
-            }).pipe(Effect.provide(SealantRuntimeControlLive)),
+            }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
           );
           observed("inside the VM", { exitCode: inside.exitCode, stdout: inside.stdout });
           expect(inside.exitCode).toBe(0);
@@ -392,7 +392,7 @@ describe.skipIf(!E2E_ENABLED)(
               execInWorkspace(target, {
                 executable: "sh",
                 args: ["-c", DOTFILES_PROBE_SCRIPT],
-              }).pipe(Effect.provide(SealantRuntimeControlLive)),
+              }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
             );
             const findings = dotfilesProbeFindings(probe.stdout);
             observed("dotfiles", { exitCode: probe.exitCode, stdout: probe.stdout, findings });

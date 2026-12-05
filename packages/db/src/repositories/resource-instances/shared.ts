@@ -18,7 +18,7 @@ import {
 import { eq, sql } from "drizzle-orm";
 import { Cause, Effect, Schema } from "effect";
 
-import { SealantDB } from "../../client.js";
+import { SealantDB } from "../../client/service.js";
 import {
   resourceDomains,
   resourceInstances,

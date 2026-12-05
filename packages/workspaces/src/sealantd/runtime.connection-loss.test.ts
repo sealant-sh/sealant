@@ -3,7 +3,8 @@ import { Duplex } from "node:stream";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantRuntime, SealantRuntimeLive, SealantTransport, TransportError } from "./runtime.js";
+import { SealantRuntime, SealantTransport, TransportError } from "./runtime/service.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 
 const droppedAfterFirstRequest = () =>
   new Duplex({
@@ -15,7 +16,7 @@ const droppedAfterFirstRequest = () =>
   });
 
 const runtimeOver = (open: () => Duplex) =>
-  SealantRuntimeLive.pipe(
+  SealantRuntimeLayer.layerNoDeps.pipe(
     Layer.provide(Layer.succeed(SealantTransport, { open: () => Effect.sync(open) })),
   );
 

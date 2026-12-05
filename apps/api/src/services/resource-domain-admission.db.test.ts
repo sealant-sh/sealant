@@ -7,17 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  type DB,
-  RESOURCE_DOMAIN_ADMISSION_ISOLATION,
-  type ResourceDomainAdmissionRequest,
-  type ResourceDomainAllocationEvent,
-  type ResourceDomainBudget,
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  SealantDB,
-  user,
-} from "@sealant/db";
+import { type DB, RESOURCE_DOMAIN_ADMISSION_ISOLATION, type ResourceDomainAdmissionRequest, type ResourceDomainAllocationEvent, type ResourceDomainBudget, ResourceDomainRepo, SealantDB, user, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -84,7 +74,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domain admission (Postgres
   });
 
   const provided = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>
-    effect.pipe(Effect.provide(ResourceDomainRepoLive), Effect.provideService(SealantDB, db));
+    effect.pipe(Effect.provide(ResourceDomainRepoLayer.layer), Effect.provideService(SealantDB, db));
   const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>
     Effect.runPromise(provided(effect));
   /** The typed failure an effect ends in. */

@@ -7,21 +7,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  type DB,
-  SealantDB,
-  user,
-  WorkspaceAttemptRepoLive,
-  workspaceAttempts,
-  WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepo,
-  ConnectedAccountRepoLayer,
-  ConnectedAccountSyncRepoLayer,
-  ConnectedAccountBindingRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
+import { type DB, SealantDB, user, workspaceAttempts, WorkspaceRuntimeInstanceRepo, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -78,8 +64,8 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
       WorkspaceRuntimeInstanceRepoLayer.layer,
       WorkspaceRuntimeLaunchRepoLayer.layer,
       WorkspaceRuntimeRemainsRepoLayer.layer,
-      WorkspaceAttemptRepoLive,
-      WorkspaceRepoLive,
+      WorkspaceAttemptRepoLayer.layer,
+      WorkspaceRepoLayer.layer,
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountSyncRepoLayer.layer,
       ConnectedAccountBindingRepoLayer.layer,

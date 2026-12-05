@@ -1,4 +1,4 @@
-import type { WebSocketConnectMaterial } from "../../sealantd/runtime.js";
+import type { WebSocketConnectMaterial } from "../../sealantd/runtime/service.js";
 import { BOAT_AGENT_TUNNEL_ROUTE } from "./agent-contract.js";
 import { BoatApiError, BoatSecret, parseBoatUrl, type BoatResult } from "./config.js";
 

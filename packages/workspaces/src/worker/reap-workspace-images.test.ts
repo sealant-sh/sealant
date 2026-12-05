@@ -1,15 +1,4 @@
-import {
-  type DB,
-  type PublishedWorkspaceImage,
-  SealantDB,
-  type WorkspaceBuildJobRepo,
-  type WorkspaceRepo,
-  type WorkspaceRuntimeInstanceRepo,
-  type WorkspaceBuildJob,
-  WorkspaceRepoLive,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-} from "@sealant/db";
+import { type DB, type PublishedWorkspaceImage, SealantDB, type WorkspaceBuildJobRepo, type WorkspaceRepo, type WorkspaceRuntimeInstanceRepo, type WorkspaceBuildJob, WorkspaceBuildJobRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
@@ -86,18 +75,21 @@ vi.mock("@sealant/db", async (importOriginal) => {
   ]);
   return {
     ...actual,
-    WorkspaceRepoLive: effect.Layer.succeed(
-      actual.WorkspaceRepo,
-      fake({
-        listWorkspaces: (input) => {
-          expect(input?.statuses).toEqual(["queued", "running", "ready"]);
-          return effect.Effect.succeed([
-            workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
-            workspaceRow({ id: "ws-queued", status: "queued", latestRunId: null }),
-          ]);
-        },
-      }),
-    ),
+    WorkspaceRepoLayer: {
+      ...actual.WorkspaceRepoLayer,
+      layer: effect.Layer.succeed(
+        actual.WorkspaceRepo,
+        fake({
+          listWorkspaces: (input) => {
+            expect(input?.statuses).toEqual(["queued", "running", "ready"]);
+            return effect.Effect.succeed([
+              workspaceRow({ id: "ws-live", status: "ready", latestRunId: "run-live" }),
+              workspaceRow({ id: "ws-queued", status: "queued", latestRunId: null }),
+            ]);
+          },
+        }),
+      ),
+    },
     WorkspaceRuntimeInstanceRepoLayer: {
       ...actual.WorkspaceRuntimeInstanceRepoLayer,
       layer: effect.Layer.succeed(
@@ -144,7 +136,7 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
     reapWorkspaceImagesEffect(options).pipe(
       Effect.provide(
         Layer.mergeAll(
-          WorkspaceRepoLive,
+          WorkspaceRepoLayer.layer,
           WorkspaceRuntimeInstanceRepoLayer.layer,
           WorkspaceBuildJobRepoLayer.layer,
         ).pipe(

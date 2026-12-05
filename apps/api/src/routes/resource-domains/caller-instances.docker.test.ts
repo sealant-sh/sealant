@@ -3,18 +3,8 @@ import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 import { ResourceInstanceKey } from "@sealant/api-contracts";
-import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
-import {
-  ResourceDomainRepo,
-  ResourceDomainRepoLive,
-  ResourceInstanceRepo,
-  SealantDB,
-  ResourceInstanceRepoLayer,
-  ResourceLinkRepoLayer,
-  ResourceNetworkRepoLayer,
-  ResourceLinkRepo,
-  ResourceNetworkRepo,
-} from "@sealant/db";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
+import { ResourceDomainRepo, ResourceInstanceRepo, SealantDB, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceLinkRepo, ResourceNetworkRepo, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, type ScopeInstanceSpec } from "@sealant/sdk";
 import {
@@ -29,7 +19,7 @@ import { Context, Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities.js";
+import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
 import { controlPlaneRoutes, gateControlPlane } from "../control-plane.fixture.js";
 import { ResourceDomainsHandlersLive } from "./resource-domains.http-api.js";
@@ -55,11 +45,11 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
   it("owns, budgets, isolates, upgrades, restarts, stops and backs up a retained service", async () => {
     const db = await databases.open(process.env.SEALANT_TEST_DATABASE_URL ?? "");
     const dbLayer = Layer.succeed(SealantDB, db);
-    const cipherLayer = credentialCipherLayer({
+    const cipherLayer = CredentialCipherLayer.layerFromOptions({
       key: Buffer.alloc(32, 29).toString("base64"),
     }).pipe(Layer.orDie);
     const assembly = Layer.mergeAll(
-      ResourceDomainRepoLive,
+      ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,
       ResourceLinkRepoLayer.layer,
       ResourceNetworkRepoLayer.layer,

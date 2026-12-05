@@ -8,7 +8,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { Sealant } from "./client.js";
-import type { ControlPlaneClient } from "./effect/api-client.js";
+import type { ControlPlaneClient } from "./effect/api-client/service.js";
 import type { SdkContext } from "./facade/context.js";
 import { makeWorkspace } from "./facade/workspace.js";
 import { opencode } from "./harness.js";

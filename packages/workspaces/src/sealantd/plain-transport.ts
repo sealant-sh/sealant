@@ -4,7 +4,8 @@ import { Duplex } from "node:stream";
 
 import { createWebSocketStream } from "ws";
 
-import { createControlWebSocket, type SealantTarget } from "./runtime.js";
+import { type SealantTarget } from "./runtime/service.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 
 /*
 Plain (non-Effect) control transport over a `SealantTarget`.
@@ -99,7 +100,7 @@ const connectWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
   material: Awaited<ReturnType<NonNullable<typeof target.prepare>>> | undefined,
 ): ControlTransport => {
-  const socket = createControlWebSocket(target, material);
+  const socket = SealantRuntimeLayer.createControlWebSocket(target, material);
   const stream = createWebSocketStream(socket, { allowHalfOpen: false });
   let closed = false;
   const close = () => {

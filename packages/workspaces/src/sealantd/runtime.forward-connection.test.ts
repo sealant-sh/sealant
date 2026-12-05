@@ -4,12 +4,8 @@ import { create, encodeFrame, encodeServer, ServerMessageSchema } from "@sealant
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import {
-  SealantForwardBindingUnsupported,
-  SealantRuntime,
-  SealantRuntimeLive,
-  SealantTransport,
-} from "./runtime.js";
+import { SealantForwardBindingUnsupported, SealantRuntime, SealantTransport } from "./runtime/service.js";
+import * as SealantRuntimeLayer from "./runtime/layer.js";
 
 const daemonOpening = (boundSessionId: string | undefined) =>
   new Duplex({
@@ -64,7 +60,7 @@ const openOn = (daemon: Duplex, ownerSessionId?: string) =>
       ),
     ).pipe(
       Effect.provide(
-        SealantRuntimeLive.pipe(
+        SealantRuntimeLayer.layerNoDeps.pipe(
           Layer.provide(Layer.succeed(SealantTransport, { open: () => Effect.succeed(daemon) })),
         ),
       ),

@@ -4,33 +4,7 @@
  * (`processWorkspaceBuildJobEffect`, `reapStaleWorkspaceBuildJobsEffect`); nothing in production
  * builds repositories per call like this.
  */
-import {
-  CredentialPlacementRepoLive,
-  DatabaseTransactionLive,
-  type DB,
-  GitHubInstallationRepoLive,
-  GitHubInstallationRepositoryCacheRepoLive,
-  ResourceDomainRepoLive,
-  SealantDB,
-  WorkspaceAttemptRepoLive,
-  WorkspaceBuildJobRepo,
-  WorkspaceCredentialHomeRepoLive,
-  workspaceEgressRepoLayer,
-  WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepo,
-  ConnectedAccountRepoLayer,
-  ConnectedAccountSyncRepoLayer,
-  ConnectedAccountBindingRepoLayer,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceBuildJobStateRepoLayer,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
+import { type DB, SealantDB, WorkspaceBuildJobRepo, WorkspaceRuntimeInstanceRepo, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, WorkspaceBuildJobRepoLayer, WorkspaceBuildJobStateRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, CredentialPlacementRepoLayer, DatabaseTransactionLayer, GitHubInstallationRepoLayer, GitHubInstallationRepositoryCacheRepoLayer, ResourceDomainRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceCredentialHomeRepoLayer, WorkspaceEgressRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
 import { Effect, Layer, type Tracer } from "effect";
 
 import { runtimeCall } from "../runtime/runtime-call.js";
@@ -49,27 +23,27 @@ export interface ProcessWorkspaceBuildJobOptions extends ProcessWorkspaceBuildJo
 /** The repositories the pipeline yields, over `db`. */
 const repositoriesOver = (db: DB) =>
   Layer.mergeAll(
-    ResourceDomainRepoLive,
+    ResourceDomainRepoLayer.layer,
     WorkspaceBuildJobRepoLayer.layer,
     WorkspaceBuildJobStateRepoLayer.layer,
     WorkspaceRuntimeInstanceRepoLayer.layer,
     WorkspaceRuntimeLaunchRepoLayer.layer,
     WorkspaceRuntimeRemainsRepoLayer.layer,
-    WorkspaceRepoLive,
-    WorkspaceAttemptRepoLive,
+    WorkspaceRepoLayer.layer,
+    WorkspaceAttemptRepoLayer.layer,
     WorkspaceCaptureDrainRepoLayer.layer,
     WorkspaceCaptureObservationRepoLayer.layer,
     WorkspaceCaptureDeletionRepoLayer.layer,
     WorkspaceCaptureRecoveryRepoLayer.layer,
-    workspaceEgressRepoLayer,
-    GitHubInstallationRepoLive,
-    GitHubInstallationRepositoryCacheRepoLive,
+    WorkspaceEgressRepoLayer.layer,
+    GitHubInstallationRepoLayer.layer,
+    GitHubInstallationRepositoryCacheRepoLayer.layer,
     ConnectedAccountRepoLayer.layer,
     ConnectedAccountSyncRepoLayer.layer,
     ConnectedAccountBindingRepoLayer.layer,
-    WorkspaceCredentialHomeRepoLive,
-    CredentialPlacementRepoLive,
-    DatabaseTransactionLive,
+    WorkspaceCredentialHomeRepoLayer.layer,
+    CredentialPlacementRepoLayer.layer,
+    DatabaseTransactionLayer.layer,
   ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
 
 /** One build job, as a delivery processes it; a failed job rejects with its processing error. */

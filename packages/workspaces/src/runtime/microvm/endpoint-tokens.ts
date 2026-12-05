@@ -19,7 +19,7 @@
  *
  * Timers are `unref`'d: a hold never keeps a process alive on its own.
  */
-import type { WebSocketConnectMaterial } from "../../sealantd/runtime.js";
+import type { WebSocketConnectMaterial } from "../../sealantd/runtime/service.js";
 import {
   PROXY_AUTH_HEADER,
   PROXY_PORT_HEADER,

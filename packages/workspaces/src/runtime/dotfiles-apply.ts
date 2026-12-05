@@ -31,12 +31,7 @@
 import type { EventEnvelope } from "@sealant/runtime-protocol";
 import { Effect, Option, Stream } from "effect";
 
-import {
-  SealantRuntime,
-  type SealantError,
-  type SealantSession,
-  type SealantTarget,
-} from "../sealantd/runtime.js";
+import { SealantRuntime, type SealantError, type SealantSession, type SealantTarget } from "../sealantd/runtime/service.js";
 import { homePathProblem } from "./home-credentials.js";
 import { buildDotfilesArchiveManifest } from "./launch-material.js";
 

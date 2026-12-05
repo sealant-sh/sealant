@@ -1,7 +1,7 @@
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import type { BoatNativeCatalogService } from "../images/boat/catalog.js";
+import type { BoatNativeCatalogService } from "../images/boat/catalog/service.js";
 import { reconcileNativePublications } from "./reconcile-native-publications.js";
 
 describe("native reconciliation composition", () => {

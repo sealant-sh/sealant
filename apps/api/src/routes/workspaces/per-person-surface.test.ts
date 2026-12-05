@@ -60,7 +60,7 @@ import {
   planMicrovmWorkspaceImage,
   planWorkspaceImageBuild,
   processImagePlatform,
-  DaemonConnections,
+  DaemonConnectionsLayer,
   SealantRuntime,
   type ProcessUserChannel,
   type ProcessUserCheck,
@@ -74,14 +74,14 @@ import { testApiEnv, testApiServices } from "../../config/api-env.fixture.js";
 
 let workspacesModule: typeof import("./workspaces.module.js");
 let sessionsModule: typeof import("../sessions/sessions.module.js");
-let capabilities: typeof import("../../services/control-plane-capabilities.js");
+let capabilities: typeof import("../../services/control-plane-capabilities/service.js");
 let processUser: typeof import("../process-user.js");
 let systemModule: typeof import("../system/system.module.js");
 
 beforeAll(async () => {
   workspacesModule = await import("./workspaces.module.js");
   sessionsModule = await import("../sessions/sessions.module.js");
-  capabilities = await import("../../services/control-plane-capabilities.js");
+  capabilities = await import("../../services/control-plane-capabilities/service.js");
   processUser = await import("../process-user.js");
   systemModule = await import("../system/system.module.js");
 });
@@ -348,7 +348,7 @@ describe("a process as a Linux user", () => {
         ),
       ),
       Layer.succeed(AccessTokenRepo, fakeService({})),
-      DaemonConnections.layer.pipe(
+      DaemonConnectionsLayer.layer.pipe(
         Layer.provideMerge(
           Layer.succeed(
             SealantRuntime,
@@ -623,7 +623,7 @@ describe("a session as a user, on the connection that opens it", () => {
       Layer.succeed(TelemetryQuery, fakeService({ hasEpoch: () => Effect.succeed(true) })),
       ControlPlaneEventBusLayer.layerMemory,
       Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
-      DaemonConnections.layer.pipe(
+      DaemonConnectionsLayer.layer.pipe(
         Layer.provideMerge(
           Layer.succeed(SealantRuntime, fakeService({ connect: () => Effect.succeed(daemon) })),
         ),

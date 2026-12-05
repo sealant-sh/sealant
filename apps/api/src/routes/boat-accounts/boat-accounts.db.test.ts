@@ -1,24 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import {
-  BoatAccountRepo,
-  BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
-  type DB,
-  SealantDB,
-  user,
-  workspaceAttempts,
-  BoatAccountRepoLayer,
-  BoatInstallRepoLayer,
-  BoatInstallRepo,
-  BoatAccountRemovalRepo,
-  BoatWalletRepo,
-  BoatObjectWalletRepo,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
-} from "@sealant/db";
+import { BoatAccountRepo, BoatKeyProofRepo, type DB, SealantDB, user, workspaceAttempts, BoatAccountRepoLayer, BoatInstallRepoLayer, BoatInstallRepo, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -82,7 +65,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
         BoatObjectWalletRepoLayer.layer,
         BoatInstallRepoLayer.layer,
       ),
-      BoatKeyProofRepoLive,
+      BoatKeyProofRepoLayer.layer,
     ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),

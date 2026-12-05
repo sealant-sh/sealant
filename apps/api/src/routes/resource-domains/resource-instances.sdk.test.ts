@@ -7,18 +7,8 @@ import { createHash, randomUUID } from "node:crypto";
  * side is `@sealant/workspaces`' e2e). The link route's message to the worker goes into the real
  * job queue (pg-boss, in the same database). Gated on SEALANT_TEST_DATABASE_URL.
  */
-import { credentialCipherLayer } from "@sealant/credentials";
-import {
-  type DB,
-  ResourceDomainRepoLive,
-  type ResourceInstanceRecord,
-  schema,
-  SealantDB,
-  user,
-  ResourceInstanceRepoLayer,
-  ResourceLinkRepoLayer,
-  ResourceNetworkRepoLayer,
-} from "@sealant/db";
+import { CredentialCipherLayer } from "@sealant/credentials";
+import { type DB, type ResourceInstanceRecord, schema, SealantDB, user, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -35,7 +25,7 @@ import { Effect, Layer, Tracer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities.js";
+import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities/service.js";
 import {
   ResourceRuntimeHost,
   type ResourceRuntimeHostShape,
@@ -172,8 +162,8 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   const boot = async (host: ResourceRuntimeHostShape) => {
     const provides = Layer.mergeAll(
       publisher,
-      credentialCipherLayer({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(Layer.orDie),
-      ResourceDomainRepoLive,
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(Layer.orDie),
+      ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,
       ResourceLinkRepoLayer.layer,
       ResourceNetworkRepoLayer.layer,

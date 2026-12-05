@@ -1,6 +1,6 @@
 import { eq, sql } from "drizzle-orm";
 
-import type { DB } from "../client.js";
+import type { DB } from "../client/service.js";
 import { nativePublications, nativePublicationConsumers } from "../schema/native-publications.js";
 
 /** Force claim takeover without relying on wall-clock sleeps in database race tests. */

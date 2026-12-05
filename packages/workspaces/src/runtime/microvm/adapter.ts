@@ -32,7 +32,7 @@ import path from "node:path";
 
 import type { MicrovmPublication } from "@sealant/validators";
 
-import type { SealantTarget } from "../../sealantd/runtime.js";
+import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
 import type { ControlChannel } from "../kubernetes/adapter.js";
 import {

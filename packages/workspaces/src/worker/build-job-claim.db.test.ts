@@ -11,23 +11,7 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
-import {
-  SealantDB,
-  user,
-  WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoLive,
-  workspaceAttempts,
-  WorkspaceBuildJobRepo,
-  WorkspaceRuntimeInstanceRepo,
-  WorkspaceBuildJobRepoLayer,
-  WorkspaceBuildJobStateRepoLayer,
-  WorkspaceBuildJobStateRepo,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { SealantDB, user, WorkspaceAttemptRepo, workspaceAttempts, WorkspaceBuildJobRepo, WorkspaceRuntimeInstanceRepo, WorkspaceBuildJobRepoLayer, WorkspaceBuildJobStateRepoLayer, WorkspaceBuildJobStateRepo, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, WorkspaceAttemptRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer } from "effect";
@@ -146,7 +130,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         WorkspaceRuntimeInstanceRepoLayer.layer,
         WorkspaceRuntimeLaunchRepoLayer.layer,
         WorkspaceRuntimeRemainsRepoLayer.layer,
-        WorkspaceAttemptRepoLive,
+        WorkspaceAttemptRepoLayer.layer,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
       const run = <A, E>(
         effect: Effect.Effect<

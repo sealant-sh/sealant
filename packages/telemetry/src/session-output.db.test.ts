@@ -10,21 +10,14 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  makeSealantDBLayer,
-  runs,
-  SealantDB,
-  telemetryLossSpans,
-  telemetryScrollback,
-  user,
-  workspaces,
-} from "@sealant/db";
+import { runs, SealantDB, telemetryLossSpans, telemetryScrollback, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { InlineByteaArtifactStoreLive } from "./artifact-store.js";
-import { TelemetryQuery, TelemetryQueryLive } from "./query.js";
+import * as ArtifactStoreLayer from "./artifact-store/layer.js";
+import { TelemetryQuery } from "./query/service.js";
+import * as TelemetryQueryLayer from "./query/layer.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -34,10 +27,10 @@ const STDERR = 3;
 const PTY_OUTPUT = 5;
 
 const TestLayer = () => {
-  const db = makeSealantDBLayer(DATABASE_URL ?? "");
+  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
   return Layer.mergeAll(
-    TelemetryQueryLive.pipe(
-      Layer.provide(Layer.mergeAll(db, InlineByteaArtifactStoreLive.pipe(Layer.provide(db)))),
+    TelemetryQueryLayer.layer.pipe(
+      Layer.provide(Layer.mergeAll(db, ArtifactStoreLayer.layer.pipe(Layer.provide(db)))),
     ),
     db,
   );

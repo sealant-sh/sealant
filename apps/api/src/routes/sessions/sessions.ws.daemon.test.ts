@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { createServer, type Server } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
-import {
+import { SealantConfigLayer,
   SealantConfig,
   Sessions,
   SessionsLayer,
@@ -118,7 +118,7 @@ const writeThroughSdk = (writes: ReadonlyArray<Uint8Array>) =>
       Effect.provide(
         SessionsLayer.layer.pipe(
           Layer.provide([
-            SealantConfig.layer({
+            SealantConfigLayer.layer({
               baseUrl,
               apiKey: Redacted.make(SERVICE_KEY),
               ownerUserId: LIVE_OWNER,

@@ -1,23 +1,7 @@
 import { createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 
-import {
-  CredentialCipher,
-  CredentialCipherError,
-  credentialCipherLayer,
-} from "@sealant/credentials";
-import {
-  BoatTunnelRepo,
-  boatTunnelRepoLayer,
-  makeSealantDBLayer,
-  SealantDB,
-  user,
-  workspaceAttempts,
-  BoatRunRepoLayer,
-  BoatRunCreateRepoLayer,
-  BoatRunLaunchRepoLayer,
-  BoatRunDeletionRepoLayer,
-  BoatRunLaunchRepo,
-} from "@sealant/db";
+import { CredentialCipher, CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
+import { BoatTunnelRepo, SealantDB, user, workspaceAttempts, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, BoatRunLaunchRepo, BoatTunnelRepoLayer, SealantDBLayer } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import {
   corruptBoatTunnel,
@@ -37,12 +21,8 @@ import { Effect, Layer, Redacted } from "effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import {
-  BoatTunnelCredentialsOwner,
-  boatTunnelCredentialsLayer,
-  boatTunnelCredentialsLayerNoDeps,
-  type BoatTunnelCredentials,
-} from "./tunnel-credentials.js";
+import { BoatTunnelCredentialsOwner, type BoatTunnelCredentials } from "./tunnel-credentials/service.js";
+import * as BoatTunnelCredentialsOwnerLayer from "./tunnel-credentials/layer.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const execute = Effect.runPromise;
@@ -90,11 +70,11 @@ const test = async (run: (context: TestContext) => Promise<void>) => {
   if (databaseUrl === undefined) throw new Error("SEALANT_TEST_DATABASE_URL required");
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
     const Infra = Layer.mergeAll(
-      makeSealantDBLayer(url),
-      credentialCipherLayer({ key: Buffer.alloc(32, 17).toString("base64") }),
+      SealantDBLayer.layerFromUrl(url),
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }),
     );
-    const Test = boatTunnelCredentialsLayerNoDeps.pipe(
-      Layer.provideMerge(boatTunnelRepoLayer),
+    const Test = BoatTunnelCredentialsOwnerLayer.layerNoDeps.pipe(
+      Layer.provideMerge(BoatTunnelRepoLayer.layer),
       Layer.provideMerge(
         Layer.mergeAll(
           BoatRunRepoLayer.layer,
@@ -138,7 +118,7 @@ const test = async (run: (context: TestContext) => Promise<void>) => {
           execute(
             Effect.gen(function* () {
               return yield* (yield* BoatTunnelCredentialsOwner).prepare(binding);
-            }).pipe(Effect.provide(boatTunnelCredentialsLayer.pipe(Layer.provide(Infra)))),
+            }).pipe(Effect.provide(BoatTunnelCredentialsOwnerLayer.layer.pipe(Layer.provide(Infra)))),
           );
         const occupy = (host: string, ports: readonly number[]) =>
           execute(occupyBoatTunnelPorts(db, { gatewayHostId: host, ownerUserId: userId, ports }));
@@ -484,7 +464,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
           ),
         decrypt: cipher.decrypt,
       });
-      const Failed = boatTunnelCredentialsLayerNoDeps.pipe(
+      const Failed = BoatTunnelCredentialsOwnerLayer.layerNoDeps.pipe(
         Layer.provide(Layer.mergeAll(Layer.succeed(BoatTunnelRepo, repo), failCipher)),
       );
       await expect(

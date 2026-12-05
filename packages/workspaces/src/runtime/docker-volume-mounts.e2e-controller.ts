@@ -12,11 +12,8 @@ import { promisify } from "node:util";
 import { Effect, ManagedRuntime } from "effect";
 import { z } from "zod";
 
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantTarget,
-} from "../sealantd/runtime.js";
+import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
+import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { execInWorkspace } from "../sealantd/target.js";
 import {
   DockerRuntimeAdapter,
@@ -141,7 +138,7 @@ const baseBlueprint = (
 });
 
 /** This program's one control runtime: every call to a workspace daemon runs on it. */
-const control = ManagedRuntime.make(SealantRuntimeControlLive);
+const control = ManagedRuntime.make(SealantRuntimeLayer.layer);
 
 const targetFor = (result: RuntimeAdapterLaunchResult): SealantTarget => {
   const endpoint = result.endpoint;

@@ -18,7 +18,7 @@ import {
 import { Effect } from "effect";
 import { z } from "zod";
 
-import type { CaptureFlushReport } from "../sealantd/runtime.js";
+import type { CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
   claimLeaseOwner,
   DELETION_HOLD_MS,

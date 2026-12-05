@@ -5,42 +5,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import {
-  BoatAccountRepo,
-  BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
-  BoatRunRepo,
-  NativePublicationRepo,
-  SealantDB,
-  boatAccountBuilderOwner,
-  makeSealantDBLayer,
-  schema,
-  user,
-  workspaceAttempts,
-  type BoatObjectRef,
-  type DB,
-  BoatAccountRepoLayer,
-  BoatAccountRemovalRepoLayer,
-  BoatWalletRepoLayer,
-  BoatObjectWalletRepoLayer,
-  BoatInstallRepoLayer,
-  BoatAccountRemovalRepo,
-  BoatWalletRepo,
-  BoatObjectWalletRepo,
-  BoatInstallRepo,
-  BoatRunRepoLayer,
-  BoatRunCreateRepo,
-  BoatRunLaunchRepo,
-  BoatRunDeletionRepo,
-  BoatRunCreateRepoLayer,
-  BoatRunLaunchRepoLayer,
-  BoatRunDeletionRepoLayer,
-  NativePublicationRepoLayer,
-  NativePublicationRetentionRepoLayer,
-  NativePublicationRetentionRepo,
-  NativePublicationConsumerRepo,
-  NativePublicationConsumerRepoLayer,
-} from "@sealant/db";
+import { BoatAccountRepo, BoatKeyProofRepo, BoatRunRepo, NativePublicationRepo, SealantDB, boatAccountBuilderOwner, schema, user, workspaceAttempts, type BoatObjectRef, type DB, BoatAccountRepoLayer, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatInstallRepo, BoatRunRepoLayer, BoatRunCreateRepo, BoatRunLaunchRepo, BoatRunDeletionRepo, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, NativePublicationRepoLayer, NativePublicationRetentionRepoLayer, NativePublicationRetentionRepo, NativePublicationConsumerRepo, NativePublicationConsumerRepoLayer, BoatKeyProofRepoLayer, SealantDBLayer } from "@sealant/db";
 import {
   boatRunSeedRows,
   recordBoatRunStopped,
@@ -310,7 +275,7 @@ const withAccounts = async (
     const state = await mkdtemp(join(tmpdir(), "boat-accounts-"));
     const closes: (() => Promise<void>)[] = [];
     try {
-      const built = await Effect.runPromise(Layer.buildWithScope(makeSealantDBLayer(url), scope));
+      const built = await Effect.runPromise(Layer.buildWithScope(SealantDBLayer.layerFromUrl(url), scope));
       const db = Context.get(built, SealantDB);
       const atA = await a.listen();
       // The rotated key is another key for the same Boat account: the same recorded Boat.
@@ -1173,7 +1138,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         let close: (() => Promise<void>) | undefined;
         try {
           const built = await Effect.runPromise(
-            Layer.buildWithScope(makeSealantDBLayer(url), scope),
+            Layer.buildWithScope(SealantDBLayer.layerFromUrl(url), scope),
           );
           const db = Context.get(built, SealantDB);
           const repo = <A, E>(effect: Effect.Effect<A, E, TestRepos>) =>
@@ -1543,7 +1508,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           const outstanding = () =>
             Effect.runPromise(
               Effect.flatMap(BoatKeyProofRepo, (proofs) => proofs.outstanding(account.id)).pipe(
-                Effect.provide(BoatKeyProofRepoLive),
+                Effect.provide(BoatKeyProofRepoLayer.layer),
                 Effect.provideService(SealantDB, c.db),
               ),
             );

@@ -1,47 +1,21 @@
 import { randomUUID } from "node:crypto";
 
-import { credentialCipherLayer } from "@sealant/credentials";
-import {
-  BoatRunRepo,
-  SealantDB,
-  makeSealantDBLayer,
-  schema,
-  user,
-  workspaceAttempts,
-  type DB,
-  BoatRunRepoLayer,
-  BoatRunCreateRepoLayer,
-  BoatRunLaunchRepoLayer,
-  BoatRunDeletionRepoLayer,
-  NativePublicationRepoLayer,
-  NativePublicationConsumerRepoLayer,
-  NativePublicationRetentionRepoLayer,
-  WorkspaceCaptureDrainRepoLayer,
-  WorkspaceCaptureObservationRepoLayer,
-  WorkspaceCaptureDeletionRepoLayer,
-  WorkspaceCaptureRecoveryRepoLayer,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
+import { CredentialCipherLayer } from "@sealant/credentials";
+import { BoatRunRepo, SealantDB, schema, user, workspaceAttempts, type DB, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, NativePublicationRepoLayer, NativePublicationConsumerRepoLayer, NativePublicationRetentionRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, SealantDBLayer } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer, Logger } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vitest";
 
-import { BoatResourcesHost } from "../../worker/boat-resources.js";
+import { BoatResourcesHost } from "../../worker/boat-resources/service.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
-import {
-  BOAT_KEPT_REPORT_MS,
-  BoatConvergence,
-  boatConvergenceLayerNoDeps,
-  boatConvergenceObligations,
-} from "./convergence.js";
+import { BOAT_KEPT_REPORT_MS, BoatConvergence, boatConvergenceObligations } from "./convergence/service.js";
+import * as BoatConvergenceLayer from "./convergence/layer.js";
 import { boatKeptReports } from "./kept-report.js";
 import { BoatAllocationProvider } from "./provider.js";
-import { BoatRemoval } from "./removal.js";
+import { BoatRemoval } from "./removal/service.js";
 import * as BoatVmCreateLayer from "./vm/create/layer.js";
 import * as BoatVmReconcilerLayer from "./vm/reconciler/layer.js";
 import { BoatVmReconciler } from "./vm/reconciler/service.js";
@@ -241,8 +215,8 @@ const test = async (
     if (!api.ok) throw api.error;
     const cleaned: string[] = [];
     const Infra = Layer.mergeAll(
-      makeSealantDBLayer(url),
-      credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
+      SealantDBLayer.layerFromUrl(url),
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
       Layer.succeed(BoatAllocationProvider, { deploymentId: DEPLOYMENT, api: api.value }),
       Layer.succeed(BoatResourcesHost, { deploymentId: DEPLOYMENT }),
       Layer.succeed(
@@ -275,7 +249,7 @@ const test = async (
     );
     const Test = Layer.mergeAll(
       BoatVmReconcilerLayer.layerNoDeps.pipe(Layer.provide(BoatVmCreateLayer.layerNoDeps)),
-      boatConvergenceLayerNoDeps,
+      BoatConvergenceLayer.layerNoDeps,
     ).pipe(Layer.provideMerge(Stores), Layer.provideMerge(Infra));
     await execute(
       Effect.gen(function* () {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { attributeBatch, collectExecutionIds } from "./attribution.js";
+import { attributeBatch, collectExecutionIds } from "./attribution/service.js";
 import type { NormalizedEvent } from "./types.js";
 
 const event = (overrides: Partial<NormalizedEvent> = {}): NormalizedEvent => ({

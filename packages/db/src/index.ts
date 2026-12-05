@@ -4,14 +4,9 @@ export {
   type BetterAuthDatabaseClient,
 } from "./better-auth-client.js";
 
-export {
-  makeSealantDBLayer,
-  SealantDB,
-  SealantDBLive,
-  type TSealantDB,
-  type DB,
-} from "./client.js";
-export { ControlPlaneDataAccessLive, GitHubDataAccessLive } from "./layers.js";
+export { SealantDB, type TSealantDB, type DB } from "./client/service.js";
+export * as SealantDBLayer from "./client/layer.js";
+export { ControlPlaneDataAccessLayer, type ControlPlaneDataAccess } from "./layers.js";
 
 export {
   CONTROL_PLANE_EVENTS_CHANNEL,
@@ -29,123 +24,32 @@ export {
 } from "./telemetry-ingest-leases/service.js";
 export * as TelemetryIngestLeasesLayer from "./telemetry-ingest-leases/layer.js";
 
-export {
-  GitHubInstallationRepo,
-  GitHubInstallationRepoInvariantError,
-  GitHubInstallationRepoLive,
-  GitHubInstallationRepoUnexpectedError,
-  type GitHubInstallationRepoError,
-  type GitHubInstallationRepoService,
-  type GitHubInstallationRepository,
-  type GrantGitHubInstallationToUserInput,
-  type ListGitHubInstallationsForUserInput,
-  type RevokeGitHubInstallationGrantInput,
-  type SetGitHubInstallationStatusInput,
-  type UpsertGitHubInstallationInput,
-} from "./repositories/github-installations.js";
+export { GitHubInstallationRepo, GitHubInstallationRepoInvariantError, GitHubInstallationRepoUnexpectedError, type GitHubInstallationRepoError, type GitHubInstallationRepoService, type GitHubInstallationRepository, type GrantGitHubInstallationToUserInput, type ListGitHubInstallationsForUserInput, type RevokeGitHubInstallationGrantInput, type SetGitHubInstallationStatusInput, type UpsertGitHubInstallationInput } from "./repositories/github-installations/service.js";
+export * as GitHubInstallationRepoLayer from "./repositories/github-installations/layer.js";
 
-export {
-  GitHubInstallationRepositoryCacheRepo,
-  GitHubInstallationRepositoryCacheRepoInvariantError,
-  GitHubInstallationRepositoryCacheRepoLive,
-  GitHubInstallationRepositoryCacheRepoUnexpectedError,
-  type GitHubInstallationRepositoryCacheRepoError,
-  type GitHubInstallationRepositoryCacheRepoService,
-  type GitHubInstallationRepositoryCacheRepository,
-  type ListGitHubInstallationRepositoriesInput,
-  type ListGitHubRepositoriesForUserInput,
-  type UpsertGitHubInstallationRepositoryInput,
-} from "./repositories/github-installation-repositories.js";
+export { GitHubInstallationRepositoryCacheRepo, GitHubInstallationRepositoryCacheRepoInvariantError, GitHubInstallationRepositoryCacheRepoUnexpectedError, type GitHubInstallationRepositoryCacheRepoError, type GitHubInstallationRepositoryCacheRepoService, type GitHubInstallationRepositoryCacheRepository, type ListGitHubInstallationRepositoriesInput, type ListGitHubRepositoriesForUserInput, type UpsertGitHubInstallationRepositoryInput } from "./repositories/github-installation-repositories/service.js";
+export * as GitHubInstallationRepositoryCacheRepoLayer from "./repositories/github-installation-repositories/layer.js";
 
-export {
-  GitHubWebhookDeliveryRepo,
-  GitHubWebhookDeliveryRepoInvariantError,
-  GitHubWebhookDeliveryRepoLive,
-  GitHubWebhookDeliveryRepoUnexpectedError,
-  type ClaimGitHubWebhookDeliveryInput,
-  type GitHubWebhookDeliveryClaim,
-  type GitHubWebhookDeliveryRepoError,
-  type GitHubWebhookDeliveryRepoService,
-  type GitHubWebhookDeliveryRepository,
-} from "./repositories/github-webhook-deliveries.js";
+export { GitHubWebhookDeliveryRepo, GitHubWebhookDeliveryRepoInvariantError, GitHubWebhookDeliveryRepoUnexpectedError, type ClaimGitHubWebhookDeliveryInput, type GitHubWebhookDeliveryClaim, type GitHubWebhookDeliveryRepoError, type GitHubWebhookDeliveryRepoService, type GitHubWebhookDeliveryRepository } from "./repositories/github-webhook-deliveries/service.js";
+export * as GitHubWebhookDeliveryRepoLayer from "./repositories/github-webhook-deliveries/layer.js";
 
-export {
-  ProfileRepo,
-  ProfileRepoInvariantError,
-  ProfileRepoLive,
-  ProfileRepoUnexpectedError,
-  type CreateProfileInput,
-  type CreateProfileRevisionGraphInput,
-  type ListProfilesByOwnerInput,
-  type ProfileRepoError,
-  type ProfileRepoService,
-  type ProfileRepository,
-  type ProfileRevisionEnvVarInput,
-  type ProfileRevisionGraph,
-  type ProfileRevisionSecretBindingInput,
-  type ProfileRevisionSshKeyBindingInput,
-  type ProfileRevisionSshSettingsInput,
-  type SetActiveProfileRevisionInput,
-} from "./repositories/profiles.js";
+export { ProfileRepo, ProfileRepoInvariantError, ProfileRepoUnexpectedError, type CreateProfileInput, type CreateProfileRevisionGraphInput, type ListProfilesByOwnerInput, type ProfileRepoError, type ProfileRepoService, type ProfileRepository, type ProfileRevisionEnvVarInput, type ProfileRevisionGraph, type ProfileRevisionSecretBindingInput, type ProfileRevisionSshKeyBindingInput, type ProfileRevisionSshSettingsInput, type SetActiveProfileRevisionInput } from "./repositories/profiles/service.js";
+export * as ProfileRepoLayer from "./repositories/profiles/layer.js";
 
-export {
-  RepositoryProfileRepo,
-  RepositoryProfileRepoInvariantError,
-  RepositoryProfileRepoLive,
-  RepositoryProfileRepoUnexpectedError,
-  type CreateRepositoryProfileInput,
-  type CreateRepositoryProfileRevisionInput,
-  type ListRepositoryProfilesInput,
-  type RepositoryProfileRepoError,
-  type RepositoryProfileRepoService,
-  type ReplaceRepositoryProfileLinksInput,
-  type RepositoryProfileRepository,
-  type RepositoryProfileRevisionBundle,
-  type SetActiveRepositoryProfileRevisionInput,
-  type UpsertRepositoryInput,
-} from "./repositories/repository-profiles.js";
+export { RepositoryProfileRepo, RepositoryProfileRepoInvariantError, RepositoryProfileRepoUnexpectedError, type CreateRepositoryProfileInput, type CreateRepositoryProfileRevisionInput, type ListRepositoryProfilesInput, type RepositoryProfileRepoError, type RepositoryProfileRepoService, type ReplaceRepositoryProfileLinksInput, type RepositoryProfileRepository, type RepositoryProfileRevisionBundle, type SetActiveRepositoryProfileRevisionInput, type UpsertRepositoryInput } from "./repositories/repository-profiles/service.js";
+export * as RepositoryProfileRepoLayer from "./repositories/repository-profiles/layer.js";
 
-export {
-  PackageResolutionCacheRepo,
-  PackageResolutionCacheRepoInvariantError,
-  PackageResolutionCacheRepoLive,
-  PackageResolutionCacheRepoUnexpectedError,
-  type PackageResolutionCacheRepoError,
-  type PackageResolutionCacheRepoService,
-  type PackageResolutionCacheRepository,
-  type UpsertPackageResolutionCacheEntryInput,
-} from "./repositories/package-resolution-cache.js";
+export { PackageResolutionCacheRepo, PackageResolutionCacheRepoInvariantError, PackageResolutionCacheRepoUnexpectedError, type PackageResolutionCacheRepoError, type PackageResolutionCacheRepoService, type PackageResolutionCacheRepository, type UpsertPackageResolutionCacheEntryInput } from "./repositories/package-resolution-cache/service.js";
+export * as PackageResolutionCacheRepoLayer from "./repositories/package-resolution-cache/layer.js";
 
-export {
-  WorkspaceRepo,
-  WorkspaceRepoInvariantError,
-  WorkspaceRepoLive,
-  WorkspaceRepoUnexpectedError,
-  type CreateWorkspaceInput,
-  type LinkWorkspaceAttemptInput,
-  type ListWorkspacesInput,
-  type WorkspaceRepoError,
-  type WorkspaceRepoService,
-  type SetWorkspaceNameInput,
-  type WorkspaceRepository,
-  type SetWorkspaceStatusInput,
-} from "./repositories/workspaces.js";
+export { WorkspaceRepo, WorkspaceRepoInvariantError, WorkspaceRepoUnexpectedError, type CreateWorkspaceInput, type LinkWorkspaceAttemptInput, type ListWorkspacesInput, type WorkspaceRepoError, type WorkspaceRepoService, type SetWorkspaceNameInput, type WorkspaceRepository, type SetWorkspaceStatusInput } from "./repositories/workspaces/service.js";
+export * as WorkspaceRepoLayer from "./repositories/workspaces/layer.js";
 
-export {
-  DatabaseTransaction,
-  DatabaseTransactionError,
-  DatabaseTransactionLive,
-  type DatabaseTransactionService,
-} from "./repositories/transaction.js";
+export { DatabaseTransaction, DatabaseTransactionError, type DatabaseTransactionService } from "./repositories/transaction/service.js";
+export * as DatabaseTransactionLayer from "./repositories/transaction/layer.js";
 
-export {
-  WorkspaceCreateReservationRepo,
-  WorkspaceCreateReservationRepoLive,
-  WorkspaceCreateReservationRepoUnexpectedError,
-  type WorkspaceCreateReservationKey,
-  type WorkspaceCreateReservationRepoError,
-  type WorkspaceCreateReservationRepoService,
-} from "./repositories/workspace-create-reservations.js";
+export { WorkspaceCreateReservationRepo, WorkspaceCreateReservationRepoUnexpectedError, type WorkspaceCreateReservationKey, type WorkspaceCreateReservationRepoError, type WorkspaceCreateReservationRepoService } from "./repositories/workspace-create-reservations/service.js";
+export * as WorkspaceCreateReservationRepoLayer from "./repositories/workspace-create-reservations/layer.js";
 
 export {
   answerCovers,
@@ -220,32 +124,11 @@ export {
 } from "./repositories/workspace-runtime-instances/remains/service.js";
 export * as WorkspaceRuntimeRemainsRepoLayer from "./repositories/workspace-runtime-instances/remains/layer.js";
 
-export {
-  WorkspaceCredentialHomeBusyError,
-  WorkspaceCredentialHomeRepo,
-  WorkspaceCredentialHomeRepoError,
-  WorkspaceCredentialHomeRepoLive,
-  type WorkspaceCredentialHomeOutcome,
-  type WorkspaceCredentialHomeRepoService,
-} from "./repositories/workspace-credential-homes.js";
+export { WorkspaceCredentialHomeBusyError, WorkspaceCredentialHomeRepo, WorkspaceCredentialHomeRepoError, type WorkspaceCredentialHomeOutcome, type WorkspaceCredentialHomeRepoService } from "./repositories/workspace-credential-homes/service.js";
+export * as WorkspaceCredentialHomeRepoLayer from "./repositories/workspace-credential-homes/layer.js";
 
-export {
-  WorkspaceAttemptRepo,
-  WorkspaceAttemptRepoInvariantError,
-  WorkspaceControlScopeTakenError,
-  WorkspaceAttemptRepoLive,
-  WorkspaceAttemptRepoUnexpectedError,
-  type CreateQueuedWorkspaceAttemptInput,
-  type ListWorkspaceAttemptsInput,
-  type MarkWorkspaceAttemptCancelledInput,
-  type MarkWorkspaceAttemptFailedInput,
-  type MarkWorkspaceAttemptRunningInput,
-  type MarkWorkspaceAttemptSucceededInput,
-  type WorkspaceAttemptRepoError,
-  type WorkspaceAttemptRepoService,
-  type WorkspaceAttemptRepository,
-  type SetWorkspaceAttemptSnapshotInput,
-} from "./repositories/workspace-attempts.js";
+export { WorkspaceAttemptRepo, WorkspaceAttemptRepoInvariantError, WorkspaceControlScopeTakenError, WorkspaceAttemptRepoUnexpectedError, type CreateQueuedWorkspaceAttemptInput, type ListWorkspaceAttemptsInput, type MarkWorkspaceAttemptCancelledInput, type MarkWorkspaceAttemptFailedInput, type MarkWorkspaceAttemptRunningInput, type MarkWorkspaceAttemptSucceededInput, type WorkspaceAttemptRepoError, type WorkspaceAttemptRepoService, type WorkspaceAttemptRepository, type SetWorkspaceAttemptSnapshotInput } from "./repositories/workspace-attempts/service.js";
+export * as WorkspaceAttemptRepoLayer from "./repositories/workspace-attempts/layer.js";
 
 export {
   WorkspaceBuildJobRepoInvariantError,
@@ -272,49 +155,14 @@ export {
 } from "./repositories/workspace-build-jobs/state/service.js";
 export * as WorkspaceBuildJobStateRepoLayer from "./repositories/workspace-build-jobs/state/layer.js";
 
-export {
-  SshKeyRepo,
-  SshKeyRepoInvariantError,
-  SshKeyRepoLive,
-  SshKeyRepoUnexpectedError,
-  type CreateSshKeyInput,
-  type SshKeyRepoError,
-  type SshKeyRepoService,
-} from "./repositories/ssh-keys.js";
+export { SshKeyRepo, SshKeyRepoInvariantError, SshKeyRepoUnexpectedError, type CreateSshKeyInput, type SshKeyRepoError, type SshKeyRepoService } from "./repositories/ssh-keys/service.js";
+export * as SshKeyRepoLayer from "./repositories/ssh-keys/layer.js";
 
-export {
-  UserRepo,
-  UserRepoLive,
-  UserRepoUnexpectedError,
-  type EnsureUserInput,
-  type EnsureUserResult,
-  type UserRecord,
-  type UserRepoError,
-  type UserRepoService,
-  type PersonBinding,
-  type BindPersonResult,
-} from "./repositories/users.js";
+export { UserRepo, UserRepoUnexpectedError, type EnsureUserInput, type EnsureUserResult, type UserRecord, type UserRepoError, type UserRepoService, type PersonBinding, type BindPersonResult } from "./repositories/users/service.js";
+export * as UserRepoLayer from "./repositories/users/layer.js";
 
-export {
-  ResourceDomainRepo,
-  ResourceDomainRepoError,
-  ResourceDomainRepoLive,
-  RESOURCE_DOMAIN_ADMISSION_ISOLATION,
-  type ResourceDomainAdmission,
-  type ResourceDomainAdmissionRequest,
-  type ResourceDomainAllocationEvent,
-  type ResourceDomainAllocationOutcome,
-  type ResourceDomainAllocationRecord,
-  type ResourceDomainBudget,
-  type ResourceDomainBudgetRecord,
-  type ResourceDomainCharge,
-  type ResourceDomainMemberDecision,
-  type ResourceDomainMemberLookup,
-  type ResourceDomainMemberOutcome,
-  type ResourceDomainMemberRecord,
-  type ResourceDomainRecord,
-  type ResourceDomainRepoService,
-} from "./repositories/resource-domains.js";
+export { ResourceDomainRepo, ResourceDomainRepoError, RESOURCE_DOMAIN_ADMISSION_ISOLATION, type ResourceDomainAdmission, type ResourceDomainAdmissionRequest, type ResourceDomainAllocationEvent, type ResourceDomainAllocationOutcome, type ResourceDomainAllocationRecord, type ResourceDomainBudget, type ResourceDomainBudgetRecord, type ResourceDomainCharge, type ResourceDomainMemberDecision, type ResourceDomainMemberLookup, type ResourceDomainMemberOutcome, type ResourceDomainMemberRecord, type ResourceDomainRecord, type ResourceDomainRepoService } from "./repositories/resource-domains/service.js";
+export * as ResourceDomainRepoLayer from "./repositories/resource-domains/layer.js";
 export {
   parseSubnetPool,
   ResourceInstanceRepoError,
@@ -377,71 +225,20 @@ export {
 } from "./repositories/connected-accounts/binding/service.js";
 export * as ConnectedAccountBindingRepoLayer from "./repositories/connected-accounts/binding/layer.js";
 
-export {
-  RunExecDispatchRepo,
-  RunExecDispatchRepoError,
-  RunExecDispatchRepoLive,
-  type ClaimRunExecDispatchInput,
-  type LapsedRunExecDispatch,
-  type RenewRunExecDispatchLeaseInput,
-  type RunExecDispatchClaim,
-  type RunExecDispatchRepoService,
-  type SettledRunExecDispatch,
-  type SettleLapsedRunExecDispatchInput,
-  type UnclaimedRunExecDispatch,
-} from "./repositories/run-exec-dispatches.js";
+export { RunExecDispatchRepo, RunExecDispatchRepoError, type ClaimRunExecDispatchInput, type LapsedRunExecDispatch, type RenewRunExecDispatchLeaseInput, type RunExecDispatchClaim, type RunExecDispatchRepoService, type SettledRunExecDispatch, type SettleLapsedRunExecDispatchInput, type UnclaimedRunExecDispatch } from "./repositories/run-exec-dispatches/service.js";
+export * as RunExecDispatchRepoLayer from "./repositories/run-exec-dispatches/layer.js";
 
-export {
-  RunRepo,
-  RunRepoInvariantError,
-  RunRepoLive,
-  RunRepoUnexpectedError,
-  type ClaimRunForExecInput,
-  type CreatedRun,
-  type CreateRunInput,
-  type CreateRunOnceInput,
-  type ListRunsInput,
-  type MarkRunCompletedInput,
-  type RunExit,
-  type MarkRunFailedInput,
-  type MarkRunRunningInput,
-  type RunExecClaim,
-  type RunExecDispatchInput,
-  type RunRepoError,
-  type RunRepoService,
-  type RunningInteractiveRun,
-} from "./repositories/runs.js";
+export { RunRepo, RunRepoInvariantError, RunRepoUnexpectedError, type ClaimRunForExecInput, type CreatedRun, type CreateRunInput, type CreateRunOnceInput, type ListRunsInput, type MarkRunCompletedInput, type RunExit, type MarkRunFailedInput, type MarkRunRunningInput, type RunExecClaim, type RunExecDispatchInput, type RunRepoError, type RunRepoService, type RunningInteractiveRun } from "./repositories/runs/service.js";
+export * as RunRepoLayer from "./repositories/runs/layer.js";
 
-export {
-  WorkspaceSessionRepo,
-  WorkspaceSessionRepoInvariantError,
-  WorkspaceSessionRepoLive,
-  WorkspaceSessionRepoUnexpectedError,
-  type CreateWorkspaceSessionInput,
-  type ListWorkspaceSessionsInput,
-  type MarkSessionEndedInput,
-  type MarkSessionRunningInput,
-  type UpdateSessionSizeInput,
-  type WorkspaceSessionRepoError,
-  type WorkspaceSessionRepoService,
-} from "./repositories/workspace-sessions.js";
+export { WorkspaceSessionRepo, WorkspaceSessionRepoInvariantError, WorkspaceSessionRepoUnexpectedError, type CreateWorkspaceSessionInput, type ListWorkspaceSessionsInput, type MarkSessionEndedInput, type MarkSessionRunningInput, type UpdateSessionSizeInput, type WorkspaceSessionRepoError, type WorkspaceSessionRepoService } from "./repositories/workspace-sessions/service.js";
+export * as WorkspaceSessionRepoLayer from "./repositories/workspace-sessions/layer.js";
 
-export {
-  AccessTokenRepo,
-  AccessTokenRepoInvariantError,
-  AccessTokenRepoLive,
-  AccessTokenRepoUnexpectedError,
-  type AccessTokenRepoError,
-  type AccessTokenRepoService,
-  type CreateAccessTokenInput,
-} from "./repositories/access-tokens.js";
+export { AccessTokenRepo, AccessTokenRepoInvariantError, AccessTokenRepoUnexpectedError, type AccessTokenRepoError, type AccessTokenRepoService, type CreateAccessTokenInput } from "./repositories/access-tokens/service.js";
+export * as AccessTokenRepoLayer from "./repositories/access-tokens/layer.js";
 
-export {
-  InferenceUsageRepo,
-  InferenceUsageRepoError,
-  InferenceUsageRepoLive,
-  type InferenceUsageRepoService,
-} from "./repositories/inference-usage.js";
+export { InferenceUsageRepo, InferenceUsageRepoError, type InferenceUsageRepoService } from "./repositories/inference-usage/service.js";
+export * as InferenceUsageRepoLayer from "./repositories/inference-usage/layer.js";
 
 export {
   connectedAccountProviderValues,
@@ -622,7 +419,8 @@ export {
 } from "./validation.js";
 
 export * from "./credential-placements.js";
-export * from "./repositories/workspace-credential-placements.js";
+export * from "./repositories/workspace-credential-placements/service.js";
+export * as CredentialPlacementRepoLayer from "./repositories/workspace-credential-placements/layer.js";
 
 export type { ResourceInstanceAllocation } from "./repositories/resource-instances/shared.js";
 export {
@@ -706,32 +504,16 @@ export {
   type BoatRunDeletionRepoService,
 } from "./repositories/boat-runs/deletion/service.js";
 export * as BoatRunDeletionRepoLayer from "./repositories/boat-runs/deletion/layer.js";
-export {
-  BoatTunnelRepo,
-  BoatTunnelStoreError,
-  boatTunnelRepoLayer,
-  type BoatTunnelRepoService,
-} from "./repositories/boat-tunnels.js";
-export {
-  BoatKeyProofRepo,
-  BoatKeyProofRepoLive,
-  BoatKeyProofStoreError,
-  type BoatKeyProofRecord,
-  type BoatKeyProofRepoService,
-} from "./repositories/boat-key-proofs.js";
+export { BoatTunnelRepo, BoatTunnelStoreError, type BoatTunnelRepoService } from "./repositories/boat-tunnels/service.js";
+export * as BoatTunnelRepoLayer from "./repositories/boat-tunnels/layer.js";
+export { BoatKeyProofRepo, BoatKeyProofStoreError, type BoatKeyProofRecord, type BoatKeyProofRepoService } from "./repositories/boat-key-proofs/service.js";
+export * as BoatKeyProofRepoLayer from "./repositories/boat-key-proofs/layer.js";
 export {
   createWalletOf as createBoatWalletOf,
   type BoatCreateWallet,
 } from "./repositories/boat-wallets.js";
-export {
-  tombstonesOf,
-  WorkspaceEgressRepo,
-  WorkspaceEgressRepoError,
-  workspaceEgressRepoLayer,
-  type LiveWorkspaceEgressProxy,
-  type WorkspaceEgressRepoService,
-  type WorkspaceEgressTombstones,
-} from "./repositories/workspace-egress.js";
+export { tombstonesOf, WorkspaceEgressRepo, WorkspaceEgressRepoError, type LiveWorkspaceEgressProxy, type WorkspaceEgressRepoService, type WorkspaceEgressTombstones } from "./repositories/workspace-egress/service.js";
+export * as WorkspaceEgressRepoLayer from "./repositories/workspace-egress/layer.js";
 export {
   type WorkspaceEgressPolicy,
   type WorkspaceEgressProxy,

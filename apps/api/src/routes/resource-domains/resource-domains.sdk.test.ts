@@ -5,7 +5,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { type DB, ResourceDomainRepoLive, schema, SealantDB, user } from "@sealant/db";
+import { type DB, schema, SealantDB, user, ResourceDomainRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, SealantApiError } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
@@ -31,7 +31,7 @@ describe.skipIf(DATABASE_URL === undefined)("sealant.scopes against the API", ()
     api = await gateControlPlane(
       controlPlaneRoutes({
         handlers: ResourceDomainsHandlersLive,
-        provides: ResourceDomainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+        provides: ResourceDomainRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         groups: ["resourceDomains"],
       }),
       SERVICE_KEY,

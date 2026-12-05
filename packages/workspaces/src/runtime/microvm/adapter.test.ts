@@ -13,7 +13,7 @@ import { LambdaMicrovmsClient } from "@aws-sdk/client-lambda-microvms";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { SealantTarget } from "../../sealantd/runtime.js";
+import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { savedStatus } from "../../worker/capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger, removeUnderDeletion } from "../../worker/capture-drain.js";
 import { testControlChannel } from "../control-channel.fixture.js";

@@ -20,7 +20,7 @@ import {
   isChangesReading,
 } from "./exec-run.fixture.js";
 import { executeExecRun, produceExecRun, recordProcess } from "./exec-run.js";
-import { TelemetrySink, type TelemetrySinkService } from "./sink.js";
+import { TelemetrySink, type TelemetrySinkService } from "./sink/service.js";
 
 const RUN = "run_exec";
 

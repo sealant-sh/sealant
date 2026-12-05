@@ -1,17 +1,6 @@
-export {
-  CredentialCipher,
-  CredentialCipherConfig,
-  CredentialCipherError,
-  CredentialCipherLive,
-  CredentialCipherUnconfigured,
-  credentialCipherLayer,
-  SEALED_CREDENTIAL_VERSION,
-  sha256Hex,
-  type CredentialCipherOperation,
-  type CredentialCipherOptions,
-  type CredentialCipherService,
-  type SealedCredential,
-} from "./cipher.js";
+export { CredentialCipher, CredentialCipherConfig, CredentialCipherError, SEALED_CREDENTIAL_VERSION, type CredentialCipherOperation, type CredentialCipherOptions, type CredentialCipherService, type SealedCredential } from "./cipher/service.js";
+export * as CredentialCipherLayer from "./cipher/layer.js";
+export { sha256Hex } from "./cipher/digest.js";
 
 export {
   CLAUDE_API_KEY_FILE_NAME,

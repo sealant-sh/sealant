@@ -13,11 +13,12 @@ import {
 } from "effect";
 import type { HttpClient } from "effect/http";
 
-import { SealantConfig } from "../config.js";
+import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import type { SealantStreamRefusedError } from "../errors.js";
-import { SseClient } from "../http.js";
+import { SseClient } from "../http/service.js";
 import { SealantEvents, type EventFilter, type WakeOptions, type Wakeups } from "./service.js";
+import * as SseClientLayer from "../http/layer.js";
 
 /** The first reconnect waits this long; each cut in a row doubles it, up to the cap. */
 const RECONNECT_FIRST = Duration.millis(250);
@@ -175,7 +176,7 @@ export const layerNoDeps: Layer.Layer<SealantEvents, never, SseClient | SealantC
   Layer.effect(SealantEvents, make);
 
 export const layer: Layer.Layer<SealantEvents, never, SealantConfig | HttpClient.HttpClient> =
-  layerNoDeps.pipe(Layer.provide(SseClient.layer));
+  layerNoDeps.pipe(Layer.provide(SseClientLayer.layer));
 
 /**
  * No push channel: `stream` is empty and every wait reads on its `poll`. For a control plane known

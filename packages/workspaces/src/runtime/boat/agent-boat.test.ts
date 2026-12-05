@@ -66,8 +66,8 @@ import {
   boatAgentRefusalSchema,
   type BoatAgentBindRequest,
 } from "./agent-contract.js";
-import * as BoatTunnelCarrierLayer from "./tunnel-carrier.js";
-import { BoatTunnelCarrier } from "./tunnel-carrier.js";
+import * as BoatTunnelCarrierLayer from "./tunnel-carrier/layer.js";
+import { BoatTunnelCarrier } from "./tunnel-carrier/service.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const AGENT = path.join(PACKAGE_ROOT, "microvm-image/agent.mjs");

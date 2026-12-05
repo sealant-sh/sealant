@@ -32,11 +32,7 @@ import { StreamKind } from "@sealant/runtime-client";
 import { Effect, Schedule } from "effect";
 
 import type { EffectRunner } from "../../effect-runner.js";
-import {
-  SealantRuntime,
-  type SealantTarget,
-  type SealantWebSocketClientTls,
-} from "../../sealantd/runtime.js";
+import { SealantRuntime, type SealantTarget, type SealantWebSocketClientTls } from "../../sealantd/runtime/service.js";
 import { CAPTURE_SOURCE_ONLY_ENV } from "../capture-source.js";
 import { buildCredentialFileWriteScript } from "../credential-files.js";
 import { runHomeScriptInSession } from "../home-credentials.js";

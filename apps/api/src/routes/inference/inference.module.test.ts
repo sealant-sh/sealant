@@ -46,13 +46,9 @@ import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } 
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
-import type {
-  InferenceEngineService,
-  InferenceEngineTurn,
-  InferenceStartInput,
-} from "./claude-engine.js";
-import { InferenceEngine, InferenceEngineError } from "./claude-engine.js";
-import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+import type { InferenceEngineService, InferenceEngineTurn, InferenceStartInput } from "./claude-engine/service.js";
+import { InferenceEngine, InferenceEngineError } from "./claude-engine/service.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine/service.js";
 import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
 import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";

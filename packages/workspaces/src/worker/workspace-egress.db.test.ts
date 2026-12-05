@@ -8,21 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  type DB,
-  SealantDB,
-  user,
-  workspaceAttempts,
-  WorkspaceEgressRepo,
-  workspaceEgressRepoLayer,
-  WorkspaceRuntimeInstanceRepo,
-  workspaces,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeLaunchRepoLayer,
-  WorkspaceRuntimeRemainsRepoLayer,
-  WorkspaceRuntimeLaunchRepo,
-  WorkspaceRuntimeRemainsRepo,
-} from "@sealant/db";
+import { type DB, SealantDB, user, workspaceAttempts, WorkspaceEgressRepo, WorkspaceRuntimeInstanceRepo, workspaces, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, WorkspaceEgressRepoLayer } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -69,7 +55,7 @@ describe.skipIf(DATABASE_URL === undefined)("the workspace egress store (Postgre
       effect.pipe(
         Effect.provide(
           Layer.mergeAll(
-            workspaceEgressRepoLayer,
+            WorkspaceEgressRepoLayer.layer,
             WorkspaceRuntimeInstanceRepoLayer.layer,
             WorkspaceRuntimeLaunchRepoLayer.layer,
             WorkspaceRuntimeRemainsRepoLayer.layer,

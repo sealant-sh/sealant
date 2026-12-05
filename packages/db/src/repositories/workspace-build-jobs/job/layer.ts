@@ -2,7 +2,7 @@ import { nativeImageScopeSchema } from "@sealant/validators";
 import { and, asc, desc, eq, inArray, lte, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import {
   workspaceBuildJobs,
   type NewWorkspaceBuildJob,

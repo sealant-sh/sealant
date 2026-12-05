@@ -52,7 +52,7 @@ await run.record.replay();
     Effect.catchTag("WorkspaceSettledError", (error) => Effect.die(error)),
   );
 
-  program.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfig.layerFromEnv))));
+  program.pipe(Effect.provide(SealantLayer.pipe(Layer.provide(SealantConfigLayer.layerFromEnv))));
   ```
 
   `SealantLayerNoInfra` leaves the `HttpClient` and `WebSocketConstructor` to the app, so its own

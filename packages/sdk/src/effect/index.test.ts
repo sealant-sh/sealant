@@ -9,7 +9,8 @@ import { describe, expect, it } from "vitest";
 describe("@sealant/sdk/effect subpath", () => {
   it("exposes the client service, layer, runtime, and operations", () => {
     expect(effectSubpath.SealantApiClient).toBeDefined();
-    expect(typeof effectSubpath.sealantApiClientLayer).toBe("function");
+    expect(typeof effectSubpath.SealantApiClientLayer.layerFromInternalConfig).toBe("function");
+    expect(typeof effectSubpath.SealantConfigLayer.layer).toBe("function");
     expect(typeof effectSubpath.makeSdkRuntime).toBe("function");
     expect(typeof effectSubpath.resolveInternalConfig).toBe("function");
     expect(typeof effectSubpath.createWorkspaceOp).toBe("function");

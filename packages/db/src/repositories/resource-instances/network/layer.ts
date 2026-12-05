@@ -1,7 +1,7 @@
 import { asc, eq } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
-import { SealantDB } from "../../../client.js";
+import { SealantDB } from "../../../client/service.js";
 import { resourceNetworks } from "../../../schema.js";
 import { poolSize, subnetAt, withError, ALLOCATION_ATTEMPTS } from "../shared.js";
 import { ResourceNetworkRepo } from "./service.js";

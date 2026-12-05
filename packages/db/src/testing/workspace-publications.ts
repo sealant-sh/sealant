@@ -8,7 +8,7 @@ import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { Client } from "pg";
 
-import type { DB } from "../client.js";
+import type { DB } from "../client/service.js";
 import { runMigrations } from "../migrate.js";
 import { workspaceBuildJobs } from "../schema.js";
 import { resourceDomains, resourceDomainMembers } from "../schema/resource-domains.js";
