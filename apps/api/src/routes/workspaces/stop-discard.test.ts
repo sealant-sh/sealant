@@ -208,7 +208,7 @@ const harness = (
     Layer.succeed(WorkspaceLifecyclePublisherService, {
       publishStopRequested: ({ runId }) => {
         stops.push(runId);
-        return Promise.resolve();
+        return Effect.void;
       },
     }),
     // A stop asks nothing of the daemon; it only lets its pooled connections go.

@@ -39,5 +39,5 @@ export interface SealantConfigShape {
 }
 
 export class SealantConfig extends Context.Service<SealantConfig, SealantConfigShape>()(
-  "@sealant/sdk/SealantConfig",
+  "@sealant/sdk/effect/config/SealantConfig",
 ) {}

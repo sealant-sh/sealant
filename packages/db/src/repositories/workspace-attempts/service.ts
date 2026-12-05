@@ -141,4 +141,4 @@ export interface WorkspaceAttemptRepoService {
 export class WorkspaceAttemptRepo extends Context.Service<
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoService
->()("@sealant/db/WorkspaceAttemptRepo") {}
+>()("@sealant/db/repositories/workspace-attempts/WorkspaceAttemptRepo") {}

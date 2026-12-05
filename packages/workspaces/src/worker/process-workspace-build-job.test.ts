@@ -52,6 +52,7 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  WorkspaceBuildJobRepoUnexpectedError,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -4058,6 +4059,49 @@ describe("processWorkspaceBuildJobEffect: the image-build phase", () => {
       expect(result).toBeNull();
       expect(stopped.signal?.aborted).toBe(true);
       expect(jobs.markJobFailed).not.toHaveBeenCalled();
+      expect(jobs.markJobSucceeded).not.toHaveBeenCalled();
+      expect(runtimeAdapter.launch).not.toHaveBeenCalled();
+    }).pipe(
+      Effect.provide(
+        provideRepos({
+          jobs,
+          runtimeInstances: workspaceRuntimeInstanceRepoStub(),
+          attempts: workspaceAttemptRepoStub(),
+        }),
+      ),
+    );
+  });
+
+  it.live("stops building once a failing renewal lets its lease run out", () => {
+    const jobs = {
+      ...workspaceBuildJobRepoStub({ claimJobById: job }),
+      // The database refuses every renewal: the lease taken with the claim is the last one.
+      recordJobProgress: vi.fn((_input: unknown) =>
+        Effect.fail(
+          new WorkspaceBuildJobRepoUnexpectedError({
+            operation: "recordJobProgress",
+            message: "connection lost",
+            cause: new Error("connection lost"),
+          }),
+        ),
+      ),
+    };
+    const { imageBuilder, stopped } = endlessBuild();
+    const runtimeAdapter = createRuntimeAdapterStub("docker");
+    return Effect.gen(function* () {
+      const result = yield* processWorkspaceBuildJobEffect(
+        baseOptions({
+          jobId: "job_phase",
+          imageBuilder,
+          buildProgressIntervalMs: 100,
+          leaseDurationMs: 600,
+          runtimeAdapters: [runtimeAdapter],
+        }),
+      );
+      expect(result).toBeNull();
+      expect(stopped.signal?.aborted).toBe(true);
+      // The first failures fell inside the lease and were let pass.
+      expect(jobs.recordJobProgress.mock.calls.length).toBeGreaterThan(1);
       expect(jobs.markJobSucceeded).not.toHaveBeenCalled();
       expect(runtimeAdapter.launch).not.toHaveBeenCalled();
     }).pipe(

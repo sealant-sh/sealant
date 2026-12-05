@@ -38,5 +38,5 @@ export interface ExternalTools {
 }
 
 export class ExternalToolsService extends Context.Service<ExternalToolsService, ExternalTools>()(
-  "@sealant/cli/ExternalToolsService",
+  "@sealant/cli/tools/ExternalToolsService",
 ) {}

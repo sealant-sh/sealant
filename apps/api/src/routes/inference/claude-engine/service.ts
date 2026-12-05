@@ -110,7 +110,7 @@ export interface InferenceEngineService {
 }
 
 export class InferenceEngine extends Context.Service<InferenceEngine, InferenceEngineService>()(
-  "@sealant/api/InferenceEngine",
+  "@sealant/api/routes/inference/claude-engine/InferenceEngine",
 ) {}
 
 /**

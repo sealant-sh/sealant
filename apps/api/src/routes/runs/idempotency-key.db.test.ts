@@ -15,7 +15,7 @@ import {
   WorkspaceRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const run = <A, E>(effect: Effect.Effect<A, E, RunRepo | WorkspaceRepo>) =>
@@ -42,7 +42,7 @@ describe.skipIf(DATABASE_URL === undefined)("run idempotency key (Postgres)", ()
         workspaceOf.set(id, workspace.id);
       }
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const createOnce = (ownerUserId: string, idempotencyKey: string) =>

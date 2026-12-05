@@ -1,5 +1,6 @@
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import { HttpApiBuilder } from "effect/http-api";
+import { Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import {
   decideResourceDomainMember,
@@ -34,4 +35,8 @@ export const ResourceDomainsHandlers = HttpApiBuilder.group(
       .handle("setResourceDomainBudget", ({ params, payload }) =>
         setResourceDomainBudget(params.resourceDomainId, payload),
       ),
+).pipe(
+  // Its requirements are the request services the root provides once (`RequestServices`).
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "resourceDomains">>(),
+  Layer.satisfiesErrorType<never>(),
 );

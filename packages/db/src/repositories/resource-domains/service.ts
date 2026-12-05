@@ -265,4 +265,4 @@ export interface ResourceDomainAdmissionService {
 export class ResourceDomainRepo extends Context.Service<
   ResourceDomainRepo,
   ResourceDomainRepoService
->()("@sealant/db/ResourceDomainRepo") {}
+>()("@sealant/db/repositories/resource-domains/ResourceDomainRepo") {}

@@ -5,7 +5,7 @@ import {
   SessionUnauthorizedError,
 } from "@sealant/api-contracts";
 import { WorkspaceRepo } from "@sealant/db";
-import { Data, Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { authorize, type SessionPrincipal } from "../sessions/sessions.module.js";
 
@@ -18,20 +18,23 @@ export interface ForwardTarget {
   readonly protocol: ForwardProtocol;
 }
 
-export type ForwardCheck =
-  | "invalid-target"
-  | "unauthorized"
-  | "forbidden"
-  | "owner-required"
-  | "not-a-person"
-  | "not-found"
-  | "workspace-unreadable"
-  | "internal";
+const forwardCheckSchema = Schema.Literals([
+  "invalid-target",
+  "unauthorized",
+  "forbidden",
+  "owner-required",
+  "not-a-person",
+  "not-found",
+  "workspace-unreadable",
+  "internal",
+]);
 
-export class ForwardCheckFailed extends Data.TaggedError("ForwardCheckFailed")<{
-  readonly check: ForwardCheck;
-  readonly message: string;
-}> {}
+export type ForwardCheck = typeof forwardCheckSchema.Type;
+
+export class ForwardCheckFailed extends Schema.TaggedError<ForwardCheckFailed>()(
+  "ForwardCheckFailed",
+  { check: forwardCheckSchema, message: Schema.String },
+) {}
 
 const failed = (check: ForwardCheck, message: string) => new ForwardCheckFailed({ check, message });
 

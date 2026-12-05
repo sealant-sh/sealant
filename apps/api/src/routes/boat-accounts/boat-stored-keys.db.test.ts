@@ -32,6 +32,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
+import type { BoatKeyClients } from "../../services/boat-availability.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -105,6 +106,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         | CredentialCipher
         | ApiEnv
         | SealantDB
+        | BoatKeyClients
       >,
     ) =>
       Effect.runPromise(
@@ -154,6 +156,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         | CredentialCipher
         | ApiEnv
         | SealantDB
+        | BoatKeyClients
       >,
     ) => run(Effect.flip(effect));
     const report = (input: {
@@ -308,6 +311,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             | CredentialCipher
             | ApiEnv
             | SealantDB
+            | BoatKeyClients
           >,
         ) => run(effect.pipe(Effect.provideService(availability.BoatApiStartedAt, Date.now())));
         // No report yet, as after an upgrade: accepted, and the worker decides, as before.

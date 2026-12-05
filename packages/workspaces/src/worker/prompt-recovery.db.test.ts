@@ -34,7 +34,7 @@ import {
   WorkspaceAttemptRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
@@ -92,7 +92,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           .insert(user)
           .values({ id: userId, name: "recovery", email: `${userId}@example.test` });
       }),
-    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
     layer(Fixture, { excludeTestServices: true })((it) => {
       it.effect(

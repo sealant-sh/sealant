@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { observedMain } from "@sealant/observability";
 import { ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
 
 import * as SettingsLayer from "./settings/layer.js";
@@ -51,6 +52,26 @@ describe("the worker's settings", () => {
         expect(Runtime.getErrorExitCode(failure)).toBe(78);
         expect(String(failure)).toContain(Object.keys(env)[0]);
       }
+    }),
+  );
+
+  it.effect("exit 78 through the entrypoint's observedMain when refused", () =>
+    Effect.gen(function* () {
+      // What `index.ts` runs: the launch wrapped in observedMain, then runMain's default teardown.
+      const exit = yield* Effect.exit(
+        Layer.launch(
+          SettingsLayer.layer.pipe(
+            Layer.provide(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { DEFAULT_RUNTIME_ADAPTER: "host-vm" } }),
+              ),
+            ),
+          ),
+        ).pipe(observedMain),
+      );
+      const codes: Array<number> = [];
+      Runtime.defaultTeardown(exit, (code) => codes.push(code));
+      expect(codes).toEqual([78]);
     }),
   );
 });

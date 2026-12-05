@@ -1,11 +1,19 @@
-import type { AppEnv } from "@sealant/validators/env";
 import { Effect } from "effect";
 
-import { ApiEnv } from "../config/service.js";
+import { ApiEnv, type ApiSettings } from "../config/service.js";
 import { makeRateWindow, type BudgetLimits } from "./budgets.js";
 
+type BudgetSetting =
+  | "SEALANT_BUDGET_PRINCIPAL_REQUESTS_PER_MINUTE"
+  | "SEALANT_BUDGET_SERVICE_OWNER_REQUESTS_PER_MINUTE"
+  | "SEALANT_BUDGET_SERVICE_UNOWNED_REQUESTS_PER_MINUTE"
+  | "SEALANT_BUDGET_OWNER_LAUNCHES_PER_MINUTE"
+  | "SEALANT_BUDGET_OWNER_LIVE_WORKSPACES"
+  | "SEALANT_BUDGET_OWNER_ACTIVE_RUNS"
+  | "SEALANT_BUDGET_OWNER_INFERENCE_TOKENS_PER_DAY";
+
 /** The budgets the API's settings name (CORE-04). */
-export const budgetLimitsOf = (env: AppEnv): BudgetLimits => ({
+export const budgetLimitsOf = (env: Pick<ApiSettings, BudgetSetting>): BudgetLimits => ({
   principalRequestsPerMinute: env.SEALANT_BUDGET_PRINCIPAL_REQUESTS_PER_MINUTE,
   serviceOwnerRequestsPerMinute: env.SEALANT_BUDGET_SERVICE_OWNER_REQUESTS_PER_MINUTE,
   serviceUnownedRequestsPerMinute: env.SEALANT_BUDGET_SERVICE_UNOWNED_REQUESTS_PER_MINUTE,

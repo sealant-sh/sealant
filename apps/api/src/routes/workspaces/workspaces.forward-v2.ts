@@ -1,9 +1,10 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import {
   FORWARD_V2_SUBPROTOCOL,
-  type BudgetExceededError,
+  BudgetExceededError,
   type ForwardBinding,
   type ForwardRefusalReason,
+  forwardRefusalReasonSchema,
   SessionNotFoundError,
 } from "@sealant/api-contracts";
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
@@ -19,12 +20,15 @@ import {
   SealantUnexpectedError,
   TransportError,
 } from "@sealant/workspaces";
-import { Cause, Data, Effect, Option, Schema } from "effect";
+import { Cause, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { WebSocket } from "ws";
 
+import {
+  ExecutorAnswers,
+  type ForwardOwnerAnswer,
+} from "../../services/executor-answers/service.js";
 import { bearerSecretOf, ForwardAdmission } from "../../services/service-principals.js";
-import { makeExecutorYesAnswers } from "../executor-answers.js";
 import { lapseMessage, untilTokenLapses } from "../sessions/access-token-standing.js";
 import {
   requireSession,
@@ -42,11 +46,11 @@ import {
   upgradeHeadOf,
 } from "./forward-upgrade.js";
 
-class ForwardRefused extends Data.TaggedError("ForwardRefused")<{
-  readonly budget?: BudgetExceededError;
-  readonly reason: ForwardRefusalReason;
-  readonly message: string;
-}> {}
+class ForwardRefused extends Schema.TaggedError<ForwardRefused>()("ForwardRefused", {
+  budget: Schema.optionalKey(BudgetExceededError),
+  reason: forwardRefusalReasonSchema,
+  message: Schema.String,
+}) {}
 
 const refused = (reason: ForwardRefusalReason, message: string) =>
   new ForwardRefused({ reason, message });
@@ -152,18 +156,17 @@ const resolveOwner = (input: {
     } satisfies ForwardOwner;
   });
 
-const forwardOwnerAnswers = makeExecutorYesAnswers({ ttlMs: 10 * 60_000, max: 1024 });
-
+/** Whether the run's executor binds forwards to their owner; a yes is kept a while. */
 const runtimeBindsForwards = (instance: WorkspaceRuntimeInstance, target: SealantTarget) =>
   Effect.gen(function* () {
-    if (forwardOwnerAnswers.holds(instance.runId)) return true;
-    const runtime = yield* SealantRuntime;
-    const { supports } = yield* Effect.scoped(
-      Effect.flatMap(runtime.connect(target), (daemon) => daemon.capabilities),
-    );
-    const binds = supports.includes(FORWARD_OWNER_CAPABILITY);
-    if (binds) forwardOwnerAnswers.rememberYes(instance.runId);
-    return binds;
+    const ask = Effect.gen(function* () {
+      const runtime = yield* SealantRuntime;
+      const { supports } = yield* Effect.scoped(
+        Effect.flatMap(runtime.connect(target), (daemon) => daemon.capabilities),
+      );
+      return supports.includes(FORWARD_OWNER_CAPABILITY);
+    }).pipe(Effect.orElseSucceed((): ForwardOwnerAnswer => "unreachable"));
+    return yield* (yield* ExecutorAnswers).forwardOwner(instance.runId, ask);
   });
 
 const openForward = (request: HttpServerRequest.HttpServerRequest, workspaceId: string) =>
@@ -211,11 +214,13 @@ const openForward = (request: HttpServerRequest.HttpServerRequest, workspaceId: 
     }
 
     if (owner !== undefined) {
-      const binds = yield* runtimeBindsForwards(resolved.instance, resolved.target).pipe(
-        Effect.mapError(() =>
-          refused("runtime-unreachable", OPEN_FAILURE_MESSAGE["runtime-unreachable"](target)),
-        ),
-      );
+      const binds = yield* runtimeBindsForwards(resolved.instance, resolved.target);
+      if (binds === "unreachable") {
+        return yield* refused(
+          "runtime-unreachable",
+          OPEN_FAILURE_MESSAGE["runtime-unreachable"](target),
+        );
+      }
       if (!binds) {
         return yield* refused(
           "binding-unsupported",
@@ -332,4 +337,4 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
         Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
       );
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

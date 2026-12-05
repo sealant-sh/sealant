@@ -31,7 +31,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -92,7 +92,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource instances (Postgres)", () 
         .insert(user)
         .values({ id: person, name: "instances", email: `${person}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     /** The three resource instance repositories as one handle, for tests that drive every step. */

@@ -22,6 +22,8 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder, HttpApiGroup } from "effect/http-api";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
+import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
+import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
 /** The API's settings: a service key, and no credentials key unless a test adds one. */
 const SETTINGS = { SEALANT_SERVICE_KEYS: "svc-test" };
@@ -48,7 +50,9 @@ const world = (
       ...(options.answers === undefined ? {} : { answers: options.answers }),
     }),
   );
-  const serviceLayer = Layer.merge(services, testApiEnv(SETTINGS));
+  // One set of kept answers per world, as one API process has.
+  const answers = Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make));
+  const serviceLayer = Layer.mergeAll(services, answers, testApiEnv(SETTINGS));
   const run = (
     args: readonly string[],
     bounds?: Bounds,
@@ -64,7 +68,7 @@ const world = (
           },
           ...(bounds === undefined ? {} : { bounds }),
         })
-        .pipe(Effect.provide(Layer.merge(services, testApiEnv(settings)))),
+        .pipe(Effect.provide(Layer.mergeAll(services, answers, testApiEnv(settings)))),
     );
   return { ...exec, layer: serviceLayer, run };
 };

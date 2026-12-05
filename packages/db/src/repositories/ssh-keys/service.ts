@@ -82,5 +82,5 @@ export interface SshKeyRepoService {
 }
 
 export class SshKeyRepo extends Context.Service<SshKeyRepo, SshKeyRepoService>()(
-  "@sealant/db/SshKeyRepo",
+  "@sealant/db/repositories/ssh-keys/SshKeyRepo",
 ) {}

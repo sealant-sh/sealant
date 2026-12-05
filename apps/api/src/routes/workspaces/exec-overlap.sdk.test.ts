@@ -282,7 +282,7 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
             }),
           ),
         );
-        return Promise.resolve();
+        return Effect.void;
       },
     });
 

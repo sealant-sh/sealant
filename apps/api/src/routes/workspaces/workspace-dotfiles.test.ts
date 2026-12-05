@@ -32,6 +32,7 @@ import {
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
+import { JobQueuePublishError } from "@sealant/jobs";
 import type {
   DotfilesStageChannel,
   DotfilesStageResult,
@@ -200,9 +201,16 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     ),
     Layer.succeed(RunExecPublisherService, {
       wake: ({ runId }) => {
-        if (wakeFails) return Promise.reject(new Error("queue down"));
+        if (wakeFails)
+          return Effect.fail(
+            new JobQueuePublishError({
+              queue: "test",
+              message: "queue down",
+              cause: new Error("queue down"),
+            }),
+          );
         wakes.push(runId);
-        return Promise.resolve();
+        return Effect.void;
       },
     }),
   );

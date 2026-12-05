@@ -1,3 +1,11 @@
+import {
+  drainLabelsKeptOverProgress,
+  drainLabelsOutranking,
+  nextUnsavedObservations,
+  statusSupersedes,
+  type ExecutorOrigin,
+  type UnsavedObservation,
+} from "@sealant/db";
 /**
  * Drain before stop: a capture-sourced workspace (sealantd ADR-0015) holds work that exists
  * nowhere else until the daemon has saved it — staged captures live on the executor's own disk and
@@ -55,14 +63,7 @@
  * measures its stall window from the last time anything moved, and the last observation is what
  * the API reports while a stop is in progress.
  */
-import {
-  drainLabelsKeptOverProgress,
-  drainLabelsOutranking,
-  nextUnsavedObservations,
-  statusSupersedes,
-  type ExecutorOrigin,
-  type UnsavedObservation,
-} from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { Cause, Clock, Effect, Exit, Option, Result, Schema } from "effect";
 
 import {
@@ -1639,7 +1640,9 @@ export const removeUnderDeletion = <A, E, R>(input: {
       .pipe(Effect.delay(DELETION_RENEW_EVERY_MS), Effect.forever);
     const value = yield* Effect.scoped(
       Effect.gen(function* () {
-        yield* Effect.forkScoped(renew);
+        yield* Effect.forkScoped(
+          renew.pipe(logFailure(`Capture drain · run ${runId}: its removal hold renewal stopped.`)),
+        );
         return yield* input.remove;
       }),
     ).pipe(

@@ -75,5 +75,5 @@ export interface BoatTunnelRepoService {
 
 /** Durable custody of a run's port and keys, released only once Boat no longer has its VM. */
 export class BoatTunnelRepo extends Context.Service<BoatTunnelRepo, BoatTunnelRepoService>()(
-  "@sealant/db/BoatTunnelRepo",
+  "@sealant/db/repositories/boat-tunnels/BoatTunnelRepo",
 ) {}

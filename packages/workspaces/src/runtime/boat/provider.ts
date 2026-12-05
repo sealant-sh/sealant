@@ -18,7 +18,7 @@ export class BoatAllocationProvider extends Context.Service<
     readonly accountId?: string | undefined;
     readonly api: BoatAllocationApi;
   }
->()("@sealant/workspaces/boat/BoatAllocationProvider") {}
+>()("@sealant/workspaces/runtime/boat/provider/BoatAllocationProvider") {}
 
 /** The exact labels create stamps on a launch's VM; discovery and every read require all of them. */
 export const boatRunLabels = (run: BoatRun) => ({

@@ -1,3 +1,5 @@
+import type { IncomingMessage } from "node:http";
+
 /**
  * The WebSocket routes' shared plumbing, over `ws` itself rather than Effect's `request.upgrade`:
  * Effect's socket hides the `ws` it wraps, so it cannot ping, and its writer sends without regard
@@ -13,9 +15,8 @@
  *   route reads its upstream no faster than the client takes bytes, and terminates a socket that
  *   takes nothing for {@link SEND_STALL_LIMIT}.
  */
-import type { IncomingMessage } from "node:http";
-
-import { Context, Data, Duration, Effect, Schedule, type Scope } from "effect";
+import { logFailure } from "@sealant/observability";
+import { Context, Duration, Effect, Schedule, Schema, type Scope } from "effect";
 import { WebSocket, type WebSocketServer } from "ws";
 
 /** How often a socket is pinged; one that has not answered the ping before is taken for dead. */
@@ -35,7 +36,7 @@ export interface WebSocketLivenessSettings {
 }
 
 export const WebSocketLiveness = Context.Reference<WebSocketLivenessSettings>(
-  "@sealant/api/routes/WebSocketLiveness",
+  "@sealant/api/routes/web-sockets/WebSocketLiveness",
   {
     defaultValue: () => ({
       pingEvery: PING_EVERY,
@@ -48,10 +49,13 @@ export const WebSocketLiveness = Context.Reference<WebSocketLivenessSettings>(
 /** Without a bound `ws` waits 30 s for the peer to answer a close. */
 const CLOSE_GRACE = Duration.millis(1_500);
 
-export class SocketNeverOpened extends Data.TaggedError("SocketNeverOpened") {}
+export class SocketNeverOpened extends Schema.TaggedError<SocketNeverOpened>()(
+  "SocketNeverOpened",
+  {},
+) {}
 
 /** The client took nothing for {@link SEND_STALL_LIMIT}; the socket was terminated. */
-export class SocketStalled extends Data.TaggedError("SocketStalled") {}
+export class SocketStalled extends Schema.TaggedError<SocketStalled>()("SocketStalled", {}) {}
 
 /** Succeeds once `socket` has closed. */
 export const socketClosed = (socket: WebSocket) =>
@@ -150,6 +154,7 @@ export const keepAlive = (
     yield* check.pipe(
       Effect.repeat(Schedule.spaced(every)),
       Effect.delay(every),
+      logFailure("A WebSocket's liveness check stopped"),
       Effect.forkScoped,
     );
   });

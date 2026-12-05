@@ -16,9 +16,12 @@ import { SealantConfig } from "./config/service.js";
  * The user a call acts for. Unset (`undefined`), a call acts for `SealantConfig.ownerUserId`. A
  * service key may act for any owner; a user's access token only for its own.
  */
-export const ActingOwner = Context.Reference<string | undefined>("@sealant/sdk/ActingOwner", {
-  defaultValue: () => undefined,
-});
+export const ActingOwner = Context.Reference<string | undefined>(
+  "@sealant/sdk/effect/context/ActingOwner",
+  {
+    defaultValue: () => undefined,
+  },
+);
 
 /**
  * How a request is queued at the control plane. `interactive` may use capacity the server keeps for
@@ -29,7 +32,7 @@ export type RequestPriorityLevel = "normal" | "interactive";
 
 /** The caller's priority for the requests a call makes (see {@link RequestPriorityLevel}). */
 export const RequestPriority = Context.Reference<RequestPriorityLevel | undefined>(
-  "@sealant/sdk/RequestPriority",
+  "@sealant/sdk/effect/context/RequestPriority",
   { defaultValue: () => undefined },
 );
 

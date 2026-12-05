@@ -16,6 +16,7 @@ import {
   type WorkspaceEgressRepo,
   WorkspaceEgressRepoLayer,
 } from "@sealant/db";
+import { JobQueueLayer } from "@sealant/jobs";
 import {
   bundledRelease,
   describeSetting,
@@ -51,7 +52,6 @@ import {
   Effect,
   type FileSystem,
   Layer,
-  Option,
   type Path,
   Redacted,
   Runtime,
@@ -69,6 +69,7 @@ import {
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as ApiEnvLayer from "./config/layer.js";
+import { revealed } from "./config/secrets.js";
 import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
@@ -84,7 +85,11 @@ import { parseAllowedCaptureOrigins } from "./routes/workspaces/credential-desti
 import { captureUpgradeHeads } from "./routes/workspaces/forward-upgrade.js";
 import { WorkspaceForwardV2Route } from "./routes/workspaces/workspaces.forward-v2.js";
 import { WorkspaceForwardRoute } from "./routes/workspaces/workspaces.ws.js";
-import { BoatSettingsLayer } from "./services/boat-availability.js";
+import {
+  BoatKeyClients,
+  BoatKeyClientsLayer,
+  BoatSettingsLayer,
+} from "./services/boat-availability.js";
 import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
 import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
@@ -98,6 +103,8 @@ import type {
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
 } from "./services/control-plane-capabilities/service.js";
+import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
+import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
 import type { ResourceRuntimeHost } from "./services/resource-runtime/service.js";
 import * as ServiceAuthLayer from "./services/service-auth/layer.js";
@@ -131,6 +138,12 @@ const parseAllowedOrigins = (value: string): Set<string> => {
  */
 const pgClientLayer = PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") });
 const databaseClientLayer = SealantDBLayer.layer.pipe(Layer.provide(pgClientLayer));
+
+/**
+ * pg-boss, in the same database: the API only publishes. It starts on the first publish and is
+ * stopped with the server, so a shutdown no longer leaves its pool open.
+ */
+const jobQueueLayer = JobQueueLayer.layerConfig({ databaseUrl: Config.Redacted("DATABASE_URL") });
 
 /**
  * Control-plane events (`GET /v1/events`): one LISTEN for the whole process, holding one pooled
@@ -230,10 +243,12 @@ const telemetrySinkLayer = TelemetrySinkLayer.layer.pipe(
  * A configured key that is not 32 random bytes stops startup.
  */
 const credentialCipher = Layer.unwrap(
-  Effect.map(Config.option(Config.Redacted("SEALANT_CREDENTIALS_KEY")), (key) =>
-    Option.isNone(key)
+  Effect.map(ApiEnv, (env) =>
+    env.SEALANT_CREDENTIALS_KEY === undefined
       ? CredentialCipherLayer.layerUnconfigured
-      : CredentialCipherLayer.layerFromOptions({ key: Redacted.value(key.value).trim() }),
+      : CredentialCipherLayer.layerFromOptions({
+          key: Redacted.value(env.SEALANT_CREDENTIALS_KEY).trim(),
+        }),
   ),
 );
 
@@ -299,7 +314,9 @@ export type RequestServices =
   | InferenceEngine
   | CodexInferenceEngine
   | ResourceRuntimeHost
-  | ServiceAuth;
+  | ServiceAuth
+  | BoatKeyClients
+  | ExecutorAnswers;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -315,7 +332,7 @@ export type RequestServicesError =
 export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesError> =
   Layer.mergeAll(
     sourceIntegrationLayer,
-    ControlPlaneCapabilitiesLayer.layer,
+    ControlPlaneCapabilitiesLayer.layer.pipe(Layer.provide(jobQueueLayer)),
     telemetryQueryLayer,
     telemetrySinkLayer,
     credentialCipher,
@@ -335,6 +352,9 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     controlPlaneEventBusLayer,
     // The install's Boat settings and how callers authenticate, from the API's settings.
     BoatSettingsLayer,
+    BoatKeyClientsLayer,
+    // What executors said yes to, kept a while: one set per process.
+    ExecutorAnswersLayer.layer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
@@ -523,13 +543,17 @@ const serverMiddleware = Effect.gen(function* () {
   const env = yield* ApiEnv;
   const { principals } = yield* ServiceAuth;
   const limits = budgetLimitsOf(env);
-  const authGate = servicePrincipalMiddleware(principals, env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim(), {
-    window: makeRateWindow(),
-    requestsPerMinute: limits.principalRequestsPerMinute,
-    ownerRequestsPerMinute: limits.serviceOwnerRequestsPerMinute,
-    unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
-    interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
-  });
+  const authGate = servicePrincipalMiddleware(
+    principals,
+    revealed(env.WORKSPACE_SSH_GATEWAY_TOKEN)?.trim(),
+    {
+      window: makeRateWindow(),
+      requestsPerMinute: limits.principalRequestsPerMinute,
+      ownerRequestsPerMinute: limits.serviceOwnerRequestsPerMinute,
+      unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
+      interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
+    },
+  );
   const cors = corsMiddleware(env.CORS_ALLOWED_ORIGINS);
   return HttpMiddleware.make((app) => cors(authGate(app)));
 });
@@ -547,7 +571,7 @@ const observabilitySetting = observabilitySettingConfig({
 const StartupLogLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const env = yield* ApiEnv;
-    const databaseUrl = new URL(env.DATABASE_URL);
+    const databaseUrl = new URL(Redacted.value(env.DATABASE_URL));
     yield* Effect.logInfo(
       `[api] database: ${databaseUrl.protocol}//${databaseUrl.host}${databaseUrl.pathname}`,
     );
@@ -625,7 +649,9 @@ export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLaye
   Layer.provide(ConnectedAccountDefaultsBackfillLayer.pipe(Layer.provide(databaseLayer))),
   Layer.provide(
     CodexApiKeyConversionLayer.pipe(
-      Layer.provide(Layer.mergeAll(databaseLayer, credentialCipher, ApiEnvLayer.layer)),
+      Layer.provide(
+        Layer.mergeAll(databaseLayer, credentialCipher).pipe(Layer.provideMerge(ApiEnvLayer.layer)),
+      ),
     ),
   ),
   // Health and readiness polls start no trace of their own (one would land in Sentry per poll).

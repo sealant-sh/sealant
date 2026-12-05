@@ -78,7 +78,7 @@ const test = <E>(run: (context: ExecutionContext) => Effect.Effect<void, E>) =>
     const url = yield* workspaceJobTestDatabase(databaseUrl);
     const guest = new GuestFixture();
     const Infra = Layer.mergeAll(
-      SealantDBLayer.layerFromUrl(url),
+      SealantDBLayer.layerFromUrl(Redacted.make(url)),
       CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
       Layer.succeed(BoatGuestTransportService, guest),
     );

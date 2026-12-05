@@ -102,9 +102,9 @@ export interface GitHubSourceIntegration {
 export class GitHubSourceIntegrationService extends Context.Service<
   GitHubSourceIntegrationService,
   GitHubSourceIntegration
->()("@sealant/source-integrations/GitHubSourceIntegrationService") {}
+>()("@sealant/source-integrations/github/GitHubSourceIntegrationService") {}
 
 export class GitHubSourceIntegrationConfig extends Context.Service<
   GitHubSourceIntegrationConfig,
   GitHubSourceIntegrationOptions
->()("@sealant/source-integrations/GitHubSourceIntegrationConfig") {}
+>()("@sealant/source-integrations/github/GitHubSourceIntegrationConfig") {}

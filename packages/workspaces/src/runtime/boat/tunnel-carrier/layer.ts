@@ -1,5 +1,6 @@
 import dgram from "node:dgram";
 
+import { logFailure } from "@sealant/observability";
 import { Config, Effect, FiberSet, Layer, Redacted, type Scope } from "effect";
 import { WebSocket } from "ws";
 
@@ -101,6 +102,7 @@ const startCarrier = <E>(
             return schedule();
           },
         }),
+        logFailure("A Boat tunnel carrier's connect failed"),
       ),
     );
   };

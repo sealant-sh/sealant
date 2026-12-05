@@ -150,30 +150,33 @@ export const makeResourceReconciler = (input: {
             `caller ${instance.key}`,
             repo.withLock(
               `${instance.resourceDomainId}:${instance.key}`,
-              Effect.gen(function* () {
-                const current = yield* repo.get(instance.resourceDomainId, instance.key);
-                if (current === undefined) return;
-                if (current.desired === "running") {
-                  yield* start(current);
-                  restarted.push(current.key);
-                } else if (current.desired === "stopped") {
-                  yield* runtimeCall(() => runtime.stop(current));
-                  if (accounting !== undefined) yield* accounting.stopped(current);
-                  if (current.stopReason !== null)
+              // A provider call is not stopped half-way, by shutdown either.
+              Effect.uninterruptible(
+                Effect.gen(function* () {
+                  const current = yield* repo.get(instance.resourceDomainId, instance.key);
+                  if (current === undefined) return;
+                  if (current.desired === "running") {
+                    yield* start(current);
+                    restarted.push(current.key);
+                  } else if (current.desired === "stopped") {
+                    yield* runtimeCall(() => runtime.stop(current));
+                    if (accounting !== undefined) yield* accounting.stopped(current);
+                    if (current.stopReason !== null)
+                      yield* repo.recordObserved(current.id, {
+                        kind: "stopped",
+                        at: now.toISOString(),
+                        reason: current.stopReason,
+                      });
+                  } else {
+                    yield* runtimeCall(() => runtime.archive(current));
+                    if (accounting !== undefined) yield* accounting.stopped(current, true);
                     yield* repo.recordObserved(current.id, {
-                      kind: "stopped",
+                      kind: "archived",
                       at: now.toISOString(),
-                      reason: current.stopReason,
                     });
-                } else {
-                  yield* runtimeCall(() => runtime.archive(current));
-                  if (accounting !== undefined) yield* accounting.stopped(current, true);
-                  yield* repo.recordObserved(current.id, {
-                    kind: "archived",
-                    at: now.toISOString(),
-                  });
-                }
-              }),
+                  }
+                }),
+              ),
             ),
           );
           continue;

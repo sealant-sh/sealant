@@ -92,7 +92,7 @@ export class BoatRemoval extends Context.Service<
       run: BoatRun,
     ) => Effect.Effect<"removed" | "discharging" | "present" | "busy", BoatRemovalError>;
   }
->()("@sealant/workspaces/boat/BoatRemoval") {}
+>()("@sealant/workspaces/runtime/boat/removal/BoatRemoval") {}
 
 /** The root supplies the allocation account; this service never discovers credentials. */
 export class BoatRemovalProvider extends Context.Service<
@@ -107,7 +107,7 @@ export class BoatRemovalProvider extends Context.Service<
     /** How long a removal waits for the gateway host lock, and how often it tries. Default `BOAT_REMOVAL_FREEZE`. */
     readonly freeze?: { readonly waitMs: number; readonly pollMs: number };
   }
->()("@sealant/workspaces/boat/BoatRemovalProvider") {}
+>()("@sealant/workspaces/runtime/boat/removal/BoatRemovalProvider") {}
 
 /**
  * How long a removal waits to freeze its run's tunnel while a configuration of the same run is at

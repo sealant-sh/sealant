@@ -15,6 +15,7 @@ import {
 import { sealPlacedLogin } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 
+import { revealed } from "../config/secrets.js";
 import { ApiEnv } from "../config/service.js";
 
 /*
@@ -112,7 +113,7 @@ export const CodexApiKeyConversionLayer: Layer.Layer<
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const env = yield* ApiEnv;
-    if ((env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "") return;
+    if ((revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === "") return;
     const converted = yield* convertLegacyCodexApiKeys;
     if (converted > 0) {
       yield* Effect.logInfo(

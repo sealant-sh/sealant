@@ -11,6 +11,7 @@ import {
   type BoatAccountRepos,
   type BoatApi,
 } from "@sealant/workspaces";
+import { captureServices } from "@sealant/workspaces";
 import { Effect, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher } from "../../../settings/service.js";
@@ -41,7 +42,7 @@ export const makeBoatAccounts = (
   Effect.gen(function* () {
     const { env } = input;
     // The repositories the account directory reads, and its Promise clients' wallet routing.
-    const repos = yield* Effect.context<BoatAccountRepos>();
+    const repos = yield* captureServices<BoatAccountRepos>();
     const envAccount = boatProviderFromEnv(env);
     const gateway = yield* Effect.try({
       try: () => boatGatewayHost(env, input.docker),

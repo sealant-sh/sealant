@@ -233,7 +233,7 @@ export interface PrepareTrace {
 }
 
 export const CurrentPrepareTrace = Context.Reference<PrepareTrace | undefined>(
-  "@sealant/workspaces/runtime/boat/vm/CurrentPrepareTrace",
+  "@sealant/workspaces/runtime/boat/vm/shared/CurrentPrepareTrace",
   { defaultValue: () => undefined },
 );
 

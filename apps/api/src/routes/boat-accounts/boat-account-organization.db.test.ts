@@ -44,10 +44,11 @@ import { supersedeNativePublication } from "@sealant/db/testing/native-publicati
 import { workspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
-import { Effect, Exit, Layer, Schema } from "effect";
+import { Effect, Exit, Layer, Redacted, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
+import type { BoatKeyClients } from "../../services/boat-availability.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 /** Fixture keys only: the fake Boat accepts the account key; the install key is another. */
@@ -111,7 +112,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             yield* Effect.promise(() => Promise.all([boat.stop(), other.stop()]));
           }).pipe(Effect.orDie),
       ),
-    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
     layer(Fixture, { excludeTestServices: true })((it) => {
       beforeEach(() => {
@@ -135,7 +136,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         | BoatRunDeletionRepo
         | CredentialCipher
         | ApiEnv
-        | SealantDB;
+        | SealantDB
+        | BoatKeyClients;
       const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
         effect.pipe(
           Effect.provide(

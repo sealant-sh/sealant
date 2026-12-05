@@ -5,7 +5,7 @@ import {
 } from "@sealant/api-contracts";
 import { ResourceInstanceRepo } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
@@ -63,9 +63,10 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
                 runtime.backup === undefined
               )
                 return yield* Effect.die(new Error("The instance is no longer stopped."));
-              yield* Effect.promise(async () => {
+              // Interruptible: a client that goes away stops the copy, and the lock is released.
+              yield* Effect.promise(async (signal) => {
                 const backup = await runtime.backup?.(current, volume);
-                await backup?.pipeTo(channel.writable);
+                await backup?.pipeTo(channel.writable, { signal });
               });
             }),
           );
@@ -90,4 +91,4 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
         headers: { "cache-control": "no-store" },
       });
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

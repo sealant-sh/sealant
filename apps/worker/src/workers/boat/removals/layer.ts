@@ -1,4 +1,5 @@
 import { BoatRunRepo, NativePublicationRepo, NativePublicationRetentionRepo } from "@sealant/db";
+import { captureServices } from "@sealant/workspaces";
 import { Effect, Layer, Option, Result, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
@@ -14,7 +15,7 @@ export const make: Effect.Effect<
 > = Effect.gen(function* () {
   const { directory } = yield* BoatAccounts;
   const stacks = yield* BoatStacks;
-  const context = yield* Effect.context<AssemblyContext>();
+  const context = yield* captureServices<AssemblyContext>();
   const onAssembly = <A, E>(effect: Effect.Effect<A, E, AssemblyContext>): StackCall<A> =>
     effect.pipe(Effect.provideContext(context), Effect.mapError(stackFailure));
 

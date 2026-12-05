@@ -19,7 +19,7 @@ import {
   ResourceDomainRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Redacted } from "effect";
 
 import {
   admitToResourceDomain,
@@ -74,7 +74,7 @@ const provided = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | Sealant
   effect.pipe(Effect.provide(ResourceDomainRepoLayer.layer));
 
 describe.skipIf(DATABASE_URL === undefined)("resource domain admission (Postgres)", () => {
-  const Fixture = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const Fixture = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>

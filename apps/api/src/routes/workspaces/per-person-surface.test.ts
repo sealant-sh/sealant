@@ -6,7 +6,7 @@
  * features; and an image's per-person capability is readable before create. The API's settings
  * name a service key, through a test `ConfigProvider` (`testApiServices`).
  */
-import { beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
+import { beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   ControlPlaneEventBusLayer,
   DatabaseTransaction,
@@ -48,6 +48,7 @@ import {
   sessionRow,
   workspaceRow,
 } from "@sealant/db/testing/rows";
+import { JobQueuePublishError } from "@sealant/jobs";
 import { TelemetryQuery } from "@sealant/telemetry";
 import { capabilitiesReport } from "@sealant/telemetry/testing";
 import {
@@ -71,18 +72,18 @@ import {
 import { Effect, Layer, Result, Schema, Stream } from "effect";
 
 import { testApiEnv, testApiServices } from "../../config/api-env.fixture.js";
+import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
+import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
 let workspacesModule: typeof import("./workspaces.module.js");
 let sessionsModule: typeof import("../sessions/sessions.module.js");
 let capabilities: typeof import("../../services/control-plane-capabilities/service.js");
-let processUser: typeof import("../process-user.js");
 let systemModule: typeof import("../system/system.module.js");
 
 beforeAll(async () => {
   workspacesModule = await import("./workspaces.module.js");
   sessionsModule = await import("../sessions/sessions.module.js");
   capabilities = await import("../../services/control-plane-capabilities/service.js");
-  processUser = await import("../process-user.js");
   systemModule = await import("../system/system.module.js");
 });
 
@@ -278,7 +279,9 @@ describe("a process as a Linux user", () => {
           : Effect.succeed(answer);
       },
     };
+    // One set of kept answers per world, as one API process has.
     const serviceLayer = Layer.mergeAll(
+      Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
       testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
       Layer.succeed(
         WorkspaceRepo,
@@ -336,9 +339,16 @@ describe("a process as a Linux user", () => {
       ),
       Layer.succeed(capabilities.RunExecPublisherService, {
         wake: ({ runId }) => {
-          if (options.wakeFails === true) return Promise.reject(new Error("queue down"));
+          if (options.wakeFails === true)
+            return Effect.fail(
+              new JobQueuePublishError({
+                queue: "test",
+                message: "queue down",
+                cause: new Error("queue down"),
+              }),
+            );
           wakes.push(runId);
-          return Promise.resolve();
+          return Effect.void;
         },
       }),
       Layer.mergeAll(
@@ -410,8 +420,6 @@ describe("a process as a Linux user", () => {
 
   const allowed: ProcessUserCheck = { supported: true, exitCode: 0 };
   const noCapability: ProcessUserCheck = { supported: false, exitCode: undefined };
-
-  beforeEach(() => processUser.forgetProcessUserAnswers());
 
   it.effect("refuses root and a uid outside the range before the executor is asked", () =>
     Effect.gen(function* () {
@@ -567,7 +575,6 @@ describe("a process as a Linux user", () => {
 describe("a session as a user, on the connection that opens it", () => {
   it.effect("asks the daemon again and opens nothing when it does not report exec.user", () =>
     Effect.gen(function* () {
-      processUser.forgetProcessUserAnswers();
       const settled: string[] = [];
       let openCalls = 0;
       const daemon = fakeService<SealantSession>({
@@ -581,6 +588,7 @@ describe("a session as a user, on the connection that opens it", () => {
         },
       });
       const serviceLayer = Layer.mergeAll(
+        Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
         testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
         Layer.succeed(
           WorkspaceRepo,

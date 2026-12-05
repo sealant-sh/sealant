@@ -19,7 +19,7 @@ import { runs, SealantDB, telemetryEvents, user, workspaces, SealantDBLayer } fr
 import { StreamKind } from "@sealant/runtime-client";
 import { EventEnvelopeSchema } from "@sealant/runtime-protocol";
 import { asc, eq } from "drizzle-orm";
-import { Cause, Deferred, Effect, Fiber, Layer, Logger, Result, Schedule } from "effect";
+import { Cause, Deferred, Effect, Fiber, Layer, Logger, Redacted, Result, Schedule } from "effect";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import { TelemetrySinkConflictError } from "./errors.js";
@@ -85,7 +85,8 @@ const rootCauseMessage = (error: unknown): string => {
 const events = (from: bigint, count: number) =>
   Array.from({ length: count }, (_, index) => event(from + BigInt(index)));
 
-const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
+const dbLayer =
+  DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL));
 
 describe.skipIf(DATABASE_URL === undefined)("appendBatch re-delivery (real Postgres)", () => {
   const db = dbLayer!;

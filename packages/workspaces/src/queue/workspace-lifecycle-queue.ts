@@ -1,4 +1,4 @@
-import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
+import { defineJobQueue, JobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
 /**
  * The workspace LIFECYCLE queue — mirrors the run-exec queue, but for runtime teardown. The API
  * enqueues a stop request (user stop, or the stop half of a restart); the worker consumes it, removes
@@ -6,7 +6,7 @@ import { createJobQueueService, defineJobQueue, type JobQueueConsumerMessage } f
  * stay in the worker: the API never needs a Docker socket (or, later, kube credentials).
  */
 import type { TraceCarrier } from "@sealant/observability";
-import { type Effect, Predicate } from "effect";
+import { Effect, Predicate } from "effect";
 
 export const workspaceLifecycleQueueName = "workspace-lifecycle";
 export const workspaceLifecycleDeadLetterQueueName = "workspace-lifecycle.dlq";
@@ -64,8 +64,7 @@ export const parseWorkspaceStopRequestedMessage = (
 };
 
 /** Publishes a workspace stop request (called by the API: stopWorkspace / restartWorkspace). */
-export const publishWorkspaceStopRequested = async (
-  databaseUrl: string,
+export const publishWorkspaceStopRequested = (
   input: {
     readonly workspaceId: string;
     readonly runId: string;
@@ -73,24 +72,24 @@ export const publishWorkspaceStopRequested = async (
   },
   /** The sender's trace, which the stop continues. */
   trace?: TraceCarrier,
-): Promise<void> => {
+) => {
   const message: WorkspaceStopRequestedMessage = {
     kind: workspaceStopRequestedMessageKind,
     workspaceId: input.workspaceId,
     runId: input.runId,
     stopReason: input.stopReason,
   };
-  const jobs = createJobQueueService(databaseUrl);
   // A duplicate stop for the same runtime is harmless: the adapter stop and the status writes are
   // both idempotent.
-  await jobs.publishJson({ queue: workspaceLifecycleQueue, message, trace });
+  return Effect.flatMap(JobQueue, (jobs) =>
+    jobs.publish({ queue: workspaceLifecycleQueue, message, trace }),
+  );
 };
 
 export type WorkspaceLifecycleConsumerMessage =
   JobQueueConsumerMessage<WorkspaceStopRequestedMessage>;
 
 export interface ConsumeWorkspaceLifecycleJobsOptions<R> {
-  readonly databaseUrl: string;
   readonly concurrency?: number;
   /** Failing fails the delivery (dead-lettered, never retried). */
   readonly onMessage: (
@@ -100,12 +99,12 @@ export interface ConsumeWorkspaceLifecycleJobsOptions<R> {
 
 export const consumeWorkspaceLifecycleJobs = <R>(
   options: ConsumeWorkspaceLifecycleJobsOptions<R>,
-) => {
-  const jobs = createJobQueueService(options.databaseUrl);
-  return jobs.consumeJson({
-    queue: workspaceLifecycleQueue,
-    ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
-    parseMessage: parseWorkspaceStopRequestedMessage,
-    onMessage: options.onMessage,
-  });
-};
+) =>
+  Effect.flatMap(JobQueue, (jobs) =>
+    jobs.consume({
+      queue: workspaceLifecycleQueue,
+      ...(options.concurrency === undefined ? {} : { concurrency: options.concurrency }),
+      parseMessage: parseWorkspaceStopRequestedMessage,
+      onMessage: options.onMessage,
+    }),
+  );

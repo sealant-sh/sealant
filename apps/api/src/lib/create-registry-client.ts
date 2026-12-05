@@ -1,16 +1,17 @@
-import type { AppEnv } from "@sealant/validators/env";
 import {
   createLocalDockerImageStore,
   createZotRegistryClient,
   type RegistryClient,
 } from "@sealant/workspaces";
 
+import type { ApiSettings } from "../config/service.js";
+
 /**
  * Where workspace images live. Unset `REGISTRY_BASE_URL` (the single-host default) means the local
  * Docker Engine: images are built, tagged, and launched on the same daemon, so nothing is pushed.
  * Set it (with `REGISTRY_PUSH_REGISTRY`) for an OCI registry — required on Kubernetes.
  */
-export const createRegistryClient = (env: AppEnv): RegistryClient => {
+export const createRegistryClient = (env: ApiSettings): RegistryClient => {
   if (env.REGISTRY_BASE_URL === undefined) {
     return createLocalDockerImageStore();
   }

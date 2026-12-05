@@ -63,4 +63,4 @@ export interface RunsShape {
   ) => Stream.Stream<TimelineEntry, RunReadError | TimelineReadError | SealantWaitTimeoutError>;
 }
 
-export class Runs extends Context.Service<Runs, RunsShape>()("@sealant/sdk/Runs") {}
+export class Runs extends Context.Service<Runs, RunsShape>()("@sealant/sdk/effect/runs/Runs") {}

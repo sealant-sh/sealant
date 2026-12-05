@@ -115,4 +115,6 @@ export interface GitHubInstallationRepositoryCacheRepoService {
 export class GitHubInstallationRepositoryCacheRepo extends Context.Service<
   GitHubInstallationRepositoryCacheRepo,
   GitHubInstallationRepositoryCacheRepoService
->()("@sealant/db/GitHubInstallationRepositoryCacheRepo") {}
+>()(
+  "@sealant/db/repositories/github-installation-repositories/GitHubInstallationRepositoryCacheRepo",
+) {}

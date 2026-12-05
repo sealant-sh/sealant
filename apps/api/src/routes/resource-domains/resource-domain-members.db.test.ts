@@ -14,7 +14,7 @@ import {
   ResourceDomainRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Deferred, Effect, Exit, Fiber } from "effect";
+import { Deferred, Effect, Exit, Fiber, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>
@@ -24,7 +24,7 @@ const deletePerson = (userId: string) =>
   Effect.flatMap(SealantDB, (db) => db.execute(`DELETE FROM "user" WHERE "id" = '${userId}'`));
 
 describe.skipIf(DATABASE_URL === undefined)("resource domain members (Postgres)", () => {
-  const Fixture = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const Fixture = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     /** A fresh person in a fresh domain. */

@@ -125,7 +125,6 @@ import {
   workspaceDotfilesArchiveSchema,
   type NewWorkspace,
 } from "@sealant/validators";
-import type { AppEnv } from "@sealant/validators/env";
 import { schemaIssues } from "@sealant/validators/schema";
 import {
   bakedImagesFromEnv,
@@ -175,7 +174,8 @@ import {
 } from "@sealant/workspaces";
 import { Cause, type Context, Duration, Effect, Option, Result, Schema, type Types } from "effect";
 
-import { ApiEnv } from "../../config/service.js";
+import { revealed } from "../../config/secrets.js";
+import { ApiEnv, type ApiSettings } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
 import {
@@ -346,7 +346,7 @@ export const isUniqueConstraintError = (error: unknown): boolean => {
 
 /** The runtime an image's per-person capability is answered for, and its ACL support. */
 const personLayoutContext = (
-  env: AppEnv,
+  env: ApiSettings,
   /** The workspace's own runtime when it has one; the deployment's default otherwise. */
   adapter?: RuntimeAdapterId | null,
 ): PersonLayoutContext => ({
@@ -358,7 +358,7 @@ const personLayoutContext = (
 export const parseWorkspaceSpec = (spec: unknown) =>
   Effect.flatMap(ApiEnv, (env) => parseWorkspaceSpecFor(env, spec));
 
-const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
+const parseWorkspaceSpecFor = (env: ApiSettings, spec: unknown) => {
   const parsed = Schema.decodeUnknownResult(newWorkspaceSchema)(spec);
 
   if (Result.isFailure(parsed)) {
@@ -574,7 +574,7 @@ export const sealBrokeredSecretValues = Effect.fn("sealant.workspace.seal_secret
     return yield* new WorkspaceBadRequestError({ message: problems.join("; ") });
   }
   if (brokeredSecrets.length === 0) return undefined;
-  if ((env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "") {
+  if ((revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === "") {
     return yield* new WorkspaceServiceUnavailableError({
       message: "Brokered secrets require SEALANT_CREDENTIALS_KEY to be configured.",
     });
@@ -1269,7 +1269,7 @@ export const resolveWorkspaceCredentialRefs = Effect.fn(
 });
 
 const mapWorkspaceAttemptSummary = (
-  env: AppEnv,
+  env: ApiSettings,
   link: WorkspaceRunLinkRecord,
   attempt: WorkspaceAttemptRecord,
   latestJob: WorkspaceBuildJobRecord,
@@ -1344,7 +1344,7 @@ const toEventResponse = (input: WorkspaceEventDraft): WorkspaceEvent => {
 };
 
 const mapWorkspaceSummary = (
-  env: AppEnv,
+  env: ApiSettings,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -1435,7 +1435,7 @@ const mapWorkspaceSummary = (
 };
 
 const mapWorkspaceDetails = (
-  env: AppEnv,
+  env: ApiSettings,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -2090,53 +2090,50 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
   const requestTrace = yield* currentTraceCarrier;
 
-  yield* Effect.tryPromise({
-    try: () =>
-      workspaceBuildJobPublisher.publishRequested({
-        jobId,
-        trace: requestTrace,
-      }),
-    catch: (cause) => buildJobPublishError(cause),
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        yield* Effect.all(
-          [
-            jobStates.markJobFailed({
-              id: jobId,
-              errorCode: "queue_publish_failed",
-              errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-            }),
-            workspaceAttempts.markAttemptFailed({
-              id: runId,
-            }),
-            // Only the queued workspace this attempt made: a stop or a restart since keeps its
-            // status.
-            workspaces.setWorkspaceStatus({
-              id: workspaceId,
-              status: "failed",
-              ifLatestRunId: runId,
-              ifStatusIn: ["queued"],
-            }),
-          ],
-          {
-            concurrency: "unbounded",
-          },
-        ).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-              cause,
-            ),
-          ),
-        );
+  yield* workspaceBuildJobPublisher
+    .publishRequested({ jobId, trace: requestTrace })
+    .pipe(Effect.mapError((cause) => buildJobPublishError(cause)))
+    .pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          // The job, its attempt and the workspace fail together or not at all: one
+          // transaction, its writes in order on its one connection.
+          yield* transaction
+            .run(
+              Effect.all([
+                jobStates.markJobFailed({
+                  id: jobId,
+                  errorCode: "queue_publish_failed",
+                  errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+                }),
+                workspaceAttempts.markAttemptFailed({
+                  id: runId,
+                }),
+                // Only the queued workspace this attempt made: a stop or a restart since keeps
+                // its status.
+                workspaces.setWorkspaceStatus({
+                  id: workspaceId,
+                  status: "failed",
+                  ifLatestRunId: runId,
+                  ifStatusIn: ["queued"],
+                }),
+              ]),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
+                  cause,
+                ),
+              ),
+            );
 
-        return yield* new WorkspaceBadGatewayError({
-          message: `Workspace ${workspaceId} was recorded but could not be queued.`,
-        });
-      }),
-    ),
-  );
+          return yield* new WorkspaceBadGatewayError({
+            message: `Workspace ${workspaceId} was recorded but could not be queued.`,
+          });
+        }),
+      ),
+    );
 
   return {
     ...acceptedWorkspaceResponse(workspaceId, workspaceName, {
@@ -2568,7 +2565,7 @@ export const mapWorkspaceCaptureDrain = (
 export const getWorkspaceSshTarget = Effect.fn("sealant.workspace.get_ssh_target")(
   function* (input: { readonly workspaceId: string; readonly headers: WorkspaceGatewayHeaders }) {
     const env = yield* ApiEnv;
-    const expectedGatewayToken = env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim();
+    const expectedGatewayToken = revealed(env.WORKSPACE_SSH_GATEWAY_TOKEN)?.trim();
 
     if (expectedGatewayToken === undefined || expectedGatewayToken.length === 0) {
       return yield* new WorkspaceServiceUnavailableError({
@@ -3150,7 +3147,9 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
   const runId = `run_${yield* randomId}`;
   // As the worker decides: the API always holds a cipher, one that refuses every call without the key.
   const credentialCipher =
-    (env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "" ? undefined : yield* CredentialCipher;
+    (revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === ""
+      ? undefined
+      : yield* CredentialCipher;
   const answer = yield* executeExecRun({
     run: {
       id: runId,
@@ -3302,6 +3301,7 @@ const API_CAPTURE_ROUND_TRIP_MS = 55 * 60_000;
  * request is sent, so until its answer is durably recorded nothing sealant holds of the executor
  * counts as current. A fence that cannot be opened: nothing is asked (the route fails). An answer
  * that cannot be recorded is still returned — the caller received it — and its fence stays open.
+ * Each fallback is for a failed database write; a defect is not one, and fails the route.
  */
 const apiObservationRecorder = (runId: string) =>
   Effect.gen(function* () {
@@ -3324,7 +3324,7 @@ const apiObservationRecorder = (runId: string) =>
         }
         return { token };
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((cause) =>
           Effect.logError(
             `Capture observation of run ${runId} could not be marked in flight; nothing is asked of its daemon.`,
             cause,
@@ -3341,7 +3341,7 @@ const apiObservationRecorder = (runId: string) =>
           })
           .pipe(
             Effect.as(true),
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logError(
                 `Capture observation of run ${runId} could not be recorded; the answer is returned, and its observation stays unresolved: nothing sealant holds of this executor counts as current until a later one is recorded.`,
                 cause,
@@ -3352,7 +3352,7 @@ const apiObservationRecorder = (runId: string) =>
         drains
           .closeObservation({ runId, token: fence.token })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logWarning(
                 `Capture observation of run ${runId} received nothing and could not be resolved; it stays in flight until a later observation resolves it.`,
                 cause,
@@ -3363,7 +3363,7 @@ const apiObservationRecorder = (runId: string) =>
         drains
           .endObservation({ runId, token: fence.token })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((cause) =>
               Effect.logWarning(
                 `Capture observation of run ${runId} could not be recorded, and ending it failed too; it stays in flight until it lapses and a later observation resolves it.`,
                 cause,
@@ -3894,21 +3894,23 @@ export const stopWorkspace = Effect.fn("sealant.workspace.stop")(function* (inpu
 
   const publisher = yield* WorkspaceLifecyclePublisherService;
   const requestTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () =>
-      publisher.publishStopRequested({
-        workspaceId: workspace.id,
-        runId: latestRunId,
-        stopReason: "user",
-        trace: requestTrace,
-      }),
-    catch: (error) =>
-      // The intent is already recorded, so even on 502 the reaper converges the container;
-      // the error still surfaces because the broker being down is worth knowing about.
-      new WorkspaceBadGatewayError({
-        message: toErrorMessage(error, "Failed to enqueue the workspace stop."),
-      }),
-  });
+  yield* publisher
+    .publishStopRequested({
+      workspaceId: workspace.id,
+      runId: latestRunId,
+      stopReason: "user",
+      trace: requestTrace,
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          // The intent is already recorded, so even on 502 the reaper converges the container;
+          // the error still surfaces because the broker being down is worth knowing about.
+          new WorkspaceBadGatewayError({
+            message: toErrorMessage(error, "Failed to enqueue the workspace stop."),
+          }),
+      ),
+    );
 
   const response: StopWorkspaceResponse = {
     workspaceId: workspace.id,
@@ -4121,19 +4123,21 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   // Stop the old runtime first (idempotent in the worker even if it already stopped/failed).
   const lifecyclePublisher = yield* WorkspaceLifecyclePublisherService;
   const requestTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () =>
-      lifecyclePublisher.publishStopRequested({
-        workspaceId: workspace.id,
-        runId: previousRunId,
-        stopReason: "user",
-        trace: requestTrace,
-      }),
-    catch: (error) =>
-      new WorkspaceBadGatewayError({
-        message: toErrorMessage(error, "Failed to enqueue the workspace stop for restart."),
-      }),
-  });
+  yield* lifecyclePublisher
+    .publishStopRequested({
+      workspaceId: workspace.id,
+      runId: previousRunId,
+      stopReason: "user",
+      trace: requestTrace,
+    })
+    .pipe(
+      Effect.mapError(
+        (error) =>
+          new WorkspaceBadGatewayError({
+            message: toErrorMessage(error, "Failed to enqueue the workspace stop for restart."),
+          }),
+      ),
+    );
 
   const runId = yield* randomId;
   const jobId = yield* randomId;
@@ -4190,43 +4194,47 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
   // The restart's stop half (above) and its new build share this request's trace.
   const buildTrace = yield* currentTraceCarrier;
-  yield* Effect.tryPromise({
-    try: () => workspaceBuildJobPublisher.publishRequested({ jobId, trace: buildTrace }),
-    catch: (cause) => buildJobPublishError(cause),
-  }).pipe(
-    Effect.catch((error) =>
-      Effect.gen(function* () {
-        yield* Effect.all(
-          [
-            workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
-              id: jobId,
-              errorCode: "queue_publish_failed",
-              errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-            }),
-            workspaceAttempts.markAttemptFailed({ id: runId }),
-            workspaces.setWorkspaceStatus({
-              id: workspace.id,
-              status: "failed",
-              ifLatestRunId: runId,
-              ifStatusIn: ["queued"],
-            }),
-          ],
-          { concurrency: "unbounded" },
-        ).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
-              cause,
-            ),
-          ),
-        );
+  yield* workspaceBuildJobPublisher
+    .publishRequested({ jobId, trace: buildTrace })
+    .pipe(Effect.mapError((cause) => buildJobPublishError(cause)))
+    .pipe(
+      Effect.catch((error) =>
+        Effect.gen(function* () {
+          // The job, its attempt and the workspace fail together or not at all: one
+          // transaction, its writes in order on its one connection.
+          const transaction = yield* DatabaseTransaction;
+          yield* transaction
+            .run(
+              Effect.all([
+                workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
+                  id: jobId,
+                  errorCode: "queue_publish_failed",
+                  errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+                }),
+                workspaceAttempts.markAttemptFailed({ id: runId }),
+                workspaces.setWorkspaceStatus({
+                  id: workspace.id,
+                  status: "failed",
+                  ifLatestRunId: runId,
+                  ifStatusIn: ["queued"],
+                }),
+              ]),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
+                  cause,
+                ),
+              ),
+            );
 
-        return yield* new WorkspaceBadGatewayError({
-          message: `Workspace ${workspace.id} restart was recorded but could not be queued.`,
-        });
-      }),
-    ),
-  );
+          return yield* new WorkspaceBadGatewayError({
+            message: `Workspace ${workspace.id} restart was recorded but could not be queued.`,
+          });
+        }),
+      ),
+    );
 
   const response: RestartWorkspaceResponse = {
     workspaceId: workspace.id,

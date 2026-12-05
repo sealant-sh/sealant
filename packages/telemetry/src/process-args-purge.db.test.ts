@@ -32,7 +32,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { eq, sql } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { deriveTimelineRow, eventRowToNormalized, withholdProcessArgs } from "./normalize.js";
 
@@ -79,7 +79,7 @@ const tablesHolding = (needle: string) =>
   });
 
 describe.skipIf(DATABASE_URL === undefined)("the process-arguments purge (Postgres)", () => {
-  const db = SealantDBLayer.layerFromUrl(DATABASE_URL!);
+  const db = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL!));
   const suffix = randomUUID();
   const userId = `user_purge_${suffix}`;
   const workspaceId = `ws_purge_${suffix}`;

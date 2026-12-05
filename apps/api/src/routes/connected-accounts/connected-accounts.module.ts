@@ -51,6 +51,7 @@ import {
 } from "@sealant/db";
 import { Effect, Schema } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 
@@ -81,7 +82,7 @@ const { withInternalError, failInternal } = internalErrors(
  */
 const requireCredentialsKey = Effect.gen(function* () {
   const env = yield* ApiEnv;
-  const key = env.SEALANT_CREDENTIALS_KEY?.trim();
+  const key = revealed(env.SEALANT_CREDENTIALS_KEY)?.trim();
 
   if (key === undefined || key.length === 0) {
     return yield* new ConnectedAccountServiceUnavailableError({
@@ -207,14 +208,15 @@ const readLogin = (body: unknown): string | undefined => {
  */
 const verifyGitHubToken = (token: string): Effect.Effect<GitHubTokenVerification> => {
   return Effect.tryPromise({
-    try: async (): Promise<GitHubTokenVerification> => {
+    try: async (signal): Promise<GitHubTokenVerification> => {
       const response = await fetch("https://api.github.com/user", {
         headers: {
           accept: "application/vnd.github+json",
           authorization: `Bearer ${token}`,
           "user-agent": "sealant-control-plane",
         },
-        signal: AbortSignal.timeout(5_000),
+        // Stopped by the request going away as well as by the bound.
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
       });
 
       if (response.status === 401 || response.status === 403) {

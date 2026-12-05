@@ -10,6 +10,7 @@ import {
   type BoatKeyRefreshOutcome,
   type BoatSecret,
 } from "@sealant/workspaces";
+import { captureServices } from "@sealant/workspaces";
 import { Effect, Layer, Option, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
@@ -33,7 +34,7 @@ export const make: Effect.Effect<
   const input = yield* BoatAssemblyInputs;
   const keyProofs = yield* BoatKeyProofRepo;
   // The checks read and write the key repositories this layer was given.
-  const repos = yield* Effect.context<BoatKeyRepos>();
+  const repos = yield* captureServices<BoatKeyRepos>();
   const checkClient = boatCheckClient(input);
 
   /**

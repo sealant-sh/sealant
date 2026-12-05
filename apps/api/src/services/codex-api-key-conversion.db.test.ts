@@ -23,7 +23,7 @@ import {
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../config/api-env.fixture.js";
 
@@ -81,7 +81,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             yield* adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
           }).pipe(Effect.orDie),
       ),
-    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(own.toString())));
+    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(own.toString()))));
 
     layer(Fixture, { excludeTestServices: true })((it) => {
       const serviceLayer = () =>

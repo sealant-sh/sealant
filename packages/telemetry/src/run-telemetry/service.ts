@@ -36,5 +36,5 @@ export interface RunTelemetryService {
 }
 
 export class RunTelemetry extends Context.Service<RunTelemetry, RunTelemetryService>()(
-  "@sealant/telemetry/RunTelemetry",
+  "@sealant/telemetry/run-telemetry/RunTelemetry",
 ) {}

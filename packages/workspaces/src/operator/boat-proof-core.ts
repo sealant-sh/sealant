@@ -20,7 +20,8 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
 
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
 import * as BoatNativeCatalogLayer from "../images/boat/catalog/layer.js";
@@ -47,8 +48,8 @@ interface BoatProofInput {
  */
 export const boatProofServices = (
   input: BoatProofInput & { readonly databaseUrl: string; readonly journalDirectory: string },
-) => {
-  const DB = SealantDBLayer.layerFromUrl(input.databaseUrl);
+): Layer.Layer<BoatProofServices, SqlError> => {
+  const DB = SealantDBLayer.layerFromUrl(Redacted.make(input.databaseUrl));
   const Repos = Layer.mergeAll(
     BoatRunRepoLayer.layer,
     BoatTunnelRepoLayer.layer,
@@ -76,7 +77,16 @@ export const boatProofServices = (
 };
 
 /** What {@link boatProofServices} gives the proof. */
-export type BoatProofServices = Layer.Success<ReturnType<typeof boatProofServices>>;
+export type BoatProofServices =
+  | BoatNativeCatalog
+  | BoatRunRepo
+  | BoatTunnelRepo
+  | NativePublicationRepo
+  | NativePublicationRetentionRepo
+  | WorkspaceAttemptRepo
+  | WorkspaceBuildJobRepo
+  | WorkspaceRepo
+  | WorkspaceRuntimeInstanceRepo;
 
 /** A read of the proof core, typed against the services the operator's runtime provides. */
 const runOn = <A, E>(

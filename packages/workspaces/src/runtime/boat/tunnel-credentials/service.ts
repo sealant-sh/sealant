@@ -30,4 +30,4 @@ export interface BoatTunnelCredentialsService {
 export class BoatTunnelCredentialsOwner extends Context.Service<
   BoatTunnelCredentialsOwner,
   BoatTunnelCredentialsService
->()("@sealant/workspaces/boat/BoatTunnelCredentialsOwner") {}
+>()("@sealant/workspaces/runtime/boat/tunnel-credentials/BoatTunnelCredentialsOwner") {}

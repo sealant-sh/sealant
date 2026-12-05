@@ -51,7 +51,7 @@ import {
   type SealantSession,
 } from "@sealant/workspaces";
 import { captureDrainLedgerOn } from "@sealant/workspaces/testing/capture-drain-ledger";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer, Redacted, Schema } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities/service.js";
@@ -142,7 +142,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           .insert(user)
           .values({ id: owner, name: "evidence", email: `${owner}@example.test` });
       }),
-    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+    ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
     layer(Fixture, { excludeTestServices: true })((it) => {
       /**
@@ -249,7 +249,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             // A stop asks nothing of the daemon; it only lets its pooled connections go.
             Layer.mock(DaemonConnections, { evict: () => Effect.void }),
             Layer.succeed(WorkspaceLifecyclePublisherService, {
-              publishStopRequested: async () => undefined,
+              publishStopRequested: () => Effect.void,
             }),
           );
           const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof serviceLayer>>) =>

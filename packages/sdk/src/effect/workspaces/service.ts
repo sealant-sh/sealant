@@ -137,5 +137,5 @@ export interface WorkspacesShape {
 }
 
 export class Workspaces extends Context.Service<Workspaces, WorkspacesShape>()(
-  "@sealant/sdk/Workspaces",
+  "@sealant/sdk/effect/workspaces/Workspaces",
 ) {}

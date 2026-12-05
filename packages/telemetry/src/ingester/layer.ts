@@ -314,7 +314,15 @@ export const makeTelemetryIngester = (
           Stream.runDrain,
         );
 
-        yield* Effect.forkScoped(takeSpooledEvents(session, stored, supports, liveAck, replayed));
+        yield* Effect.forkScoped(
+          takeSpooledEvents(session, stored, supports, liveAck, replayed).pipe(
+            Effect.tapCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logError("telemetry: taking the daemon's spooled events stopped", cause),
+            ),
+          ),
+        );
         yield* drain.pipe(
           Effect.ensuring(
             Effect.gen(function* () {

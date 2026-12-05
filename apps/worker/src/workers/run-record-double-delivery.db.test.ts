@@ -33,7 +33,7 @@ import {
   type DaemonEventInit,
 } from "@sealant/telemetry/testing";
 import { SealantRuntime, type SealantSession, type SealantTarget } from "@sealant/workspaces";
-import { Deferred, Effect, Layer, Logger, PubSub, Stream } from "effect";
+import { Deferred, Effect, Layer, Logger, PubSub, Redacted, Stream } from "effect";
 
 type EventEnvelope = Stream.Success<SealantSession["events"]>;
 
@@ -134,7 +134,8 @@ const daemonFor = (runtimeId: string) =>
     return { runtime, publish };
   });
 
-const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
+const dbLayer =
+  DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL));
 
 describe.skipIf(DATABASE_URL === undefined)(
   "an exec run recorded by its job and the full-stream ingester at once (real Postgres)",

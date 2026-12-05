@@ -28,10 +28,10 @@ export const fromPromise = <A>(
   Effect.tryPromise({ try: pass, catch: (cause) => new SweepPassError({ sweep, cause }) });
 
 /** Lifts a pass that is already an effect: its failure becomes the sweep's. */
-export const fromEffect = <A, E>(
+export const fromEffect = <A, E, R = never>(
   sweep: string,
-  pass: Effect.Effect<A, E>,
-): Effect.Effect<A, SweepPassError> =>
+  pass: Effect.Effect<A, E, R>,
+): Effect.Effect<A, SweepPassError, R> =>
   Effect.mapError(pass, (cause) => new SweepPassError({ sweep, cause }));
 
 export interface SweepOptions {

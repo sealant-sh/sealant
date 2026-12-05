@@ -27,7 +27,11 @@ export interface ResourceInstanceRepoService {
   /** Only after provider deletion, in the transaction releasing its allocations. */
   readonly delete: (id: ResourceInstanceId) => Effect.Effect<void, ResourceInstanceRepoError>;
 
-  /** Session advisory lock across provider I/O, without holding a database transaction open. */
+  /**
+   * Session advisory lock across provider I/O, without holding a database transaction open. The
+   * lock is taken and released uninterruptibly; `effect` runs as interruptible as the caller, so a
+   * caller whose work must not stop half-way makes it uninterruptible itself.
+   */
   readonly withLock: <A, E, R>(
     key: string,
     effect: Effect.Effect<A, E, R>,

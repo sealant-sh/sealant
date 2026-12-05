@@ -523,7 +523,7 @@ const makeRecordingLayer = (
     Layer.succeed(WorkspaceBuildJobPublisherService, {
       publishRequested: ({ jobId }) => {
         state.publishedJobId = jobId;
-        return Promise.resolve();
+        return Effect.void;
       },
     }),
   );

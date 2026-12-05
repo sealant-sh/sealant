@@ -125,7 +125,7 @@ export interface BoatNativeCatalogService {
 export class BoatNativeCatalog extends Context.Service<
   BoatNativeCatalog,
   BoatNativeCatalogService
->()("@sealant/workspaces/images/boat/BoatNativeCatalog") {}
+>()("@sealant/workspaces/images/boat/catalog/BoatNativeCatalog") {}
 
 /**
  * Which catalog this is: its deployment, its private builder and the wallet the builder names. The

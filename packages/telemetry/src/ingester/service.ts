@@ -15,4 +15,4 @@ export interface TelemetryIngesterService {
 export class TelemetryIngester extends Context.Service<
   TelemetryIngester,
   TelemetryIngesterService
->()("@sealant/telemetry/TelemetryIngester") {}
+>()("@sealant/telemetry/ingester/TelemetryIngester") {}

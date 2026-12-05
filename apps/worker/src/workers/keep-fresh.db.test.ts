@@ -43,7 +43,7 @@ import {
   runtimeAdapterError,
   SealantRuntime,
 } from "@sealant/workspaces";
-import { Effect, Fiber, Layer } from "effect";
+import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 
 import { refreshAntigravitySessionAccount } from "./refresh-antigravity-sessions.js";
@@ -147,7 +147,7 @@ const account = (provider: "claude" | "antigravity", payload: object, expiresAt:
   });
 
 describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)", () => {
-  const Fixture = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const Fixture = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
 
   layer(Fixture, { excludeTestServices: true })("on the test database", (it) => {
     it.effect(

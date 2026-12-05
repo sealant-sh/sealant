@@ -1,8 +1,7 @@
 import type { RunExecDispatchInput } from "@sealant/db";
 import {
-  createJobQueueService,
   defineJobQueue,
-  getJobQueueSingleton,
+  JobQueue,
   jobQueueSchemaName,
   type JobQueueConsumerMessage,
 } from "@sealant/jobs";
@@ -18,7 +17,7 @@ import {
  * deploy.
  */
 import type { TraceCarrier } from "@sealant/observability";
-import { Effect, Semaphore } from "effect";
+import { Effect, Exit, Scope, Semaphore } from "effect";
 
 import { processUserProblem } from "../runtime/process-user.js";
 
@@ -420,24 +419,16 @@ export const parseRunExecDispatchPayload = (
  * Wakes a worker for a run whose dispatch is committed. A wake-up that is lost (a failed publish,
  * an API that stopped first) loses nothing: the worker's reaper wakes the dispatch again.
  */
-export const publishRunExecWakeUp = async (
-  databaseUrl: string,
-  runId: string,
-  trace?: TraceCarrier,
-): Promise<void> => {
+export const publishRunExecWakeUp = (runId: string, trace?: TraceCarrier) => {
   const message: RunExecWakeUpMessage = { kind: runExecDispatchMessageKind, runId };
-  await createJobQueueService(databaseUrl).publishJson({
-    queue: runExecDispatchQueue,
-    message,
-    collapseKey: runId,
-    trace,
-  });
+  return Effect.flatMap(JobQueue, (jobs) =>
+    jobs.publish({ queue: runExecDispatchQueue, message, collapseKey: runId, trace }),
+  );
 };
 
 export type RunExecConsumerMessage = JobQueueConsumerMessage<RunExecRequestedMessage>;
 
 export interface ConsumeRunExecJobsOptions<R> {
-  readonly databaseUrl: string;
   readonly concurrency?: number;
   /** A wake-up for a dispatched run. Failing fails the delivery; the dispatch stays as it is. */
   readonly onWakeUp: (
@@ -458,18 +449,27 @@ export interface ConsumeRunExecJobsOptions<R> {
  */
 export const consumeRunExecJobs = <R>(options: ConsumeRunExecJobsOptions<R>) =>
   Effect.gen(function* () {
-    const jobs = createJobQueueService(options.databaseUrl);
+    const jobs = yield* JobQueue;
     // One limit across the three queues: the second and third do not add to how many runs a
     // worker executes at once. A delivery taken while it is full waits here, in order.
     const limit = (yield* Semaphore.make(options.concurrency ?? 1)).withPermits(1);
     const concurrency =
       options.concurrency === undefined ? {} : { concurrency: options.concurrency };
     const onMessage = (message: RunExecConsumerMessage) => limit(options.onMessage(message));
+    // Each consumer in a scope of its own, all three released at once: released one after
+    // another, the later ones would keep taking deliveries while the first drains.
+    const scopes = [yield* Scope.make(), yield* Scope.make(), yield* Scope.make()] as const;
+    yield* Effect.addFinalizer(() =>
+      Effect.forEach(scopes, (scope) => Scope.close(scope, Exit.void), {
+        concurrency: "unbounded",
+        discard: true,
+      }),
+    );
     const consumeLegacy = (
       queue: typeof runExecQueue,
       parseMessage: (input: unknown) => RunExecRequestedMessage,
     ) =>
-      jobs.consumeJson({
+      jobs.consume({
         queue,
         ...concurrency,
         parseMessage,
@@ -479,21 +479,18 @@ export const consumeRunExecJobs = <R>(options: ConsumeRunExecJobsOptions<R>) =>
         deleteOnPickup: true,
         onMessage,
       });
-    const consumers = [
-      yield* jobs.consumeJson({
+    yield* jobs
+      .consume({
         queue: runExecDispatchQueue,
         ...concurrency,
         parseMessage: parseRunExecWakeUpMessage,
         onMessage: (message) => limit(options.onWakeUp(message)),
-      }),
-      yield* consumeLegacy(runExecQueue, parseRunExecRequestedMessage),
-      yield* consumeLegacy(runExecAsUserQueue, parseRunExecAsUserRequestedMessage),
-    ];
-    return {
-      cancel: async () => {
-        await Promise.all(consumers.map((consumer) => consumer.cancel()));
-      },
-    };
+      })
+      .pipe(Scope.provide(scopes[0]));
+    yield* consumeLegacy(runExecQueue, parseRunExecRequestedMessage).pipe(Scope.provide(scopes[1]));
+    yield* consumeLegacy(runExecAsUserQueue, parseRunExecAsUserRequestedMessage).pipe(
+      Scope.provide(scopes[2]),
+    );
   });
 
 /**
@@ -502,28 +499,31 @@ export const consumeRunExecJobs = <R>(options: ConsumeRunExecJobsOptions<R>) =>
  * before that rule, or whose delete failed), is a leftover holding a command's arguments. Jobs no
  * worker has taken yet stay. The same rule as `sealant_purge_stored_arguments()` in the database.
  */
-export const sweepRunExecJobRows = async (databaseUrl: string): Promise<number> => {
-  const { boss } = await getJobQueueSingleton(databaseUrl);
-  const result = await boss.getDb().executeSql(
-    `WITH deleted AS (
-       DELETE FROM ${jobQueueSchemaName}.job
-       WHERE name = ANY($2::text[])
-         OR (name = ANY($1::text[]) AND (
-           state IN ('completed', 'failed', 'cancelled')
-           OR (state = 'active' AND started_on < now() - interval '10 minutes')))
-       RETURNING 1
-     )
-     SELECT count(*)::int AS deleted FROM deleted`,
-    [
-      [runExecQueueName, runExecAsUserQueueName],
-      [runExecDeadLetterQueueName, runExecAsUserDeadLetterQueueName],
-    ],
-  );
-  const row: unknown = result.rows[0];
-  return typeof row === "object" &&
-    row !== null &&
-    "deleted" in row &&
-    typeof row.deleted === "number"
-    ? row.deleted
-    : 0;
-};
+export const sweepRunExecJobRows = Effect.flatMap(JobQueue, (jobs) =>
+  jobs
+    .executeSql(
+      `WITH deleted AS (
+         DELETE FROM ${jobQueueSchemaName}.job
+         WHERE name = ANY($2::text[])
+           OR (name = ANY($1::text[]) AND (
+             state IN ('completed', 'failed', 'cancelled')
+             OR (state = 'active' AND started_on < now() - interval '10 minutes')))
+         RETURNING 1
+       )
+       SELECT count(*)::int AS deleted FROM deleted`,
+      [
+        [runExecQueueName, runExecAsUserQueueName],
+        [runExecDeadLetterQueueName, runExecAsUserDeadLetterQueueName],
+      ],
+    )
+    .pipe(
+      Effect.map(([row]) =>
+        typeof row === "object" &&
+        row !== null &&
+        "deleted" in row &&
+        typeof row.deleted === "number"
+          ? row.deleted
+          : 0,
+      ),
+    ),
+);

@@ -16,5 +16,5 @@ export interface CliConfigStore {
 }
 
 export class CliConfigStoreService extends Context.Service<CliConfigStoreService, CliConfigStore>()(
-  "@sealant/cli/CliConfigStoreService",
+  "@sealant/cli/config-store/CliConfigStoreService",
 ) {}

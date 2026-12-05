@@ -127,8 +127,10 @@ export const make: Effect.Effect<ResourceInstanceRepo["Service"], never, Sealant
           "delete",
           Effect.asVoid(db.delete(resourceInstances).where(eq(resourceInstances.id, id))),
         ),
+      // Taking and releasing the lock are uninterruptible, so an interruption never leaves it
+      // held; the body runs as interruptible as its caller.
       withLock: (key, effect) =>
-        Effect.uninterruptible(
+        Effect.uninterruptibleMask((restore) =>
           Effect.scoped(
             Effect.gen(function* () {
               const connection = yield* db.$client.reserve.pipe(
@@ -162,7 +164,7 @@ export const make: Effect.Effect<ResourceInstanceRepo["Service"], never, Sealant
                   .executeValues("select pg_advisory_unlock(hashtextextended($1, 0))", [key])
                   .pipe(Effect.orDie),
               );
-              return yield* effect;
+              return yield* restore(effect);
             }),
           ),
         ),

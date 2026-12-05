@@ -15,7 +15,7 @@ import {
   AccessTokenRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { revokeAccessToken } from "./access-tokens.module.js";
 
@@ -43,7 +43,7 @@ describe.skipIf(DATABASE_URL === undefined)("revoking an access token (Postgres)
           yield* db.execute(`DELETE FROM "user" WHERE "id" IN ('${owner}', '${other}')`);
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect(

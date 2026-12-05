@@ -24,7 +24,7 @@ import {
   WorkspaceEgressRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -68,7 +68,7 @@ describe.skipIf(DATABASE_URL === undefined)("the workspace egress store (Postgre
         .insert(user)
         .values({ id: userId, name: "egress", email: `${userId}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const workspaceWithRun = (

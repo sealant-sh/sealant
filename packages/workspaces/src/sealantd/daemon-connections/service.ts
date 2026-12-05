@@ -61,4 +61,4 @@ export const DAEMON_CONNECTION_LIMITS = {
 export class DaemonConnections extends Context.Service<
   DaemonConnections,
   DaemonConnectionsService
->()("@sealant/workspaces/sealantd/DaemonConnections") {}
+>()("@sealant/workspaces/sealantd/daemon-connections/DaemonConnections") {}

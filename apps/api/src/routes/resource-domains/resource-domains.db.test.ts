@@ -23,7 +23,7 @@ import {
   ResourceDomainRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Cause, Effect, Exit, Layer } from "effect";
+import { Cause, Effect, Exit, Layer, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -69,7 +69,7 @@ describe.skipIf(DATABASE_URL === undefined)("resource domains (Postgres)", () =>
         .insert(user)
         .values({ id: person, name: "domains", email: `${person}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect("answers one domain to concurrent ensures of one key, created once", () =>

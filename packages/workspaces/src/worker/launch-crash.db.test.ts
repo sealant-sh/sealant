@@ -41,7 +41,7 @@ import {
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { executorIsRetained, resolveWorkspaceStatus } from "../api/workspace.js";
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
@@ -175,7 +175,7 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
           yield* adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(own.toString())));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(own.toString()))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect(

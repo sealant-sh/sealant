@@ -8,7 +8,7 @@ import type { relations } from "../schema/relations.js";
 export type DB = EffectPgDatabase<typeof relations> & { $client: PgClient.PgClient };
 
 // Anywhere you `yield* SealantDB`, you get a value of type `DB`.
-export class SealantDB extends Context.Service<SealantDB, DB>()("@sealant/db/SealantDB") {}
+export class SealantDB extends Context.Service<SealantDB, DB>()("@sealant/db/client/SealantDB") {}
 
 // The service shape under its own name, so code can refer to it as `TSealantDB`.
 export type TSealantDB = Context.Service.Shape<typeof SealantDB>;

@@ -68,6 +68,8 @@ export interface HostVmHarness {
   freeBytes: number;
   /** When set, the next runner exits with this code before its daemon answers. */
   exitOnBoot: number | undefined;
+  /** While set, every runner keeps running and its daemon never answers. */
+  neverReady: boolean;
   /** The next `docker inspect` of a container fails as an unreachable daemon does. */
   inspectFails: boolean;
   /** The next runner's `docker run` fails, creating nothing. */
@@ -175,6 +177,7 @@ export const createHostVmHarness = async (
     networks,
     freeBytes: 100 * GiB,
     exitOnBoot: undefined as number | undefined,
+    neverReady: false,
     inspectFails: false,
     runFails: false,
     runFailsAtStart: false,
@@ -439,6 +442,7 @@ export const createHostVmHarness = async (
         harness.exitOnBoot = undefined;
       }
       if (container === undefined || !container.running) throw new Error("connection closed");
+      if (harness.neverReady) throw new Error("connection refused");
     },
     writeCredentialFiles: async () => undefined,
   });

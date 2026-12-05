@@ -44,7 +44,7 @@ export class BoatControlMaterial extends Context.Service<
       sandboxId: string,
     ) => Effect.Effect<WebSocketConnectMaterial, BoatControlError>;
   }
->()("@sealant/workspaces/boat/BoatControlMaterial") {}
+>()("@sealant/workspaces/runtime/boat/control-material/BoatControlMaterial") {}
 
 /**
  * Control material for any run of the install, opened with the key of the account the run was
@@ -54,7 +54,7 @@ export class BoatControlMaterial extends Context.Service<
 export class BoatRunControl extends Context.Service<
   BoatRunControl,
   BoatControlMaterial["Service"]
->()("@sealant/workspaces/boat/BoatRunControl") {}
+>()("@sealant/workspaces/runtime/boat/control-material/BoatRunControl") {}
 
 /** A Boat control refusal or outage as the target's connect failure; the reason only. */
 const connectFailure = (error: BoatControlError) =>

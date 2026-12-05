@@ -14,7 +14,7 @@ import {
   ProfileRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import { resolveSelectedConnectedAccount } from "../workspaces/connected-account-selection.js";
@@ -47,7 +47,7 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
       accounts = yield* Effect.promise(() => import("./connected-accounts.module.js"));
       profileModule = yield* Effect.promise(() => import("../profiles/profiles.module.js"));
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const serviceLayer = () =>
@@ -366,7 +366,7 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
     Effect.gen(function* () {
       accounts = yield* Effect.promise(() => import("./connected-accounts.module.js"));
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const serviceLayer = () =>
@@ -677,7 +677,7 @@ describe.skipIf(DATABASE_URL === undefined)("API keys on an endpoint (Postgres)"
     Effect.gen(function* () {
       accounts = yield* Effect.promise(() => import("./connected-accounts.module.js"));
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const serviceLayer = () =>

@@ -281,10 +281,11 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
           "inspecting the runtime",
           inspect.call(adapter, { resourceId: instance.resourceId ?? "" }),
         ).pipe(
-          Effect.catchCause((cause) =>
+          // A failed read leaves the instance alone; a defect is a bug, and fails the sweep.
+          Effect.catch((error) =>
             Effect.logWarning(
               `Runtime exit reconciler: inspecting ${adapter.id} runtime ${instance.resourceId ?? ""} failed.`,
-              cause,
+              error,
             ).pipe(Effect.as(undefined)),
           ),
         ),

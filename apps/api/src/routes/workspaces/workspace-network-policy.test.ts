@@ -1012,7 +1012,7 @@ describe("createWorkspace · network policy and brokered secrets", () => {
       Layer.succeed(capabilities.WorkspaceBuildJobPublisherService, {
         publishRequested: ({ jobId }) => {
           state.published = jobId;
-          return Promise.resolve();
+          return Effect.void;
         },
       }),
     );

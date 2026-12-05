@@ -1,5 +1,6 @@
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import { HttpApiBuilder } from "effect/http-api";
+import { Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import {
   createRun,
@@ -32,4 +33,8 @@ export const RunsHandlers = HttpApiBuilder.group(ControlPlaneAPI, "runs", (handl
     )
     .handle("getRunLoss", ({ params, query }) => getRunLoss(params.runId, query.ownerUserId))
     .handle("getRunChanges", ({ params, query }) => getRunChanges(params.runId, query.ownerUserId));
-});
+}).pipe(
+  // Its requirements are the request services the root provides once (`RequestServices`).
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "runs">>(),
+  Layer.satisfiesErrorType<never>(),
+);

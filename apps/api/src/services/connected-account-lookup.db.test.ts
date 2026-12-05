@@ -20,7 +20,7 @@ import {
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { resolveSelectedConnectedAccount } from "../routes/workspaces/connected-account-selection.js";
 import { lookupConnectedAccount } from "./connected-account-lookup.js";
@@ -167,7 +167,7 @@ describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Post
           }
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(fresh.toString())));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(fresh.toString()))));
 
   layer(Fixture, { excludeTestServices: true, timeout: 120_000 })((it) => {
     it.effect("answers `default` with the account the name lookup answered before", () =>

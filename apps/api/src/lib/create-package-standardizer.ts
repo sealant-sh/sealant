@@ -1,6 +1,5 @@
 import type { PackageResolutionCacheRepository } from "@sealant/db";
 import { packageResolutionSchema } from "@sealant/validators";
-import type { AppEnv } from "@sealant/validators/env";
 import {
   createPackageStandardizer,
   createRepologyClient,
@@ -9,6 +8,8 @@ import {
   type PackageStandardizer,
 } from "@sealant/workspaces";
 import { Effect, Result, Schema } from "effect";
+
+import type { ApiSettings } from "../config/service.js";
 
 /**
  * Adapts the Effect-native cache repository into the standardizer's cache port.
@@ -99,7 +100,7 @@ const createCacheStore = (
 };
 
 export const createApiPackageStandardizer = (options: {
-  env: AppEnv;
+  env: ApiSettings;
   cacheRepository: PackageResolutionCacheRepository;
 }): PackageStandardizer => {
   const repologyClient = createRepologyClient({

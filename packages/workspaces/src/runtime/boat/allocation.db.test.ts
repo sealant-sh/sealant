@@ -83,7 +83,7 @@ import {
 } from "@sealant/db/testing/boat-tunnels";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
-import { closeJobQueueSingleton, getJobQueueSingleton } from "@sealant/jobs";
+import { JobQueue, JobQueueLayer } from "@sealant/jobs";
 import {
   boatRunInputSchema,
   boatRunLaunchPhase,
@@ -106,6 +106,7 @@ import {
   Logger,
   ManagedRuntime,
   Redacted,
+  References,
   Result,
   Schema,
   Scope,
@@ -170,6 +171,7 @@ import {
 } from "../runtime-adapter.js";
 import { runtimeCallError } from "../runtime-call.js";
 import * as BoatRunControlLayer from "./account-control/layer.js";
+import { BOAT_ACCOUNT_CONTROL_RELEASED } from "./account-control/layer.js";
 import { BoatRunControlSettings } from "./account-control/service.js";
 import { fakeAdapterProvider } from "./adapter.fixture.js";
 import {
@@ -706,7 +708,7 @@ const test = async (
 ) => {
   if (databaseUrl === undefined) throw new Error("SEALANT_TEST_DATABASE_URL required");
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
-    const DBLayer = SealantDBLayer.layerFromUrl(url);
+    const DBLayer = SealantDBLayer.layerFromUrl(Redacted.make(url));
     const Repos = Layer.mergeAll(
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
@@ -2327,6 +2329,62 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         expect(s.provider.hostCalls).toBe(2);
       } finally {
         await second.close();
+      }
+    }));
+
+  it("releases an idle account's control when its time to live runs out, not with the layer", () =>
+    test(async (s) => {
+      const target = await launched(s);
+      await execute(
+        s.runtimes.upsertRuntimeInstance({
+          runId: target.runId,
+          adapter: "boat",
+          status: "ready",
+          resourceId: target.sandboxId,
+        }),
+      );
+      const released: Array<string> = [];
+      const scope = await execute(Scope.make());
+      try {
+        const built = await execute(
+          Layer.buildWithScope(
+            BoatRunControlLayer.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(SealantDB, s.db),
+                  cipherLayer,
+                  Layer.succeed(BoatRunControlSettings, {
+                    defaultAccount: {
+                      deploymentId: "test",
+                      credential: secret("test-provider-key-local-only"),
+                    },
+                    clientFor: () => ({ ok: true, value: s.api }),
+                    idleTimeToLive: "20 millis",
+                  }),
+                  Logger.layer([
+                    Logger.make(({ message }) => {
+                      const text = Array.isArray(message) ? message.join(" ") : String(message);
+                      if (text.includes(BOAT_ACCOUNT_CONTROL_RELEASED)) released.push(text);
+                    }),
+                  ]),
+                  Layer.succeed(References.MinimumLogLevel, "Debug"),
+                ),
+              ),
+            ),
+            scope,
+          ),
+        );
+        const control = Context.get(built, BoatRunControl);
+        await execute(control.connectMaterial(target.runId, target.sandboxId));
+        // The layer's scope is still open: only the map's idle expiry can release the account.
+        await expect
+          .poll(() => released.length, { timeout: 5_000, interval: 20 })
+          .toBeGreaterThanOrEqual(1);
+        // Released, so the next connection builds the account's control again.
+        await execute(control.connectMaterial(target.runId, target.sandboxId));
+        expect(s.provider.hostCalls).toBe(2);
+      } finally {
+        await execute(Scope.close(scope, Exit.void));
       }
     }));
 
@@ -6289,10 +6347,23 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
       await endedRuns(s, 200);
       await execute(s.resources.link(changed));
       const message = { workspaceId: target.workspaceId, runId: target.runId };
+      const queueScope = await execute(Scope.make());
+      const consumerScope = await execute(Scope.make());
       try {
+        const jobs = Context.get(
+          await execute(
+            Layer.buildWithScope(
+              JobQueueLayer.layer({ databaseUrl: Redacted.make(s.databaseUrl) }),
+              queueScope,
+            ),
+          ),
+          JobQueue,
+        );
+        const onQueue = <A, E>(effect: Effect.Effect<A, E, JobQueue>) =>
+          execute(effect.pipe(Effect.provideService(JobQueue, jobs)));
         // The link route's message, five times over: one waits in the queue.
-        for (let i = 0; i < 5; i += 1) await publishBoatResourceLinkChanged(s.databaseUrl, message);
-        const { boss } = await getJobQueueSingleton(s.databaseUrl);
+        for (let i = 0; i < 5; i += 1) await onQueue(publishBoatResourceLinkChanged(message));
+        const boss = await execute(jobs.boss);
         const waiting = async () =>
           (await boss.findJobs(boatResourceLinkQueue.name)).filter(
             (job) => job.state === "created",
@@ -6302,18 +6373,17 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
         s.releasedCarriers.length = 0;
         // The worker's consumer, as the worker's `BoatLinkConsumer` registers it. No tick runs here.
         const outcomes: string[] = [];
-        const consumer = await Effect.runPromise(
+        await onQueue(
           consumeBoatResourceLinkJobs({
-            databaseUrl: s.databaseUrl,
             concurrency: BOAT_RESOURCE_PASS.linkJobs,
             onMessage: (delivery) =>
               Effect.promise(async () => {
                 outcomes.push(await execute(s.resourceOwner.apply(delivery.message.runId)));
               }),
-          }),
+          }).pipe(Scope.provide(consumerScope)),
         );
         await vi.waitFor(() => expect(outcomes).toHaveLength(1), { timeout: 15_000 });
-        await consumer.cancel();
+        await execute(Scope.close(consumerScope, Exit.void));
         expect(outcomes).toEqual(["configured"]);
         expect(await waiting()).toEqual([]);
         expect(s.gateway.requests).toHaveLength(before.gateway + 1);
@@ -6324,7 +6394,8 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
         expect(await execute(s.resourceOwner.apply(target.runId))).toBe("configured");
         expect(s.gateway.requests.at(-1)?.link).toEqual(changed);
       } finally {
-        await closeJobQueueSingleton();
+        await execute(Scope.close(consumerScope, Exit.void));
+        await execute(Scope.close(queueScope, Exit.void));
       }
     }));
 

@@ -25,7 +25,7 @@ import {
   type WorkspaceRuntimeRemainsRepoService,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import type { HostVmDiskRecords } from "../runtime/host-vm-runtime-adapter.js";
 import { databaseHostVmDiskRecords } from "./host-vm-disk-records.js";
@@ -94,7 +94,7 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
         .insert(user)
         .values({ id: userId, name: "host-vm", email: `${userId}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect("keeps a run's disks on its row for its recovery, until and after its removal", () =>

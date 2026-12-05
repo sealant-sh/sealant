@@ -126,4 +126,4 @@ export interface WorkspaceEgressRepoService {
 export class WorkspaceEgressRepo extends Context.Service<
   WorkspaceEgressRepo,
   WorkspaceEgressRepoService
->()("@sealant/db/WorkspaceEgressRepo") {}
+>()("@sealant/db/repositories/workspace-egress/WorkspaceEgressRepo") {}

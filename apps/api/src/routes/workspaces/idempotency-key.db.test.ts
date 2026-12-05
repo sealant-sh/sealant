@@ -20,7 +20,7 @@ import {
   WorkspaceRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
 
 import { isUniqueConstraintError } from "./workspaces.module.js";
 
@@ -56,7 +56,7 @@ describe.skipIf(DATABASE_URL === undefined)("workspace idempotency key (Postgres
         yield* db.insert(user).values({ id, name: "idem", email: `${id}@example.test` });
       }
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect(

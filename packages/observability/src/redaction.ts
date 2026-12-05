@@ -49,6 +49,7 @@ import {
   Layer,
   Logger,
   References,
+  Runtime,
   Tracer,
 } from "effect";
 import {
@@ -674,9 +675,22 @@ const observeArray = (value: readonly unknown[], walk: Walk, depth: number): unk
   return out;
 };
 
-const ERROR_OWN = new Set(["message", "stack", "cause", "name", "errors", "_tag"]);
+const ERROR_OWN = new Set<string>([
+  "message",
+  "stack",
+  "cause",
+  "name",
+  "errors",
+  "_tag",
+  Runtime.errorExitCode,
+  Runtime.errorReported,
+]);
 
-/** An error as plain data: what observers print and report, and the flags reporters read. */
+/**
+ * An error as plain data: what observers print and report, and the flags reporters and the runtime
+ * read. `Runtime.errorExitCode` is read through the prototype chain too, so a refused startup that
+ * declares it as a getter or on its class still exits with its code (78) once observed.
+ */
 const errorForm = (error: Error, walk: Walk, depth: number): Record<string, unknown> => {
   const name = dataProperty(error, "name");
   const tag = dataProperty(error, "_tag");
@@ -695,6 +709,8 @@ const errorForm = (error: Error, walk: Walk, depth: number): Record<string, unkn
   const ignore = dataProperty(error, ErrorReporter.ignore);
   const severity = dataProperty(error, ErrorReporter.severity);
   const attributes = dataProperty(error, ErrorReporter.attributes);
+  const exitCode = readExitCode(error);
+  const reported = dataProperty(error, Runtime.errorReported);
   return freshObject([
     ...observeFields(error, walk, depth, ERROR_OWN),
     ["name", typeof name === "string" ? redactCredentialsInText(name) : "Error"],
@@ -709,7 +725,19 @@ const errorForm = (error: Error, walk: Walk, depth: number): Record<string, unkn
     ...(typeof attributes === "object" && attributes !== null
       ? [[ErrorReporter.attributes, observeInto(attributes, walk, depth + 1)] as const]
       : []),
+    ...(exitCode === undefined ? [] : [[Runtime.errorExitCode, exitCode] as const]),
+    ...(typeof reported === "boolean" ? [[Runtime.errorReported, reported] as const] : []),
   ]);
+};
+
+/** The error's exit code, a data property or a getter anywhere on its chain; never a throw. */
+const readExitCode = (error: Error): number | undefined => {
+  try {
+    const code: unknown = Reflect.get(error, Runtime.errorExitCode);
+    return typeof code === "number" ? code : undefined;
+  } catch {
+    return undefined;
+  }
 };
 
 /** A map as a plain object: keys through the text rules, credential-named entries replaced. */
@@ -992,7 +1020,7 @@ export const redactingReporter = (
 /**
  * An observed cause as the process's last word: each failure, now plain redacted data of no
  * declared type, is carried as a defect. Nothing recovers from it: only the runtime reads it, to
- * log it and exit 1, as it does for a failure.
+ * log it and exit with the failure's `Runtime.errorExitCode` (kept by `errorForm`), or 1.
  */
 const asLastWord = (cause: Cause.Cause<unknown>): Cause.Cause<never> =>
   Cause.fromReasons(
@@ -1011,7 +1039,8 @@ const asLastWord = (cause: Cause.Cause<unknown>): Cause.Cause<never> =>
 /**
  * `effect` (the process's main effect) with its failure observed before it leaves: the runtime's
  * own failure logger (`NodeRuntime.runMain` logs a failed main effect outside every layer the
- * effect provides) then prints plain, redacted data, and the process exits 1. Interruption stays
+ * effect provides) then prints plain, redacted data, and the process exits with the failure's own
+ * `Runtime.errorExitCode` (78 for a refused startup), or 1. Interruption stays
  * interruption, so a clean shutdown is still quiet.
  */
 export const observedMain = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, never, R> =>

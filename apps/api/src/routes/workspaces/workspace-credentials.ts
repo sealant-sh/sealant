@@ -73,6 +73,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Option, Result, Semaphore } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { requestTargetOptions } from "../../services/control-target-options.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
@@ -491,7 +492,7 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
     const toRemove = named.flatMap(({ provider, selection }) =>
       selection === null ? [provider] : [],
     );
-    const key = env.SEALANT_CREDENTIALS_KEY?.trim();
+    const key = revealed(env.SEALANT_CREDENTIALS_KEY)?.trim();
     if (toWrite.length > 0 && (key === undefined || key.length === 0)) {
       return yield* new WorkspaceServiceUnavailableError({
         message:

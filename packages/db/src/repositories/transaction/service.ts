@@ -22,4 +22,4 @@ export interface DatabaseTransactionService {
 export class DatabaseTransaction extends Context.Service<
   DatabaseTransaction,
   DatabaseTransactionService
->()("@sealant/db/DatabaseTransaction") {}
+>()("@sealant/db/repositories/transaction/DatabaseTransaction") {}

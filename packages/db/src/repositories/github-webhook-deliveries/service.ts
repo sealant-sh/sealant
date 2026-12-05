@@ -98,4 +98,4 @@ export interface GitHubWebhookDeliveryRepoService {
 export class GitHubWebhookDeliveryRepo extends Context.Service<
   GitHubWebhookDeliveryRepo,
   GitHubWebhookDeliveryRepoService
->()("@sealant/db/GitHubWebhookDeliveryRepo") {}
+>()("@sealant/db/repositories/github-webhook-deliveries/GitHubWebhookDeliveryRepo") {}

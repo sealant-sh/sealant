@@ -23,7 +23,7 @@ import {
   WorkspaceRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import { type PromiseStop, effectCalls } from "../runtime/runtime-adapter.fixture.js";
@@ -92,7 +92,7 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
       const db = yield* SealantDB;
       yield* db.insert(user).values({ id: userId, name: "stop", email: `${userId}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect(

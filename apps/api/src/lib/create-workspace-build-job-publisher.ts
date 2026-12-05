@@ -1,19 +1,21 @@
-import type { AppEnv } from "@sealant/validators/env";
+import { JobQueue } from "@sealant/jobs";
 import {
   publishWorkspaceBuildJobRequested,
   workspaceBuildJobRequestedMessageKind,
 } from "@sealant/workspaces";
+import { Effect } from "effect";
 
 import type { WorkspaceBuildJobPublisher } from "./types.js";
 
-export const createWorkspaceBuildJobPublisher = (env: AppEnv): WorkspaceBuildJobPublisher => {
-  return {
-    async publishRequested(input) {
-      await publishWorkspaceBuildJobRequested(
-        env.DATABASE_URL,
-        { kind: workspaceBuildJobRequestedMessageKind, jobId: input.jobId },
-        input.trace,
-      );
-    },
-  };
-};
+/** Build requests published on the process's job queue. */
+export const makeWorkspaceBuildJobPublisher: Effect.Effect<
+  WorkspaceBuildJobPublisher,
+  never,
+  JobQueue
+> = Effect.map(JobQueue, (jobs) => ({
+  publishRequested: (input) =>
+    publishWorkspaceBuildJobRequested(
+      { kind: workspaceBuildJobRequestedMessageKind, jobId: input.jobId },
+      input.trace,
+    ).pipe(Effect.provideService(JobQueue, jobs)),
+}));

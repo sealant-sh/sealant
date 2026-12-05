@@ -33,7 +33,7 @@ import {
   nativeBuildOwnershipSchema,
   type NativePublicationKey,
 } from "@sealant/validators";
-import { Arbitrary, Effect, Layer, Logger, Result, Schema } from "effect";
+import { Arbitrary, Effect, Layer, Logger, Redacted, Result, Schema } from "effect";
 import { beforeAll, describe, expect } from "vitest";
 
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
@@ -52,7 +52,7 @@ import {
 const databaseUrl = process.env.SEALANT_BOAT_CATALOG_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;
 const infrastructure = SealantDBLayer.layerFromUrl(
-  databaseUrl ?? "postgresql://invalid:invalid@127.0.0.1:1/invalid",
+  Redacted.make(databaseUrl ?? "postgresql://invalid:invalid@127.0.0.1:1/invalid"),
 );
 const TestLayer = Layer.mergeAll(
   NativePublicationRepoLayer.layer,

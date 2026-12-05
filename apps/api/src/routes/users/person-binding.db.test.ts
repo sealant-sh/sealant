@@ -8,7 +8,7 @@ import { randomInt, randomUUID } from "node:crypto";
 
 import { describe, expect, layer } from "@effect/vitest";
 import { SealantDB, user, UserRepo, UserRepoLayer, SealantDBLayer } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const run = <A, E>(effect: Effect.Effect<A, E, UserRepo>) =>
@@ -28,7 +28,7 @@ describe.skipIf(DATABASE_URL === undefined)("person binding (Postgres)", () => {
         yield* db.insert(user).values({ id, name: "person", email: `${id}@example.test` });
       }
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const bind = (userId: string, person: typeof ALICE) =>

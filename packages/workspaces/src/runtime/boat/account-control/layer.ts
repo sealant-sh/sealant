@@ -12,6 +12,7 @@ import {
 } from "@sealant/db";
 import { Context, Effect, Layer, RcMap, type Scope } from "effect";
 
+import { captureServices } from "../../../captured-services.js";
 import { boatAccountControl } from "../account-router.js";
 import {
   BoatAccountDirectory,
@@ -32,6 +33,9 @@ import { BoatRunControlSettings } from "./service.js";
  */
 const ACCOUNT_IDLE_TTL = "30 minutes";
 
+/** Logged at debug level when an account's control is released, idle or with the layer. */
+export const BOAT_ACCOUNT_CONTROL_RELEASED = "Boat account control released";
+
 const make: Effect.Effect<
   BoatRunControl["Service"],
   never,
@@ -46,11 +50,8 @@ const make: Effect.Effect<
   const options = yield* BoatRunControlSettings;
   const cipher = yield* CredentialCipher;
   // The repositories the directory reads, and the wallet routing of its Promise clients.
-  const repos = yield* Effect.context<BoatAccountRepos>();
+  const repos = yield* captureServices<BoatAccountRepos>();
   const runs = yield* BoatRunRepo;
-  // Each account's subgraph is built from the services this layer was given, never from a
-  // second copy of them.
-  const context = yield* Effect.context<SealantDB | CredentialCipher>();
   const fallback = options.defaultAccount;
   // A store that cannot say the install's name fails the process's build, as it always has.
   const fallbackDeployment =
@@ -79,26 +80,40 @@ const make: Effect.Effect<
     ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
   });
 
-  /** One account's control, built in the scope the map gives its entry. */
+  /**
+   * One account's control, built in the scope the map gives its entry. The map runs the lookup on
+   * this layer's services with the entry's own scope, so the subgraph is released when the entry
+   * is (SLNT-1547: re-providing a context captured here swapped that scope for the process's, and
+   * an idle account's control was never released).
+   */
   const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
     const provider = yield* directory.provider(accountId);
     if (provider === undefined) return undefined;
     const built = yield* Layer.build(
-      BoatControlMaterialLayer.layer.pipe(
-        Layer.provide(
-          Layer.succeed(BoatAllocationProvider, {
-            deploymentId: provider.deploymentId,
-            ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
-            api: provider.api,
-          }),
+      Layer.merge(
+        BoatControlMaterialLayer.layer.pipe(
+          Layer.provide(
+            Layer.succeed(BoatAllocationProvider, {
+              deploymentId: provider.deploymentId,
+              ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
+              api: provider.api,
+            }),
+          ),
+        ),
+        Layer.effectDiscard(
+          Effect.addFinalizer(() =>
+            Effect.logDebug(BOAT_ACCOUNT_CONTROL_RELEASED).pipe(
+              Effect.annotateLogs({ accountId: provider.accountId ?? "env" }),
+            ),
+          ),
         ),
       ),
-    ).pipe(Effect.provideContext(context));
+    );
     return Context.get(built, BoatControlMaterial);
   });
   const controls = yield* RcMap.make({
     lookup: buildControl,
-    idleTimeToLive: ACCOUNT_IDLE_TTL,
+    idleTimeToLive: options.idleTimeToLive ?? ACCOUNT_IDLE_TTL,
   });
 
   /**

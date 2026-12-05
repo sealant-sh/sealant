@@ -6,7 +6,7 @@
  * else the global one) and the global `WebSocket`. Every facade call runs one effect on it and
  * surfaces a plain `SealantError` (the typed failure is squashed and mapped here). A call given an
  * `AbortSignal` is interrupted when it aborts and rejects with the signal's reason. `dispose()`
- * interrupts every call still running, then releases the layer.
+ * ends every open stream and interrupts every call still running, then releases the layer.
  */
 import { Cause, type Context, type Effect, Exit, Layer, ManagedRuntime, Stream } from "effect";
 import type { Socket } from "effect/socket";
@@ -49,7 +49,7 @@ export interface SdkRuntime {
    * out of the loop interrupts the stream.
    */
   readonly iterate: <A, E>(stream: Stream.Stream<A, E, SdkServices>) => AsyncIterable<A>;
-  /** Interrupt every call still running and release the layer. Idempotent. */
+  /** End every open stream, interrupt every call still running and release the layer. Idempotent. */
   readonly dispose: () => Promise<void>;
 }
 
@@ -70,34 +70,92 @@ export const sdkLayer: (
   );
 
 /**
+ * The iterators a runtime has open, so its `dispose` can end each one before it releases the
+ * layer: an iterator runs its pulls outside the runtime's own fibers, so `ManagedRuntime.dispose`
+ * alone would leave a pull waiting on a released layer.
+ */
+export interface OpenIterators {
+  readonly add: (iterator: AsyncIterator<unknown>) => void;
+  readonly delete: (iterator: AsyncIterator<unknown>) => void;
+  /** True once the owner is closing: an iterator not started yet then ends at once. */
+  readonly closing: () => boolean;
+}
+
+/**
  * `stream` as an async iterable over the context `context` resolves (a runtime's, built on the
- * first `next`), its failures mapped to plain `SealantError`s.
+ * first `next`), its failures mapped to plain `SealantError`s. Registered with `open` while it
+ * pulls, so its owner can end it.
  */
 export const iterateOn = <A, E, R>(
   context: () => Promise<Context.Context<R>>,
   stream: Stream.Stream<A, E, R>,
+  open?: OpenIterators,
 ): AsyncIterable<A> => ({
   [Symbol.asyncIterator]: () => {
     let iterator: AsyncIterator<A> | undefined;
-    const started = async (): Promise<AsyncIterator<A>> => {
+    const started = async (): Promise<AsyncIterator<A> | undefined> => {
+      if (iterator !== undefined) return iterator;
+      if (open?.closing() === true) return undefined;
+      const resolved = await context();
+      // Closed while the runtime was building: nothing to start.
+      if (open?.closing() === true) return undefined;
       iterator ??= Stream.toAsyncIterableWith(
         stream.pipe(Stream.mapError(toSealantError)),
-        await context(),
+        resolved,
       )[Symbol.asyncIterator]();
+      open?.add(iterator);
       return iterator;
     };
+    const finished = (result: IteratorResult<A>): IteratorResult<A> => {
+      if (result.done === true && iterator !== undefined) open?.delete(iterator);
+      return result;
+    };
     return {
-      next: async () => (await started()).next(),
-      return: async () =>
-        iterator?.return === undefined
+      next: async () => {
+        const current = await started();
+        if (current === undefined) return { done: true, value: undefined };
+        try {
+          return finished(await current.next());
+        } catch (error) {
+          open?.delete(current);
+          throw error;
+        }
+      },
+      return: async () => {
+        if (iterator === undefined) return { done: true, value: undefined };
+        open?.delete(iterator);
+        return iterator.return === undefined
           ? { done: true, value: undefined }
-          : iterator.return(undefined),
+          : iterator.return(undefined);
+      },
     };
   },
 });
 
 export const makeSdkRuntime = (config: SealantInternalConfig): SdkRuntime => {
   const runtime = ManagedRuntime.make(sdkLayer(config));
+  const iterators = new Set<AsyncIterator<unknown>>();
+  let disposing: Promise<void> | undefined;
+  const open: OpenIterators = {
+    add: (iterator) => iterators.add(iterator),
+    delete: (iterator) => iterators.delete(iterator),
+    closing: () => disposing !== undefined,
+  };
+  /**
+   * Ends every open stream (its pending pull is interrupted and its `next` reports done), then
+   * interrupts the calls still running and releases the layer.
+   */
+  const dispose = async (): Promise<void> => {
+    disposing ??= (async () => {
+      const ending = [...iterators];
+      iterators.clear();
+      await Promise.allSettled(
+        ending.map((iterator) => iterator.return?.(undefined) ?? Promise.resolve()),
+      );
+      await runtime.dispose();
+    })();
+    return disposing;
+  };
 
   const runTraced = async <A, E>(
     effect: Effect.Effect<A, E, SdkServices>,
@@ -120,7 +178,7 @@ export const makeSdkRuntime = (config: SealantInternalConfig): SdkRuntime => {
     // Captured before the first `await`, while a calling Effect fiber is still current.
     run: (effect, trace, signal) =>
       runTraced(effect, trace ?? captureCallerTrace(config.traceContext), signal),
-    iterate: (stream) => iterateOn(runtime.context, stream),
-    dispose: () => runtime.dispose(),
+    iterate: (stream) => iterateOn(runtime.context, stream, open),
+    dispose,
   };
 };

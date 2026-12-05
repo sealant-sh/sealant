@@ -12,7 +12,7 @@ import {
   type ResourceInstanceExecResult,
 } from "@sealant/api-contracts";
 import { ResourceInstanceRepo } from "@sealant/db";
-import { Effect, Result, Schema, Stream } from "effect";
+import { Effect, Layer, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
@@ -162,4 +162,4 @@ export const ResourceInstanceExecRoute = HttpRouter.add(
       const answer: ResourceInstanceExecResult = result.success;
       return HttpServerResponse.jsonUnsafe(answer);
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

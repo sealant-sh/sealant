@@ -21,7 +21,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { count, eq, inArray } from "drizzle-orm";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { deleteExpiredRunRecords } from "./retention.js";
 
@@ -163,7 +163,7 @@ describe.skipIf(DATABASE_URL === undefined)("run-record retention (Postgres)", (
           yield* handle.delete(user).where(eq(user.id, userId));
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Seeded, { excludeTestServices: true })((it) => {
     it.effect(

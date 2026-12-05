@@ -40,6 +40,8 @@ import {
 import { Effect, Layer, Stream } from "effect";
 
 import { testApiServices } from "../../config/api-env.fixture.js";
+import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
+import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
 const sessionsModule = await import("./sessions.module.js");
 
@@ -299,6 +301,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
     Layer.succeed(AccessTokenRepo, fakeService({})),
     ControlPlaneEventBusLayer.layerMemory,
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
+    Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
     testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
   );
   return { layer, recorded };

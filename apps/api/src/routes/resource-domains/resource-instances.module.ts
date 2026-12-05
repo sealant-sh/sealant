@@ -580,10 +580,9 @@ const announceBoatLink = (workspaceId: string) =>
     const publisher = yield* BoatResourceLinkPublisherService;
     const trace = yield* currentTraceCarrier;
     for (const runId of yield* repo.liveBoatRuns(workspaceId)) {
-      yield* Effect.tryPromise({
-        try: () => publisher.publishLinkChanged({ workspaceId, runId, trace }),
-        catch: (cause) => new BoatLinkAnnouncementError({ runId, cause }),
-      });
+      yield* publisher
+        .publishLinkChanged({ workspaceId, runId, trace })
+        .pipe(Effect.mapError((cause) => new BoatLinkAnnouncementError({ runId, cause })));
     }
   }).pipe(
     Effect.catch(() =>
@@ -709,7 +708,9 @@ const locked = <A, E, R>(
 ) =>
   Effect.gen(function* () {
     const repo = yield* ResourceInstanceRepo;
-    return yield* repo.withLock(`${domain}:${key}`, operation).pipe(
+    // A provider call stopped half-way (a client that went away) would leave the instance in
+    // between: the operation runs to its end.
+    return yield* repo.withLock(`${domain}:${key}`, Effect.uninterruptible(operation)).pipe(
       Effect.mapError((error) =>
         typeof error === "object" &&
         error !== null &&

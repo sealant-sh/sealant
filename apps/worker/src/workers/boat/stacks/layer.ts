@@ -6,6 +6,7 @@ import {
   type BoatAccountId,
   type BoatAccountStacks,
 } from "@sealant/workspaces";
+import { captureServices } from "@sealant/workspaces";
 import { Effect, Layer, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
@@ -35,7 +36,7 @@ export const make: Effect.Effect<
    * reads and the maps of each account's owners and catalogs: every Boat read, sweep and adapter
    * call runs on them.
    */
-  const context = yield* Effect.context<AssemblyContext>();
+  const context = yield* captureServices<AssemblyContext>();
   // The adapters write credential files over the worker's own control runtime.
   const control = liveControlChannel(yield* SealantRuntime);
   const onAssembly = <A, E>(effect: Effect.Effect<A, E, AssemblyContext>): StackCall<A> =>

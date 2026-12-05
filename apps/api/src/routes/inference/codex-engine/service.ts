@@ -39,7 +39,7 @@ export interface CodexInferenceEngineService {
 export class CodexInferenceEngine extends Context.Service<
   CodexInferenceEngine,
   CodexInferenceEngineService
->()("@sealant/api/CodexInferenceEngine") {}
+>()("@sealant/api/routes/inference/codex-engine/CodexInferenceEngine") {}
 
 /**
  * The CLI's config for an endpoint, observed on 0.148.0 and 0.160.1. `requires_openai_auth` makes a

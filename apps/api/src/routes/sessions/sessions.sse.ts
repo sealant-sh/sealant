@@ -42,7 +42,8 @@ import {
 import { linkedToRequest, observeCause, requestOpened } from "@sealant/observability";
 import { TelemetryQuery } from "@sealant/telemetry";
 import { SealantRuntime } from "@sealant/workspaces";
-import { Cause, Effect, Exit, References, Stream, Tracer } from "effect";
+import { captureServices } from "@sealant/workspaces";
+import { Cause, Effect, Exit, Layer, References, Stream, Tracer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import type { ApiEnv } from "../../config/service.js";
@@ -106,7 +107,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
 
       // The response body is pulled after this handler returns, outside the request's Effect
       // context — capture the context now and provide it into the stream.
-      const context = yield* Effect.context<
+      const context = yield* captureServices<
         | AccessTokenRepo
         | ApiEnv
         | DatabaseTransaction
@@ -205,4 +206,4 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         },
       });
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

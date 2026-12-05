@@ -1,5 +1,6 @@
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
+import { observedMain } from "@sealant/observability";
 import { ConfigProvider, Effect, Exit, Layer, Logger, Runtime } from "effect";
 import { HttpClient } from "effect/http";
 import { vi } from "vitest";
@@ -60,6 +61,20 @@ describe("the API root", () => {
       const failure = error !== undefined && "error" in error ? error.error : undefined;
       expect(failure).toBeInstanceOf(ApiStartupError);
       expect(Runtime.getErrorExitCode(failure)).toBe(78);
+    }),
+  );
+
+  it.effect("exits 78 on a refused start through the entrypoint's observedMain", () =>
+    Effect.gen(function* () {
+      // What `index.ts` runs: the launch wrapped in observedMain, then runMain's default teardown.
+      const ended = yield* Effect.exit(
+        Layer.launch(
+          StartupChecksLayer.pipe(Layer.provide(configWith({ NODE_ENV: "production" }))),
+        ).pipe(observedMain),
+      );
+      const codes: Array<number> = [];
+      Runtime.defaultTeardown(ended, (code) => codes.push(code));
+      expect(codes).toEqual([78]);
     }),
   );
 

@@ -17,6 +17,8 @@ import { type Duration, Effect, Exit, Layer, Scope } from "effect";
 import { HttpMiddleware, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { testApiServices } from "../../config/api-env.fixture.js";
+import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
+import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
 export const FORWARD_SERVICE_KEY = "slt_forward_v2_service_key";
 
@@ -109,6 +111,7 @@ export const serveForwardRoutes = async (options: {
   const layer = HttpRouter.serve(routes, {
     middleware: options.release === "current" ? gate : (app) => previousReleaseGate(gate(app)),
   }).pipe(
+    Layer.provide(Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make))),
     Layer.provideMerge(
       NodeHttpServer.layer(() => (server = upgrade.captureUpgradeHeads(createServer())), {
         port: 0,

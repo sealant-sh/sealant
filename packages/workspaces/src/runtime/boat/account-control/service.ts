@@ -1,4 +1,4 @@
-import { Context } from "effect";
+import { Context, type Duration } from "effect";
 
 import { type BoatClientFactory } from "../accounts.js";
 import type { BoatSecret } from "../config.js";
@@ -21,6 +21,8 @@ export interface BoatRunControlSettingsShape {
     readonly credential: BoatSecret;
   };
   readonly clientFor?: BoatClientFactory;
+  /** How long an account's control is kept after its last connection; 30 minutes unless set. */
+  readonly idleTimeToLive?: Duration.Input;
 }
 
 /** The install's env account for {@link layer}, provided by the process root that read its env. */

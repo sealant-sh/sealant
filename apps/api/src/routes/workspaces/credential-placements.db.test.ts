@@ -42,7 +42,7 @@ import {
   SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
-import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
+import { Deferred, Effect, Fiber, Layer, Redacted, Result, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 
@@ -152,7 +152,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
       ));
       routes = yield* Effect.promise(() => import("./workspace-credentials.js"));
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const serviceLayer = (using: CredentialCipherService = cipher) =>
@@ -1130,7 +1130,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placements migration (Postgres)
           yield* adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(fresh.toString())));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(fresh.toString()))));
 
   layer(Fixture, { excludeTestServices: true, timeout: 120_000 })((it) => {
     it.effect(
@@ -1287,7 +1287,7 @@ describe.skipIf(DATABASE_URL === undefined)("the placement logins migration (Pos
           yield* adminDb.execute(`DROP DATABASE IF EXISTS "${databaseName}" WITH (FORCE)`);
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(fresh.toString())));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(fresh.toString()))));
 
   layer(Fixture, { excludeTestServices: true, timeout: 120_000 })((it) => {
     it.effect(

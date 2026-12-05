@@ -675,7 +675,7 @@ export interface SealantTransportService {
 }
 
 export class SealantTransport extends Context.Service<SealantTransport, SealantTransportService>()(
-  "@sealant/workspaces/SealantTransport",
+  "@sealant/workspaces/sealantd/runtime/SealantTransport",
 ) {}
 
 // ---------------------------------------------------------------------------------------------
@@ -1090,5 +1090,5 @@ export interface SealantForwardConnection {
 }
 
 export class SealantRuntime extends Context.Service<SealantRuntime, SealantRuntimeService>()(
-  "@sealant/workspaces/SealantRuntime",
+  "@sealant/workspaces/sealantd/runtime/SealantRuntime",
 ) {}

@@ -26,4 +26,4 @@ export interface InferenceUsageRepoService {
 export class InferenceUsageRepo extends Context.Service<
   InferenceUsageRepo,
   InferenceUsageRepoService
->()("@sealant/db/InferenceUsageRepo") {}
+>()("@sealant/db/repositories/inference-usage/InferenceUsageRepo") {}

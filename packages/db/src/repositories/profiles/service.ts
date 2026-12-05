@@ -138,5 +138,5 @@ export interface ProfileRepoService {
 }
 
 export class ProfileRepo extends Context.Service<ProfileRepo, ProfileRepoService>()(
-  "@sealant/db/ProfileRepo",
+  "@sealant/db/repositories/profiles/ProfileRepo",
 ) {}

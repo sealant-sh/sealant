@@ -29,7 +29,7 @@ import {
   WorkspaceCredentialHomeRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect";
+import { ConfigProvider, Deferred, Effect, Fiber, Layer, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -65,7 +65,7 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
       const db = yield* SealantDB;
       yield* db.insert(user).values({ id: userId, name: "homes", email: `${userId}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const launch = (status: "ready" | "stopped") =>
