@@ -18,6 +18,7 @@ import {
   type BoatCreateWallet,
   type BoatWalletOwner,
   type BoatWalletResolution,
+  type ResourceInstanceRepo,
   type ResourceWorkspaceLink,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
@@ -93,6 +94,7 @@ import {
 import { Context, Duration, Effect, Layer, LayerMap, Option, Result, Schema } from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
+import * as ResourceHostModule from "./resource-host.js";
 import { ResourceHost } from "./resource-host.js";
 import { fromPromise } from "./sweep.js";
 
@@ -697,7 +699,11 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
     const { accountId, deploymentId } = provider;
     const cursors: Stack["cursors"] = {};
     const key = accountKey(accountId);
-    /** The account's owners with the assembly's services, for a call that provides them. */
+    /**
+     * The account's owners with the assembly's services, for a call that provides them. Merged,
+     * not only provided: the adapter's effects yield the assembly's repositories (`BoatRunRepo`,
+     * the capture drains, the runtime instances) beside the owners (`BoatAdapterServices`).
+     */
     const Owners = accountOwners(key).pipe(Layer.provideMerge(Assembly));
     const runStack = <A, E>(effect: Effect.Effect<A, E, StackServices | AssemblyServices>) =>
       runAssembly(Effect.provide(effect, accountOwners(key)));
@@ -1762,7 +1768,7 @@ export const layerFor = (
   ).pipe(Layer.provide(BoatInfrastructure));
 
 /** Boat on the worker's graph, from the worker's settings and resource host. */
-export const layer: Layer.Layer<
+export const layerNoDeps: Layer.Layer<
   BoatWorker,
   BoatAssemblyError,
   WorkerSettings | ResourceHost | BoatAssemblyRequirements
@@ -1778,3 +1784,10 @@ export const layer: Layer.Layer<
     });
   }),
 );
+
+/** Boat over the worker's resource host, the one the workspace assembly provides too. */
+export const layer: Layer.Layer<
+  BoatWorker,
+  BoatAssemblyError,
+  WorkerSettings | ResourceInstanceRepo | BoatAssemblyRequirements
+> = layerNoDeps.pipe(Layer.provide(ResourceHostModule.layer));

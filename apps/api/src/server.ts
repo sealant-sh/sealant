@@ -144,9 +144,10 @@ const sourceIntegrationLayer = gitHubSourceIntegrationLayer({
  * provide them with `HttpRouter.provideRequest(...)` below rather than at layer
  * construction time.
  *
- * `ControlPlaneCapabilitiesLive` itself needs the package-resolution cache repo,
- * so we provide `databaseLayer` into it while still re-exporting the repos for
- * the handlers via `Layer.provideMerge`.
+ * The services below are built over `databaseLayer`, and the repositories it holds are merged into
+ * the request services with `Layer.provideMerge`, because the contract handlers and the raw routes
+ * yield those repositories themselves. `databaseLayer` hides the SQL client (`SealantDB`,
+ * `PgClient`); nothing a handler yields reaches it.
  */
 /**
  * Telemetry read layer:
@@ -247,6 +248,7 @@ export const RequestServicesLayer = Layer.mergeAll(
   controlPlaneEventBusLayer,
   // Said once per build of these services: once per process.
   Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
+  // Merged, not only provided: the handlers yield the repositories (see above).
 ).pipe(Layer.provideMerge(databaseLayer));
 
 /**

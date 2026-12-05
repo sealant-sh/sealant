@@ -154,6 +154,7 @@ import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
+import * as ResourceHostModule from "./resource-host.js";
 import { ResourceHost } from "./resource-host.js";
 import { fromPromise, observedPass, sweep } from "./sweep.js";
 
@@ -920,11 +921,18 @@ const makeAssembly: Effect.Effect<
   };
 });
 
-export const layer: Layer.Layer<
+export const layerNoDeps: Layer.Layer<
   WorkspaceAssembly,
   WorkspaceAssemblyError,
   WorkerSettings | WorkerCredentialCipher | SealantDB | WorkerServices | BoatWorker | ResourceHost
 > = Layer.effect(WorkspaceAssembly, makeAssembly);
+
+/** The assembly over the worker's resource host, the one Boat provides too. */
+export const layer: Layer.Layer<
+  WorkspaceAssembly,
+  WorkspaceAssemblyError,
+  WorkerSettings | WorkerCredentialCipher | SealantDB | WorkerServices | BoatWorker
+> = layerNoDeps.pipe(Layer.provide(ResourceHostModule.layer));
 
 // ---------------------------------------------------------------------------------------------
 // Job consumers

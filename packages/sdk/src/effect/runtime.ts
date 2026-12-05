@@ -61,6 +61,8 @@ export const sdkLayer = (
       fetchHttpClientFrom(config),
       Layer.succeed(HostRequestPriority, config.requestPriority),
     ]),
+    // Merged, not only provided: the facade's effects yield `SealantConfig` (the owner) and the
+    // attach socket's `WebSocketConstructor` themselves (`SdkServices`).
     Layer.provideMerge(Layer.merge(sealantConfigFrom(config), WebSocketConstructorLayer)),
   );
 

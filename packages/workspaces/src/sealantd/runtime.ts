@@ -2064,7 +2064,7 @@ export const SealantRuntimeLive = Layer.effect(
   }),
 );
 
-/** Convenience composition: the runtime service wired to the live control transport. */
-export const SealantRuntimeControlLive = SealantRuntimeLive.pipe(
-  Layer.provideMerge(ControlTransportLive),
+/** The runtime service wired to the live control transport, which stays hidden behind it. */
+export const SealantRuntimeControlLive: Layer.Layer<SealantRuntime> = SealantRuntimeLive.pipe(
+  Layer.provide(ControlTransportLive),
 );
