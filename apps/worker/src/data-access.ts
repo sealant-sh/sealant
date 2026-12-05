@@ -4,7 +4,6 @@
  * layer once, so the worker holds one instance of each and one Postgres pool.
  */
 import {
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   DatabaseTransactionLive,
   GitHubInstallationRepoLive,
@@ -22,13 +21,18 @@ import {
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
   WorkspaceSessionRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
 import { type Config, Layer } from "effect";
 
 const Repositories = Layer.mergeAll(
-  ConnectedAccountRepoLive,
+  ConnectedAccountRepoLayer.layer,
+  ConnectedAccountSyncRepoLayer.layer,
+  ConnectedAccountBindingRepoLayer.layer,
   CredentialPlacementRepoLive,
   DatabaseTransactionLive,
   GitHubInstallationRepoLive,

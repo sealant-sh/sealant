@@ -7,7 +7,7 @@ import {
   type ProfileSummary,
   type SetProfileCredentialBindingRequest,
 } from "@sealant/api-contracts";
-import { ConnectedAccountRepo, ProfileRepo } from "@sealant/db";
+import { ProfileRepo, ConnectedAccountBindingRepo } from "@sealant/db";
 import { Context, Effect } from "effect";
 
 import {
@@ -71,7 +71,7 @@ const requireOwnedProfile = (input: {
 
 const credentialBindingsResponse = (profileId: string) => {
   return Effect.gen(function* () {
-    const connectedAccountRepo = yield* ConnectedAccountRepo;
+    const connectedAccountRepo = yield* ConnectedAccountBindingRepo;
 
     const bindings = yield* withInternalError(
       connectedAccountRepo.getBindingsForProfileWithAccounts(profileId),
@@ -122,7 +122,7 @@ export const setProfileCredentialBinding = Effect.fn("sealant.profile.set_creden
       ownerUserId: input.payload.ownerUserId,
     });
 
-    const connectedAccountRepo = yield* ConnectedAccountRepo;
+    const connectedAccountRepo = yield* ConnectedAccountBindingRepo;
 
     if (input.payload.connectedAccountId === null) {
       // null clears the binding for that provider; clearing a non-existent binding is a no-op.

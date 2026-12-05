@@ -12,6 +12,11 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  type ConnectedAccountRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -212,7 +217,14 @@ describe("a run as a user that reaches another executor than the API checked", (
         }),
       ),
       Layer.succeed(WorkspaceAttemptRepo, fakeService({})),
-      Layer.succeed(ConnectedAccountRepo, fakeService({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(
         SealantRuntime,
         fakeService({ connect: () => Effect.die("nothing may be started") }),

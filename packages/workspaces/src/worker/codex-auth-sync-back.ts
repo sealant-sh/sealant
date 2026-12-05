@@ -8,7 +8,7 @@ import {
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo } from "@sealant/db";
+import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import type { NewWorkspace } from "@sealant/validators";
 import { Effect } from "effect";
 
@@ -133,6 +133,7 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
     }
 
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
 
     // Re-read the CURRENT stored copy right before deciding — another observer may have synced a
     // fresher rotation since this one was captured.
@@ -174,7 +175,7 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
     const plaintextPayload = JSON.stringify({ authJson: input.observedAuthJson });
     const sealed = yield* input.credentialCipher.encrypt(plaintextPayload);
 
-    const replaced = yield* accounts.replacePayload({
+    const replaced = yield* syncs.replacePayload({
       id: account.id,
       expectedRevision: account.credentialRevision,
       encryptedPayload: sealed.sealed,
@@ -200,7 +201,7 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
       return "skipped-superseded" as const;
     }
 
-    yield* accounts.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
+    yield* syncs.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
 
     yield* Effect.logInfo(
       `${describe} synced: persisted rotated auth.json (last_refresh ${observedLastRefresh ?? "none"}, previously ${storedLastRefresh ?? "none"}).`,

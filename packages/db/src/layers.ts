@@ -11,7 +11,9 @@ import * as BoatRunCreateRepoLayer from "./repositories/boat-runs/create/layer.j
 import * as BoatRunDeletionRepoLayer from "./repositories/boat-runs/deletion/layer.js";
 import * as BoatRunLaunchRepoLayer from "./repositories/boat-runs/launch/layer.js";
 import * as BoatRunRepoLayer from "./repositories/boat-runs/run/layer.js";
-import { ConnectedAccountRepoLive } from "./repositories/connected-accounts.js";
+import * as ConnectedAccountRepoLayer from "./repositories/connected-accounts/account/layer.js";
+import * as ConnectedAccountBindingRepoLayer from "./repositories/connected-accounts/binding/layer.js";
+import * as ConnectedAccountSyncRepoLayer from "./repositories/connected-accounts/sync/layer.js";
 import { GitHubInstallationRepositoryCacheRepoLive } from "./repositories/github-installation-repositories.js";
 import { GitHubInstallationRepoLive } from "./repositories/github-installations.js";
 import { GitHubWebhookDeliveryRepoLive } from "./repositories/github-webhook-deliveries.js";
@@ -89,5 +91,7 @@ export const ControlPlaneDataAccessLive = Layer.mergeAll(
   BoatRunDeletionRepoLayer.layer,
   ResourceDomainRepoLive,
   ResourceInstanceRepoLive,
-  ConnectedAccountRepoLive,
+  ConnectedAccountRepoLayer.layer,
+  ConnectedAccountSyncRepoLayer.layer,
+  ConnectedAccountBindingRepoLayer.layer,
 );

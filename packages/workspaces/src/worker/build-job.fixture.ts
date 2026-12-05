@@ -5,7 +5,6 @@
  * builds repositories per call like this.
  */
 import {
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   DatabaseTransactionLive,
   type DB,
@@ -22,6 +21,9 @@ import {
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer, type Tracer } from "effect";
 
@@ -50,7 +52,9 @@ const repositoriesOver = (db: DB) =>
     workspaceEgressRepoLayer,
     GitHubInstallationRepoLive,
     GitHubInstallationRepositoryCacheRepoLive,
-    ConnectedAccountRepoLive,
+    ConnectedAccountRepoLayer.layer,
+    ConnectedAccountSyncRepoLayer.layer,
+    ConnectedAccountBindingRepoLayer.layer,
     WorkspaceCredentialHomeRepoLive,
     CredentialPlacementRepoLive,
     DatabaseTransactionLive,

@@ -27,6 +27,7 @@ import {
   WorkspaceCredentialHomeRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -67,7 +68,7 @@ const payload = (label: string, expiresAt = Date.now() + 3_600_000) =>
   });
 
 const replace = (id: string, value: string) =>
-  Effect.flatMap(ConnectedAccountRepo, (repo) =>
+  Effect.flatMap(ConnectedAccountSyncRepo, (repo) =>
     repo.replacePayload({
       id,
       encryptedPayload: `sealed:${value}`,
@@ -542,7 +543,8 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
     const github = await run(
       Effect.gen(function* () {
         const repo = yield* ConnectedAccountRepo;
-        yield* repo.markInvalid({ id: f.first.id });
+        const syncs = yield* ConnectedAccountSyncRepo;
+        yield* syncs.markInvalid({ id: f.first.id });
         return yield* repo.createConnectedAccount({
           id: `cacc_${randomUUID()}`,
           ownerUserId: f.owner,

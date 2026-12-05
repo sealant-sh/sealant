@@ -13,6 +13,10 @@ import {
   type Workspace,
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, sourceSpec } from "@sealant/db/testing/rows";
@@ -123,6 +127,8 @@ interface Harness {
     | WorkspaceRuntimeInstanceRepo
     | WorkspaceAttemptRepo
     | ConnectedAccountRepo
+    | ConnectedAccountSyncRepo
+    | ConnectedAccountBindingRepo
     | SealantRuntime
   >;
 }
@@ -205,9 +211,10 @@ const makeHarness = (input: {
       getAttemptSnapshotByRunId,
     }),
   );
-  const connectedAccountRepoLayer = Layer.succeed(
-    ConnectedAccountRepo,
-    fakeService<ConnectedAccountRepoService>({}),
+  const connectedAccountRepoLayer = Layer.mergeAll(
+    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+    Layer.succeed(ConnectedAccountBindingRepo, fakeService<ConnectedAccountBindingRepoService>({})),
   );
   const sealantRuntimeLayer =
     input.daemon ??

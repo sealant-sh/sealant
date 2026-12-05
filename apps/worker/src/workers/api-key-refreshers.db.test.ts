@@ -8,7 +8,6 @@ import {
 } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   type DB,
   makeSealantDBs,
@@ -16,6 +15,9 @@ import {
   user,
   WorkspaceCredentialHomeRepoLive,
   WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import { persistClaudeCredentialsIfNewer, persistCodexAuthJsonIfNewer } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
@@ -50,7 +52,9 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     const layer = () =>
       Layer.mergeAll(
-        ConnectedAccountRepoLive,
+        ConnectedAccountRepoLayer.layer,
+        ConnectedAccountSyncRepoLayer.layer,
+        ConnectedAccountBindingRepoLayer.layer,
         WorkspaceRuntimeInstanceRepoLive,
         WorkspaceCredentialHomeRepoLive,
         CredentialPlacementRepoLive,

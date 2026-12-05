@@ -43,6 +43,8 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
   BoatInstallRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -299,7 +301,11 @@ const makeLayer = (store: Store) => {
   };
 
   return Layer.mergeAll(
-    Layer.mock(ConnectedAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mock(ConnectedAccountRepo, {}),
+      Layer.mock(ConnectedAccountSyncRepo, {}),
+      Layer.mock(ConnectedAccountBindingRepo, {}),
+    ),
     // No spec here names a Boat account.
     Layer.mergeAll(
       Layer.mergeAll(

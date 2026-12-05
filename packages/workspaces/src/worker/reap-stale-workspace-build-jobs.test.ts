@@ -11,6 +11,11 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
   WorkspaceRuntimeInstanceRepo,
+  type ConnectedAccountRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { buildJobRow } from "@sealant/db/testing/rows";
@@ -71,7 +76,14 @@ describe("the build job reaper", () => {
       ),
       // The build path's repositories, which a pass that only hands jobs on never reaches.
       Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService({})),
-      Layer.succeed(ConnectedAccountRepo, fakeService({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(GitHubInstallationRepo, fakeService({})),
       Layer.succeed(GitHubInstallationRepositoryCacheRepo, fakeService({})),
     );

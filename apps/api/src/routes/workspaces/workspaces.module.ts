@@ -83,7 +83,6 @@ import {
 } from "@sealant/credentials";
 import {
   ResourceDomainRepo,
-  ConnectedAccountRepo,
   GitHubInstallationRepo,
   GitHubInstallationRepositoryCacheRepo,
   ProfileRepo,
@@ -102,6 +101,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type ConnectedAccount,
   type WorkspaceCaptureDrain as WorkspaceCaptureDrainRecord,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
@@ -1168,7 +1168,7 @@ export const resolveWorkspaceCredentialRefs = Effect.fn(
     return refs;
   }
 
-  const connectedAccountRepo = yield* ConnectedAccountRepo;
+  const connectedAccountRepo = yield* ConnectedAccountBindingRepo;
   const profileBound = new Map<ConnectedAccount["provider"], ConnectedAccount>();
 
   if (credentials.profileId !== undefined) {

@@ -24,6 +24,10 @@ import {
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { StreamKind } from "@sealant/runtime-client";
 import {
@@ -373,7 +377,9 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     listAttempts: unscripted("listAttempts"),
   };
 
-  const accounts: ConnectedAccountRepoService = {
+  const accounts: ConnectedAccountRepoService &
+    ConnectedAccountSyncRepoService &
+    ConnectedAccountBindingRepoService = {
     createConnectedAccount: unscripted("createConnectedAccount"),
     getById: unscripted("getById"),
     getByOwnerProviderName: unscripted("getByOwnerProviderName"),
@@ -409,6 +415,8 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     Layer.succeed(RunRepo, runs),
     Layer.succeed(WorkspaceAttemptRepo, attempts),
     Layer.succeed(ConnectedAccountRepo, accounts),
+    Layer.succeed(ConnectedAccountSyncRepo, accounts),
+    Layer.succeed(ConnectedAccountBindingRepo, accounts),
   );
 
   return {

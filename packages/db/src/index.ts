@@ -315,15 +315,12 @@ export {
 } from "./repositories/resource-instances.js";
 
 export {
-  ConnectedAccountRepo,
   ConnectedAccountRepoInvariantError,
-  ConnectedAccountRepoLive,
   ConnectedAccountRepoUnexpectedError,
   connectedAccountRepoErrorSchema,
   type ArchiveConnectedAccountInput,
   type ClearProfileConnectedAccountBindingInput,
   type ConnectedAccountRepoError,
-  type ConnectedAccountRepoService,
   type ConnectedAccountWithDefault,
   type CreateConnectedAccountInput,
   type GetConnectedAccountByOwnerProviderNameInput,
@@ -332,7 +329,22 @@ export {
   type RestoreConnectedAccountInput,
   type SetProfileConnectedAccountBindingInput,
   type UpdateConnectedAccountSyncStateInput,
-} from "./repositories/connected-accounts.js";
+} from "./repositories/connected-accounts/shared.js";
+export {
+  ConnectedAccountRepo,
+  type ConnectedAccountRepoService,
+} from "./repositories/connected-accounts/account/service.js";
+export * as ConnectedAccountRepoLayer from "./repositories/connected-accounts/account/layer.js";
+export {
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+} from "./repositories/connected-accounts/sync/service.js";
+export * as ConnectedAccountSyncRepoLayer from "./repositories/connected-accounts/sync/layer.js";
+export {
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+} from "./repositories/connected-accounts/binding/service.js";
+export * as ConnectedAccountBindingRepoLayer from "./repositories/connected-accounts/binding/layer.js";
 
 export {
   RunExecDispatchRepo,

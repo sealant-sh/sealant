@@ -24,6 +24,10 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import {
   makeInMemoryCredentialHomes,
@@ -331,36 +335,47 @@ const newWorld = (
           Effect.succeed(id === workspace.id ? workspace : undefined),
       }),
     ),
-    Layer.succeed(
-      ConnectedAccountRepo,
-      fakeService<ConnectedAccountRepoService>({
-        getById: (id: string) =>
-          Effect.succeed(
-            currentAccounts
-              .filter((candidate) => candidate.id === id)
-              .map((found) => ({
-                ...found,
-                isDefault: defaults.get(`${found.ownerUserId} ${found.provider}`) === found.id,
-              }))[0],
-          ),
-        getByOwnerProviderName: (input: { ownerUserId: string; provider: string; name: string }) =>
-          Effect.succeed(
-            currentAccounts.find(
-              (candidate) =>
-                candidate.ownerUserId === input.ownerUserId &&
-                candidate.provider === input.provider &&
-                candidate.name === input.name &&
-                candidate.archivedAt === null,
+    Layer.mergeAll(
+      Layer.succeed(
+        ConnectedAccountRepo,
+        fakeService<ConnectedAccountRepoService>({
+          getById: (id: string) =>
+            Effect.succeed(
+              currentAccounts
+                .filter((candidate) => candidate.id === id)
+                .map((found) => ({
+                  ...found,
+                  isDefault: defaults.get(`${found.ownerUserId} ${found.provider}`) === found.id,
+                }))[0],
             ),
-          ),
-        getDefault: (input: { ownerUserId: string; provider: string }) =>
-          Effect.succeed(
-            currentAccounts.find(
-              (candidate) =>
-                candidate.id === defaults.get(`${input.ownerUserId} ${input.provider}`),
+          getByOwnerProviderName: (input: {
+            ownerUserId: string;
+            provider: string;
+            name: string;
+          }) =>
+            Effect.succeed(
+              currentAccounts.find(
+                (candidate) =>
+                  candidate.ownerUserId === input.ownerUserId &&
+                  candidate.provider === input.provider &&
+                  candidate.name === input.name &&
+                  candidate.archivedAt === null,
+              ),
             ),
-          ),
-      }),
+          getDefault: (input: { ownerUserId: string; provider: string }) =>
+            Effect.succeed(
+              currentAccounts.find(
+                (candidate) =>
+                  candidate.id === defaults.get(`${input.ownerUserId} ${input.provider}`),
+              ),
+            ),
+        }),
+      ),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
     ),
     Layer.succeed(
       WorkspaceAttemptRepo,

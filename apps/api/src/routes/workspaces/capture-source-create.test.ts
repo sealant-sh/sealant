@@ -43,6 +43,8 @@ import {
   BoatAccountRemovalRepo,
   BoatWalletRepo,
   BoatObjectWalletRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -432,7 +434,11 @@ const makeRecordingLayer = (
   };
 
   return Layer.mergeAll(
-    Layer.mock(ConnectedAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mock(ConnectedAccountRepo, {}),
+      Layer.mock(ConnectedAccountSyncRepo, {}),
+      Layer.mock(ConnectedAccountBindingRepo, {}),
+    ),
     // No spec here names a Boat account. A worker launches Boat, with the install's own key and
     // the resource gateway, wherever the API is configured for it.
     Layer.mergeAll(

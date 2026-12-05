@@ -21,7 +21,6 @@ import {
   NativePublicationRepo,
   NativePublicationRepoLive,
   SealantDB,
-  ConnectedAccountRepoLive,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
@@ -38,6 +37,9 @@ import {
   BoatRunCreateRepoLayer,
   BoatRunLaunchRepoLayer,
   BoatRunDeletionRepoLayer,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -444,7 +446,9 @@ const sharedPaths = (input: {
         WorkspaceRepoLive,
         WorkspaceAttemptRepoLive,
         WorkspaceCaptureDrainRepoLive,
-        ConnectedAccountRepoLive,
+        ConnectedAccountRepoLayer.layer,
+        ConnectedAccountSyncRepoLayer.layer,
+        ConnectedAccountBindingRepoLayer.layer,
         DatabaseTransactionLive,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
       reached,

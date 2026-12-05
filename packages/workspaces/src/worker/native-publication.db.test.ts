@@ -4,7 +4,6 @@ import { workspacePublicationSchema as publicPublicationSchema } from "@sealant/
 import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
   makeSealantDBs,
@@ -22,6 +21,9 @@ import {
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -124,7 +126,9 @@ const setup = async (
     ),
   );
   const repoLayer = Layer.mergeAll(
-    ConnectedAccountRepoLive,
+    ConnectedAccountRepoLayer.layer,
+    ConnectedAccountSyncRepoLayer.layer,
+    ConnectedAccountBindingRepoLayer.layer,
     WorkspaceAttemptRepoLive,
     CredentialPlacementRepoLive,
     WorkspaceBuildJobRepoLive,
@@ -707,7 +711,9 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
       WorkspaceAttemptRepoLive,
       GitHubInstallationRepoLive,
       GitHubInstallationRepositoryCacheRepoLive,
-      ConnectedAccountRepoLive,
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
     await expect(
       Effect.runPromise(

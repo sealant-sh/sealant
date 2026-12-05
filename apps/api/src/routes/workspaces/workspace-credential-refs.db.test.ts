@@ -3,13 +3,15 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   type DB,
   makeSealantDBs,
   ProfileRepo,
   ProfileRepoLive,
   SealantDB,
   user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -39,7 +41,8 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
 
   const layer = () =>
     Layer.mergeAll(
-      ConnectedAccountRepoLive,
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
       ProfileRepoLive,
       Layer.succeed(CredentialCipher, fakeCipher),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
@@ -60,6 +63,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
     await run(
       Effect.flatMap(ConnectedAccountRepo, (accounts) =>
         Effect.gen(function* () {
+          const bindings = yield* ConnectedAccountBindingRepo;
           const created = yield* accounts.createConnectedAccount({
             id: `cacc_${randomUUID()}`,
             ownerUserId: owner,
@@ -84,7 +88,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
             slug: profileId,
             name: profileId,
           });
-          yield* accounts.setProfileBinding({
+          yield* bindings.setProfileBinding({
             profileId,
             provider,
             connectedAccountId: created.id,

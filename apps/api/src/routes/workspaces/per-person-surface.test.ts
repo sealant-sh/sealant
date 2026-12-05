@@ -27,6 +27,10 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -308,7 +312,14 @@ describe("a process as a Linux user", () => {
           return Promise.resolve();
         },
       }),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(AccessTokenRepo, fakeService({})),
       DaemonConnections.layer.pipe(
         Layer.provideMerge(

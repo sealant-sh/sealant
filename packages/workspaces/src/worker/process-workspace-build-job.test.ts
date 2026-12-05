@@ -36,6 +36,10 @@ import {
   type WorkspaceCaptureDrainRepoService,
   type UpsertWorkspaceRuntimeInstanceInput,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -398,7 +402,11 @@ const provideRepos = (stubs: {
   readonly attempts: Partial<WorkspaceAttemptRepoService>;
   readonly installations?: Partial<GitHubInstallationRepoService>;
   readonly installationRepositories?: Partial<GitHubInstallationRepositoryCacheRepoService>;
-  readonly connectedAccounts?: Partial<ConnectedAccountRepoService>;
+  readonly connectedAccounts?: Partial<
+    ConnectedAccountRepoService &
+      ConnectedAccountSyncRepoService &
+      ConnectedAccountBindingRepoService
+  >;
   /** Where a capture launch keeps its recovery credential; default: every write succeeds. */
   readonly captureDrains?: Partial<WorkspaceCaptureDrainRepoService>;
 }) =>
@@ -419,7 +427,11 @@ const provideRepos = (stubs: {
       GitHubInstallationRepositoryCacheRepo,
       fakeService(stubs.installationRepositories ?? {}),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService(stubs.connectedAccounts ?? {})),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService(stubs.connectedAccounts ?? {})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService(stubs.connectedAccounts ?? {})),
+      Layer.succeed(ConnectedAccountBindingRepo, fakeService(stubs.connectedAccounts ?? {})),
+    ),
   );
 
 /**

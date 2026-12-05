@@ -11,12 +11,14 @@ import {
 } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
   user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -78,7 +80,10 @@ describe.skipIf(DATABASE_URL === undefined)(
     });
 
     const layer = () =>
-      Layer.merge(ConnectedAccountRepoLive, CredentialPlacementRepoLive).pipe(
+      Layer.merge(
+        Layer.mergeAll(ConnectedAccountRepoLayer.layer, ConnectedAccountSyncRepoLayer.layer),
+        CredentialPlacementRepoLive,
+      ).pipe(
         Layer.provideMerge(Layer.succeed(SealantDB, db)),
         Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
       );
@@ -97,6 +102,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       return run(
         Effect.flatMap(ConnectedAccountRepo, (accounts) =>
           Effect.gen(function* () {
+            const syncs = yield* ConnectedAccountSyncRepo;
             const created = yield* accounts.createConnectedAccount({
               id: `cacc_${randomUUID()}`,
               ownerUserId: owner,
@@ -113,7 +119,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               provider: "codex",
               connectedAccountId: created.id,
             });
-            if (status.invalid === true) yield* accounts.markInvalid({ id: created.id });
+            if (status.invalid === true) yield* syncs.markInvalid({ id: created.id });
             if (status.archived === true) {
               yield* accounts.archiveAndClearDefault({ id: created.id, ownerUserId: owner });
             }

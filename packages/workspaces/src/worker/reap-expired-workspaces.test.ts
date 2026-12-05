@@ -14,6 +14,10 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer, Option, Tracer } from "effect";
@@ -105,7 +109,14 @@ const sweep = async (
         getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
       }),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
+    ),
     daemon.layer,
   );
   const reaped = await Effect.runPromise(
@@ -228,7 +239,14 @@ describe("reapExpiredWorkspaces · a removal the runtime has not finished", () =
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       fakeCaptureDaemon([savedStatus()]).layer,
     );
     const reaped = await Effect.runPromise(

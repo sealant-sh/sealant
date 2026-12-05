@@ -19,6 +19,10 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { captureDrainRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -169,7 +173,14 @@ const sweep = async (input: {
         markAttemptFailed,
       }),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
+    ),
     Layer.succeed(WorkspaceCaptureDrainRepo, drains),
     input.daemon.layer,
   );
@@ -477,7 +488,14 @@ describe("preserveBeforeDeadlineEffect · every due runtime makes progress", () 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(
         WorkspaceCaptureDrainRepo,
         fakeService<WorkspaceCaptureDrainRepoService>({
@@ -592,7 +610,14 @@ describe("preserveBeforeDeadlineEffect · runtimes that are not ready (review 3 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(
         WorkspaceCaptureDrainRepo,
         fakeService<WorkspaceCaptureDrainRepoService>({
@@ -777,7 +802,14 @@ describe("no all-plans barrier before a due FINAL (review 6 #11)", () => {
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(
         WorkspaceCaptureDrainRepo,
         fakeService<WorkspaceCaptureDrainRepoService>({
@@ -963,7 +995,14 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(
         WorkspaceCaptureDrainRepo,
         fakeService<WorkspaceCaptureDrainRepoService>({

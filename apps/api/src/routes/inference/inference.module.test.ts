@@ -35,6 +35,10 @@ import {
   type ConnectedAccount,
   type ConnectedAccountRepoService,
   type ProfileRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
@@ -202,9 +206,14 @@ const makeLayers = (input: {
     ).pipe(Effect.ensuring(Effect.promise(async () => startInput.onSessionEnd?.()))),
   );
 
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
+  const accounts = input.accounts as unknown as ConnectedAccountRepoService &
+    ConnectedAccountSyncRepoService &
+    ConnectedAccountBindingRepoService;
   const layer = Layer.mergeAll(
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
-    Layer.succeed(ConnectedAccountRepo, input.accounts as unknown as ConnectedAccountRepoService),
+    Layer.succeed(ConnectedAccountRepo, accounts),
+    Layer.succeed(ConnectedAccountSyncRepo, accounts),
+    Layer.succeed(ConnectedAccountBindingRepo, accounts),
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
     Layer.succeed(ProfileRepo, profilesStub() as unknown as ProfileRepoService),
     Layer.succeed(CredentialCipher, fakeCipher),

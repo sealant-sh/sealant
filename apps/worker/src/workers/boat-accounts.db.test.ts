@@ -81,10 +81,6 @@ type TestRepos =
   | BoatWalletRepo
   | BoatObjectWalletRepo
   | BoatInstallRepo
-  | BoatAccountRemovalRepo
-  | BoatWalletRepo
-  | BoatObjectWalletRepo
-  | BoatInstallRepo
   | BoatRunRepo
   | BoatRunCreateRepo
   | BoatRunLaunchRepo

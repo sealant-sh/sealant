@@ -56,6 +56,8 @@ import {
   BoatWalletRepo,
   BoatObjectWalletRepo,
   BoatInstallRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -889,7 +891,11 @@ describe("createWorkspace · network policy and brokered secrets", () => {
 
   const createLayer = (egress: MemoryEgress, state: CreateState) =>
     Layer.mergeAll(
-      Layer.mock(ConnectedAccountRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(ConnectedAccountRepo, {}),
+        Layer.mock(ConnectedAccountSyncRepo, {}),
+        Layer.mock(ConnectedAccountBindingRepo, {}),
+      ),
       Layer.mergeAll(
         Layer.mock(BoatAccountRepo, {}),
         Layer.mock(BoatAccountRemovalRepo, {}),

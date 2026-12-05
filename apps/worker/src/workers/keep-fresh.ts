@@ -11,7 +11,7 @@
  * claim; the claim hands back the row as it stands, and that row alone decides whether to refresh
  * and supplies the login the CLI is given.
  */
-import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
+import { type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
   pushCredentialCopy,
   type CredentialPushProvider,
@@ -72,7 +72,7 @@ export const pushRefreshedCopy = (input: {
       ),
     );
     if (incomplete === pushWasIncomplete(input.account)) return;
-    yield* (yield* ConnectedAccountRepo)
+    yield* (yield* ConnectedAccountSyncRepo)
       .updateSyncState({ id: input.account.id, metadataPatch: { [PUSH_INCOMPLETE]: incomplete } })
       .pipe(
         Effect.catchCause((cause) =>
@@ -118,7 +118,7 @@ export const refreshUnderClaim = <Login, E1, R1, E2, R2>(input: {
 
     // One refresh per login at a time, across every worker: a second refresher would spend the
     // refresh token this one is using.
-    const accounts = yield* ConnectedAccountRepo;
+    const accounts = yield* ConnectedAccountSyncRepo;
     const until = new Date(input.now + input.claimMs);
     const claimed = yield* accounts.claimRefresh({
       id: input.account.id,
