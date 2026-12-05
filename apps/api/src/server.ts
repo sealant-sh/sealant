@@ -85,7 +85,11 @@ import { parseAllowedCaptureOrigins } from "./routes/workspaces/credential-desti
 import { captureUpgradeHeads } from "./routes/workspaces/forward-upgrade.js";
 import { WorkspaceForwardV2Route } from "./routes/workspaces/workspaces.forward-v2.js";
 import { WorkspaceForwardRoute } from "./routes/workspaces/workspaces.ws.js";
-import { BoatSettingsLayer } from "./services/boat-availability.js";
+import {
+  BoatKeyClients,
+  BoatKeyClientsLayer,
+  BoatSettingsLayer,
+} from "./services/boat-availability.js";
 import { budgetLimitsOf } from "./services/budget-limits.js";
 import { budgetsOff, makeRateWindow } from "./services/budgets.js";
 import { CodexApiKeyConversionLayer } from "./services/codex-api-key-conversion.js";
@@ -306,7 +310,8 @@ export type RequestServices =
   | InferenceEngine
   | CodexInferenceEngine
   | ResourceRuntimeHost
-  | ServiceAuth;
+  | ServiceAuth
+  | BoatKeyClients;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -342,6 +347,7 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     controlPlaneEventBusLayer,
     // The install's Boat settings and how callers authenticate, from the API's settings.
     BoatSettingsLayer,
+    BoatKeyClientsLayer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

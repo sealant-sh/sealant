@@ -207,14 +207,15 @@ const readLogin = (body: unknown): string | undefined => {
  */
 const verifyGitHubToken = (token: string): Effect.Effect<GitHubTokenVerification> => {
   return Effect.tryPromise({
-    try: async (): Promise<GitHubTokenVerification> => {
+    try: async (signal): Promise<GitHubTokenVerification> => {
       const response = await fetch("https://api.github.com/user", {
         headers: {
           accept: "application/vnd.github+json",
           authorization: `Bearer ${token}`,
           "user-agent": "sealant-control-plane",
         },
-        signal: AbortSignal.timeout(5_000),
+        // Stopped by the request going away as well as by the bound.
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5_000)]),
       });
 
       if (response.status === 401 || response.status === 403) {

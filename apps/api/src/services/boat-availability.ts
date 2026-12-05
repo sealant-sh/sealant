@@ -106,20 +106,26 @@ export type BoatKeyClient = BoatKeyCheckClient &
 
 /**
  * How the API opens a Boat key into a client, naming the organization it bills when the account
- * names one: Boat's real API; a test's fake.
+ * names one: Boat's real API ({@link BoatKeyClientsLayer}), provided by the API's root; a test's
+ * fake.
  */
-export const BoatKeyClients = Context.Reference<
+export class BoatKeyClients extends Context.Service<
+  BoatKeyClients,
   (
     credential: BoatSecret,
     options?: { readonly organization?: string },
   ) => BoatResult<BoatKeyClient>
->("@sealant/api/services/boat-availability/BoatKeyClients", {
-  defaultValue: () => (credential, options) =>
+>()("@sealant/api/services/boat-availability/BoatKeyClients") {}
+
+/** {@link BoatKeyClients} over Boat's real API. */
+export const BoatKeyClientsLayer: Layer.Layer<BoatKeyClients> = Layer.succeed(
+  BoatKeyClients,
+  (credential, options) =>
     HttpBoatApi.create({
       credential,
       ...(options?.organization === undefined ? {} : { organization: options.organization }),
     }),
-});
+);
 
 /**
  * The install's own Boat key (`SEALANT_BOAT_API_KEY` or its file), for its check; never returned.

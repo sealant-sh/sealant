@@ -214,12 +214,10 @@ const openClient = (credential: BoatSecret, organization: string | null) =>
     return opened.value;
   });
 
+/** Boat's answer on a key; a check that throws is one Boat did not answer. */
 const runCheck = (client: BoatKeyClient, organization: string | null, previous?: unknown) =>
-  Effect.promise(
-    (): Promise<BoatKeyCheck> =>
-      checkBoatKey(client, { organization, previous }).catch(() => ({
-        kind: "unverified" as const,
-      })),
+  Effect.tryPromise(() => checkBoatKey(client, { organization, previous })).pipe(
+    Effect.orElseSucceed((): BoatKeyCheck => ({ kind: "unverified" })),
   );
 
 const unverified = (failure: BoatFailure | undefined, outcome: string) =>
@@ -648,8 +646,12 @@ const unseenBy = (
             : read(client).catch((): Seen => "unanswered");
         };
         if (wallet !== undefined) return yield* Effect.promise(() => ask(wallet));
-        const seen = yield* Effect.promise(() =>
-          Promise.all((wallets ?? []).map(async (each) => [each, await ask(each)] as const)),
+        // An account has a handful of wallets; 8 reads at once keeps one removal check from
+        // holding more of Boat's per-key request budget than a person's own calls would.
+        const seen = yield* Effect.forEach(
+          wallets ?? [],
+          (each) => Effect.promise(() => ask(each)).pipe(Effect.map((answer) => [each, answer] as const)),
+          { concurrency: 8 },
         );
         const found = seen.filter(([, answer]) => answer === "found");
         const record = (located: { readonly wallet: string | null } | "unreachable" | "gone") =>

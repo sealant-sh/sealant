@@ -55,6 +55,7 @@
  * measures its stall window from the last time anything moved, and the last observation is what
  * the API reports while a stop is in progress.
  */
+import { logFailure } from "@sealant/observability";
 import {
   drainLabelsKeptOverProgress,
   drainLabelsOutranking,
@@ -1639,7 +1640,9 @@ export const removeUnderDeletion = <A, E, R>(input: {
       .pipe(Effect.delay(DELETION_RENEW_EVERY_MS), Effect.forever);
     const value = yield* Effect.scoped(
       Effect.gen(function* () {
-        yield* Effect.forkScoped(renew);
+        yield* Effect.forkScoped(
+          renew.pipe(logFailure(`Capture drain · run ${runId}: its removal hold renewal stopped.`)),
+        );
         return yield* input.remove;
       }),
     ).pipe(

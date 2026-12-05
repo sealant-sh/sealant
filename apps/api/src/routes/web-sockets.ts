@@ -13,6 +13,7 @@
  *   route reads its upstream no faster than the client takes bytes, and terminates a socket that
  *   takes nothing for {@link SEND_STALL_LIMIT}.
  */
+import { logFailure } from "@sealant/observability";
 import type { IncomingMessage } from "node:http";
 
 import { Context, Data, Duration, Effect, Schedule, type Scope } from "effect";
@@ -150,6 +151,7 @@ export const keepAlive = (
     yield* check.pipe(
       Effect.repeat(Schedule.spaced(every)),
       Effect.delay(every),
+      logFailure("A WebSocket's liveness check stopped"),
       Effect.forkScoped,
     );
   });

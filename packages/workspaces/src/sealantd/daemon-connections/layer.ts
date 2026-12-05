@@ -1,3 +1,4 @@
+import { logFailure } from "@sealant/observability";
 import { Cause, Effect, Equal, Exit, Hash, Layer, Pool, RcMap } from "effect";
 import * as Scope from "effect/Scope";
 
@@ -35,6 +36,7 @@ export const make: Effect.Effect<
             lost = true;
           }),
         ),
+        logFailure("A pooled daemon connection's close watch failed"),
         Effect.forkScoped,
       );
       return { rpc: rpcOf(session), lost: () => lost } satisfies PooledConnection;

@@ -48,6 +48,7 @@ import { Effect, Exit, Layer, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
+import type { BoatKeyClients } from "../../services/boat-availability.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 /** Fixture keys only: the fake Boat accepts the account key; the install key is another. */
@@ -135,7 +136,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         | BoatRunDeletionRepo
         | CredentialCipher
         | ApiEnv
-        | SealantDB;
+        | SealantDB
+        | BoatKeyClients;
       const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
         effect.pipe(
           Effect.provide(

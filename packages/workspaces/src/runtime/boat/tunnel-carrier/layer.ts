@@ -1,3 +1,4 @@
+import { logFailure } from "@sealant/observability";
 import dgram from "node:dgram";
 
 import { Config, Effect, FiberSet, Layer, Redacted, type Scope } from "effect";
@@ -101,6 +102,7 @@ const startCarrier = <E>(
             return schedule();
           },
         }),
+        logFailure("A Boat tunnel carrier's connect failed"),
       ),
     );
   };
