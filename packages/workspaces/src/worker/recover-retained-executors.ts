@@ -51,9 +51,9 @@ import type { CredentialCipherService } from "@sealant/credentials";
  */
 import {
   WorkspaceAttemptRepo,
-  WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceCaptureDrain,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { Effect, Option } from "effect";
 import { z } from "zod";
@@ -226,7 +226,7 @@ export type RecoveryOutcome =
 export const recoverRetainedExecutorsEffect = Effect.fn(
   "sealant.runtime.recover_retained_executors",
 )(function* (options: RecoverRetainedExecutorsOptions) {
-  const drains = yield* WorkspaceCaptureDrainRepo;
+  const drains = yield* WorkspaceCaptureRecoveryRepo;
   if (options.runIds !== undefined && options.runIds.length === 0) {
     return new Map<string, RecoveryOutcome>();
   }
@@ -278,7 +278,7 @@ export const recoverRetainedExecutorsEffect = Effect.fn(
  */
 const recoveryAttempt = (options: RecoverRetainedExecutorsOptions, row: WorkspaceCaptureDrain) =>
   Effect.gen(function* () {
-    const drains = yield* WorkspaceCaptureDrainRepo;
+    const drains = yield* WorkspaceCaptureRecoveryRepo;
     const { ledger } = options.captureDrain;
     const bounds = { ...DEFAULT_RECOVERY_BOUNDS, ...options.bounds };
     const now = options.now ?? Date.now;
@@ -360,7 +360,7 @@ const recoverOne = (
   claim: RecoveryTicket,
 ) =>
   Effect.gen(function* () {
-    const drains = yield* WorkspaceCaptureDrainRepo;
+    const drains = yield* WorkspaceCaptureRecoveryRepo;
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
     const { ledger } = options.captureDrain;
     const now = options.now ?? Date.now;

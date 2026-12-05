@@ -7,11 +7,15 @@ import { dirname, join } from "node:path";
 import {
   type ConnectedAccountProvider,
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
   user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -143,10 +147,22 @@ describe.skipIf(DATABASE_URL === undefined)("the default-pointer migration (Post
     }
   });
 
-  const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof ConnectedAccountRepoLive>>) =>
+  const run = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      ConnectedAccountRepo | ConnectedAccountSyncRepo | ConnectedAccountBindingRepo
+    >,
+  ) =>
     Effect.runPromise(
       effect.pipe(
-        Effect.provide(ConnectedAccountRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+        Effect.provide(
+          Layer.mergeAll(
+            ConnectedAccountRepoLayer.layer,
+            ConnectedAccountSyncRepoLayer.layer,
+            ConnectedAccountBindingRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+        ),
       ),
     );
 

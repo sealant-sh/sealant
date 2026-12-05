@@ -16,6 +16,7 @@ import {
   ConnectedAccountRepo,
   type ConnectedAccount,
   type WorkspaceLaunchCredentialInjection,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import type { NewWorkspace, WorkspaceCredentialsHome } from "@sealant/validators";
 import { Effect } from "effect";
@@ -191,6 +192,7 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
     }
 
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
     const injections: CredentialInjection[] = [];
     const codexAccounts: ResolvedCodexAccount[] = [];
     const launchCredentialInjections: WorkspaceLaunchCredentialInjection[] = [];
@@ -301,7 +303,7 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
       }
 
       // Best-effort usage stamp: bookkeeping must never fail a launch.
-      yield* accounts.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
+      yield* syncs.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning(
             `Failed to stamp last_used_at for connected account ${account.id}; continuing.`,

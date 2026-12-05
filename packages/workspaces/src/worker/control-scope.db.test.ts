@@ -17,7 +17,11 @@ import {
   WorkspaceAttemptRepoLive,
   WorkspaceControlScopeTakenError,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -33,14 +37,24 @@ describe.skipIf(DATABASE_URL === undefined)("executor control scopes (Postgres)"
   const userId = `user_control_scope_${randomUUID()}`;
 
   const run = <A, E>(
-    effect: Effect.Effect<A, E, WorkspaceAttemptRepo | WorkspaceRuntimeInstanceRepo>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | WorkspaceAttemptRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceRuntimeLaunchRepo
+      | WorkspaceRuntimeRemainsRepo
+    >,
   ) =>
     Effect.runPromise(
       effect.pipe(
         Effect.provide(
-          Layer.mergeAll(WorkspaceAttemptRepoLive, WorkspaceRuntimeInstanceRepoLive).pipe(
-            Layer.provide(Layer.succeed(SealantDB, db)),
-          ),
+          Layer.mergeAll(
+            WorkspaceAttemptRepoLive,
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
     );

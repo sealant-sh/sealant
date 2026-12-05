@@ -78,8 +78,13 @@ export const layerCipher: Layer.Layer<
         CredentialCipherUnconfigured,
       );
     }
-    return Layer.effect(WorkerCredentialCipher, Effect.map(CredentialCipher, Option.some)).pipe(
-      Layer.provideMerge(credentialCipherLayer({ key: Redacted.value(key.value).trim() })),
+    // One cipher, both faces: the repositories yield `CredentialCipher`, the worker the option.
+    const cipher = credentialCipherLayer({ key: Redacted.value(key.value).trim() });
+    return Layer.merge(
+      cipher,
+      Layer.effect(WorkerCredentialCipher, Effect.map(CredentialCipher, Option.some)).pipe(
+        Layer.provide(cipher),
+      ),
     );
   }),
 );

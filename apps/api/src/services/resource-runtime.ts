@@ -4,7 +4,7 @@
  * Other providers refuse these operations by runtime name.
  */
 import { CredentialCipher } from "@sealant/credentials";
-import { ResourceInstanceRepo } from "@sealant/db";
+import { ResourceNetworkRepo } from "@sealant/db";
 import {
   DockerResourceRuntime,
   KubernetesCallerRuntime,
@@ -38,7 +38,7 @@ export class ResourceRuntimeHost extends Context.Service<
 export const ResourceRuntimeHostLive: Layer.Layer<
   ResourceRuntimeHost,
   never,
-  ResourceInstanceRepo | CredentialCipher
+  ResourceNetworkRepo | CredentialCipher
 > = Layer.effect(
   ResourceRuntimeHost,
   Effect.gen(function* () {
@@ -61,7 +61,7 @@ export const ResourceRuntimeHostLive: Layer.Layer<
     if (env.DEFAULT_RUNTIME_ADAPTER !== "docker") {
       return { kind: "unsupported", runtime: env.DEFAULT_RUNTIME_ADAPTER } as const;
     }
-    const repo = yield* ResourceInstanceRepo;
+    const network = yield* ResourceNetworkRepo;
     const pools = resourceSubnetPools({
       reach: env.SEALANT_RESOURCE_REACH_SUBNETS,
       egress: env.SEALANT_RESOURCE_EGRESS_SUBNETS,
@@ -75,7 +75,7 @@ export const ResourceRuntimeHostLive: Layer.Layer<
         ...(env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE === undefined
           ? {}
           : { callerGuardImage: env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE }),
-        subnets: repositorySubnets(repo, pools),
+        subnets: repositorySubnets(network, pools),
         dockerSocketPath: env.DOCKER_SOCKET_PATH,
         ...(env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE === undefined
           ? {}

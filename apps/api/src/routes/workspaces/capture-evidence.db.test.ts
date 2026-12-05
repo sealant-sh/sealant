@@ -19,10 +19,22 @@ import {
   workspaceAttempts,
   WorkspaceBuildJobRepo,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
-  type WorkspaceCaptureDrainRepoService,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -48,6 +60,27 @@ import {
   getWorkspaceCaptureStatus,
   stopWorkspace,
 } from "./workspaces.module.js";
+
+/** The 4 repositories that replaced `WorkspaceCaptureDrainRepo`, as one handle for the tests below. */
+type CaptureLedger = WorkspaceCaptureDrainRepoService &
+  WorkspaceCaptureObservationRepoService &
+  WorkspaceCaptureDeletionRepoService &
+  WorkspaceCaptureRecoveryRepoService;
+const CaptureLedger: Effect.Effect<
+  CaptureLedger,
+  never,
+  | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
+  | WorkspaceCaptureDeletionRepo
+  | WorkspaceCaptureRecoveryRepo
+> = Effect.gen(function* () {
+  return {
+    ...(yield* WorkspaceCaptureDrainRepo),
+    ...(yield* WorkspaceCaptureObservationRepo),
+    ...(yield* WorkspaceCaptureDeletionRepo),
+    ...(yield* WorkspaceCaptureRecoveryRepo),
+  };
+});
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -179,12 +212,26 @@ describe.skipIf(DATABASE_URL === undefined)(
             Effect.succeed(attemptSnapshotRow({ resolvedSpecPayload: spec })),
           getAttemptById: () => Effect.succeed(undefined),
         }),
-        Layer.mock(WorkspaceBuildJobRepo, { getLatestJobByRunId: () => Effect.succeed(undefined) }),
-        Layer.mock(WorkspaceRuntimeInstanceRepo, {
-          getRuntimeInstanceByRunId: () => Effect.succeed(instance),
-          markStopRequested: () => Effect.void,
-        }),
-        WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+        Layer.mergeAll(
+          Layer.mock(WorkspaceBuildJobRepo, {
+            getLatestJobByRunId: () => Effect.succeed(undefined),
+          }),
+          Layer.mock(WorkspaceBuildJobStateRepo, {}),
+        ),
+        Layer.mergeAll(
+          Layer.mock(WorkspaceRuntimeInstanceRepo, {
+            getRuntimeInstanceByRunId: () => Effect.succeed(instance),
+            markStopRequested: () => Effect.void,
+          }),
+          Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+          Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+        ),
+        Layer.mergeAll(
+          WorkspaceCaptureDrainRepoLayer.layer,
+          WorkspaceCaptureObservationRepoLayer.layer,
+          WorkspaceCaptureDeletionRepoLayer.layer,
+          WorkspaceCaptureRecoveryRepoLayer.layer,
+        ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         Layer.succeed(SealantRuntime, fakeService<SealantRuntimeService>({ connect })),
         // A stop asks nothing of the daemon; it only lets its pooled connections go.
         Layer.mock(DaemonConnections, { evict: () => Effect.void }),
@@ -194,10 +241,10 @@ describe.skipIf(DATABASE_URL === undefined)(
       );
       const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof layer>>) =>
         Effect.runPromise(effect.pipe(Effect.provide(layer)));
-      const drains = <A, E>(use: (repo: WorkspaceCaptureDrainRepoService) => Effect.Effect<A, E>) =>
+      const drains = <A, E>(use: (repo: CaptureLedger) => Effect.Effect<A, E>) =>
         run(
           Effect.gen(function* () {
-            return yield* use(yield* WorkspaceCaptureDrainRepo);
+            return yield* use(yield* CaptureLedger);
           }),
         );
       return { runId, workspaceId: workspace.id, run, drains, calls };

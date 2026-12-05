@@ -6,14 +6,17 @@ import {
   credentialCipherLayer,
 } from "@sealant/credentials";
 import {
-  BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   boatTunnelRepoLayer,
   makeSealantDBLayer,
   SealantDB,
   user,
   workspaceAttempts,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunLaunchRepo,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import {
@@ -75,7 +78,7 @@ const requireRecord = (record: BoatTunnelReservation | undefined) => {
 interface TestContext {
   owner: BoatTunnelCredentialsOwner["Service"];
   repo: BoatTunnelRepo["Service"];
-  runs: BoatRunRepo["Service"];
+  launches: BoatRunLaunchRepo["Service"];
   cipher: CredentialCipher["Service"];
   db: SealantDB["Service"];
   seed: (host?: string, deployment?: string) => Promise<BoatTunnelBinding>;
@@ -92,14 +95,21 @@ const test = async (run: (context: TestContext) => Promise<void>) => {
     );
     const Test = boatTunnelCredentialsLayerNoDeps.pipe(
       Layer.provideMerge(boatTunnelRepoLayer),
-      Layer.provideMerge(BoatRunRepoLive),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          BoatRunRepoLayer.layer,
+          BoatRunCreateRepoLayer.layer,
+          BoatRunLaunchRepoLayer.layer,
+          BoatRunDeletionRepoLayer.layer,
+        ),
+      ),
       Layer.provideMerge(Infra),
     );
     await execute(
       Effect.gen(function* () {
         const owner = yield* BoatTunnelCredentialsOwner;
         const repo = yield* BoatTunnelRepo;
-        const runs = yield* BoatRunRepo;
+        const launches = yield* BoatRunLaunchRepo;
         const cipher = yield* CredentialCipher;
         const db = yield* SealantDB;
         const userId = `usr_${randomUUID()}`;
@@ -132,7 +142,9 @@ const test = async (run: (context: TestContext) => Promise<void>) => {
           );
         const occupy = (host: string, ports: readonly number[]) =>
           execute(occupyBoatTunnelPorts(db, { gatewayHostId: host, ownerUserId: userId, ports }));
-        yield* Effect.promise(() => run({ owner, repo, runs, cipher, db, seed, occupy, reopen }));
+        yield* Effect.promise(() =>
+          run({ owner, repo, launches, cipher, db, seed, occupy, reopen }),
+        );
       }).pipe(Effect.provide(Test)),
     );
   });
@@ -190,7 +202,7 @@ describe("WireGuard key boundary", () => {
 
 describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
   it("freezes setup on legacy reservations and rejects every changed network field without releasing custody", () =>
-    test(async ({ seed, owner, repo, runs, db }) => {
+    test(async ({ seed, owner, repo, launches, db }) => {
       const binding = await seed();
       await execute(owner.prepare(binding));
       const before = requireRecord(await execute(repo.get(binding.target.runId)));
@@ -200,7 +212,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
         "execution-unavailable",
       );
       await execute(
-        runs.stage(binding.target.runId, {
+        launches.stage(binding.target.runId, {
           epoch: network.epoch,
           operationId: network.operationId,
           digest: "a".repeat(64),
@@ -235,7 +247,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
         );
     }));
   it("serializes active host mutations and fences later dispatch on close", () =>
-    test(async ({ seed, owner, repo, runs }) => {
+    test(async ({ seed, owner, repo, launches }) => {
       const binding = await seed();
       await execute(owner.prepare(binding));
       const admission = {
@@ -245,7 +257,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat tunnel custody", () => {
         docker: false,
         sealedLaunch: "sealed",
       };
-      await execute(runs.stage(binding.target.runId, admission));
+      await execute(launches.stage(binding.target.runId, admission));
       const network = {
         epoch: admission.epoch,
         operationId: admission.operationId,

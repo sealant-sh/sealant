@@ -125,6 +125,8 @@ const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Laye
       ),
     ),
   );
+  // Merged, not only provided: `otlp` installs the OTLP logger (and the tracer `sampling` wraps)
+  // as references, and the program's own fibers must log through it. `provide` would drop it.
   return Layer.mergeAll(sampling, errors).pipe(Layer.provideMerge(otlp));
 };
 

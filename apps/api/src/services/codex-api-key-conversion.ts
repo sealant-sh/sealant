@@ -6,7 +6,12 @@ import {
   placedLoginOf,
   sha256Hex,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, CredentialPlacementRepo, type ConnectedAccount } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  CredentialPlacementRepo,
+  type ConnectedAccount,
+  ConnectedAccountSyncRepo,
+} from "@sealant/db";
 import { sealPlacedLogin } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 
@@ -28,7 +33,7 @@ for the next start.
 const convertOne = (account: ConnectedAccount) =>
   Effect.gen(function* () {
     const cipher = yield* CredentialCipher;
-    const accounts = yield* ConnectedAccountRepo;
+    const accounts = yield* ConnectedAccountSyncRepo;
     const stored = parseCodexCredentialPayload(
       JSON.parse(yield* cipher.decrypt(account.encryptedPayload)),
     );
@@ -99,7 +104,7 @@ export const convertLegacyCodexApiKeys = Effect.gen(function* () {
 export const CodexApiKeyConversionLive: Layer.Layer<
   never,
   never,
-  ConnectedAccountRepo | CredentialPlacementRepo | CredentialCipher
+  ConnectedAccountRepo | ConnectedAccountSyncRepo | CredentialPlacementRepo | CredentialCipher
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     if ((env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "") return;

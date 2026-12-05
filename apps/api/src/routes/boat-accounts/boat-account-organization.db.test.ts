@@ -12,17 +12,31 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
-  BoatRunRepoLive,
   type DB,
   makeSealantDBs,
   schema,
   SealantDB,
   user,
   workspaceAttempts,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatRunRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import { seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -107,12 +121,35 @@ describe.skipIf(DATABASE_URL === undefined)(
       boat.sandboxes.clear();
     });
 
-    type Services = BoatAccountRepo | BoatKeyProofRepo | BoatRunRepo | CredentialCipher | SealantDB;
+    type Services =
+      | BoatAccountRepo
+      | BoatAccountRemovalRepo
+      | BoatWalletRepo
+      | BoatObjectWalletRepo
+      | BoatInstallRepo
+      | BoatKeyProofRepo
+      | BoatRunRepo
+      | BoatRunCreateRepo
+      | BoatRunLaunchRepo
+      | BoatRunDeletionRepo
+      | CredentialCipher
+      | SealantDB;
     const run = <A, E>(effect: Effect.Effect<A, E, Services>) =>
       Effect.runPromise(
         effect.pipe(
           Effect.provide(
-            Layer.mergeAll(BoatAccountRepoLive, BoatKeyProofRepoLive, BoatRunRepoLive).pipe(
+            Layer.mergeAll(
+              BoatAccountRepoLayer.layer,
+              BoatAccountRemovalRepoLayer.layer,
+              BoatWalletRepoLayer.layer,
+              BoatObjectWalletRepoLayer.layer,
+              BoatInstallRepoLayer.layer,
+              BoatKeyProofRepoLive,
+              BoatRunRepoLayer.layer,
+              BoatRunCreateRepoLayer.layer,
+              BoatRunLaunchRepoLayer.layer,
+              BoatRunDeletionRepoLayer.layer,
+            ).pipe(
               Layer.provideMerge(Layer.succeed(SealantDB, db)),
               Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
             ),
@@ -219,7 +256,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     };
     const reportLaunch = () =>
       run(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.reportLaunch({
             worker: `worker-${randomUUID()}`,
             launches: true,
@@ -316,18 +353,35 @@ describe.skipIf(DATABASE_URL === undefined)(
     it("refuses a workspace in the install's own account while its worker reports it cannot launch there, naming account.read", () =>
       withWorkspaceJobTestDatabase(DATABASE_URL ?? "", async (url) => {
         const own = await databases.open(url);
-        const inOwn = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo | SealantDB>) =>
+        const inOwn = <A, E>(
+          effect: Effect.Effect<
+            A,
+            E,
+            | BoatAccountRepo
+            | BoatAccountRemovalRepo
+            | BoatWalletRepo
+            | BoatObjectWalletRepo
+            | BoatInstallRepo
+            | SealantDB
+          >,
+        ) =>
           Effect.runPromise(
             effect.pipe(
               Effect.provide(
-                BoatAccountRepoLive.pipe(Layer.provideMerge(Layer.succeed(SealantDB, own))),
+                Layer.mergeAll(
+                  BoatAccountRepoLayer.layer,
+                  BoatAccountRemovalRepoLayer.layer,
+                  BoatWalletRepoLayer.layer,
+                  BoatObjectWalletRepoLayer.layer,
+                  BoatInstallRepoLayer.layer,
+                ).pipe(Layer.provideMerge(Layer.succeed(SealantDB, own))),
               ),
               Effect.provideService(availability.BoatConfigured, true),
             ),
           );
         // What a worker with the install's key reports while sealant has not seen its wallet.
         await inOwn(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatInstallRepo, (repo) =>
             repo.reportLaunch({
               worker: `worker-${randomUUID()}`,
               launches: true,
@@ -365,7 +419,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(boat.heldIn("team_acme").snapshots).toEqual([imageName(image)]);
       expect(
         await run(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.imagesElsewhere({ accountId: id })),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere({ accountId: id })),
         ),
       ).toEqual([{ publicationId: image, name: imageName(image), wallet: "team_acme" }]);
       // New workspaces are not refused, and every later request names the new wallet.
@@ -408,7 +462,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       ).toMatchObject({ organization: "team_zeta" });
       expect(await stored(id)).toMatchObject({ organization: "team_zeta", keyRevision: 2 });
       const wallets = await run(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatObjectWalletRepo, (repo) =>
           Effect.all([
             repo.objectWallet({ accountId: id }, { run: live.runId }),
             repo.objectWallet({ accountId: id }, { publication: building }),
@@ -514,7 +568,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(await stored(id)).toMatchObject({ organization: "team_acme", keyKind: "personal" });
       expect(
         await run(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatObjectWalletRepo, (repo) =>
             repo.objectWallet({ accountId: id }, { publication: image }),
           ),
         ),
@@ -538,20 +592,22 @@ describe.skipIf(DATABASE_URL === undefined)(
       await reportLaunch();
       await run(availability.requireBoatAccount({ runtime: { boatAccountId: id } }, "boat"));
       // It gates no rotation: a rotation reads only what Boat may still hold.
-      expect(await run(Effect.flatMap(BoatAccountRepo, (repo) => repo.heldImages(id)))).toEqual([]);
+      expect(
+        await run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.heldImages(id))),
+      ).toEqual([]);
       expect(await run(routes.rotateBoatAccountKey(id, { apiKey: ACCOUNT_KEY }))).toMatchObject({
         unreachable: { savedImages: [imageName(lost)] },
       });
       // Never something to remove: not elsewhere, and it does not hold the account's removal.
       expect(
         await run(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.imagesElsewhere({ accountId: id })),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere({ accountId: id })),
         ),
       ).toEqual([]);
       expect(await run(routes.removeBoatAccount(id))).toMatchObject({ state: "removing" });
-      expect(await run(Effect.flatMap(BoatAccountRepo, (repo) => repo.finishRemoval(id)))).toBe(
-        "removed",
-      );
+      expect(
+        await run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.finishRemoval(id))),
+      ).toBe("removed");
     });
 
     it("refuses a rotation to a key that cannot see an image where it was made, and records nothing removed", async () => {
@@ -562,9 +618,9 @@ describe.skipIf(DATABASE_URL === undefined)(
       await run(routes.setBoatAccountOrganization(id, { organization: "personal" }));
       const refused = await refusal(routes.rotateBoatAccountKey(id, { apiKey: OTHER_KEY }));
       expect(refused).toMatchObject({ code: "boat-key-cannot-see", unseen: 1 });
-      expect(await run(Effect.flatMap(BoatAccountRepo, (repo) => repo.heldImages(id)))).toEqual([
-        { name: imageName(image), wallet: "team_acme" },
-      ]);
+      expect(
+        await run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.heldImages(id))),
+      ).toEqual([{ name: imageName(image), wallet: "team_acme" }]);
       expect(boat.heldIn("team_acme").snapshots).toEqual([imageName(image)]);
       // The same person's key is read in the image's own wallet, and sees it.
       boat.account = { ...boat.account };

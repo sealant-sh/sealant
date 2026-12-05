@@ -11,9 +11,15 @@ import {
   executorOriginFromStored,
   SealantDB,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   type DB,
   type WorkspaceCaptureDrain,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { z } from "zod";
@@ -179,9 +185,12 @@ export interface DatabaseCaptureDrainLedgerOptions {
 export const databaseCaptureDrainLedger = (
   options: DatabaseCaptureDrainLedgerOptions,
 ): CaptureDrainLedger => {
-  const layer = WorkspaceCaptureDrainRepoLive.pipe(
-    Layer.provide(Layer.succeed(SealantDB, options.db)),
-  );
+  const layer = Layer.mergeAll(
+    WorkspaceCaptureDrainRepoLayer.layer,
+    WorkspaceCaptureObservationRepoLayer.layer,
+    WorkspaceCaptureDeletionRepoLayer.layer,
+    WorkspaceCaptureRecoveryRepoLayer.layer,
+  ).pipe(Layer.provide(Layer.succeed(SealantDB, options.db)));
   return captureDrainLedgerFromRepo(
     {
       owner: options.owner,
@@ -207,7 +216,16 @@ export const captureDrainLedgerFromRepo = (
     readonly leaseMs: number;
     readonly deletionHoldMs?: number;
   },
-  run: <A, E>(effect: Effect.Effect<A, E, WorkspaceCaptureDrainRepo>) => Effect.Effect<A, E>,
+  run: <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      | WorkspaceCaptureDrainRepo
+      | WorkspaceCaptureObservationRepo
+      | WorkspaceCaptureDeletionRepo
+      | WorkspaceCaptureRecoveryRepo
+    >,
+  ) => Effect.Effect<A, E>,
 ): CaptureDrainLedger => ({
   claim: (runId) =>
     run(
@@ -287,7 +305,7 @@ export const captureDrainLedgerFromRepo = (
   openObservation: (runId, ttlMs) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureObservationRepo;
         const token = randomUUID();
         const opened = yield* repo.openObservation({ runId, token, ttlMs });
         if ("refused" in opened) {
@@ -312,7 +330,7 @@ export const captureDrainLedgerFromRepo = (
   closeObservation: (runId, fence) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureObservationRepo;
         yield* repo.closeObservation({ runId, token: fence.token });
       }),
     ).pipe(
@@ -327,7 +345,7 @@ export const captureDrainLedgerFromRepo = (
   endObservation: (runId, fence) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureObservationRepo;
         yield* repo.endObservation({ runId, token: fence.token });
       }),
     ).pipe(
@@ -342,7 +360,7 @@ export const captureDrainLedgerFromRepo = (
   recordStatus: (runId, status, atMs, fence) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureObservationRepo;
         yield* repo.recordStatus({
           runId,
           status: storedCaptureStatus(status),
@@ -363,7 +381,7 @@ export const captureDrainLedgerFromRepo = (
   authorizeDeletion: (runId, evidenceVersion, recovery) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         const token = randomUUID();
         const outcome = yield* repo.authorizeDeletion({
           runId,
@@ -388,7 +406,7 @@ export const captureDrainLedgerFromRepo = (
   confirmDeletion: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         return yield* repo.confirmDeletion({
           runId,
           token: ticket.token,
@@ -407,7 +425,7 @@ export const captureDrainLedgerFromRepo = (
   issueDeletion: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         return yield* repo.issueDeletion({
           runId,
           token: ticket.token,
@@ -426,7 +444,7 @@ export const captureDrainLedgerFromRepo = (
   reconcileIssuedDeletion: (runId, runtime, fenceMs, reauthorizedVersion) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         const token = randomUUID();
         const outcome = yield* repo.reconcileIssuedDeletion({
           runId,
@@ -452,7 +470,7 @@ export const captureDrainLedgerFromRepo = (
   completeDeletion: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         const held = yield* repo.completeDeletion({ runId, token: ticket.token });
         if (!held) {
           yield* Effect.logError(
@@ -472,7 +490,7 @@ export const captureDrainLedgerFromRepo = (
   releaseDeletion: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         yield* repo.releaseDeletion({ runId, token: ticket.token });
       }),
     ).pipe(
@@ -487,7 +505,7 @@ export const captureDrainLedgerFromRepo = (
   lapseIssuedDeletion: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureDeletionRepo;
         yield* repo.lapseIssuedDeletion({ runId, token: ticket.token });
       }),
     ).pipe(
@@ -502,7 +520,7 @@ export const captureDrainLedgerFromRepo = (
   claimRecovery: (runId, leaseMs) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureRecoveryRepo;
         const token = randomUUID();
         const claimed = yield* repo.claimRecovery({ runId, token, leaseMs });
         return claimed ? { token } : undefined;
@@ -519,7 +537,7 @@ export const captureDrainLedgerFromRepo = (
   releaseRecovery: (runId, ticket) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureRecoveryRepo;
         yield* repo.releaseRecovery({ runId, token: ticket.token });
       }),
     ).pipe(
@@ -534,7 +552,7 @@ export const captureDrainLedgerFromRepo = (
   admitRecovery: (runId, recovery) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureRecoveryRepo;
         return yield* repo.admitRecovery({ runId, recoveryToken: recovery.token });
       }),
     ).pipe(
@@ -549,7 +567,7 @@ export const captureDrainLedgerFromRepo = (
   markRetained: (runId, reason) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureRecoveryRepo;
         yield* repo.markRetained({ runId, reason });
         return true;
       }),
@@ -565,7 +583,7 @@ export const captureDrainLedgerFromRepo = (
   observe: (runId, observation) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* WorkspaceCaptureDrainRepo;
+        const repo = yield* WorkspaceCaptureObservationRepo;
         yield* repo.recordObservation({
           runId,
           state: observation.state,

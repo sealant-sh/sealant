@@ -15,11 +15,8 @@ import { Effect, Fiber, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { InferenceEngineError, type InferenceEngineTurn } from "./claude-engine.js";
-import {
-  CodexInferenceEngine,
-  codexEngineLayer,
-  type CodexInferenceStartInput,
-} from "./codex-engine.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+import { codexEngineFor } from "./engines.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";
 import { exchangeRedaction } from "./support.js";
 
@@ -61,7 +58,7 @@ const start = (
       });
     }).pipe(
       Effect.provide(
-        codexEngineLayer({
+        codexEngineFor({
           command: [process.execPath, fixturePath, `--fake-mode=${mode}`],
           ...(options?.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
         }),
@@ -241,7 +238,7 @@ describe("codex engine interruption", () => {
         );
       }).pipe(
         Effect.provide(
-          codexEngineLayer({
+          codexEngineFor({
             command: [process.execPath, fixturePath, "--fake-mode=hang"],
             timeoutMs: 60_000,
           }),
@@ -268,7 +265,7 @@ describe("codex engine on a key with an endpoint", () => {
             redact: exchangeRedaction([placeholder]),
             prompt: "say hello",
           });
-        }).pipe(Effect.provide(codexEngineLayer({ timeoutMs: 60_000 }))),
+        }).pipe(Effect.provide(codexEngineFor({ timeoutMs: 60_000 }))),
       );
 
       expect(turn.turn).toMatchObject({ type: "done", text: "answered by the gateway" });

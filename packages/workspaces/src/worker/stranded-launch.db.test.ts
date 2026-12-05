@@ -18,10 +18,20 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   workspaceRuntimeInstances,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -64,8 +74,13 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
 
   const repos = () =>
     Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
       WorkspaceAttemptRepoLive,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
 
@@ -73,7 +88,14 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     effect: Effect.Effect<
       A,
       E,
-      WorkspaceRuntimeInstanceRepo | WorkspaceCaptureDrainRepo | WorkspaceAttemptRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceRuntimeLaunchRepo
+      | WorkspaceRuntimeRemainsRepo
+      | WorkspaceCaptureDrainRepo
+      | WorkspaceCaptureObservationRepo
+      | WorkspaceCaptureDeletionRepo
+      | WorkspaceCaptureRecoveryRepo
+      | WorkspaceAttemptRepo
     >,
   ) => Effect.runPromise(effect.pipe(Effect.provide(repos())));
 
@@ -197,11 +219,13 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     const state = await run(
       Effect.gen(function* () {
         const instances = yield* WorkspaceRuntimeInstanceRepo;
-        const drains = yield* WorkspaceCaptureDrainRepo;
+        const launches = yield* WorkspaceRuntimeLaunchRepo;
+        const remains = yield* WorkspaceRuntimeRemainsRepo;
+        const drains = yield* WorkspaceCaptureRecoveryRepo;
         return {
           rows: yield* instances.listRuntimeInstancesByRunIds([lost, ended, live, legacy]),
-          retainedLaunches: (yield* instances.listRetainedLaunches()).map((row) => row.runId),
-          candidates: (yield* instances.listPreservationCandidates()).map((row) => row.runId),
+          retainedLaunches: (yield* launches.listRetainedLaunches()).map((row) => row.runId),
+          candidates: (yield* remains.listPreservationCandidates()).map((row) => row.runId),
           recoveryDue: (yield* drains.listRetainedDue({ limit: 1000 })).map((row) => row.runId),
         };
       }),
@@ -240,7 +264,8 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     const late = await run(
       Effect.gen(function* () {
         const instances = yield* WorkspaceRuntimeInstanceRepo;
-        const renewed = yield* instances.renewLaunchLease({
+        const instancesWorkspaceRuntimeLaunch = yield* WorkspaceRuntimeLaunchRepo;
+        const renewed = yield* instancesWorkspaceRuntimeLaunch.renewLaunchLease({
           runId,
           owner: "stalled",
           leaseMs: 60_000,
@@ -276,12 +301,16 @@ describe.skipIf(DATABASE_URL === undefined)("stranded launches (Postgres)", () =
     const outcome = await run(
       Effect.gen(function* () {
         const instances = yield* WorkspaceRuntimeInstanceRepo;
-        const preempted = yield* instances.preemptLaunch({
+        const instancesWorkspaceRuntimeLaunch = yield* WorkspaceRuntimeLaunchRepo;
+        const preempted = yield* instancesWorkspaceRuntimeLaunch.preemptLaunch({
           runId,
           errorMessage: "preservation start reached",
         });
-        const again = yield* instances.preemptLaunch({ runId, errorMessage: "twice" });
-        const renewed = yield* instances.renewLaunchLease({
+        const again = yield* instancesWorkspaceRuntimeLaunch.preemptLaunch({
+          runId,
+          errorMessage: "twice",
+        });
+        const renewed = yield* instancesWorkspaceRuntimeLaunch.renewLaunchLease({
           runId,
           owner: "live-worker",
           leaseMs: 60_000,

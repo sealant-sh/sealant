@@ -176,14 +176,31 @@ export {
 } from "./capture-evidence-order.js";
 
 export {
-  WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCaptureDrainRepoUnexpectedError,
   type WorkspaceCaptureDrainProgress,
   type WorkspaceCaptureDrainRepoError,
-  type WorkspaceCaptureDrainRepoService,
   type WorkspaceCaptureDrainSchedule,
-} from "./repositories/workspace-capture-drains.js";
+} from "./repositories/workspace-capture-drains/shared.js";
+export {
+  WorkspaceCaptureDrainRepo,
+  type WorkspaceCaptureDrainRepoService,
+} from "./repositories/workspace-capture-drains/drain/service.js";
+export * as WorkspaceCaptureDrainRepoLayer from "./repositories/workspace-capture-drains/drain/layer.js";
+export {
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+} from "./repositories/workspace-capture-drains/observation/service.js";
+export * as WorkspaceCaptureObservationRepoLayer from "./repositories/workspace-capture-drains/observation/layer.js";
+export {
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+} from "./repositories/workspace-capture-drains/deletion/service.js";
+export * as WorkspaceCaptureDeletionRepoLayer from "./repositories/workspace-capture-drains/deletion/layer.js";
+export {
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+} from "./repositories/workspace-capture-drains/recovery/service.js";
+export * as WorkspaceCaptureRecoveryRepoLayer from "./repositories/workspace-capture-drains/recovery/layer.js";
 
 export {
   DEFAULT_UNOWNED_LAUNCH_GRACE_MS,
@@ -191,26 +208,35 @@ export {
   LAUNCH_LOST_ERROR_CODE,
   LAUNCH_RETAINED_ERROR_CODE,
   RUNTIME_EXITED_ERROR_CODE,
-  WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoInvariantError,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceRuntimeInstanceRepoUnexpectedError,
-  createWorkspaceRuntimeInstanceRepository,
   type HostVmBaseImageReference,
   type HostVmDiskRecord,
   type MarkWorkspaceRuntimeInstanceExitedInput,
   type WorkspaceRuntimeInstanceRepoError,
-  type WorkspaceRuntimeInstanceRepoService,
-  type WorkspaceRuntimeInstanceRepository,
   type UpsertWorkspaceRuntimeInstanceInput,
-} from "./repositories/workspace-runtime-instances.js";
+} from "./repositories/workspace-runtime-instances/shared.js";
+export {
+  WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+} from "./repositories/workspace-runtime-instances/instance/service.js";
+export * as WorkspaceRuntimeInstanceRepoLayer from "./repositories/workspace-runtime-instances/instance/layer.js";
+export {
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+} from "./repositories/workspace-runtime-instances/launch/service.js";
+export * as WorkspaceRuntimeLaunchRepoLayer from "./repositories/workspace-runtime-instances/launch/layer.js";
+export {
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
+} from "./repositories/workspace-runtime-instances/remains/service.js";
+export * as WorkspaceRuntimeRemainsRepoLayer from "./repositories/workspace-runtime-instances/remains/layer.js";
 
 export {
   WorkspaceCredentialHomeBusyError,
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoError,
   WorkspaceCredentialHomeRepoLive,
-  makeWorkspaceCredentialHomeRepoLayer,
   type WorkspaceCredentialHomeOutcome,
   type WorkspaceCredentialHomeRepoService,
 } from "./repositories/workspace-credential-homes.js";
@@ -235,11 +261,8 @@ export {
 } from "./repositories/workspace-attempts.js";
 
 export {
-  WorkspaceBuildJobRepo,
   WorkspaceBuildJobRepoInvariantError,
-  WorkspaceBuildJobRepoLive,
   WorkspaceBuildJobRepoUnexpectedError,
-  createWorkspaceBuildJobRepository,
   type ClaimWorkspaceBuildJobByIdInput,
   type ClaimNextWorkspaceBuildJobInput,
   type EnqueueWorkspaceBuildJobInput,
@@ -250,9 +273,17 @@ export {
   type WorkspaceBuildJobClaim,
   type PublishedWorkspaceImage,
   type WorkspaceBuildJobRepoError,
+} from "./repositories/workspace-build-jobs/shared.js";
+export {
+  WorkspaceBuildJobRepo,
   type WorkspaceBuildJobRepoService,
-  type WorkspaceBuildJobRepository,
-} from "./repositories/workspace-build-jobs.js";
+} from "./repositories/workspace-build-jobs/job/service.js";
+export * as WorkspaceBuildJobRepoLayer from "./repositories/workspace-build-jobs/job/layer.js";
+export {
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+} from "./repositories/workspace-build-jobs/state/service.js";
+export * as WorkspaceBuildJobStateRepoLayer from "./repositories/workspace-build-jobs/state/layer.js";
 
 export {
   SshKeyRepo,
@@ -299,32 +330,41 @@ export {
 } from "./repositories/resource-domains.js";
 export {
   parseSubnetPool,
-  ResourceInstanceRepo,
   ResourceInstanceRepoError,
-  ResourceInstanceRepoLive,
   resourceInstanceSpecDigest,
   type LinkedExecutor,
   type NetworkAllocation,
   type ResourceInstanceDesire,
   type ResourceInstanceRecord,
-  type ResourceInstanceRepoService,
   type ResourceInstanceUpCause,
   type ResourceInstanceUpOutcome,
   type ResourceWorkspaceLink,
   type ResourceWorkspaceLinkOutcome,
   type SubnetPool,
-} from "./repositories/resource-instances.js";
+} from "./repositories/resource-instances/shared.js";
+export {
+  ResourceInstanceRepo,
+  type ResourceInstanceRepoService,
+} from "./repositories/resource-instances/instance/service.js";
+export * as ResourceInstanceRepoLayer from "./repositories/resource-instances/instance/layer.js";
+export {
+  ResourceLinkRepo,
+  type ResourceLinkRepoService,
+} from "./repositories/resource-instances/link/service.js";
+export * as ResourceLinkRepoLayer from "./repositories/resource-instances/link/layer.js";
+export {
+  ResourceNetworkRepo,
+  type ResourceNetworkRepoService,
+} from "./repositories/resource-instances/network/service.js";
+export * as ResourceNetworkRepoLayer from "./repositories/resource-instances/network/layer.js";
 
 export {
-  ConnectedAccountRepo,
   ConnectedAccountRepoInvariantError,
-  ConnectedAccountRepoLive,
   ConnectedAccountRepoUnexpectedError,
   connectedAccountRepoErrorSchema,
   type ArchiveConnectedAccountInput,
   type ClearProfileConnectedAccountBindingInput,
   type ConnectedAccountRepoError,
-  type ConnectedAccountRepoService,
   type ConnectedAccountWithDefault,
   type CreateConnectedAccountInput,
   type GetConnectedAccountByOwnerProviderNameInput,
@@ -333,7 +373,22 @@ export {
   type RestoreConnectedAccountInput,
   type SetProfileConnectedAccountBindingInput,
   type UpdateConnectedAccountSyncStateInput,
-} from "./repositories/connected-accounts.js";
+} from "./repositories/connected-accounts/shared.js";
+export {
+  ConnectedAccountRepo,
+  type ConnectedAccountRepoService,
+} from "./repositories/connected-accounts/account/service.js";
+export * as ConnectedAccountRepoLayer from "./repositories/connected-accounts/account/layer.js";
+export {
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+} from "./repositories/connected-accounts/sync/service.js";
+export * as ConnectedAccountSyncRepoLayer from "./repositories/connected-accounts/sync/layer.js";
+export {
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+} from "./repositories/connected-accounts/binding/service.js";
+export * as ConnectedAccountBindingRepoLayer from "./repositories/connected-accounts/binding/layer.js";
 
 export {
   RunExecDispatchRepo,
@@ -582,19 +637,29 @@ export {
 export * from "./credential-placements.js";
 export * from "./repositories/workspace-credential-placements.js";
 
-export type { ResourceInstanceAllocation } from "./repositories/resource-instances.js";
+export type { ResourceInstanceAllocation } from "./repositories/resource-instances/shared.js";
 export {
-  NativePublicationRepo,
-  NativePublicationRepoLive,
   NativeCatalogStoreError,
-  type NativePublicationRepoService,
   type NativeRetentionPolicy,
   type NativeStartableWorkspace,
-} from "./repositories/native-publications.js";
+} from "./repositories/native-publications/shared.js";
+export {
+  NativePublicationRepo,
+  type NativePublicationRepoService,
+} from "./repositories/native-publications/publication/service.js";
+export * as NativePublicationRepoLayer from "./repositories/native-publications/publication/layer.js";
+export {
+  NativePublicationConsumerRepo,
+  type NativePublicationConsumerRepoService,
+} from "./repositories/native-publications/consumer/service.js";
+export * as NativePublicationConsumerRepoLayer from "./repositories/native-publications/consumer/layer.js";
+export {
+  NativePublicationRetentionRepo,
+  type NativePublicationRetentionRepoService,
+} from "./repositories/native-publications/retention/service.js";
+export * as NativePublicationRetentionRepoLayer from "./repositories/native-publications/retention/layer.js";
 
 export {
-  BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatAccountStoreError,
   boatAccountBuilderOwner,
   boatAccountDeploymentId,
@@ -607,17 +672,53 @@ export {
   type BoatWalletOwner,
   type BoatWalletResolution,
   type BoatAccountRemovalRequest,
-  type BoatAccountRepoService,
   type BoatAccountSealedKey,
   type BoatLaunchReportRecord,
   type BoatKeyReportRecord,
-} from "./repositories/boat-accounts.js";
+} from "./repositories/boat-accounts/shared.js";
 export {
-  BoatRunRepo,
-  BoatRunRepoLive,
-  BoatRunStoreError,
-  type BoatRunRepoService,
-} from "./repositories/boat-runs.js";
+  BoatAccountRepo,
+  type BoatAccountRepoService,
+} from "./repositories/boat-accounts/account/service.js";
+export * as BoatAccountRepoLayer from "./repositories/boat-accounts/account/layer.js";
+export {
+  BoatAccountRemovalRepo,
+  type BoatAccountRemovalRepoService,
+} from "./repositories/boat-accounts/removal/service.js";
+export * as BoatAccountRemovalRepoLayer from "./repositories/boat-accounts/removal/layer.js";
+export {
+  BoatWalletRepo,
+  type BoatWalletRepoService,
+} from "./repositories/boat-accounts/wallet/service.js";
+export * as BoatWalletRepoLayer from "./repositories/boat-accounts/wallet/layer.js";
+export {
+  BoatObjectWalletRepo,
+  type BoatObjectWalletRepoService,
+} from "./repositories/boat-accounts/object-wallet/service.js";
+export * as BoatObjectWalletRepoLayer from "./repositories/boat-accounts/object-wallet/layer.js";
+export {
+  BoatInstallRepo,
+  type BoatInstallRepoService,
+} from "./repositories/boat-accounts/install/service.js";
+export * as BoatInstallRepoLayer from "./repositories/boat-accounts/install/layer.js";
+export { BoatRunStoreError } from "./repositories/boat-runs/shared.js";
+export { BoatRunRepo, type BoatRunRepoService } from "./repositories/boat-runs/run/service.js";
+export * as BoatRunRepoLayer from "./repositories/boat-runs/run/layer.js";
+export {
+  BoatRunCreateRepo,
+  type BoatRunCreateRepoService,
+} from "./repositories/boat-runs/create/service.js";
+export * as BoatRunCreateRepoLayer from "./repositories/boat-runs/create/layer.js";
+export {
+  BoatRunLaunchRepo,
+  type BoatRunLaunchRepoService,
+} from "./repositories/boat-runs/launch/service.js";
+export * as BoatRunLaunchRepoLayer from "./repositories/boat-runs/launch/layer.js";
+export {
+  BoatRunDeletionRepo,
+  type BoatRunDeletionRepoService,
+} from "./repositories/boat-runs/deletion/service.js";
+export * as BoatRunDeletionRepoLayer from "./repositories/boat-runs/deletion/layer.js";
 export {
   BoatTunnelRepo,
   BoatTunnelStoreError,

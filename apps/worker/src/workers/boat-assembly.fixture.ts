@@ -1,5 +1,5 @@
 /**
- * The worker's Boat assembly for a test: the worker's own Boat layer (`layerFor`), built over a
+ * The worker's Boat assembly for a test: the worker's own Boat layer (`layerNoDeps`), built over a
  * test database and cipher in a scope of its own, with `close` for the test's shutdown.
  */
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
@@ -10,8 +10,9 @@ import { WorkerCredentialCipher } from "../settings.js";
 import {
   type BoatAssembly,
   type BoatAssemblyInput,
+  BoatAssemblyInputs,
   BoatWorker,
-  layerFor,
+  layerNoDeps,
 } from "./boat-assembly.js";
 
 export interface AssembledBoat {
@@ -37,7 +38,10 @@ export const assembleBoatFor = async (
   );
   try {
     const built = await Effect.runPromise(
-      Layer.buildWithScope(layerFor(input).pipe(Layer.provide(services)), scope),
+      Layer.buildWithScope(
+        layerNoDeps.pipe(Layer.provide([services, Layer.succeed(BoatAssemblyInputs, input)])),
+        scope,
+      ),
     );
     return {
       boat: Option.getOrUndefined(Context.get(built, BoatWorker)),

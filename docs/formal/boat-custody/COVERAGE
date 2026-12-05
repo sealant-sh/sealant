@@ -4,7 +4,7 @@
 # `sync` is the commit the models were last confirmed to describe. A pull request that changes a
 # covered path also changes the models or moves `sync` (CI's drift guard, `pnpm verify formal`).
 # Move it only after reading every covered hunk since it against the models.
-sync 5e232f041fba40313fa38bbea16156a414ea15b9
+sync a70eb23ccb20831db951ee8ab55b58efb983a281
 
 path packages/workspaces/src/runtime/boat/vm.ts
 path packages/workspaces/src/runtime/boat/api.ts
@@ -14,10 +14,34 @@ path packages/workspaces/src/runtime/boat/convergence.ts
 path packages/workspaces/src/runtime/boat/adapter.ts
 path packages/workspaces/src/runtime/boat/key-proof.ts
 path packages/workspaces/src/runtime/boat/accounts.ts
-path packages/db/src/repositories/boat-runs.ts
+path packages/db/src/repositories/boat-runs/create/layer.ts
+path packages/db/src/repositories/boat-runs/create/service.ts
+path packages/db/src/repositories/boat-runs/deletion/layer.ts
+path packages/db/src/repositories/boat-runs/deletion/service.ts
+path packages/db/src/repositories/boat-runs/launch/layer.ts
+path packages/db/src/repositories/boat-runs/launch/service.ts
+path packages/db/src/repositories/boat-runs/run/layer.ts
+path packages/db/src/repositories/boat-runs/run/service.ts
+path packages/db/src/repositories/boat-runs/shared.ts
 path packages/db/src/repositories/boat-key-proofs.ts
-path packages/db/src/repositories/boat-accounts.ts
-path packages/db/src/repositories/workspace-runtime-instances.ts
+path packages/db/src/repositories/boat-accounts/account/layer.ts
+path packages/db/src/repositories/boat-accounts/account/service.ts
+path packages/db/src/repositories/boat-accounts/install/layer.ts
+path packages/db/src/repositories/boat-accounts/install/service.ts
+path packages/db/src/repositories/boat-accounts/object-wallet/layer.ts
+path packages/db/src/repositories/boat-accounts/object-wallet/service.ts
+path packages/db/src/repositories/boat-accounts/removal/layer.ts
+path packages/db/src/repositories/boat-accounts/removal/service.ts
+path packages/db/src/repositories/boat-accounts/shared.ts
+path packages/db/src/repositories/boat-accounts/wallet/layer.ts
+path packages/db/src/repositories/boat-accounts/wallet/service.ts
+path packages/db/src/repositories/workspace-runtime-instances/instance/layer.ts
+path packages/db/src/repositories/workspace-runtime-instances/instance/service.ts
+path packages/db/src/repositories/workspace-runtime-instances/launch/layer.ts
+path packages/db/src/repositories/workspace-runtime-instances/launch/service.ts
+path packages/db/src/repositories/workspace-runtime-instances/remains/layer.ts
+path packages/db/src/repositories/workspace-runtime-instances/remains/service.ts
+path packages/db/src/repositories/workspace-runtime-instances/shared.ts
 path packages/validators/src/workspaces/boat-run.ts
 path packages/workspaces/src/worker/process-workspace-build-job.ts
 path packages/workspaces/src/worker/process-workspace-stop.ts

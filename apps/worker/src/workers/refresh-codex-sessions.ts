@@ -29,7 +29,7 @@ import {
   removeCodexHome,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
   persistCodexAuthJsonIfNewer,
   type SealantTargetDerivationOptions,
@@ -273,7 +273,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
             if (persisted === "skipped-superseded") return "skipped" as const;
 
             if (result?.refusedForGood === true) {
-              const accounts = yield* ConnectedAccountRepo;
+              const accounts = yield* ConnectedAccountSyncRepo;
               yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
               yield* Effect.logWarning(
                 `${describe} refused: the provider refused the refresh for good — reconnect needed.`,
@@ -306,6 +306,7 @@ export interface RefreshCodexSessionCredentialsOptions {
 export const refreshCodexSessionCredentials = Effect.fn("sealant.credential.codex_refresh_sweep")(
   function* (options: RefreshCodexSessionCredentialsOptions) {
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
     const candidates = yield* accounts.listActiveByProviderKind({
       provider: "codex",
       kind: "auth-json",
@@ -322,7 +323,7 @@ export const refreshCodexSessionCredentials = Effect.fn("sealant.credential.code
       });
       if (outcome === "refreshed") refreshed += 1;
       if (outcome !== "skipped" && outcome !== "fresh") {
-        yield* accounts
+        yield* syncs
           .updateSyncState({
             id: account.id,
             metadataPatch: { lastRefreshOutcome: outcome },

@@ -33,6 +33,10 @@ import {
   type BoatAccountRecord,
   type BoatObjectRef,
   type BoatUnreachableObjects,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
 } from "@sealant/db";
 import type { NativeReopenReason } from "@sealant/validators";
 import {
@@ -86,7 +90,7 @@ const toWire = (
 
 /** What the account made that sealant cannot reach in any wallet its key can bill. */
 const unreachableOf = (account: BoatAccountRecord) =>
-  Effect.flatMap(BoatAccountRepo, (repo) => repo.unreachable({ accountId: account.id })).pipe(
+  Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.unreachable({ accountId: account.id })).pipe(
     Effect.mapError(internal("Failed to read the Boat account's objects.")),
   );
 
@@ -138,7 +142,7 @@ const installKeyWire = (
 const installUnreachable = Effect.gen(function* () {
   const deploymentId = yield* installDeployment;
   if (deploymentId === undefined) return undefined;
-  return yield* Effect.flatMap(BoatAccountRepo, (repo) =>
+  return yield* Effect.flatMap(BoatObjectWalletRepo, (repo) =>
     repo.unreachable({ install: { deploymentId } }),
   ).pipe(Effect.orElseSucceed(() => undefined));
 });
@@ -262,7 +266,7 @@ const acceptedKey = (
  * check tries again.
  */
 const reopenQuarantine = (deploymentId: string, reasons?: readonly NativeReopenReason[]) =>
-  Effect.flatMap(BoatAccountRepo, (repo) =>
+  Effect.flatMap(BoatInstallRepo, (repo) =>
     repo.reopenQuarantined({
       deploymentId,
       at: new Date(),
@@ -271,7 +275,7 @@ const reopenQuarantine = (deploymentId: string, reasons?: readonly NativeReopenR
   ).pipe(Effect.orElseSucceed(() => 0));
 
 /** The install's own deployment label, as the worker names its VMs and images with it. */
-const installDeployment = Effect.flatMap(BoatAccountRepo, (repo) =>
+const installDeployment = Effect.flatMap(BoatInstallRepo, (repo) =>
   repo.installDeployment(env.SEALANT_BOAT_DEPLOYMENT_ID),
 ).pipe(
   Effect.map((stored) => env.SEALANT_BOAT_DEPLOYMENT_ID ?? stored),
@@ -280,13 +284,13 @@ const installDeployment = Effect.flatMap(BoatAccountRepo, (repo) =>
 
 /** The key's last stored report, as stored (`undefined`: none). */
 const lastReport = (account: string) =>
-  Effect.flatMap(BoatAccountRepo, (repo) => repo.reports()).pipe(
+  Effect.flatMap(BoatInstallRepo, (repo) => repo.reports()).pipe(
     Effect.map((reports): unknown => reports.get(account)?.report),
     Effect.mapError(internal("Failed to read the Boat keys' reports.")),
   );
 
 const saveReport = (account: string, report: BoatKeyReport) =>
-  Effect.flatMap(BoatAccountRepo, (repo) =>
+  Effect.flatMap(BoatInstallRepo, (repo) =>
     repo.saveReport({ account, report, observedAt: new Date(report.observedAt) }),
   ).pipe(Effect.mapError(internal("Failed to store the Boat key's report.")));
 
@@ -357,10 +361,11 @@ export const listBoatAccounts = () =>
   Effect.gen(function* () {
     yield* requireBoatAccounts;
     const repo = yield* BoatAccountRepo;
+    const install = yield* BoatInstallRepo;
     const accounts = yield* repo
       .list()
       .pipe(Effect.mapError(internal("Failed to list Boat accounts.")));
-    const reports = yield* repo
+    const reports = yield* install
       .reports()
       .pipe(Effect.mapError(internal("Failed to read the Boat keys' reports.")));
     const reportOf = (account: string) => storedReport(reports.get(account)?.report);
@@ -393,7 +398,7 @@ export const getBoatInstallKey = () =>
   Effect.gen(function* () {
     yield* requireBoatAccounts;
     if ((yield* BoatDefaultKey)() === undefined) return yield* noInstallKey();
-    const reports = yield* (yield* BoatAccountRepo)
+    const reports = yield* (yield* BoatInstallRepo)
       .reports()
       .pipe(Effect.mapError(internal("Failed to read the Boat keys' reports.")));
     return installKeyWire(
@@ -570,7 +575,7 @@ export const checkBoatInstallKey = () =>
       });
     // The wallet the install's own key names on every request (`boat_install`: its setting once
     // applied, or what sealant observed); none while the worker has not resolved it.
-    const stored = yield* (yield* BoatAccountRepo)
+    const stored = yield* (yield* BoatWalletRepo)
       .installWallet()
       .pipe(Effect.mapError(internal("Failed to read the install's Boat wallet.")));
     const organization = stored?.organization ?? null;
@@ -633,7 +638,7 @@ const unseenBy = (
         );
         const found = seen.filter(([, answer]) => answer === "found");
         const record = (located: { readonly wallet: string | null } | "unreachable" | "gone") =>
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatObjectWalletRepo, (repo) =>
             repo.recordObjectWallet({ accountId: account.id }, ref, located),
           ).pipe(Effect.orElseSucceed(() => undefined));
         if (found.length === 1 && found[0] !== undefined) {
@@ -703,6 +708,8 @@ export const rotateBoatAccountKey = (boatAccountId: string, payload: RotateBoatA
     yield* requireBoatAccounts;
     if (boatAccountId === BOAT_DEFAULT_ACCOUNT_ID) return yield* environmentKey("rotate");
     const repo = yield* BoatAccountRepo;
+    const removals = yield* BoatAccountRemovalRepo;
+    const wallets = yield* BoatWalletRepo;
     const account = yield* repo
       .get(boatAccountId)
       .pipe(Effect.mapError(internal("Failed to read the Boat account.")));
@@ -735,7 +742,7 @@ export const rotateBoatAccountKey = (boatAccountId: string, payload: RotateBoatA
     // unless the new key is the same Boat account's.
     const unresolved = sameAccount
       ? 0
-      : yield* repo
+      : yield* removals
           .unresolvedCreates(boatAccountId)
           .pipe(Effect.mapError(internal("Failed to read the Boat account's runs.")));
     if (unresolved > 0)
@@ -744,10 +751,10 @@ export const rotateBoatAccountKey = (boatAccountId: string, payload: RotateBoatA
         liveRuns: unresolved,
         message: `Boat account ${boatAccountId} has ${String(unresolved)} launch${unresolved === 1 ? "" : "es"} whose VM Boat has not reported yet, which only the current key can find; nothing was changed. Try again once ${unresolved === 1 ? "it is" : "they are"} resolved.`,
       });
-    const sandboxes = yield* repo
+    const sandboxes = yield* removals
       .liveSandboxes(boatAccountId)
       .pipe(Effect.mapError(internal("Failed to read the Boat account's runs.")));
-    const images = yield* repo
+    const images = yield* removals
       .heldImages(boatAccountId)
       .pipe(Effect.mapError(internal("Failed to read the Boat account's images.")));
     const clients = yield* BoatKeyClients;
@@ -813,7 +820,7 @@ export const rotateBoatAccountKey = (boatAccountId: string, payload: RotateBoatA
     const pinned =
       pin === undefined
         ? rotated
-        : ((yield* repo
+        : ((yield* wallets
             .resolveWallets({ accountId: rotated.id }, { runs: [], images: [], proofs: [], pin })
             .pipe(
               Effect.flatMap(() => repo.get(rotated.id)),
@@ -850,7 +857,7 @@ export const removeBoatAccount = (boatAccountId: string) =>
         code: "boat-proof-running",
         message: leftovers,
       });
-    const request = yield* (yield* BoatAccountRepo)
+    const request = yield* (yield* BoatAccountRemovalRepo)
       .requestRemoval(boatAccountId)
       .pipe(
         Effect.mapError((error): BoatAccountNotFoundError | BoatAccountInternalServerError =>
@@ -879,7 +886,7 @@ export const removeBoatAccount = (boatAccountId: string) =>
         message: `Boat account ${boatAccountId} still has ${parts.join(" and ")}; stop its workspaces and try again.`,
       });
     }
-    const reports = yield* (yield* BoatAccountRepo)
+    const reports = yield* (yield* BoatInstallRepo)
       .reports()
       .pipe(Effect.orElseSucceed(() => new Map()));
     return toWire(request.account, storedReport(reports.get(request.account.id)?.report));
@@ -981,7 +988,7 @@ export const setBoatAccountOrganization = (
       });
     // Kept as Boat lists it: the organization's id, never a name another may take later.
     const organization = choice.id;
-    const repo = yield* BoatAccountRepo;
+    const repo = yield* BoatWalletRepo;
     if (organization === account.organization)
       return toWire(account, storedReport(previous), yield* unreachableOf(account));
     // The key under the new wallet: Boat accepts it there.

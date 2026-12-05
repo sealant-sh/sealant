@@ -8,7 +8,7 @@ import {
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo } from "@sealant/db";
+import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import { Effect } from "effect";
 
 /*
@@ -85,6 +85,7 @@ export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save
     }
 
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
     const account = yield* accounts.getById(input.connectedAccountId);
 
     if (account === undefined || account.archivedAt !== null) {
@@ -123,7 +124,7 @@ export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save
     const plaintextPayload = JSON.stringify({ tokenJson: input.observedTokenJson });
     const sealed = yield* input.credentialCipher.encrypt(plaintextPayload);
 
-    const replaced = yield* accounts.replacePayload({
+    const replaced = yield* syncs.replacePayload({
       id: account.id,
       expectedRevision: account.credentialRevision,
       kind: "antigravity-token",
@@ -140,7 +141,7 @@ export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save
       return "skipped-superseded" as const;
     }
 
-    yield* accounts.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
+    yield* syncs.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
 
     yield* Effect.logInfo(
       `${describe} synced: persisted refreshed OAuth token (expiresAt ${parsed.metadata.expiresAt ?? "none"}, previously ${storedExpiresAt ?? "none"}).`,

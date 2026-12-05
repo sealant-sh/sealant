@@ -28,7 +28,7 @@ import {
   resolveClaudeCodeExecutable,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
   persistClaudeCredentialsIfNewer,
   type SealantTargetDerivationOptions,
@@ -234,7 +234,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
             // A refused refresh clears the grant from the file (tested: "OAuth session expired and
             // could not be refreshed" leaves no access or refresh token). The login is over: say so.
             if (!claudeCredentialsCanRefresh(observed)) {
-              const accounts = yield* ConnectedAccountRepo;
+              const accounts = yield* ConnectedAccountSyncRepo;
               yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
               yield* Effect.logWarning(
                 `${describe} refused: the provider refused the refresh and the CLI cleared the login — reconnect needed.`,
@@ -286,6 +286,7 @@ export interface RefreshClaudeSessionCredentialsOptions {
 export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.claude_refresh_sweep")(
   function* (options: RefreshClaudeSessionCredentialsOptions) {
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
     const candidates = yield* accounts.listActiveByProviderKind({
       provider: "claude",
       kind: "credentials-json",
@@ -308,7 +309,7 @@ export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.cla
       // of parsing a payload it must never see (Mend's ADR 0005). `skipped` is not recorded: it
       // means this sweep had nothing to say about the credential.
       if (outcome !== "skipped") {
-        yield* accounts
+        yield* syncs
           .updateSyncState({
             id: account.id,
             metadataPatch: { lastRefreshOutcome: outcome },

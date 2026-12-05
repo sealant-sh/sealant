@@ -3,15 +3,19 @@ import { isDeepStrictEqual } from "node:util";
 
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   BoatTunnelRepo,
   BoatTunnelStoreError,
   boatTunnelRepoLayer,
-  NativePublicationRepo,
-  NativePublicationRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer, Ref, Result } from "effect";
@@ -173,18 +177,22 @@ type Progress = "nothing-sent" | "sent" | "recorded";
 
 type Dependencies =
   | BoatRunRepo
+  | BoatRunLaunchRepo
+  | BoatRunDeletionRepo
   | BoatTunnelRepo
   | WorkspaceRuntimeInstanceRepo
-  | NativePublicationRepo
+  | NativePublicationConsumerRepo
   | BoatResourcesHost
   | BoatRemovalProvider
   | BoatVm;
 
 const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.gen(function* () {
   const runs = yield* BoatRunRepo;
+  const deletions = yield* BoatRunDeletionRepo;
+  const launches = yield* BoatRunLaunchRepo;
   const tunnels = yield* BoatTunnelRepo;
   const runtimes = yield* WorkspaceRuntimeInstanceRepo;
-  const catalog = yield* NativePublicationRepo;
+  const catalog = yield* NativePublicationConsumerRepo;
   const host = yield* BoatResourcesHost;
   const provider = yield* BoatRemovalProvider;
   const vm = yield* BoatVm;
@@ -285,7 +293,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         operation.targetId !== run.sandboxId
       )
         return yield* Effect.fail("held" as const);
-      return yield* runs
+      return yield* deletions
         .recordDeletion(run.runId, {
           id: operation.id,
           sandboxId: run.sandboxId,
@@ -377,7 +385,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         return;
       }
       yield* ownTunnel(run);
-      yield* runs.fence(run.runId);
+      yield* launches.fence(run.runId);
       const closeId = randomUUID();
       const freezeBy = (yield* Clock.currentTimeMillis) + freezing.waitMs;
       for (;;) {
@@ -528,7 +536,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
         if (!permitted && (yield* launched(saved)) && !(yield* authorized))
           return yield* Effect.fail("held" as const);
         // 6. Claim the first DELETE. Of two calls with nothing on record, one sends it.
-        const claimed = yield* runs.claimDeletion(saved.runId, BOAT_REMOVAL_CLAIM_MS);
+        const claimed = yield* deletions.claimDeletion(saved.runId, BOAT_REMOVAL_CLAIM_MS);
         yield* Ref.set(progress, "sent");
         if (claimed === undefined) return yield* awaitClaimant(saved);
         // 7. DELETE. The operation id is recorded before waiting, so a crash mid-wait polls it.
@@ -537,7 +545,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           // The request ended without Boat's answer: the next call may ask again at once, after
           // reading the exact owned VM from Boat. A claim that could not be given up lapses.
           // On any end without an answer, a defect or an interruption too.
-          Effect.onError(() => runs.lapseDeletionClaim(claimed).pipe(Effect.ignore)),
+          Effect.onError(() => deletions.lapseDeletionClaim(claimed).pipe(Effect.ignore)),
           Effect.flatMap((operation) => follow(claimed, operation, progress)),
           orAbsent(claimed),
         );
@@ -683,10 +691,12 @@ export const boatRemovalLayer: Layer.Layer<
   Layer.provide(
     Layer.mergeAll(
       boatVmLayer,
-      BoatRunRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunLaunchRepoLayer.layer,
+      BoatRunDeletionRepoLayer.layer,
       boatTunnelRepoLayer,
-      NativePublicationRepoLive,
-      WorkspaceRuntimeInstanceRepoLive,
+      NativePublicationConsumerRepoLayer.layer,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
     ),
   ),
 );

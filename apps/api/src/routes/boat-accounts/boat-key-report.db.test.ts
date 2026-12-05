@@ -7,12 +7,20 @@
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
 } from "@sealant/db";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
@@ -79,12 +87,30 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
   });
 
   const run = <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | BoatAccountRepo
+      | BoatAccountRemovalRepo
+      | BoatWalletRepo
+      | BoatObjectWalletRepo
+      | BoatInstallRepo
+      | BoatKeyProofRepo
+      | CredentialCipher
+      | SealantDB
+    >,
   ) =>
     Effect.runPromise(
       effect.pipe(
         Effect.provide(
-          Layer.merge(BoatAccountRepoLive, BoatKeyProofRepoLive).pipe(
+          Layer.mergeAll(
+            BoatAccountRepoLayer.layer,
+            BoatAccountRemovalRepoLayer.layer,
+            BoatWalletRepoLayer.layer,
+            BoatObjectWalletRepoLayer.layer,
+            BoatInstallRepoLayer.layer,
+            BoatKeyProofRepoLive,
+          ).pipe(
             Layer.provideMerge(Layer.succeed(SealantDB, db)),
             Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
           ),
@@ -103,7 +129,18 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
       ),
     );
   const refusal = <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | BoatAccountRepo
+      | BoatAccountRemovalRepo
+      | BoatWalletRepo
+      | BoatObjectWalletRepo
+      | BoatInstallRepo
+      | BoatKeyProofRepo
+      | CredentialCipher
+      | SealantDB
+    >,
   ) => run(Effect.flip(effect));
 
   it("stores a trimmed key with its report, and list shows it with when it was observed", async () => {

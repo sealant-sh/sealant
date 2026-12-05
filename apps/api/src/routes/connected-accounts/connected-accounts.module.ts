@@ -47,6 +47,7 @@ import {
   ConnectedAccountRepoUnexpectedError,
   type ConnectedAccount,
   type ConnectedAccountWithDefault,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { Effect, Schema } from "effect";
 
@@ -602,6 +603,7 @@ export const createConnectedAccount = Effect.fn("sealant.connected_account.creat
     const payloadSha256 = sha256Hex(normalized.payloadJson);
 
     const connectedAccountRepo = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
 
     return yield* withOwnerLock(
       request.ownerUserId,
@@ -633,7 +635,7 @@ export const createConnectedAccount = Effect.fn("sealant.connected_account.creat
         const account =
           target.kind === "replace"
             ? yield* withInternalError(
-                connectedAccountRepo.replacePayload({
+                syncs.replacePayload({
                   id: target.account.id,
                   // Reconnecting may switch payload shapes (claude setup-token <-> session file).
                   kind: normalized.kind,
@@ -802,6 +804,7 @@ export const markConnectedAccountInvalid = Effect.fn("sealant.connected_account.
     readonly revision?: number;
   }) {
     const connectedAccountRepo = yield* ConnectedAccountRepo;
+    const connectedAccountRepoConnectedAccountSync = yield* ConnectedAccountSyncRepo;
 
     const notFound = new ConnectedAccountNotFoundError({
       message: `Connected account not found: ${input.connectedAccountId}`,
@@ -821,7 +824,7 @@ export const markConnectedAccountInvalid = Effect.fn("sealant.connected_account.
     }
 
     const marked = yield* withInternalError(
-      connectedAccountRepo.markInvalid({
+      connectedAccountRepoConnectedAccountSync.markInvalid({
         id: account.id,
         ...(input.revision === undefined ? {} : { revision: input.revision }),
       }),

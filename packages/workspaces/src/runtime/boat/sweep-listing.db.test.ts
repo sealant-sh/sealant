@@ -3,16 +3,26 @@ import { randomUUID } from "node:crypto";
 import { credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
-  NativePublicationRepoLive,
   SealantDB,
-  WorkspaceCaptureDrainRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
   schema,
   user,
   workspaceAttempts,
   type DB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -248,10 +258,20 @@ const test = async (
       ),
     );
     const Stores = Layer.mergeAll(
-      BoatRunRepoLive,
-      NativePublicationRepoLive,
-      WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
+      BoatRunLaunchRepoLayer.layer,
+      BoatRunDeletionRepoLayer.layer,
+      NativePublicationRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
+      NativePublicationRetentionRepoLayer.layer,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
     );
     const Test = Layer.mergeAll(
       boatVmLayerNoDeps.pipe(Layer.provide(boatExecutionLayer)),

@@ -60,9 +60,10 @@ export {
   type BoatResourcesReceipt,
   type BoatResourcesSweep,
 } from "./worker/boat-resources.js";
+export * as BoatTunnelCarrierLayer from "./runtime/boat/tunnel-carrier.js";
 export {
   BoatTunnelCarrier,
-  makeBoatTunnelCarrierLayer,
+  BoatTunnelCarrierConfig,
   type BoatTunnelCarrierInput,
   type BoatTunnelCarrierOptions,
 } from "./runtime/boat/tunnel-carrier.js";
@@ -116,7 +117,11 @@ export {
   type BoatAccountStack,
   type BoatAccountStacks,
 } from "./runtime/boat/account-router.js";
-export { boatRunControlLayer } from "./runtime/boat/account-control.js";
+export * as BoatRunControlLayer from "./runtime/boat/account-control.js";
+export {
+  BoatRunControlSettings,
+  type BoatRunControlSettingsShape,
+} from "./runtime/boat/account-control.js";
 export {
   readBoatInstallNames,
   boatProviderFromEnv,

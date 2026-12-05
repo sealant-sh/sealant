@@ -21,7 +21,10 @@ import {
   UntracedProbesLive,
   withSentryTraceFallback,
 } from "@sealant/observability";
-import { gitHubSourceIntegrationLayer } from "@sealant/source-integrations";
+import {
+  GitHubSourceIntegrationConfig,
+  GitHubSourceIntegrationLayer,
+} from "@sealant/source-integrations";
 import {
   InlineByteaArtifactStoreLive,
   PostgresTelemetrySinkLive,
@@ -31,14 +34,15 @@ import { urlForDisplay } from "@sealant/validators/url-for-display";
 import {
   DaemonConnections,
   SealantRuntimeControlLive,
-  boatRunControlLayer,
+  BoatRunControlLayer,
+  BoatRunControlSettings,
   boatProviderFromEnv,
 } from "@sealant/workspaces";
 import { Config, Effect, Layer, Option, Redacted, Runtime, Schema } from "effect";
 import { type HttpServerError, HttpMiddleware, HttpRouter, HttpServerResponse } from "effect/http";
 import type { SqlError } from "effect/sql/SqlError";
 
-import { makeControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
+import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import { InferenceEngineLive } from "./routes/inference/claude-engine.js";
 import { CodexInferenceEngineLive } from "./routes/inference/codex-engine.js";
@@ -127,14 +131,20 @@ const databaseLayer = Layer.merge(ControlPlaneDataAccessLive, workspaceEgressRep
  * This binds GitHub integration capabilities (API + app auth + webhook verification)
  * from process env into an Effect service.
  */
-const sourceIntegrationLayer = gitHubSourceIntegrationLayer({
-  apiBaseUrl: env.GITHUB_API_BASE_URL,
-  ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
-  ...(env.GITHUB_APP_PRIVATE_KEY === undefined ? {} : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
-  ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
-    ? {}
-    : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
-});
+const sourceIntegrationLayer = GitHubSourceIntegrationLayer.layer.pipe(
+  Layer.provide(
+    Layer.succeed(GitHubSourceIntegrationConfig, {
+      apiBaseUrl: env.GITHUB_API_BASE_URL,
+      ...(env.GITHUB_APP_ID === undefined ? {} : { appId: env.GITHUB_APP_ID }),
+      ...(env.GITHUB_APP_PRIVATE_KEY === undefined
+        ? {}
+        : { privateKey: env.GITHUB_APP_PRIVATE_KEY }),
+      ...(env.GITHUB_APP_WEBHOOK_SECRET === undefined
+        ? {}
+        : { webhookSecret: env.GITHUB_APP_WEBHOOK_SECRET }),
+    }),
+  ),
+);
 
 /**
  * Request-scoped dependency layer:
@@ -144,9 +154,10 @@ const sourceIntegrationLayer = gitHubSourceIntegrationLayer({
  * provide them with `HttpRouter.provideRequest(...)` below rather than at layer
  * construction time.
  *
- * `ControlPlaneCapabilitiesLive` itself needs the package-resolution cache repo,
- * so we provide `databaseLayer` into it while still re-exporting the repos for
- * the handlers via `Layer.provideMerge`.
+ * The services below are built over `databaseLayer`, and the repositories it holds are merged into
+ * the request services with `Layer.provideMerge`, because the contract handlers and the raw routes
+ * yield those repositories themselves. `databaseLayer` hides the SQL client (`SealantDB`,
+ * `PgClient`); nothing a handler yields reaches it.
  */
 /**
  * Telemetry read layer:
@@ -209,8 +220,17 @@ const boatProvider = boatProviderFromEnv(env);
 const boatControlLayer =
   env.SEALANT_CREDENTIALS_KEY === undefined
     ? Layer.empty
-    : boatRunControlLayer(boatProvider === undefined ? {} : { defaultAccount: boatProvider }).pipe(
-        Layer.provide(Layer.mergeAll(databaseClientLayer, credentialCipher)),
+    : BoatRunControlLayer.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            databaseClientLayer,
+            credentialCipher,
+            Layer.succeed(
+              BoatRunControlSettings,
+              boatProvider === undefined ? {} : { defaultAccount: boatProvider },
+            ),
+          ),
+        ),
       );
 
 /**
@@ -225,39 +245,46 @@ const DaemonConnectionsLayer: Layer.Layer<DaemonConnections> = DaemonConnections
 /** The startup line the request services log when built; the root's build test counts it. */
 export const REQUEST_SERVICES_READY = "[api] request services ready";
 
-export const RequestServicesLayer = Layer.mergeAll(
-  sourceIntegrationLayer,
-  ControlPlaneCapabilitiesLive,
-  telemetryQueryLayer,
-  telemetrySinkLayer,
-  credentialCipher,
-  boatControlLayer,
-  // Daemon control-channel access. The short calls borrow from `DaemonConnectionsLayer`; what
-  // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
-  SealantRuntimeControlLive,
-  DaemonConnectionsLayer,
-  // Built once per process with these services: its open exchanges and idle sweeper live in
-  // this layer's scope and end when it closes.
-  InferenceEngineLive,
-  // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
-  CodexInferenceEngineLive,
-  // Resource instances run on this process's Docker host (or refuse by the runtime's name).
-  ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
-  // Session creation waits on the recorder's `run.recording` event.
-  controlPlaneEventBusLayer,
-  // Said once per build of these services: once per process.
-  Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
-).pipe(Layer.provideMerge(databaseLayer));
+/**
+ * Every service the handlers and raw routes yield per request, built once per process. It needs
+ * nothing from outside: its services, its infrastructure and its configuration are all here.
+ */
+export const RequestServicesLayer = Layer.satisfiesServicesType<never>()(
+  Layer.mergeAll(
+    sourceIntegrationLayer,
+    ControlPlaneCapabilitiesLive,
+    telemetryQueryLayer,
+    telemetrySinkLayer,
+    credentialCipher,
+    boatControlLayer,
+    // Daemon control-channel access. The short calls borrow from `DaemonConnectionsLayer`; what
+    // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
+    SealantRuntimeControlLive,
+    DaemonConnectionsLayer,
+    // Built once per process with these services: its open exchanges and idle sweeper live in
+    // this layer's scope and end when it closes.
+    InferenceEngineLive,
+    // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
+    CodexInferenceEngineLive,
+    // Resource instances run on this process's Docker host (or refuse by the runtime's name).
+    ResourceRuntimeHostLive.pipe(Layer.provide([databaseLayer, credentialCipher])),
+    // Session creation waits on the recorder's `run.recording` event.
+    controlPlaneEventBusLayer,
+    // Said once per build of these services: once per process.
+    Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
+    // Merged, not only provided: the handlers yield the repositories (see above).
+  ).pipe(Layer.provideMerge(databaseLayer)),
+);
 
 /**
  * sealant API layer:
  *
- * `makeControlPlaneHttpApiLayer()` returns the `HttpApiBuilder.layer(...)` layer for our
+ * `ControlPlaneHttpApiLayer` is the `HttpApiBuilder.layer(...)` layer for our
  * contract-first control-plane API implementation, registered against the request
  * router and serving `/openapi.json` derived from the same `HttpApi` contract. Its handlers'
  * request-scoped dependencies are provided with the raw routes' below, in one `provideRequest`.
  */
-const apiLayer = makeControlPlaneHttpApiLayer();
+const apiLayer = ControlPlaneHttpApiLayer;
 
 /**
  * Human docs layer.

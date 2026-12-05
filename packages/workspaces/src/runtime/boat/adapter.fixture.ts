@@ -2,7 +2,24 @@
  * A Boat launch and the fakes of the owners one account's adapter runs on: enough for the adapter's
  * own decisions (what it pushes, when it stops, what it answers), with no Boat and no database.
  */
-import { BoatRunRepo, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo } from "@sealant/db";
+import {
+  BoatRunRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceRuntimeInstanceRepo,
+  BoatRunLaunchRepo,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
 import {
@@ -152,20 +169,31 @@ export const fakeAdapterServices = (
 ): Context.Context<BoatAdapterServices> => {
   const logged = fakes.logged;
   const layer = Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepo["Service"]>({
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: RUN_ID,
-              adapter: "boat",
-              publicationId: publication.publicationId,
-              stopReason: null,
-              imageScope: { kind: "owner", ownerUserId: "user_1" },
-            }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: RUN_ID,
+                adapter: "boat",
+                publicationId: publication.publicationId,
+                stopReason: null,
+                imageScope: { kind: "owner", ownerUserId: "user_1" },
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(
       BoatVm,
@@ -199,7 +227,22 @@ export const fakeAdapterServices = (
       BoatRunRepo,
       fakeService<BoatRunRepo["Service"]>({ get: () => Effect.succeed(undefined), ...fakes.runs }),
     ),
-    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService<WorkspaceCaptureDrainRepo["Service"]>({})),
+    Layer.succeed(BoatRunLaunchRepo, fakeService<BoatRunLaunchRepo["Service"]>({})),
+    Layer.mergeAll(
+      Layer.succeed(WorkspaceCaptureDrainRepo, fakeService<WorkspaceCaptureDrainRepoService>({})),
+      Layer.succeed(
+        WorkspaceCaptureObservationRepo,
+        fakeService<WorkspaceCaptureObservationRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureDeletionRepo,
+        fakeService<WorkspaceCaptureDeletionRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureRecoveryRepo,
+        fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+      ),
+    ),
     logged === undefined
       ? Layer.empty
       : Logger.layer([

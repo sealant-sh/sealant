@@ -36,6 +36,22 @@ import {
   type WorkspaceCaptureDrainRepoService,
   type UpsertWorkspaceRuntimeInstanceInput,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -393,22 +409,49 @@ const successRegistryClient = (): RegistryClient =>
   });
 
 const provideRepos = (stubs: {
-  readonly jobs: Partial<WorkspaceBuildJobRepoService>;
-  readonly runtimeInstances: Partial<WorkspaceRuntimeInstanceRepoService>;
+  readonly jobs: Partial<WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService>;
+  readonly runtimeInstances: Partial<
+    WorkspaceRuntimeInstanceRepoService &
+      WorkspaceRuntimeLaunchRepoService &
+      WorkspaceRuntimeRemainsRepoService
+  >;
   readonly attempts: Partial<WorkspaceAttemptRepoService>;
   readonly installations?: Partial<GitHubInstallationRepoService>;
   readonly installationRepositories?: Partial<GitHubInstallationRepositoryCacheRepoService>;
-  readonly connectedAccounts?: Partial<ConnectedAccountRepoService>;
+  readonly connectedAccounts?: Partial<
+    ConnectedAccountRepoService &
+      ConnectedAccountSyncRepoService &
+      ConnectedAccountBindingRepoService
+  >;
   /** Where a capture launch keeps its recovery credential; default: every write succeeds. */
-  readonly captureDrains?: Partial<WorkspaceCaptureDrainRepoService>;
+  readonly captureDrains?: Partial<
+    WorkspaceCaptureDrainRepoService &
+      WorkspaceCaptureObservationRepoService &
+      WorkspaceCaptureDeletionRepoService &
+      WorkspaceCaptureRecoveryRepoService
+  >;
 }) =>
   Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceCaptureDrainRepo,
-      fakeService(stubs.captureDrains ?? { storeCaptureToken: () => Effect.void }),
+    ((stub) =>
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceCaptureDrainRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureObservationRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureDeletionRepo, fakeService(stub)),
+        Layer.succeed(WorkspaceCaptureRecoveryRepo, fakeService(stub)),
+      ))(stubs.captureDrains ?? { storeCaptureToken: () => Effect.void }),
+    Layer.mergeAll(
+      Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService(stubs.jobs)),
     ),
-    Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
-    Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService(stubs.runtimeInstances)),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService(stubs.runtimeInstances)),
+        Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService(stubs.runtimeInstances)),
+        Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService(stubs.runtimeInstances)),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService(stubs.runtimeInstances)),
+      Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService(stubs.runtimeInstances)),
+    ),
     Layer.succeed(
       WorkspaceAttemptRepo,
       // The launch reads its attempt's control scope: by default an attempt that names none.
@@ -419,7 +462,11 @@ const provideRepos = (stubs: {
       GitHubInstallationRepositoryCacheRepo,
       fakeService(stubs.installationRepositories ?? {}),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService(stubs.connectedAccounts ?? {})),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService(stubs.connectedAccounts ?? {})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService(stubs.connectedAccounts ?? {})),
+      Layer.succeed(ConnectedAccountBindingRepo, fakeService(stubs.connectedAccounts ?? {})),
+    ),
   );
 
 /**

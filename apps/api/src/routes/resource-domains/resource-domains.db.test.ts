@@ -17,7 +17,11 @@ import {
   user,
   workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -52,13 +56,23 @@ describe.skipIf(DATABASE_URL === undefined)("resource domains (Postgres)", () =>
   });
 
   const provided = <A, E>(
-    effect: Effect.Effect<A, E, ResourceDomainRepo | WorkspaceRuntimeInstanceRepo>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | ResourceDomainRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceRuntimeLaunchRepo
+      | WorkspaceRuntimeRemainsRepo
+    >,
   ) =>
     effect.pipe(
       Effect.provide(
-        Layer.mergeAll(ResourceDomainRepoLive, WorkspaceRuntimeInstanceRepoLive).pipe(
-          Layer.provide(Layer.succeed(SealantDB, db)),
-        ),
+        Layer.mergeAll(
+          ResourceDomainRepoLive,
+          WorkspaceRuntimeInstanceRepoLayer.layer,
+          WorkspaceRuntimeLaunchRepoLayer.layer,
+          WorkspaceRuntimeRemainsRepoLayer.layer,
+        ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
       ),
     );
 

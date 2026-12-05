@@ -3,11 +3,13 @@ import { randomUUID } from "node:crypto";
 import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
   user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -51,10 +53,16 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
     db = await databases.open(DATABASE_URL ?? "");
   });
 
-  const run = <A, E>(effect: Effect.Effect<A, E, ConnectedAccountRepo>) =>
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, ConnectedAccountRepo | ConnectedAccountSyncRepo>,
+  ) =>
     Effect.runPromise(
       effect.pipe(
-        Effect.provide(ConnectedAccountRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+        Effect.provide(
+          Layer.mergeAll(ConnectedAccountRepoLayer.layer, ConnectedAccountSyncRepoLayer.layer).pipe(
+            Layer.provide(Layer.succeed(SealantDB, db)),
+          ),
+        ),
       ),
     );
 
@@ -86,7 +94,7 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
 
   const reconnect = (id: string, payload: string) =>
     run(
-      Effect.flatMap(ConnectedAccountRepo, (accounts) =>
+      Effect.flatMap(ConnectedAccountSyncRepo, (accounts) =>
         accounts.replacePayload({
           id,
           encryptedPayload: `sealed:${payload}`,
@@ -181,7 +189,7 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
     await reconnect(first.id, "two");
 
     const stale = await run(
-      Effect.flatMap(ConnectedAccountRepo, (accounts) =>
+      Effect.flatMap(ConnectedAccountSyncRepo, (accounts) =>
         accounts.replacePayload({
           id: first.id,
           encryptedPayload: "sealed:three",

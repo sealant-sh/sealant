@@ -13,10 +13,12 @@ import {
   makeSealantDBs,
   ResourceDomainRepoLive,
   type ResourceInstanceRecord,
-  ResourceInstanceRepoLive,
   schema,
   SealantDB,
   user,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
 } from "@sealant/db";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -172,7 +174,9 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
       publisher,
       credentialCipherLayer({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(Layer.orDie),
       ResourceDomainRepoLive,
-      ResourceInstanceRepoLive,
+      ResourceInstanceRepoLayer.layer,
+      ResourceLinkRepoLayer.layer,
+      ResourceNetworkRepoLayer.layer,
       Layer.succeed(ResourceRuntimeHost, host),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
     const api = await gateControlPlane(

@@ -7,10 +7,19 @@ import type { BoatKeyReport } from "@sealant/api-contracts";
  * Boat, and no key reaches a report, a log or an error.
  */
 import type { CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, BoatAccountRepoLive, SealantDB, type DB } from "@sealant/db";
+import {
+  BoatAccountRepo,
+  SealantDB,
+  type DB,
+  BoatAccountRepoLayer,
+  BoatWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatWalletRepo,
+  BoatInstallRepo,
+} from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 import type { NativeReopenReason } from "@sealant/validators";
-import { Effect, Option } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret, type BoatResult } from "./config.js";
@@ -64,9 +73,18 @@ export const reopenBoatQuarantine = (
   reasons?: readonly NativeReopenReason[],
 ) =>
   runObservedPromise(
-    Effect.flatMap(BoatAccountRepo, (repo) =>
+    Effect.flatMap(BoatInstallRepo, (repo) =>
       repo.reopenQuarantined({ deploymentId, at, ...(reasons === undefined ? {} : { reasons }) }),
-    ).pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, db)),
+    ).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          BoatAccountRepoLayer.layer,
+          BoatWalletRepoLayer.layer,
+          BoatInstallRepoLayer.layer,
+        ),
+      ),
+      Effect.provideService(SealantDB, db),
+    ),
   );
 
 /** The account id of the install's own key in `boat_key_reports`. */
@@ -111,7 +129,13 @@ export const openStoredBoatKey = async (
 > => {
   const sealed = await runObservedPromise(
     Effect.flatMap(BoatAccountRepo, (repo) => repo.sealedKey(accountId)).pipe(
-      Effect.provide(BoatAccountRepoLive),
+      Effect.provide(
+        Layer.mergeAll(
+          BoatAccountRepoLayer.layer,
+          BoatWalletRepoLayer.layer,
+          BoatInstallRepoLayer.layer,
+        ),
+      ),
       Effect.provideService(SealantDB, options.db),
     ),
   );
@@ -144,15 +168,23 @@ export const refreshBoatKeyReports = async (
   const now = options.now ?? (() => new Date());
   const everyMs = options.everyMs ?? BOAT_KEY_REFRESH_MS;
   const clientFor = options.clientFor ?? defaultClientFor;
-  const run = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
+  const run = <A, E>(
+    effect: Effect.Effect<A, E, BoatAccountRepo | BoatWalletRepo | BoatInstallRepo>,
+  ) =>
     runObservedPromise(
       effect.pipe(
-        Effect.provide(BoatAccountRepoLive),
+        Effect.provide(
+          Layer.mergeAll(
+            BoatAccountRepoLayer.layer,
+            BoatWalletRepoLayer.layer,
+            BoatInstallRepoLayer.layer,
+          ),
+        ),
         Effect.provideService(SealantDB, options.db),
       ),
     );
   const [reports, accounts] = await Promise.all([
-    run(Effect.flatMap(BoatAccountRepo, (repo) => repo.reports())),
+    run(Effect.flatMap(BoatInstallRepo, (repo) => repo.reports())),
     run(Effect.flatMap(BoatAccountRepo, (repo) => repo.list())),
   ]);
   const due = (account: string) => {
@@ -187,7 +219,7 @@ export const refreshBoatKeyReports = async (
       if (observed.kind === "kept") return { account, outcome: "kept" };
       const report = observed.report;
       await run(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.saveReport({ account, report, observedAt: new Date(report.observedAt) }),
         ),
       );
@@ -212,7 +244,7 @@ export const refreshBoatKeyReports = async (
       // Under the wallet the install's key names now (`boat_install`), as its every request does.
       // Read-only: a report is never read as an object's absence.
       await refresh(DEFAULT_ACCOUNT, defaultKey.deploymentId, async () => {
-        const wallet = await run(Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()));
+        const wallet = await run(Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()));
         // Not applied yet (the worker's resolve pass applies it): observed under the setting.
         return {
           credential: defaultKey.credential,

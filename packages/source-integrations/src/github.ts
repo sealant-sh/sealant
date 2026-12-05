@@ -1,8 +1,5 @@
-export {
-  createGitHubSourceIntegration,
-  gitHubSourceIntegrationLayer,
-  gitHubSourceIntegrationLiveLayer,
-} from "./github/layer.js";
+export * as GitHubSourceIntegrationLayer from "./github/layer.js";
+export { createGitHubSourceIntegration } from "./github/layer.js";
 
 export {
   GitHubSourceIntegrationConfig,

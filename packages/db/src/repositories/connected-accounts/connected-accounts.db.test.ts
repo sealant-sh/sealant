@@ -10,13 +10,19 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB, SealantDBLive } from "../client.js";
-import { user } from "../schema/auth.js";
-import { ConnectedAccountRepo, ConnectedAccountRepoLive } from "./connected-accounts.js";
+import { SealantDB, SealantDBLive } from "../../client.js";
+import { user } from "../../schema/auth.js";
+import * as ConnectedAccountRepoLayer from "./account/layer.js";
+import { ConnectedAccountRepo } from "./account/service.js";
+import * as ConnectedAccountSyncRepoLayer from "./sync/layer.js";
+import { ConnectedAccountSyncRepo } from "./sync/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
-const TestLayer = ConnectedAccountRepoLive.pipe(
+const TestLayer = Layer.mergeAll(
+  ConnectedAccountRepoLayer.layer,
+  ConnectedAccountSyncRepoLayer.layer,
+).pipe(
   Layer.provideMerge(SealantDBLive),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
@@ -28,6 +34,7 @@ describe.skipIf(DATABASE_URL === undefined)("a connected account's sync state (P
       Effect.gen(function* () {
         const db = yield* SealantDB;
         const accounts = yield* ConnectedAccountRepo;
+        const syncs = yield* ConnectedAccountSyncRepo;
         const id = randomUUID();
         const owner = `user_${id}`;
         yield* Effect.addFinalizer(() =>
@@ -51,7 +58,7 @@ describe.skipIf(DATABASE_URL === undefined)("a connected account's sync state (P
         });
 
         // The refresh persists the rotated login, with its new expiry, as the sync-back does.
-        yield* accounts.replacePayload({
+        yield* syncs.replacePayload({
           id: listed.id,
           expectedRevision: listed.credentialRevision,
           kind: "credentials-json",
@@ -62,7 +69,7 @@ describe.skipIf(DATABASE_URL === undefined)("a connected account's sync state (P
         });
 
         // The sweep records what it did, from the row it listed before the refresh.
-        const recorded = yield* accounts.updateSyncState({
+        const recorded = yield* syncs.updateSyncState({
           id: listed.id,
           metadataPatch: { lastRefreshOutcome: "refreshed" },
         });

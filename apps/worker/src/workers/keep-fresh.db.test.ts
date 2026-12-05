@@ -20,7 +20,6 @@ import {
 import {
   type ConnectedAccount,
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepo,
   type DB,
   makeSealantDBs,
@@ -29,6 +28,13 @@ import {
   WorkspaceCredentialHomeRepo,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountSyncRepo,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -79,7 +85,7 @@ const claudeSession = (refreshToken: string, expiresAt: number) =>
 const rotate = (listed: ConnectedAccount, payload: object, expiresAt: number) =>
   Effect.gen(function* () {
     const plaintext = JSON.stringify(payload);
-    const rotated = yield* (yield* ConnectedAccountRepo).replacePayload({
+    const rotated = yield* (yield* ConnectedAccountSyncRepo).replacePayload({
       id: listed.id,
       expectedRevision: listed.credentialRevision,
       kind: listed.kind,
@@ -104,12 +110,27 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
   const layer = (running: ReturnType<typeof runtimeInstanceRow>[] = []) => {
     const homes = makeInMemoryCredentialHomes(() => running);
     return Layer.mergeAll(
-      ConnectedAccountRepoLive,
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listRunningInstances: () => Effect.succeed(running),
-        }),
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            listRunningInstances: () => Effect.succeed(running),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
       Layer.succeed(CredentialPlacementRepo, homes.placements),
@@ -255,7 +276,7 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
         // This pass stalls past its claim, and another worker's sweep claims the login meanwhile.
         runRefresh: async () => {
           const successor = await Effect.runPromise(
-            Effect.flatMap(ConnectedAccountRepo, (repo) =>
+            Effect.flatMap(ConnectedAccountSyncRepo, (repo) =>
               repo.claimRefresh({
                 id: listed.id,
                 until: successorUntil,

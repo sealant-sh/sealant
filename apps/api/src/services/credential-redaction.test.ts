@@ -19,6 +19,11 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -100,21 +105,29 @@ const present = Layer.mergeAll(
         ),
     }),
   ),
-  Layer.succeed(
-    WorkspaceRuntimeInstanceRepo,
-    fakeService({
-      getRuntimeInstanceByRunId: () =>
-        Effect.succeed(
-          runtimeInstanceRow({
-            runId: "run_1",
-            status: "ready",
-            adapter: "docker",
-            resourceId: "container-1",
-            reference: "container-1",
-            endpoint: null,
-          }),
-        ),
-    }),
+  Layer.mergeAll(
+    Layer.succeed(
+      WorkspaceRuntimeInstanceRepo,
+      fakeService<
+        WorkspaceRuntimeInstanceRepoService &
+          WorkspaceRuntimeLaunchRepoService &
+          WorkspaceRuntimeRemainsRepoService
+      >({
+        getRuntimeInstanceByRunId: () =>
+          Effect.succeed(
+            runtimeInstanceRow({
+              runId: "run_1",
+              status: "ready",
+              adapter: "docker",
+              resourceId: "container-1",
+              reference: "container-1",
+              endpoint: null,
+            }),
+          ),
+      }),
+    ),
+    Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+    Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService<WorkspaceRuntimeRemainsRepoService>({})),
   ),
   Layer.succeed(TelemetryQuery, fakeService({})),
   Layer.succeed(SealantRuntime, fakeService({})),

@@ -14,7 +14,7 @@
 (* Paths are relative to the repository root.                              *)
 (*                                                                         *)
 (*   vm.ts          packages/workspaces/src/runtime/boat/vm.ts             *)
-(*   boat-runs.ts   packages/db/src/repositories/boat-runs.ts              *)
+(*   boat-runs.ts   packages/db/src/repositories/boat-runs/                *)
 (*   removal.ts     packages/workspaces/src/runtime/boat/removal.ts        *)
 (*   convergence.ts packages/workspaces/src/runtime/boat/convergence.ts    *)
 (*   api.ts         packages/workspaces/src/runtime/boat/api.ts            *)

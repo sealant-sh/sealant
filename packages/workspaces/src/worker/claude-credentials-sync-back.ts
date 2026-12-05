@@ -10,7 +10,7 @@ import {
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo } from "@sealant/db";
+import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import type { NewWorkspace } from "@sealant/validators";
 import { Effect } from "effect";
 
@@ -125,6 +125,7 @@ export const persistClaudeCredentialsIfNewer = Effect.fn(
     }
 
     const accounts = yield* ConnectedAccountRepo;
+    const syncs = yield* ConnectedAccountSyncRepo;
 
     // Re-read the CURRENT stored copy right before deciding — another observer may have
     // persisted a fresher session since this one was seeded.
@@ -195,7 +196,7 @@ export const persistClaudeCredentialsIfNewer = Effect.fn(
     });
     const sealed = yield* input.credentialCipher.encrypt(plaintextPayload);
 
-    const replaced = yield* accounts.replacePayload({
+    const replaced = yield* syncs.replacePayload({
       id: account.id,
       expectedRevision: account.credentialRevision,
       kind: "credentials-json",
@@ -212,7 +213,7 @@ export const persistClaudeCredentialsIfNewer = Effect.fn(
       return "skipped-superseded" as const;
     }
 
-    yield* accounts.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
+    yield* syncs.updateSyncState({ id: account.id, lastSyncedAt: new Date() });
 
     yield* Effect.logInfo(
       `${describe} synced: persisted rotated session file (expiresAt ${parsed.metadata.expiresAt ?? "none"}, previously ${storedExpiresAt ?? "none"}).`,

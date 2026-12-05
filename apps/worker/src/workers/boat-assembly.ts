@@ -3,22 +3,38 @@ import { join } from "node:path";
 
 import { CredentialCipher } from "@sealant/credentials";
 import {
-  BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
-  BoatRunRepoLive,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
-  WorkspaceCaptureDrainRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   createBoatWalletOf,
   type BoatCreateWallet,
   type BoatWalletOwner,
   type BoatWalletResolution,
+  type ResourceNetworkRepo,
   type ResourceWorkspaceLink,
+  BoatAccountRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationRetentionRepo,
+  NativePublicationConsumerRepo,
+  NativePublicationConsumerRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -42,7 +58,8 @@ import {
   boatControlMaterialLayer,
   boatConvergenceWorkerLayer,
   readBoatInstallNames,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   boatProviderFromEnv,
   boatReadinessWorkerLayer,
   boatRemovalWorkerLayer,
@@ -58,7 +75,7 @@ import {
   installWalletApi,
   loadPackagedRuntime,
   NativeCatalogError,
-  makeBoatTunnelCarrierLayer,
+  BoatTunnelCarrierLayer,
   openStoredBoatKey,
   refreshBoatKeyReports,
   sweepBoatKeyProofs,
@@ -90,9 +107,20 @@ import {
   type ResourceRuntime,
   type ResourceSubnets,
 } from "@sealant/workspaces";
-import { Context, Duration, Effect, Layer, LayerMap, Option, Result, Schema } from "effect";
+import {
+  type Config,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  LayerMap,
+  Option,
+  Result,
+  Schema,
+} from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
+import * as ResourceHostModule from "./resource-host.js";
 import { ResourceHost } from "./resource-host.js";
 import { fromPromise } from "./sweep.js";
 
@@ -269,12 +297,24 @@ export class BoatAssemblyError extends Schema.TaggedError<BoatAssemblyError>()(
  * over the worker's pool. Each account's Boat owners bring their own.
  */
 const AssemblyRepos = Layer.mergeAll(
-  BoatAccountRepoLive,
+  BoatAccountRepoLayer.layer,
+  BoatWalletRepoLayer.layer,
+  BoatObjectWalletRepoLayer.layer,
+  BoatInstallRepoLayer.layer,
   BoatKeyProofRepoLive,
-  BoatRunRepoLive,
-  NativePublicationRepoLive,
-  WorkspaceCaptureDrainRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
+  BoatRunRepoLayer.layer,
+  // The adapter's launch reads (`BoatAdapterServices`) run on the assembly's repositories.
+  BoatRunLaunchRepoLayer.layer,
+  NativePublicationRepoLayer.layer,
+  NativePublicationConsumerRepoLayer.layer,
+  NativePublicationRetentionRepoLayer.layer,
+  WorkspaceCaptureDrainRepoLayer.layer,
+  WorkspaceCaptureObservationRepoLayer.layer,
+  WorkspaceCaptureDeletionRepoLayer.layer,
+  WorkspaceCaptureRecoveryRepoLayer.layer,
+  WorkspaceRuntimeInstanceRepoLayer.layer,
+  WorkspaceRuntimeLaunchRepoLayer.layer,
+  WorkspaceRuntimeRemainsRepoLayer.layer,
 );
 
 /** What the assembly runs its own reads on. */
@@ -578,11 +618,16 @@ const catalogLayer = (accounts: BoatAccountsShape, key: string) =>
           cause,
         }),
     });
-    return boatNativeCatalogLayer({
-      deploymentId: provider.deploymentId,
-      builder,
-      wallet,
-    });
+    // Fresh already: the catalogs map builds each key with `Layer.fresh`.
+    return BoatNativeCatalogLayer.layer.pipe(
+      Layer.provide(
+        Layer.succeed(BoatNativeCatalogTarget, {
+          deploymentId: provider.deploymentId,
+          builder,
+          wallet,
+        }),
+      ),
+    );
   });
 
 /**
@@ -679,7 +724,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
   const createWallet = async (accountId: BoatAccountId): Promise<BoatCreateWallet> => {
     if (accountId === null) {
       const stored = await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
+        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
       );
       return createBoatWalletOf(stored?.organization ?? null, stored?.keyKind ?? null);
     }
@@ -697,7 +742,11 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
     const { accountId, deploymentId } = provider;
     const cursors: Stack["cursors"] = {};
     const key = accountKey(accountId);
-    /** The account's owners with the assembly's services, for a call that provides them. */
+    /**
+     * The account's owners with the assembly's services, for a call that provides them. Merged,
+     * not only provided: the adapter's effects yield the assembly's repositories (`BoatRunRepo`,
+     * the capture drains, the runtime instances) beside the owners (`BoatAdapterServices`).
+     */
     const Owners = accountOwners(key).pipe(Layer.provideMerge(Assembly));
     const runStack = <A, E>(effect: Effect.Effect<A, E, StackServices | AssemblyServices>) =>
       runAssembly(Effect.provide(effect, accountOwners(key)));
@@ -834,11 +883,17 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
             : Effect.asVoid(service.reconcilePublication(publicationId)),
         ).pipe(
           Effect.provide(
-            boatNativeCatalogLayer({
-              deploymentId,
-              builder,
-              wallet: { build: publicationId },
-            }),
+            Layer.fresh(
+              BoatNativeCatalogLayer.layer.pipe(
+                Layer.provide(
+                  Layer.succeed(BoatNativeCatalogTarget, {
+                    deploymentId,
+                    builder,
+                    wallet: { build: publicationId },
+                  }),
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -997,7 +1052,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
   // The default account's catalog is made at start, as it always was: its builder's runtime is
   // checked before the worker serves anything. Pins are the catalog repository's, any account's.
 
-  const publications = Context.get(repos, NativePublicationRepo);
+  const pins = Context.get(repos, NativePublicationConsumerRepo);
   const registration = !launches
     ? undefined
     : {
@@ -1005,7 +1060,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         adapter: router,
         artifacts: boatAccountCatalog({
           stacks,
-          pins: { markConsumer: publications.markConsumer, release: publications.release },
+          pins: { markConsumer: pins.markConsumer, release: pins.release },
         }),
       };
 
@@ -1021,7 +1076,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         const stack = await stackOf(account.id);
         if (stack?.catalogIn === undefined) return "pending" as const;
         const held = await runAssembly(
-          Effect.flatMap(NativePublicationRepo, (catalog) =>
+          Effect.flatMap(NativePublicationRetentionRepo, (catalog) =>
             catalog.heldByDeployment({ deploymentId: account.deploymentId, limit: 50 }),
           ),
         );
@@ -1097,7 +1152,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         // Builds not finished in a wallet the account no longer names (a change of wallet, or of
         // the install's setting, then a restart mid-build): each reconciled under its own wallet.
         const builds = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.buildsElsewhere(owner)),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.buildsElsewhere(owner)),
         );
         if (builds.length > 0) {
           const stack = await stackOf(accountId);
@@ -1109,7 +1164,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
             })().catch(() => undefined);
         }
         const elsewhere = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.imagesElsewhere(owner)),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere(owner)),
         );
         if (elsewhere.length === 0) return undefined;
         const stack = await stackOf(accountId);
@@ -1238,9 +1293,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
       })),
     ];
     const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
-      runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.resolveWallets(owner, resolution)),
-      );
+      runAssembly(Effect.flatMap(BoatWalletRepo, (repo) => repo.resolveWallets(owner, resolution)));
     const nothing = { runs: [], images: [], proofs: [] } as const;
     for (const target of targets) {
       const outcome = await (async () => {
@@ -1254,7 +1307,9 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
           current = { kind: "known", wallet: target.desired };
         }
         const unknownObjects = () =>
-          runAssembly(Effect.flatMap(BoatAccountRepo, (repo) => repo.unknownObjects(target.owner)));
+          runAssembly(
+            Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.unknownObjects(target.owner)),
+          );
         let unknown = await unknownObjects();
         if (
           current.kind === "known" &&
@@ -1436,11 +1491,11 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
     const desired = envAccount?.organization;
     if (desired !== undefined && fallback !== undefined) {
       const applied = await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
+        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
       );
       if (applied?.organization != null && applied.organization !== desired) {
         const changed = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatWalletRepo, (repo) =>
             repo.changeOrganization(
               { install: { deploymentId: fallback.deploymentId } },
               { organization: desired, expected: applied.organization },
@@ -1681,7 +1736,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         launchReport.defaultAccount &&
         (await createWallet(null).catch(() => ({ kind: "unresolved" }) as const)).kind === "known";
       await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.reportLaunch({
             worker,
             ...launchReport,
@@ -1731,50 +1786,65 @@ export class BoatWorker extends Context.Service<BoatWorker, Option.Option<BoatAs
  * (one carrier per run in this process; it opens nothing until a run with a tunnel asks), over the
  * worker's pool. Released after everything above them.
  */
-const BoatInfrastructure = Layer.mergeAll(
-  AssemblyRepos,
-  makeBoatTunnelCarrierLayer({ log: (message) => console.log(message) }),
-);
+const BoatInfrastructure = Layer.mergeAll(AssemblyRepos, BoatTunnelCarrierLayer.layer);
 
 /**
- * Boat on a worker's graph from `input`: its settings read once, then the assembly over the maps of
- * each account's owners and catalogs. What depends on Boat (the workspace assembly, and so every
- * consumer and sweep) is released first; the maps release every account's owners and catalogs,
- * then the tunnel carrier and the repositories go, and the database and observers only after.
+ * What a worker's Boat is built from: its settings and resource host in production
+ * ({@link layer}), a test's fakes in a test.
  */
-export const layerFor = (
-  input: BoatAssemblyInput,
-): Layer.Layer<BoatWorker, BoatAssemblyError, BoatAssemblyRequirements> =>
-  Layer.unwrap(
-    makeBoatAccounts(input).pipe(
-      Effect.map(
-        (settings): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
-          Option.match(settings, {
-            onNone: () => Layer.succeed(BoatWorker, Option.none()),
-            onSome: (accounts) =>
-              Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
-                Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
-                Layer.provide(Layer.succeed(BoatAccounts, accounts)),
-              ),
-          }),
-      ),
-    ),
-  ).pipe(Layer.provide(BoatInfrastructure));
+export class BoatAssemblyInputs extends Context.Service<BoatAssemblyInputs, BoatAssemblyInput>()(
+  "@sealant/worker/workers/boat-assembly/BoatAssemblyInputs",
+) {}
 
-/** Boat on the worker's graph, from the worker's settings and resource host. */
-export const layer: Layer.Layer<
+/**
+ * Boat on a worker's graph from its {@link BoatAssemblyInputs}: its settings read once, then the
+ * assembly over the maps of each account's owners and catalogs. What depends on Boat (the
+ * workspace assembly, and so every consumer and sweep) is released first; the maps release every
+ * account's owners and catalogs, then the tunnel carrier and the repositories go, and the database
+ * and observers only after.
+ */
+export const layerNoDeps: Layer.Layer<
   BoatWorker,
-  BoatAssemblyError,
-  WorkerSettings | ResourceHost | BoatAssemblyRequirements
+  BoatAssemblyError | Config.ConfigError,
+  BoatAssemblyRequirements | BoatAssemblyInputs
 > = Layer.unwrap(
   Effect.gen(function* () {
-    const env = yield* WorkerSettings;
-    const docker = Option.getOrUndefined(yield* ResourceHost);
-    const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
-    return layerFor({
-      env,
-      docker,
-      ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
+    const input = yield* BoatAssemblyInputs;
+    const settings = yield* makeBoatAccounts(input);
+    return Option.match(settings, {
+      onNone: (): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+        Layer.succeed(BoatWorker, Option.none()),
+      onSome: (accounts): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+        Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
+          Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
+          Layer.provide(Layer.succeed(BoatAccounts, accounts)),
+        ),
     });
   }),
-);
+).pipe(Layer.provide(BoatInfrastructure));
+
+/** The production inputs: the worker's settings, its resource host and its daemons' telemetry. */
+const WorkerInputs: Layer.Layer<BoatAssemblyInputs, never, WorkerSettings | ResourceHost> =
+  Layer.effect(
+    BoatAssemblyInputs,
+    Effect.gen(function* () {
+      const env = yield* WorkerSettings;
+      const docker = Option.getOrUndefined(yield* ResourceHost);
+      const daemonTelemetry = daemonSentryConfigFromEnv(process.env);
+      return {
+        env,
+        docker,
+        ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
+      };
+    }),
+  );
+
+/**
+ * Boat on the worker's graph, from the worker's settings and its resource host, the one the
+ * workspace assembly provides too.
+ */
+export const layer: Layer.Layer<
+  BoatWorker,
+  BoatAssemblyError | Config.ConfigError,
+  WorkerSettings | ResourceNetworkRepo | BoatAssemblyRequirements
+> = layerNoDeps.pipe(Layer.provide(WorkerInputs), Layer.provide(ResourceHostModule.layer));

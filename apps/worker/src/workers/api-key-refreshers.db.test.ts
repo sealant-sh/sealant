@@ -8,14 +8,18 @@ import {
 } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
   user,
   WorkspaceCredentialHomeRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { persistClaudeCredentialsIfNewer, persistCodexAuthJsonIfNewer } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
@@ -50,8 +54,12 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     const layer = () =>
       Layer.mergeAll(
-        ConnectedAccountRepoLive,
-        WorkspaceRuntimeInstanceRepoLive,
+        ConnectedAccountRepoLayer.layer,
+        ConnectedAccountSyncRepoLayer.layer,
+        ConnectedAccountBindingRepoLayer.layer,
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceRuntimeLaunchRepoLayer.layer,
+        WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceCredentialHomeRepoLive,
         CredentialPlacementRepoLive,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));

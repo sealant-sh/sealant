@@ -1,14 +1,18 @@
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
-  NativePublicationRepo,
-  NativePublicationRepoLive,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
   type WorkspaceRuntimeInstanceStopReason,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunCreateRepo,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer } from "effect";
@@ -135,18 +139,22 @@ export const boatConvergenceObligations = (
 
 type Dependencies =
   | BoatRunRepo
-  | NativePublicationRepo
+  | BoatRunCreateRepo
+  | NativePublicationConsumerRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
   | BoatRemoval
   | BoatResourcesHost;
 
 const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Effect.gen(
   function* () {
     const runs = yield* BoatRunRepo;
-    const catalog = yield* NativePublicationRepo;
+    const creates = yield* BoatRunCreateRepo;
+    const catalog = yield* NativePublicationConsumerRepo;
     const runtimes = yield* WorkspaceRuntimeInstanceRepo;
     const canonical = yield* WorkspaceCaptureDrainRepo;
+    const observations = yield* WorkspaceCaptureObservationRepo;
     const removal = yield* BoatRemoval;
     const host = yield* BoatResourcesHost;
     /** Whether a kept run, or an unresolved create, is due its hourly line. This process only. */
@@ -185,7 +193,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           record.captureTokenSealed === null
         )
           return;
-        yield* canonical.recordObservation({
+        yield* observations.recordObservation({
           runId,
           state,
           detail:
@@ -263,7 +271,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           if (record?.discardRequestedAt != null) {
             yield* runtimes.markStopped({ runId, stopReason: "user" });
             if (record.state !== "discarded")
-              yield* canonical.recordObservation({
+              yield* observations.recordObservation({
                 runId,
                 state: "discarded",
                 detail:
@@ -283,7 +291,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
           // sealant's own record. Anything else without a VM is a launch still resolving its
           // create, which the VM sweep owns.
           if (run.heldReason !== "run-stopped") return "skipped" as const;
-          ended = yield* runs.recordNeverCreated(runId);
+          ended = yield* creates.recordNeverCreated(runId);
         }
         // Boat holds no VM for the launch, by its own word or because it was never asked.
         const cleaned = yield* removal.cleanup(ended);
@@ -404,10 +412,12 @@ export const boatConvergenceLayer: Layer.Layer<
   Layer.provide(
     Layer.mergeAll(
       boatRemovalLayer,
-      BoatRunRepoLive,
-      NativePublicationRepoLive,
-      WorkspaceCaptureDrainRepoLive,
-      WorkspaceRuntimeInstanceRepoLive,
+      BoatRunRepoLayer.layer,
+      BoatRunCreateRepoLayer.layer,
+      NativePublicationConsumerRepoLayer.layer,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
     ),
   ),
 );

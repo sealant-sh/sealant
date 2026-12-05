@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
-  BoatRunRepoLive,
   makeSealantDBLayer,
   SealantDB,
   user,
   workspaceAttempts,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -77,7 +80,14 @@ const test = async (
       Layer.succeed(BoatGuestTransportService, guest),
     );
     const Test = boatExecutionLayer.pipe(
-      Layer.provideMerge(BoatRunRepoLive),
+      Layer.provideMerge(
+        Layer.mergeAll(
+          BoatRunRepoLayer.layer,
+          BoatRunCreateRepoLayer.layer,
+          BoatRunLaunchRepoLayer.layer,
+          BoatRunDeletionRepoLayer.layer,
+        ),
+      ),
       Layer.provideMerge(Infra),
     );
     await Effect.runPromise(

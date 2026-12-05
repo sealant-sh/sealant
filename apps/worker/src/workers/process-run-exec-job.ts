@@ -16,6 +16,7 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import {
@@ -314,6 +315,7 @@ type ExecuteRunRequirements =
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceAttemptRepo
   | ConnectedAccountRepo
+  | ConnectedAccountSyncRepo
   | SealantRuntime
   | TelemetrySink;
 

@@ -16,6 +16,15 @@ import {
   type WorkspaceBuildJobRepoService,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -121,31 +130,45 @@ const flushHarness = (
           Effect.succeed(attemptSnapshotRow({ resolvedSpecPayload: spec })),
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: () => Effect.succeed(undefined),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: () => Effect.succeed(undefined),
+        }),
+      ),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        markCaptureClaimed: () =>
-          Effect.sync(() => {
-            calls.push("claim");
-          }),
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: "run_1",
-              status: "ready",
-              adapter: "docker",
-              endpoint: "unix:///run/sealant/ws_1.sock",
-              resourceId: "container_1",
-              ...options.runtime,
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          markCaptureClaimed: () =>
+            Effect.sync(() => {
+              calls.push("claim");
             }),
-          ),
-      }),
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: "run_1",
+                status: "ready",
+                adapter: "docker",
+                endpoint: "unix:///run/sealant/ws_1.sock",
+                resourceId: "container_1",
+                ...options.runtime,
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     DaemonConnections.layer.pipe(
       Layer.provideMerge(
@@ -157,23 +180,28 @@ const flushHarness = (
     ),
     // Every relayed answer is recorded against the run's executor (review 5 #3), under an
     // observation fence opened before it was asked for and resolved by the record (review 6 #5).
-    Layer.mock(WorkspaceCaptureDrainRepo, {
-      openObservation: (input) =>
-        Effect.sync(() => {
-          fences.push(`open ${input.token}`);
-          return { openedAt: new Date() };
-        }),
-      closeObservation: (input) =>
-        Effect.sync(() => {
-          fences.push(`close ${input.token}`);
-        }),
-      recordStatus: (input) =>
-        Effect.sync(() => {
-          recorded.push({ runId: input.runId, status: input.status });
-          fences.push(`record ${input.fence ?? "unfenced"}`);
-          return true;
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, {}),
+      Layer.mock(WorkspaceCaptureObservationRepo, {
+        openObservation: (input) =>
+          Effect.sync(() => {
+            fences.push(`open ${input.token}`);
+            return { openedAt: new Date() };
+          }),
+        closeObservation: (input) =>
+          Effect.sync(() => {
+            fences.push(`close ${input.token}`);
+          }),
+        recordStatus: (input) =>
+          Effect.sync(() => {
+            recorded.push({ runId: input.runId, status: input.status });
+            fences.push(`record ${input.fence ?? "unfenced"}`);
+            return true;
+          }),
+      }),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
   );
   const flush = (payload: Omit<FlushWorkspaceCaptureRequest, "ownerUserId">) =>
     Effect.runPromise(

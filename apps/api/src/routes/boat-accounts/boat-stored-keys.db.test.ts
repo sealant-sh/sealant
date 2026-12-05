@@ -9,12 +9,20 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
+  BoatAccountRepoLayer,
+  BoatInstallRepoLayer,
+  BoatInstallRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { HttpBoatApi } from "@sealant/workspaces";
@@ -86,13 +94,29 @@ describe.skipIf(DATABASE_URL === undefined)(
       effect: Effect.Effect<
         A,
         E,
-        BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB
+        | BoatAccountRepo
+        | BoatAccountRemovalRepo
+        | BoatWalletRepo
+        | BoatObjectWalletRepo
+        | BoatInstallRepo
+        | BoatKeyProofRepo
+        | CredentialCipher
+        | SealantDB
       >,
     ) =>
       Effect.runPromise(
         effect.pipe(
           Effect.provide(
-            Layer.merge(BoatAccountRepoLive, BoatKeyProofRepoLive).pipe(
+            Layer.merge(
+              Layer.mergeAll(
+                BoatAccountRepoLayer.layer,
+                BoatAccountRemovalRepoLayer.layer,
+                BoatWalletRepoLayer.layer,
+                BoatObjectWalletRepoLayer.layer,
+                BoatInstallRepoLayer.layer,
+              ),
+              BoatKeyProofRepoLive,
+            ).pipe(
               Layer.provideMerge(Layer.succeed(SealantDB, db)),
               Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
             ),
@@ -115,7 +139,14 @@ describe.skipIf(DATABASE_URL === undefined)(
       effect: Effect.Effect<
         A,
         E,
-        BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB
+        | BoatAccountRepo
+        | BoatAccountRemovalRepo
+        | BoatWalletRepo
+        | BoatObjectWalletRepo
+        | BoatInstallRepo
+        | BoatKeyProofRepo
+        | CredentialCipher
+        | SealantDB
       >,
     ) => run(Effect.flip(effect));
     const report = (input: {
@@ -126,7 +157,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       readonly observedAt?: Date;
     }) =>
       run(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.reportLaunch({
             defaultAccount: false,
             resourceGateway: false,
@@ -261,7 +292,14 @@ describe.skipIf(DATABASE_URL === undefined)(
           effect: Effect.Effect<
             A,
             E,
-            BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB
+            | BoatAccountRepo
+            | BoatAccountRemovalRepo
+            | BoatWalletRepo
+            | BoatObjectWalletRepo
+            | BoatInstallRepo
+            | BoatKeyProofRepo
+            | CredentialCipher
+            | SealantDB
           >,
         ) => run(effect.pipe(Effect.provideService(availability.BoatApiStartedAt, Date.now())));
         // No report yet, as after an upgrade: accepted, and the worker decides, as before.

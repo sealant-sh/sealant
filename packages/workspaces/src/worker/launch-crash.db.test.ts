@@ -15,7 +15,6 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import {
-  ConnectedAccountRepoLive,
   type DB,
   LAUNCH_LOST_ERROR_CODE,
   LAUNCH_RETAINED_ERROR_CODE,
@@ -26,10 +25,18 @@ import {
   WorkspaceAttemptRepoLive,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -97,11 +104,18 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
 
   const repos = () =>
     Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
-      WorkspaceCaptureDrainRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
+      WorkspaceCaptureDrainRepoLayer.layer,
+      WorkspaceCaptureObservationRepoLayer.layer,
+      WorkspaceCaptureDeletionRepoLayer.layer,
+      WorkspaceCaptureRecoveryRepoLayer.layer,
       WorkspaceAttemptRepoLive,
       WorkspaceRepoLive,
-      ConnectedAccountRepoLive,
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
 
   const run = <A, E>(

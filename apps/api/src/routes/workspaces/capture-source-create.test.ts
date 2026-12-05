@@ -8,7 +8,6 @@ import {
 } from "@sealant/api-contracts";
 import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credentials";
 import {
-  BoatAccountRepo,
   ConnectedAccountRepo,
   DatabaseTransaction,
   GitHubInstallationRepo,
@@ -39,6 +38,20 @@ import {
   WorkspaceRepoUnexpectedError,
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
+  BoatInstallRepo,
+  BoatAccountRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -351,7 +364,7 @@ const makeRecordingLayer = (
     listAttempts: () => Effect.die("unused"),
   };
 
-  const buildJobRepo: WorkspaceBuildJobRepoService = {
+  const buildJobRepo: WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService = {
     insertQueuedJob: (input) => {
       state.imageScope = input.imageScope;
       state.job = input.requestPayload;
@@ -428,21 +441,31 @@ const makeRecordingLayer = (
   };
 
   return Layer.mergeAll(
-    Layer.mock(ConnectedAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mock(ConnectedAccountRepo, {}),
+      Layer.mock(ConnectedAccountSyncRepo, {}),
+      Layer.mock(ConnectedAccountBindingRepo, {}),
+    ),
     // No spec here names a Boat account. A worker launches Boat, with the install's own key and
     // the resource gateway, wherever the API is configured for it.
-    Layer.mock(BoatAccountRepo, {
-      launchReports: () =>
-        Effect.succeed([
-          {
-            worker: "worker-test",
-            launches: true,
-            defaultAccount: true,
-            resourceGateway: true,
-            observedAt: new Date(),
-          },
-        ]),
-    }),
+    Layer.mergeAll(
+      Layer.mock(BoatAccountRepo, {}),
+      Layer.mock(BoatAccountRemovalRepo, {}),
+      Layer.mock(BoatWalletRepo, {}),
+      Layer.mock(BoatObjectWalletRepo, {}),
+      Layer.mock(BoatInstallRepo, {
+        launchReports: () =>
+          Effect.succeed([
+            {
+              worker: "worker-test",
+              launches: true,
+              defaultAccount: true,
+              resourceGateway: true,
+              observedAt: new Date(),
+            },
+          ]),
+      }),
+    ),
     Layer.mock(GitHubInstallationRepo, {}),
     Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
     Layer.mock(GitHubSourceIntegrationService, {
@@ -461,13 +484,23 @@ const makeRecordingLayer = (
     }),
     Layer.succeed(WorkspaceAttemptRepo, attemptRepo),
     Layer.succeed(WorkspaceBuildJobRepo, buildJobRepo),
+    Layer.succeed(WorkspaceBuildJobStateRepo, buildJobRepo),
     // No capture drain is recorded: nothing is retained.
-    Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+      Layer.mock(WorkspaceCaptureObservationRepo, {}),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
     // No spec here has a network policy or brokered secrets: nothing is stored for egress.
     Layer.mock(WorkspaceEgressRepo, {}),
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: () => Effect.succeed(state.runtime),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: () => Effect.succeed(state.runtime),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     Layer.succeed(WorkspaceCreateReservationRepo, reservationRepo(state)),
     Layer.mock(ResourceDomainRepo, {
       canUseImages: () =>
@@ -1456,18 +1489,24 @@ const readRuntimes = (configured: boolean, resourceGateway = true) =>
   Effect.runPromise(
     listWorkspaceRuntimes.pipe(
       Effect.provide(
-        Layer.mock(BoatAccountRepo, {
-          launchReports: () =>
-            Effect.succeed([
-              {
-                worker: "worker-test",
-                launches: true,
-                defaultAccount: true,
-                resourceGateway,
-                observedAt: new Date(),
-              },
-            ]),
-        }),
+        Layer.mergeAll(
+          Layer.mock(BoatAccountRepo, {}),
+          Layer.mock(BoatAccountRemovalRepo, {}),
+          Layer.mock(BoatWalletRepo, {}),
+          Layer.mock(BoatObjectWalletRepo, {}),
+          Layer.mock(BoatInstallRepo, {
+            launchReports: () =>
+              Effect.succeed([
+                {
+                  worker: "worker-test",
+                  launches: true,
+                  defaultAccount: true,
+                  resourceGateway,
+                  observedAt: new Date(),
+                },
+              ]),
+          }),
+        ),
       ),
       Effect.provideService(BoatConfigured, configured),
     ),

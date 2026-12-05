@@ -4,7 +4,13 @@
  * the wire schema's.
  */
 import { workspaceRuntimesResponseSchema } from "@sealant/api-contracts";
-import { BoatAccountRepo } from "@sealant/db";
+import {
+  BoatInstallRepo,
+  BoatAccountRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+} from "@sealant/db";
 import { runtimeAdapterIds, runtimeSupport } from "@sealant/validators";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -37,18 +43,24 @@ describe("GET /v1/workspaces/runtimes", () => {
     const answered = await Effect.runPromise(
       listWorkspaceRuntimes.pipe(
         Effect.provide(
-          Layer.mock(BoatAccountRepo, {
-            launchReports: () =>
-              Effect.succeed([
-                {
-                  worker: "worker-test",
-                  launches: true,
-                  defaultAccount: true,
-                  resourceGateway: true,
-                  observedAt: new Date(),
-                },
-              ]),
-          }),
+          Layer.mergeAll(
+            Layer.mock(BoatAccountRepo, {}),
+            Layer.mock(BoatAccountRemovalRepo, {}),
+            Layer.mock(BoatWalletRepo, {}),
+            Layer.mock(BoatObjectWalletRepo, {}),
+            Layer.mock(BoatInstallRepo, {
+              launchReports: () =>
+                Effect.succeed([
+                  {
+                    worker: "worker-test",
+                    launches: true,
+                    defaultAccount: true,
+                    resourceGateway: true,
+                    observedAt: new Date(),
+                  },
+                ]),
+            }),
+          ),
         ),
         Effect.provideService(BoatConfigured, true),
       ),

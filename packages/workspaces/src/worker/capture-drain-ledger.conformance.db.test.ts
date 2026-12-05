@@ -19,7 +19,10 @@ import {
   user,
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
-  WorkspaceCaptureDrainRepoLive,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { beforeAll } from "vitest";
@@ -397,7 +400,12 @@ describe.skipIf(DATABASE_URL === undefined)("capture removal ledger (Postgres)",
           : { state: row.state, detail: row.detail ?? undefined };
       }).pipe(
         Effect.provide(
-          WorkspaceCaptureDrainRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+          Layer.mergeAll(
+            WorkspaceCaptureDrainRepoLayer.layer,
+            WorkspaceCaptureObservationRepoLayer.layer,
+            WorkspaceCaptureDeletionRepoLayer.layer,
+            WorkspaceCaptureRecoveryRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
         ),
         Effect.orDie,
       ),

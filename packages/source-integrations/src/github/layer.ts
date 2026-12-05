@@ -235,20 +235,17 @@ const makeGitHubSourceIntegration = (
   };
 };
 
-export const gitHubSourceIntegrationLiveLayer = Layer.effect(
+/** The GitHub adapter over the settings its process root provides (`GitHubSourceIntegrationConfig`). */
+export const layer: Layer.Layer<
+  GitHubSourceIntegrationService,
+  never,
+  GitHubSourceIntegrationConfig
+> = Layer.effect(
   GitHubSourceIntegrationService,
   Effect.gen(function* () {
-    const options = yield* GitHubSourceIntegrationConfig;
-
-    return makeGitHubSourceIntegration(options);
+    return makeGitHubSourceIntegration(yield* GitHubSourceIntegrationConfig);
   }),
 );
-
-export const gitHubSourceIntegrationLayer = (options: GitHubSourceIntegrationOptions = {}) => {
-  const configLayer = Layer.succeed(GitHubSourceIntegrationConfig, options);
-
-  return gitHubSourceIntegrationLiveLayer.pipe(Layer.provide(configLayer));
-};
 
 export const createGitHubSourceIntegration = (
   options: GitHubSourceIntegrationOptions = {},

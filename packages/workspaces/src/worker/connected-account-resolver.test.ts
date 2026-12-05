@@ -11,6 +11,10 @@ import {
   type ConnectedAccountRepoService,
   type UpdateConnectedAccountSyncStateInput,
   ConnectedAccountRepoUnexpectedError,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
@@ -65,8 +69,18 @@ const connectedAccountRepoStub = (accounts: readonly ConnectedAccount[]) => ({
   ),
 });
 
-const provideAccounts = (stub: Partial<ConnectedAccountRepoService>) =>
-  Layer.succeed(ConnectedAccountRepo, fakeService(stub));
+const provideAccounts = (
+  stub: Partial<
+    ConnectedAccountRepoService &
+      ConnectedAccountSyncRepoService &
+      ConnectedAccountBindingRepoService
+  >,
+) =>
+  Layer.mergeAll(
+    Layer.succeed(ConnectedAccountRepo, fakeService(stub)),
+    Layer.succeed(ConnectedAccountSyncRepo, fakeService(stub)),
+    Layer.succeed(ConnectedAccountBindingRepo, fakeService(stub)),
+  );
 
 const createBlueprint = (credentialRefs: NewWorkspace["runtime"]["credentialRefs"]): NewWorkspace =>
   newWorkspaceSchema.parse({

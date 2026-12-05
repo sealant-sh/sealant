@@ -24,6 +24,14 @@ import {
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { StreamKind } from "@sealant/runtime-client";
 import {
@@ -373,7 +381,9 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     listAttempts: unscripted("listAttempts"),
   };
 
-  const accounts: ConnectedAccountRepoService = {
+  const accounts: ConnectedAccountRepoService &
+    ConnectedAccountSyncRepoService &
+    ConnectedAccountBindingRepoService = {
     createConnectedAccount: unscripted("createConnectedAccount"),
     getById: unscripted("getById"),
     getByOwnerProviderName: unscripted("getByOwnerProviderName"),
@@ -409,6 +419,8 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     Layer.succeed(RunRepo, runs),
     Layer.succeed(WorkspaceAttemptRepo, attempts),
     Layer.succeed(ConnectedAccountRepo, accounts),
+    Layer.succeed(ConnectedAccountSyncRepo, accounts),
+    Layer.succeed(ConnectedAccountBindingRepo, accounts),
   );
 
   return {
@@ -503,7 +515,9 @@ export const fakeWorkspaceRepos = (
     setWorkspaceStatus: unscripted("setWorkspaceStatus"),
   };
 
-  const instances: WorkspaceRuntimeInstanceRepoService = {
+  const instances: WorkspaceRuntimeInstanceRepoService &
+    WorkspaceRuntimeLaunchRepoService &
+    WorkspaceRuntimeRemainsRepoService = {
     upsertRuntimeInstance: unscripted("upsertRuntimeInstance"),
     markExited: unscripted("markExited"),
     markStopRequested: unscripted("markStopRequested"),
@@ -529,6 +543,14 @@ export const fakeWorkspaceRepos = (
   };
   return Layer.mergeAll(
     Layer.succeed(WorkspaceRepo, workspaces),
-    Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+        Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+        Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+      Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+    ),
   );
 };

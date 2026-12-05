@@ -4,46 +4,66 @@
  * layer once, so the worker holds one instance of each and one Postgres pool.
  */
 import {
-  ConnectedAccountRepoLive,
   CredentialPlacementRepoLive,
   DatabaseTransactionLive,
   GitHubInstallationRepoLive,
   GitHubInstallationRepositoryCacheRepoLive,
   ResourceDomainRepoLive,
-  ResourceInstanceRepoLive,
   RunExecDispatchRepoLive,
   RunRepoLive,
   type SealantDB,
   WorkspaceAttemptRepoLive,
-  WorkspaceBuildJobRepoLive,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceSessionRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
-import { Layer } from "effect";
+import { type Config, Layer } from "effect";
 
 const Repositories = Layer.mergeAll(
-  ConnectedAccountRepoLive,
+  ConnectedAccountRepoLayer.layer,
+  ConnectedAccountSyncRepoLayer.layer,
+  ConnectedAccountBindingRepoLayer.layer,
   CredentialPlacementRepoLive,
   DatabaseTransactionLive,
   GitHubInstallationRepoLive,
   GitHubInstallationRepositoryCacheRepoLive,
   ResourceDomainRepoLive,
-  ResourceInstanceRepoLive,
+  ResourceInstanceRepoLayer.layer,
+  ResourceLinkRepoLayer.layer,
+  ResourceNetworkRepoLayer.layer,
   RunExecDispatchRepoLive,
   RunRepoLive,
   WorkspaceAttemptRepoLive,
-  WorkspaceBuildJobRepoLive,
-  WorkspaceCaptureDrainRepoLive,
+  WorkspaceBuildJobRepoLayer.layer,
+  WorkspaceBuildJobStateRepoLayer.layer,
+  WorkspaceCaptureDrainRepoLayer.layer,
+  WorkspaceCaptureObservationRepoLayer.layer,
+  WorkspaceCaptureDeletionRepoLayer.layer,
+  WorkspaceCaptureRecoveryRepoLayer.layer,
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer.layer,
+  WorkspaceRuntimeLaunchRepoLayer.layer,
+  WorkspaceRuntimeRemainsRepoLayer.layer,
   WorkspaceSessionRepoLive,
 );
 
@@ -55,4 +75,5 @@ const WorkerDataAccessOpen = Layer.mergeAll(Repositories, TelemetrySink, Sealant
 /** What the worker's handlers and sweeps may yield. */
 export type WorkerServices = Layer.Success<typeof WorkerDataAccessOpen>;
 
-export const layer: Layer.Layer<WorkerServices, never, SealantDB> = WorkerDataAccessOpen;
+export const layer: Layer.Layer<WorkerServices, Config.ConfigError, SealantDB> =
+  WorkerDataAccessOpen;

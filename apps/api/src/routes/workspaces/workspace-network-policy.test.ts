@@ -52,6 +52,19 @@ import {
   type WorkspaceEgressRevocation,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -347,23 +360,30 @@ const launchedLayer = (
           ),
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: (runId) => Effect.succeed(buildJobRow({ runId })),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: (runId) => Effect.succeed(buildJobRow({ runId })),
+        }),
+      ),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: (runId: string) =>
-        Effect.succeed(
-          runtimeInstanceRow({
-            runId,
-            adapter: options.runtime ?? "docker",
-            status: options.status ?? "ready",
-            hostVmRunnerEgress: options.runnerEgress ?? null,
-          }),
-        ),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: (runId: string) =>
+          Effect.succeed(
+            runtimeInstanceRow({
+              runId,
+              adapter: options.runtime ?? "docker",
+              status: options.status ?? "ready",
+              hostVmRunnerEgress: options.runnerEgress ?? null,
+            }),
+          ),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     Layer.succeed(WorkspaceEgressRepo, egress.service),
     Layer.succeed(CredentialCipher, cipher),
   );
@@ -885,8 +905,18 @@ describe("createWorkspace · network policy and brokered secrets", () => {
 
   const createLayer = (egress: MemoryEgress, state: CreateState) =>
     Layer.mergeAll(
-      Layer.mock(ConnectedAccountRepo, {}),
-      Layer.mock(BoatAccountRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(ConnectedAccountRepo, {}),
+        Layer.mock(ConnectedAccountSyncRepo, {}),
+        Layer.mock(ConnectedAccountBindingRepo, {}),
+      ),
+      Layer.mergeAll(
+        Layer.mock(BoatAccountRepo, {}),
+        Layer.mock(BoatAccountRemovalRepo, {}),
+        Layer.mock(BoatWalletRepo, {}),
+        Layer.mock(BoatObjectWalletRepo, {}),
+        Layer.mock(BoatInstallRepo, {}),
+      ),
       Layer.mock(GitHubInstallationRepo, {}),
       Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
       Layer.mock(GitHubSourceIntegrationService, {
@@ -897,8 +927,17 @@ describe("createWorkspace · network policy and brokered secrets", () => {
       Layer.mock(ProfileRepo, {}),
       Layer.mock(UserRepo, {}),
       Layer.mock(ResourceDomainRepo, {}),
-      Layer.mock(WorkspaceCaptureDrainRepo, {}),
-      Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(WorkspaceCaptureDrainRepo, {}),
+        Layer.mock(WorkspaceCaptureObservationRepo, {}),
+        Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+        Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+      ),
+      Layer.mergeAll(
+        Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
+        Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+        Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+      ),
       Layer.mock(WorkspaceCreateReservationRepo, {}),
       Layer.succeed(
         WorkspaceRepo,
@@ -926,15 +965,21 @@ describe("createWorkspace · network policy and brokered secrets", () => {
             }),
         }),
       ),
-      Layer.succeed(
-        WorkspaceBuildJobRepo,
-        fakeService<WorkspaceBuildJobRepoService>({
-          insertQueuedJob: (input) =>
-            Effect.sync(() => {
-              state.job = input.requestPayload;
-              return buildJobRow({ id: input.id });
-            }),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceBuildJobRepo,
+          fakeService<WorkspaceBuildJobRepoService>({
+            insertQueuedJob: (input) =>
+              Effect.sync(() => {
+                state.job = input.requestPayload;
+                return buildJobRow({ id: input.id });
+              }),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceBuildJobStateRepo,
+          fakeService<WorkspaceBuildJobStateRepoService>({}),
+        ),
       ),
       Layer.succeed(WorkspaceEgressRepo, egress.service),
       Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),

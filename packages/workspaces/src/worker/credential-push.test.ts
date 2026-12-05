@@ -10,6 +10,14 @@ import {
   type WorkspaceCredentialPlacement,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import {
   makeInMemoryCredentialHomes,
@@ -69,11 +77,19 @@ const running = [
 ];
 
 const instancesRepo = (instances: readonly WorkspaceRuntimeInstance[]) =>
-  Layer.succeed(
-    WorkspaceRuntimeInstanceRepo,
-    fakeService<WorkspaceRuntimeInstanceRepoService>({
-      listRunningInstances: () => Effect.succeed(instances),
-    }),
+  Layer.mergeAll(
+    Layer.succeed(
+      WorkspaceRuntimeInstanceRepo,
+      fakeService<
+        WorkspaceRuntimeInstanceRepoService &
+          WorkspaceRuntimeLaunchRepoService &
+          WorkspaceRuntimeRemainsRepoService
+      >({
+        listRunningInstances: () => Effect.succeed(instances),
+      }),
+    ),
+    Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+    Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService<WorkspaceRuntimeRemainsRepoService>({})),
   );
 
 const noHomes = makeInMemoryCredentialHomes(() => running);
@@ -81,7 +97,11 @@ const repo = Layer.mergeAll(
   instancesRepo(running),
   Layer.succeed(WorkspaceCredentialHomeRepo, noHomes.service),
   Layer.succeed(CredentialPlacementRepo, noHomes.placements),
-  Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+  Layer.mergeAll(
+    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+    Layer.succeed(ConnectedAccountBindingRepo, fakeService<ConnectedAccountBindingRepoService>({})),
+  ),
 );
 
 const account = (
@@ -122,11 +142,18 @@ const homesOf = (
     instancesRepo(instances),
     Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
     Layer.succeed(CredentialPlacementRepo, homes.placements),
-    Layer.succeed(
-      ConnectedAccountRepo,
-      fakeService<ConnectedAccountRepoService>({
-        getById: (id: string) => Effect.succeed(byId(accounts.find((row) => row.id === id))),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        ConnectedAccountRepo,
+        fakeService<ConnectedAccountRepoService>({
+          getById: (id: string) => Effect.succeed(byId(accounts.find((row) => row.id === id))),
+        }),
+      ),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
     ),
   );
   return { homes, layer };
@@ -232,20 +259,27 @@ describe("pushCredentialCopy re-reads the account before writing at $HOME", () =
       instancesRepo(holding),
       Layer.succeed(WorkspaceCredentialHomeRepo, emptyHomes.service),
       Layer.succeed(CredentialPlacementRepo, emptyHomes.placements),
-      Layer.succeed(
-        ConnectedAccountRepo,
-        fakeService<ConnectedAccountRepoService>({
-          getById: () =>
-            Effect.succeed(
-              byId(
-                connectedAccountRow({
-                  id: "cacc_1",
-                  archivedAt: null,
-                  encryptedPayload: `sealed:${JSON.stringify(payload)}`,
-                }),
+      Layer.mergeAll(
+        Layer.succeed(
+          ConnectedAccountRepo,
+          fakeService<ConnectedAccountRepoService>({
+            getById: () =>
+              Effect.succeed(
+                byId(
+                  connectedAccountRow({
+                    id: "cacc_1",
+                    archivedAt: null,
+                    encryptedPayload: `sealed:${JSON.stringify(payload)}`,
+                  }),
+                ),
               ),
-            ),
-        }),
+          }),
+        ),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
       ),
     );
   it.effect("writes nothing once the account holds a key", () => {

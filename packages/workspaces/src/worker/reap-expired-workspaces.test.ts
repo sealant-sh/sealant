@@ -14,6 +14,14 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer, Option, Tracer } from "effect";
@@ -87,16 +95,31 @@ const sweep = async (
     inspect: async () => ({ state: "running" }),
   };
   const layer = Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        listRunningInstances: () => Effect.succeed([]),
-        listRetainedLaunches: () => Effect.succeed([row]),
-        getRuntimeInstanceByRunId: () => Effect.succeed(row),
-        markStopped,
-        markRemoved: () => Effect.void,
-        markStopRequested: () => Effect.void,
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          listRunningInstances: () => Effect.succeed([]),
+          getRuntimeInstanceByRunId: () => Effect.succeed(row),
+          markStopped,
+          markRemoved: () => Effect.void,
+          markStopRequested: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceRuntimeLaunchRepo,
+        fakeService<WorkspaceRuntimeLaunchRepoService>({
+          listRetainedLaunches: () => Effect.succeed([row]),
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(WorkspaceRepo, fakeService<WorkspaceRepoService>({ setWorkspaceStatus })),
     Layer.succeed(
@@ -105,7 +128,14 @@ const sweep = async (
         getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
       }),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
+    ),
     daemon.layer,
   );
   const reaped = await Effect.runPromise(
@@ -204,17 +234,32 @@ describe("reapExpiredWorkspaces · a removal the runtime has not finished", () =
     };
     const ledger = inMemoryCaptureDrainLedger();
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listRunningInstances: () => Effect.succeed([]),
-          listRetainedLaunches: () => Effect.succeed(rows),
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(rows.find((row) => row.runId === runId)),
-          markStopped,
-          markRemoved: () => Effect.void,
-          markStopRequested: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            listRunningInstances: () => Effect.succeed([]),
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(rows.find((row) => row.runId === runId)),
+            markStopped,
+            markRemoved: () => Effect.void,
+            markStopRequested: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({
+            listRetainedLaunches: () => Effect.succeed(rows),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(
         WorkspaceRepo,
@@ -228,7 +273,14 @@ describe("reapExpiredWorkspaces · a removal the runtime has not finished", () =
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       fakeCaptureDaemon([savedStatus()]).layer,
     );
     const reaped = await Effect.runPromise(

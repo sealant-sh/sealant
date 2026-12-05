@@ -23,7 +23,7 @@ import {
   removeAntigravityHome,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, type ConnectedAccount } from "@sealant/db";
+import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
 import {
   persistAntigravityTokenIfNewer,
   type SealantTargetDerivationOptions,
@@ -224,7 +224,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
             if (persisted === "skipped-superseded") return "skipped" as const;
 
             if (result?.refusedForGood === true) {
-              const accounts = yield* ConnectedAccountRepo;
+              const accounts = yield* ConnectedAccountSyncRepo;
               yield* accounts.markInvalid({ id: claimed.id, revision: claimed.credentialRevision });
               yield* Effect.logWarning(
                 `${describe} refused: Google refused the refresh token — reconnect needed.`,
@@ -258,6 +258,7 @@ export const refreshAntigravitySessionCredentials = Effect.fn(
   "sealant.credential.antigravity_refresh_sweep",
 )(function* (options: RefreshAntigravitySessionCredentialsOptions) {
   const accounts = yield* ConnectedAccountRepo;
+  const syncs = yield* ConnectedAccountSyncRepo;
   const candidates = yield* accounts.listActiveByProviderKind({
     provider: "antigravity",
     kind: "antigravity-token",
@@ -274,7 +275,7 @@ export const refreshAntigravitySessionCredentials = Effect.fn(
     });
     if (outcome === "refreshed") refreshed += 1;
     if (outcome !== "skipped" && outcome !== "fresh") {
-      yield* accounts
+      yield* syncs
         .updateSyncState({
           id: account.id,
           metadataPatch: { lastRefreshOutcome: outcome },

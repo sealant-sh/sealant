@@ -78,11 +78,11 @@ export {
   type MicrovmImageDescription,
   type MicrovmImageState,
 } from "./microvm/image-api.js";
+export * as BoatNativeCatalogLayer from "./boat/catalog.js";
 export {
   BoatNativeCatalog,
+  BoatNativeCatalogTarget,
   NativeCatalogError,
-  boatNativeCatalogLayer,
-  boatNativeCatalogLayerNoDeps,
   type BoatNativeCatalogService,
   type BoatNativeCatalogOptions,
   type NativeAcquireInput,
@@ -99,8 +99,9 @@ export {
   mirroredBaseImage,
 } from "./microvm/recipe.js";
 
+export * as BoatImageInspectionLayer from "./boat/inspection.js";
 export {
   BoatImageInspection,
-  boatImageInspectionLayer,
+  BoatInspectionBundle,
   type BoatImageInspectionService,
 } from "./boat/inspection.js";

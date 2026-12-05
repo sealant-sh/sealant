@@ -21,6 +21,18 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -143,26 +155,54 @@ const harness = (input: {
         getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
       }),
     ),
-    Layer.succeed(
-      WorkspaceBuildJobRepo,
-      fakeService<WorkspaceBuildJobRepoService>({
-        getLatestJobByRunId: () => Effect.succeed(job),
-        listLatestJobsByRunIds: () => Effect.succeed(new Map([["run_1", job]])),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceBuildJobRepo,
+        fakeService<WorkspaceBuildJobRepoService>({
+          getLatestJobByRunId: () => Effect.succeed(job),
+          listLatestJobsByRunIds: () => Effect.succeed(new Map([["run_1", job]])),
+        }),
+      ),
+      Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        getRuntimeInstanceByRunId: () => Effect.succeed(runtime),
-        listRuntimeInstancesByRunIds: () => Effect.succeed(new Map([["run_1", runtime]])),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () => Effect.succeed(runtime),
+          listRuntimeInstancesByRunIds: () => Effect.succeed(new Map([["run_1", runtime]])),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
-    Layer.succeed(
-      WorkspaceCaptureDrainRepo,
-      fakeService<WorkspaceCaptureDrainRepoService>({
-        getByRunId: () => Effect.succeed(drain),
-        listByRunIds: () => Effect.succeed(new Map([["run_1", drain]])),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceCaptureDrainRepo,
+        fakeService<WorkspaceCaptureDrainRepoService>({
+          getByRunId: () => Effect.succeed(drain),
+          listByRunIds: () => Effect.succeed(new Map([["run_1", drain]])),
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureObservationRepo,
+        fakeService<WorkspaceCaptureObservationRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureDeletionRepo,
+        fakeService<WorkspaceCaptureDeletionRepoService>({}),
+      ),
+      Layer.succeed(
+        WorkspaceCaptureRecoveryRepo,
+        fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+      ),
     ),
   );
 };

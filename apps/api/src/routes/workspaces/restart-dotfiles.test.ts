@@ -39,6 +39,19 @@ import {
   type PersonBinding,
   type WorkspaceEgressPolicy,
   type WorkspaceEgressRevocation,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -234,7 +247,7 @@ const makeLayer = (store: Store) => {
     listAttempts: () => Effect.die("unused"),
   };
 
-  const buildJobRepo: WorkspaceBuildJobRepoService = {
+  const buildJobRepo: WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService = {
     insertQueuedJob: (input) => {
       const job: WorkspaceBuildJob = {
         imageScope: input.imageScope ?? null,
@@ -295,9 +308,25 @@ const makeLayer = (store: Store) => {
   };
 
   return Layer.mergeAll(
-    Layer.mock(ConnectedAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mock(ConnectedAccountRepo, {}),
+      Layer.mock(ConnectedAccountSyncRepo, {}),
+      Layer.mock(ConnectedAccountBindingRepo, {}),
+    ),
     // No spec here names a Boat account.
-    Layer.mock(BoatAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.mock(BoatAccountRepo, {}),
+        Layer.mock(BoatAccountRemovalRepo, {}),
+        Layer.mock(BoatWalletRepo, {}),
+        Layer.mock(BoatObjectWalletRepo, {}),
+        Layer.mock(BoatInstallRepo, {}),
+      ),
+      Layer.mock(BoatAccountRemovalRepo, {}),
+      Layer.mock(BoatWalletRepo, {}),
+      Layer.mock(BoatObjectWalletRepo, {}),
+      Layer.mock(BoatInstallRepo, {}),
+    ),
     Layer.mock(GitHubInstallationRepo, {}),
     Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
     Layer.mock(GitHubSourceIntegrationService, {
@@ -316,11 +345,17 @@ const makeLayer = (store: Store) => {
     }),
     Layer.succeed(WorkspaceAttemptRepo, attemptRepo),
     Layer.succeed(WorkspaceBuildJobRepo, buildJobRepo),
+    Layer.succeed(WorkspaceBuildJobStateRepo, buildJobRepo),
     Layer.mock(ResourceDomainRepo, {
       canUseImages: () => Effect.sync(() => store.scopeAllowed === true),
     }),
     // No capture drain is recorded: nothing is retained.
-    Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceCaptureDrainRepo, { getByRunId: () => Effect.succeed(undefined) }),
+      Layer.mock(WorkspaceCaptureObservationRepo, {}),
+      Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+      Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    ),
     // No create here has a network policy or brokered secrets: a restart reads what a test pins.
     Layer.mock(WorkspaceEgressRepo, {
       getPolicy: () => Effect.succeed(store.egressPolicy),
@@ -330,9 +365,13 @@ const makeLayer = (store: Store) => {
         ),
     }),
     // The restart reads the previous executor's row only to link to its launch.
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: () => Effect.succeed(undefined),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: () => Effect.succeed(undefined),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     // No idempotency key in these creates: no reservation; the transaction passes through.
     Layer.mock(WorkspaceCreateReservationRepo, {}),
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),

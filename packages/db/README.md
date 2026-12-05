@@ -78,9 +78,9 @@ await jobs.insertQueuedJob({
 `workspace_capture_drains` has a trigger (`workspace_capture_drains_invariants`) that keeps the
 ledger's invariants for a sealant process from an older release still running during a rolling
 deploy. The current writer marks each transaction with
-`sealant.capture_ledger = CAPTURE_LEDGER_CONTRACT` (`src/repositories/workspace-capture-drains.ts`);
-the trigger trusts only that exact value and holds every other writer, unset or an older version, to
-the old-writer guards.
+`sealant.capture_ledger = CAPTURE_LEDGER_CONTRACT`
+(`src/repositories/workspace-capture-drains/shared.ts`); the trigger trusts only that exact value
+and holds every other writer, unset or an older version, to the old-writer guards.
 
 Bump `CAPTURE_LEDGER_CONTRACT` whenever the ledger contract changes (a new invariant, a new column a
 writer must keep, a changed transition), in the same change as a migration that recreates the

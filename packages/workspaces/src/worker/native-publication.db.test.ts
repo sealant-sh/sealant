@@ -4,7 +4,6 @@ import { workspacePublicationSchema as publicPublicationSchema } from "@sealant/
 import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
   makeSealantDBs,
@@ -13,15 +12,25 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceAttemptRepoLive,
   WorkspaceBuildJobRepo,
-  WorkspaceBuildJobRepoLive,
   WorkspaceBuildJobRepoUnexpectedError,
-  WorkspaceCaptureDrainRepoLive,
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoLive,
   WorkspaceRepo,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -46,10 +55,12 @@ import { nativeBuilderFixture } from "../images/boat/builder.fixture.js";
 import type { IBoatSnapshotBuilder } from "../images/boat/builder.js";
 import {
   BoatNativeCatalog,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   NativeCatalogError,
 } from "../images/boat/catalog.js";
-import { BoatImageInspection, boatImageInspectionLayer } from "../images/boat/inspection.js";
+import * as BoatNativeCatalogLayer from "../images/boat/catalog.js";
+import * as BoatImageInspectionLayer from "../images/boat/inspection.js";
+import { BoatImageInspection, BoatInspectionBundle } from "../images/boat/inspection.js";
 import { boatProofConfigSchema } from "../operator/boat-live-check.js";
 import { makeBoatProofCore } from "../operator/boat-proof-core.js";
 import type { RegistryClient } from "../registry/client.js";
@@ -112,26 +123,38 @@ const setup = async (
   const catalog = await Effect.runPromise(
     BoatNativeCatalog.pipe(
       Effect.provide(
-        boatNativeCatalogLayer({ deploymentId: owner, builder }).pipe(
-          Layer.provide(Layer.succeed(SealantDB, db)),
+        BoatNativeCatalogLayer.layer.pipe(
+          Layer.provide([
+            Layer.succeed(SealantDB, db),
+            Layer.succeed(BoatNativeCatalogTarget, { deploymentId: owner, builder }),
+          ]),
         ),
       ),
     ),
   );
   const repoLayer = Layer.mergeAll(
-    ConnectedAccountRepoLive,
+    ConnectedAccountRepoLayer.layer,
+    ConnectedAccountSyncRepoLayer.layer,
+    ConnectedAccountBindingRepoLayer.layer,
     WorkspaceAttemptRepoLive,
     CredentialPlacementRepoLive,
-    WorkspaceBuildJobRepoLive,
-    WorkspaceRuntimeInstanceRepoLive,
+    WorkspaceBuildJobRepoLayer.layer,
+    WorkspaceBuildJobStateRepoLayer.layer,
+    WorkspaceRuntimeInstanceRepoLayer.layer,
+    WorkspaceRuntimeLaunchRepoLayer.layer,
+    WorkspaceRuntimeRemainsRepoLayer.layer,
     WorkspaceRepoLive,
     WorkspaceCredentialHomeRepoLive,
-    WorkspaceCaptureDrainRepoLive,
+    WorkspaceCaptureDrainRepoLayer.layer,
+    WorkspaceCaptureObservationRepoLayer.layer,
+    WorkspaceCaptureDeletionRepoLayer.layer,
+    WorkspaceCaptureRecoveryRepoLayer.layer,
   ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
   const repos = await Effect.runPromise(
     Effect.gen(function* () {
       return {
         jobs: yield* WorkspaceBuildJobRepo,
+        jobStates: yield* WorkspaceBuildJobStateRepo,
         attempts: yield* WorkspaceAttemptRepo,
         instances: yield* WorkspaceRuntimeInstanceRepo,
         workspaces: yield* WorkspaceRepo,
@@ -677,9 +700,9 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     const s = await setup();
     const job = await s.enqueue();
     const lost = {
-      ...s.jobs,
-      markJobSucceeded: (input: Parameters<typeof s.jobs.markJobSucceeded>[0]) =>
-        s.jobs.markJobSucceeded(input).pipe(
+      ...s.jobStates,
+      markJobSucceeded: (input: Parameters<typeof s.jobStates.markJobSucceeded>[0]) =>
+        s.jobStates.markJobSucceeded(input).pipe(
           Effect.andThen(
             Effect.fail(
               new WorkspaceBuildJobRepoUnexpectedError({
@@ -692,8 +715,11 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
         ),
     };
     const layer = Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
-      Layer.succeed(WorkspaceBuildJobRepo, lost),
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
+      Layer.succeed(WorkspaceBuildJobRepo, s.jobs),
+      Layer.succeed(WorkspaceBuildJobStateRepo, lost),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
     const { GitHubInstallationRepoLive, GitHubInstallationRepositoryCacheRepoLive } =
       await import("@sealant/db");
@@ -702,7 +728,9 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
       WorkspaceAttemptRepoLive,
       GitHubInstallationRepoLive,
       GitHubInstallationRepositoryCacheRepoLive,
-      ConnectedAccountRepoLive,
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
     await expect(
       Effect.runPromise(
@@ -726,7 +754,11 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     const s = await setup();
     const inspected = await Effect.runPromise(
       Effect.flatMap(BoatImageInspection, (inspector) => inspector.plan(s.spec)).pipe(
-        Effect.provide(boatImageInspectionLayer(s.fixture.bundle)),
+        Effect.provide(
+          BoatImageInspectionLayer.layer.pipe(
+            Layer.provide(Layer.succeed(BoatInspectionBundle, s.fixture.bundle)),
+          ),
+        ),
       ),
     );
     const planned = await s.fixture.builder.plan(s.spec);
@@ -835,12 +867,12 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
     for (const kind of ["oci", "microvm", "tagged-microvm"] as const) {
       const job = await s.enqueue();
       const claim = await Effect.runPromise(
-        s.jobs.claimJobById({ id: job.id, workerId: "legacy", leaseDurationMs: 60000 }),
+        s.jobStates.claimJobById({ id: job.id, workerId: "legacy", leaseDurationMs: 60000 }),
       );
       if (!claim) throw new Error("missing claim");
       const reference = "arn:aws:lambda:eu-central-1:123456789012:microvm-image:legacy:1.0";
       await Effect.runPromise(
-        s.jobs.markJobSucceeded({
+        s.jobStates.markJobSucceeded({
           id: job.id,
           claim: { workerId: "legacy", attemptCount: claim.attemptCount },
           builderId: "test",

@@ -39,10 +39,11 @@ import {
   removeCodexHome,
 } from "@sealant/credentials";
 import {
-  ConnectedAccountRepo,
   InferenceUsageRepo,
   ProfileRepo,
   type ConnectedAccount,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { redactProviderKeys } from "@sealant/observability";
 import { Effect, Exit } from "effect";
@@ -123,7 +124,7 @@ const resolveAccount = (input: {
     } else if (credentials.codex !== undefined) {
       account = yield* resolveExplicit("codex", credentials.codex);
     } else if (credentials.profileId !== undefined) {
-      const accounts = yield* ConnectedAccountRepo;
+      const accounts = yield* ConnectedAccountBindingRepo;
       const profiles = yield* ProfileRepo;
       const profile = yield* withInternalError(
         profiles.getProfileById(credentials.profileId),
@@ -346,7 +347,7 @@ type Invalidation = "marked" | "superseded" | "unmarked";
 
 const invalidate = (exchange: Exchange, reason: AuthReason) =>
   marksInvalidOn[exchange.login.shape].includes(reason)
-    ? Effect.flatMap(ConnectedAccountRepo, (accounts) =>
+    ? Effect.flatMap(ConnectedAccountSyncRepo, (accounts) =>
         accounts
           .markInvalid({ id: exchange.receipt.accountId, revision: exchange.receipt.revision })
           .pipe(
@@ -632,7 +633,7 @@ const runExchange = (
     yield* spendOwnerLaunch(payload.ownerUserId);
 
     // Attribute the use exactly like workspace injection does — best-effort, never fails the call.
-    const accounts = yield* ConnectedAccountRepo;
+    const accounts = yield* ConnectedAccountSyncRepo;
     yield* accounts.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning(

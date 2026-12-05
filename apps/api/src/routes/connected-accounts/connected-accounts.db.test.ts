@@ -3,7 +3,6 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
-  ConnectedAccountRepoLive,
   DatabaseTransactionLive,
   type DB,
   makeSealantDBs,
@@ -11,6 +10,9 @@ import {
   schema,
   SealantDB,
   user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -56,7 +58,13 @@ describe.skipIf(DATABASE_URL === undefined)("a person's default login (Postgres)
   };
 
   const layer = () =>
-    Layer.mergeAll(ConnectedAccountRepoLive, ProfileRepoLive, DatabaseTransactionLive).pipe(
+    Layer.mergeAll(
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
+      ProfileRepoLive,
+      DatabaseTransactionLive,
+    ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
     );
@@ -319,7 +327,13 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
   };
 
   const layer = () =>
-    Layer.mergeAll(ConnectedAccountRepoLive, ProfileRepoLive, DatabaseTransactionLive).pipe(
+    Layer.mergeAll(
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
+      ProfileRepoLive,
+      DatabaseTransactionLive,
+    ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
     );
@@ -611,7 +625,13 @@ describe.skipIf(DATABASE_URL === undefined)("API keys on an endpoint (Postgres)"
   };
 
   const layer = () =>
-    Layer.mergeAll(ConnectedAccountRepoLive, ProfileRepoLive, DatabaseTransactionLive).pipe(
+    Layer.mergeAll(
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
+      ProfileRepoLive,
+      DatabaseTransactionLive,
+    ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, fakeCipher)),
     );

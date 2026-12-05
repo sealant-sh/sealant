@@ -8,7 +8,7 @@ adapter (`runtime/boat/adapter.ts`), the one deletion of a VM and the release of
 Boat no longer has it (`runtime/boat/removal.ts`), and a small convergence sweep
 (`runtime/boat/convergence.ts`). Every fact sealant holds about a Boat run is a column of its one
 row in `boat_runs`, each written by one guarded statement
-(`packages/db/src/repositories/boat-runs.ts`).
+(`packages/db/src/repositories/boat-runs/`).
 
 A stop is the FINAL drain, then the VM's deletion, then a poll of Boat's deletion operation. A VM
 whose FINAL is incomplete stays until FINAL completes or the owner discards it, without bound.

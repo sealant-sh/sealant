@@ -11,12 +11,20 @@ import { randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import {
@@ -94,13 +102,29 @@ describe.skipIf(DATABASE_URL === undefined)(
       effect: Effect.Effect<
         A,
         E,
-        BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB
+        | BoatAccountRepo
+        | BoatAccountRemovalRepo
+        | BoatWalletRepo
+        | BoatObjectWalletRepo
+        | BoatInstallRepo
+        | BoatKeyProofRepo
+        | CredentialCipher
+        | SealantDB
       >,
     ) =>
       Effect.runPromise(
         effect.pipe(
           Effect.provide(
-            Layer.merge(BoatAccountRepoLive, BoatKeyProofRepoLive).pipe(
+            Layer.merge(
+              Layer.mergeAll(
+                BoatAccountRepoLayer.layer,
+                BoatAccountRemovalRepoLayer.layer,
+                BoatWalletRepoLayer.layer,
+                BoatObjectWalletRepoLayer.layer,
+                BoatInstallRepoLayer.layer,
+              ),
+              BoatKeyProofRepoLive,
+            ).pipe(
               Layer.provideMerge(Layer.succeed(SealantDB, db)),
               Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
             ),
@@ -121,7 +145,14 @@ describe.skipIf(DATABASE_URL === undefined)(
       effect: Effect.Effect<
         A,
         E,
-        BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB
+        | BoatAccountRepo
+        | BoatAccountRemovalRepo
+        | BoatWalletRepo
+        | BoatObjectWalletRepo
+        | BoatInstallRepo
+        | BoatKeyProofRepo
+        | CredentialCipher
+        | SealantDB
       >,
     ) => run(Effect.flip(effect));
     const proofs = () => run(Effect.flatMap(BoatKeyProofRepo, (repo) => Effect.succeed(repo)));
@@ -159,7 +190,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       return now();
     };
     const finishRemoval = (id: string) =>
-      run(Effect.flatMap(BoatAccountRepo, (repo) => repo.finishRemoval(id)));
+      run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.finishRemoval(id)));
 
     it(
       "(A) a snapshot delete Boat fails: removal is refused naming the snapshot, then goes through once the sweep deleted it",
@@ -228,7 +259,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect(refused.message).toContain("sealant takes it over from");
         // Even a removal asked for without the API's check is not finished while the check holds.
         await run(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.requestRemoval(created.boatAccountId)),
+          Effect.flatMap(BoatAccountRemovalRepo, (repo) =>
+            repo.requestRemoval(created.boatAccountId),
+          ),
         );
         expect(await finishRemoval(created.boatAccountId)).toBe("held");
         // Inside the claim the sweep leaves it; once the claim passed it takes it over.

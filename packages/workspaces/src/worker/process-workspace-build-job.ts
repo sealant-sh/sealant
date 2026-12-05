@@ -9,9 +9,6 @@ import {
 import type { CredentialCipherService, CredentialInjection } from "@sealant/credentials";
 import {
   ResourceDomainRepo,
-  ConnectedAccountRepo,
-  GitHubInstallationRepo,
-  GitHubInstallationRepositoryCacheRepo,
   WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
   WorkspaceCaptureDrainRepo,
@@ -28,6 +25,8 @@ import {
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceStopReason,
   workspaceCredentialHomeProviderValues,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceRuntimeLaunchRepo,
 } from "@sealant/db";
 import { currentTraceCarrier, logFailure } from "@sealant/observability";
 import { type GitHubSourceIntegration } from "@sealant/source-integrations";
@@ -108,14 +107,10 @@ import { DEFAULT_CAPTURE_DEADLINE_SETTINGS } from "./preserve-before-deadline.js
 
 export { WorkspaceBuildJobProcessingError } from "./errors.js";
 
-/** Repository services the job pipeline resolves from context. */
-export type ProcessWorkspaceBuildJobRequirements =
-  | WorkspaceBuildJobRepo
-  | WorkspaceRuntimeInstanceRepo
-  | WorkspaceAttemptRepo
-  | GitHubInstallationRepo
-  | GitHubInstallationRepositoryCacheRepo
-  | ConnectedAccountRepo;
+/** The services the job pipeline resolves from context. */
+export type ProcessWorkspaceBuildJobRequirements = Effect.Services<
+  ReturnType<typeof processWorkspaceBuildJobEffect>
+>;
 
 /** Options for one build job's pipeline; its repositories come from context. */
 export interface ProcessWorkspaceBuildJobEffectOptions {
@@ -702,10 +697,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   options: ProcessWorkspaceBuildJobEffectOptions,
 ) {
   const jobs = yield* WorkspaceBuildJobRepo;
+  const jobStates = yield* WorkspaceBuildJobStateRepo;
   const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+  const launches = yield* WorkspaceRuntimeLaunchRepo;
   const attempts = yield* WorkspaceAttemptRepo;
 
-  const job = yield* jobs
+  const job = yield* jobStates
     .claimJobById({
       id: options.jobId,
       workerId: options.workerId,
@@ -775,7 +772,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   const buildFailureCleanup = (error: WorkspaceBuildJobProcessingError) =>
     Effect.gen(function* () {
       const writes = Effect.gen(function* () {
-        const failed = yield* jobs.markJobFailed({
+        const failed = yield* jobStates.markJobFailed({
           id: job.id,
           claim,
           errorMessage: error.message,
@@ -859,7 +856,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     readonly resultPayload: WorkspaceBuild;
     readonly publication: WorkspacePublication;
   }) =>
-    jobs.markJobSucceeded({ id: job.id, claim, ...fields }).pipe(
+    jobStates.markJobSucceeded({ id: job.id, claim, ...fields }).pipe(
       Effect.mapError(toWorkspaceBuildJobProcessingError),
       Effect.map((succeeded) => succeeded !== null),
     );
@@ -953,7 +950,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           nativeArtifactConsumerSchema.parse({ runId: job.runId, runtimeInstanceId: job.runId }),
         catch: toWorkspaceBuildJobProcessingError,
       });
-      const renew = jobs
+      const renew = jobStates
         .recordJobProgress({ id: job.id, claim, leaseDurationMs: options.leaseDurationMs })
         .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
       if (!(yield* renew)) return null;
@@ -1131,7 +1128,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         if (!changed && nowMs - writtenAtMs < options.leaseDurationMs / 3) continue;
         written = progress;
         writtenAtMs = nowMs;
-        const held = yield* jobs
+        const held = yield* jobStates
           .recordJobProgress({
             id: job.id,
             claim,
@@ -1352,32 +1349,30 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       // Renew the ownership while the launch runs (the readiness wait can take minutes). Ends
       // with the launch; a lost renewal is logged, and the fenced writes below find out.
       yield* Effect.forkScoped(
-        runtimeInstances
-          .renewLaunchLease({ runId, owner: launchOwner, leaseMs: launchLeaseMs })
-          .pipe(
-            Effect.flatMap((renewed) =>
-              renewed
-                ? Effect.void
-                : Effect.gen(function* () {
-                    launchOwnership.lost = true;
-                    yield* Effect.logWarning(
-                      `Launch of run ${runId}: its launch ownership was taken over (the deadline sweep preempted it, or the stranded-launch sweep adopted it); this worker stops waiting on it and no longer records it.`,
-                    );
-                    yield* Deferred.succeed(
-                      abandon,
-                      "its launch ownership was taken over (preempted before its runtime's deadline, or adopted as stranded)",
-                    );
-                  }),
-            ),
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                `Launch of run ${runId}: renewing its launch ownership failed.`,
-                cause,
-              ),
-            ),
-            Effect.repeat(Schedule.spaced(Math.max(250, Math.floor(launchLeaseMs / 3)))),
-            Effect.delay(Math.max(250, Math.floor(launchLeaseMs / 3))),
+        launches.renewLaunchLease({ runId, owner: launchOwner, leaseMs: launchLeaseMs }).pipe(
+          Effect.flatMap((renewed) =>
+            renewed
+              ? Effect.void
+              : Effect.gen(function* () {
+                  launchOwnership.lost = true;
+                  yield* Effect.logWarning(
+                    `Launch of run ${runId}: its launch ownership was taken over (the deadline sweep preempted it, or the stranded-launch sweep adopted it); this worker stops waiting on it and no longer records it.`,
+                  );
+                  yield* Deferred.succeed(
+                    abandon,
+                    "its launch ownership was taken over (preempted before its runtime's deadline, or adopted as stranded)",
+                  );
+                }),
           ),
+          Effect.catchCause((cause) =>
+            Effect.logWarning(
+              `Launch of run ${runId}: renewing its launch ownership failed.`,
+              cause,
+            ),
+          ),
+          Effect.repeat(Schedule.spaced(Math.max(250, Math.floor(launchLeaseMs / 3)))),
+          Effect.delay(Math.max(250, Math.floor(launchLeaseMs / 3))),
+        ),
       );
     }
 
@@ -1571,7 +1566,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
 
     yield* authorizeScope(scope);
     if (job.runId !== null) {
-      const held = yield* runtimeInstances
+      const held = yield* launches
         .renewLaunchLease({ runId: job.runId, owner: launchOwner, leaseMs: launchLeaseMs })
         .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
       if (!held) {

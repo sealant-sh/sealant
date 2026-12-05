@@ -12,6 +12,7 @@ import {
   type WorkspaceRuntimeInstanceRepoInvariantError,
   type WorkspaceRuntimeInstanceRepoUnexpectedError,
   type PublishedWorkspaceImage,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Effect } from "effect";
 
@@ -325,7 +326,7 @@ const pathExists = (path: string): Effect.Effect<boolean, RuntimeCallError> =>
  */
 export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) =>
   Effect.gen(function* () {
-    const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const runtimeInstances = yield* WorkspaceRuntimeRemainsRepo;
     const now = options.now ?? Date.now();
     const minAgeMs = options.minAgeMs ?? DEFAULT_HOST_VM_BASE_IMAGE_MIN_AGE_MS;
 

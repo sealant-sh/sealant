@@ -3,7 +3,7 @@
  * namespace. The workspace assembly reconciles resource instances on it, and Boat's resource
  * gateway runs its containers and networks on the Docker one.
  */
-import { ResourceInstanceRepo } from "@sealant/db";
+import { ResourceNetworkRepo } from "@sealant/db";
 import {
   DockerResourceRuntime,
   KubernetesCallerRuntime,
@@ -31,7 +31,7 @@ export class ResourceHost extends Context.Service<ResourceHost, Option.Option<Re
 const make: Effect.Effect<
   Option.Option<ResourceHostShape>,
   never,
-  WorkerSettings | WorkerCredentialCipher | ResourceInstanceRepo
+  WorkerSettings | WorkerCredentialCipher | ResourceNetworkRepo
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
   if (
@@ -58,7 +58,7 @@ const make: Effect.Effect<
       subnets: undefined,
     });
   const subnets = repositorySubnets(
-    yield* ResourceInstanceRepo,
+    yield* ResourceNetworkRepo,
     resourceSubnetPools({
       reach: env.SEALANT_RESOURCE_REACH_SUBNETS,
       egress: env.SEALANT_RESOURCE_EGRESS_SUBNETS,
@@ -84,5 +84,5 @@ const make: Effect.Effect<
 export const layer: Layer.Layer<
   ResourceHost,
   never,
-  WorkerSettings | WorkerCredentialCipher | ResourceInstanceRepo
+  WorkerSettings | WorkerCredentialCipher | ResourceNetworkRepo
 > = Layer.effect(ResourceHost, make);

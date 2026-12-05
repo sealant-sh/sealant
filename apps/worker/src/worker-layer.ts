@@ -34,14 +34,16 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as DataAccess from "./data-access.js";
 import * as Settings from "./settings.js";
 import * as Boat from "./workers/boat-assembly.js";
-import * as ResourceHost from "./workers/resource-host.js";
 import * as Telemetry from "./workers/telemetry.js";
 import * as Workspaces from "./workers/workspaces.js";
 
 const DatabaseUrl = Config.Redacted("DATABASE_URL");
 
-/** The process's one Postgres pool, and the drizzle client over it. */
-const SqlLayer = SealantDBLive.pipe(Layer.provideMerge(PgClient.layerConfig({ url: DatabaseUrl })));
+/** The process's one Postgres pool. Only the telemetry layer's event bus reaches it directly. */
+const PgLayer = PgClient.layerConfig({ url: DatabaseUrl });
+
+/** The drizzle client over the one pool. */
+const SqlLayer = SealantDBLive.pipe(Layer.provide(PgLayer));
 
 /** pg-boss, in the same database; a database that is not up yet is waited for. */
 const JobQueueLayer = jobQueueLayerConfig({ databaseUrl: DatabaseUrl });
@@ -127,11 +129,11 @@ export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWo
     StartupLog,
     Workspaces.ConsumersLayer,
     Workspaces.SweepsLayer,
-    Telemetry.layer,
+    // The event bus LISTENs on the pool itself; the same `PgLayer` const, so one pool.
+    Telemetry.layer.pipe(Layer.provide(PgLayer)),
   ),
   assembly: Workspaces.layer,
-  // Boat runs its resource gateway on the worker's resource host, which the assembly uses too.
-  boat: Boat.layer.pipe(Layer.provideMerge(ResourceHost.layer)),
+  boat: Boat.layer,
   dataAccess: DataAccess.layer,
   infrastructure: Infrastructure,
   observability: ObservabilityLayer,

@@ -19,6 +19,20 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { captureDrainRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -86,7 +100,12 @@ const sweep = async (input: {
   const schedules: WorkspaceCaptureDrainSchedule[] = [];
   const statuses: Array<{ runId: string; status: Readonly<Record<string, unknown>> }> = [];
   const ledger = inMemoryCaptureDrainLedger();
-  const drains = fakeService<WorkspaceCaptureDrainRepoService>({
+  const drains = fakeService<
+    WorkspaceCaptureDrainRepoService &
+      WorkspaceCaptureObservationRepoService &
+      WorkspaceCaptureDeletionRepoService &
+      WorkspaceCaptureRecoveryRepoService
+  >({
     getByRunId: () =>
       Effect.succeed(input.row === undefined ? undefined : captureDrainRow(input.row)),
     recordSchedule: (request: { runId: string; schedule: WorkspaceCaptureDrainSchedule }) => {
@@ -143,16 +162,32 @@ const sweep = async (input: {
   };
   const workspace = workspaceRow({ id: "ws_vm", latestRunId: "run_vm" });
   const layer = Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        listPreservationCandidates: () => Effect.succeed(candidates),
-        getRuntimeInstanceByRunId: () => Effect.sync(() => row),
-        preemptLaunch,
-        markStopped,
-        markRemoved: () => Effect.void,
-        markStopRequested: () => Effect.void,
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () => Effect.sync(() => row),
+          markStopped,
+          markRemoved: () => Effect.void,
+          markStopRequested: () => Effect.void,
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceRuntimeLaunchRepo,
+        fakeService<WorkspaceRuntimeLaunchRepoService>({
+          preemptLaunch,
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({
+          listPreservationCandidates: () => Effect.succeed(candidates),
+        }),
+      ),
     ),
     Layer.succeed(
       WorkspaceRepo,
@@ -169,8 +204,20 @@ const sweep = async (input: {
         markAttemptFailed,
       }),
     ),
-    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-    Layer.succeed(WorkspaceCaptureDrainRepo, drains),
+    Layer.mergeAll(
+      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+      Layer.succeed(
+        ConnectedAccountBindingRepo,
+        fakeService<ConnectedAccountBindingRepoService>({}),
+      ),
+    ),
+    Layer.mergeAll(
+      Layer.succeed(WorkspaceCaptureDrainRepo, drains),
+      Layer.succeed(WorkspaceCaptureObservationRepo, drains),
+      Layer.succeed(WorkspaceCaptureDeletionRepo, drains),
+      Layer.succeed(WorkspaceCaptureRecoveryRepo, drains),
+    ),
     input.daemon.layer,
   );
   const driven = await Effect.runPromise(
@@ -456,14 +503,29 @@ describe("preserveBeforeDeadlineEffect · every due runtime makes progress", () 
     const inspected: string[] = [];
     const daemon = fakeCaptureDaemon([captureStatus({ pending: 1, complete: false })]);
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listPreservationCandidates: () => Effect.succeed(rows),
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(rows.find((candidate) => candidate.runId === runId)),
-          markStopRequested: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(rows.find((candidate) => candidate.runId === runId)),
+            markStopRequested: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({
+            listPreservationCandidates: () => Effect.succeed(rows),
+          }),
+        ),
       ),
       Layer.succeed(
         WorkspaceRepo,
@@ -477,18 +539,45 @@ describe("preserveBeforeDeadlineEffect · every due runtime makes progress", () 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-      Layer.succeed(
-        WorkspaceCaptureDrainRepo,
-        fakeService<WorkspaceCaptureDrainRepoService>({
-          getByRunId: (runId: string) =>
-            Effect.sync(() => {
-              sampled.push(runId);
-              return undefined;
-            }),
-          recordSchedule: () => Effect.succeed(captureDrainRow()),
-          recordStatus: () => Effect.succeed(true),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceCaptureDrainRepo,
+          fakeService<
+            WorkspaceCaptureDrainRepoService &
+              WorkspaceCaptureObservationRepoService &
+              WorkspaceCaptureDeletionRepoService &
+              WorkspaceCaptureRecoveryRepoService
+          >({
+            getByRunId: (runId: string) =>
+              Effect.sync(() => {
+                sampled.push(runId);
+                return undefined;
+              }),
+            recordSchedule: () => Effect.succeed(captureDrainRow()),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureObservationRepo,
+          fakeService<WorkspaceCaptureObservationRepoService>({
+            recordStatus: () => Effect.succeed(true),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureDeletionRepo,
+          fakeService<WorkspaceCaptureDeletionRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureRecoveryRepo,
+          fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+        ),
       ),
       daemon.layer,
     );
@@ -568,17 +657,32 @@ describe("preserveBeforeDeadlineEffect · runtimes that are not ready (review 3 
       ...(recovery === undefined ? {} : { recover: recovery.recover }),
     };
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listPreservationCandidates: () => Effect.succeed(rows),
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(rows.find((candidate) => candidate.runId === runId)),
-          markStopRequested: () => Effect.void,
-          markStopped: (stopped) =>
-            Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
-          markRemoved: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(rows.find((candidate) => candidate.runId === runId)),
+            markStopRequested: () => Effect.void,
+            markStopped: (stopped) =>
+              Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
+            markRemoved: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({
+            listPreservationCandidates: () => Effect.succeed(rows),
+          }),
+        ),
       ),
       Layer.succeed(
         WorkspaceRepo,
@@ -592,30 +696,58 @@ describe("preserveBeforeDeadlineEffect · runtimes that are not ready (review 3 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-      Layer.succeed(
-        WorkspaceCaptureDrainRepo,
-        fakeService<WorkspaceCaptureDrainRepoService>({
-          getByRunId: () =>
-            Effect.succeed(
-              retained ? captureDrainRow({ retainedAt: new Date(NOW - MIN) }) : undefined,
-            ),
-          recordSchedule: () => Effect.succeed(captureDrainRow()),
-          recordStatus: () => Effect.succeed(true),
-          requestRecovery,
-          listRetainedDue: (request: { readonly runIds?: readonly string[] }) =>
-            Effect.succeed(
-              (request.runIds ?? []).map((runId) =>
-                captureDrainRow({
-                  runId,
-                  retainedAt: new Date(NOW - MIN),
-                  recoveryAttempts: 0,
-                  captureTokenSealed: "sealed",
-                }),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceCaptureDrainRepo,
+          fakeService<
+            WorkspaceCaptureDrainRepoService &
+              WorkspaceCaptureObservationRepoService &
+              WorkspaceCaptureDeletionRepoService &
+              WorkspaceCaptureRecoveryRepoService
+          >({
+            getByRunId: () =>
+              Effect.succeed(
+                retained ? captureDrainRow({ retainedAt: new Date(NOW - MIN) }) : undefined,
               ),
-            ),
-          recordRecoveryAttempt: () => Effect.void,
-        }),
+            recordSchedule: () => Effect.succeed(captureDrainRow()),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureObservationRepo,
+          fakeService<WorkspaceCaptureObservationRepoService>({
+            recordStatus: () => Effect.succeed(true),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureDeletionRepo,
+          fakeService<WorkspaceCaptureDeletionRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureRecoveryRepo,
+          fakeService<WorkspaceCaptureRecoveryRepoService>({
+            requestRecovery,
+            listRetainedDue: (request: { readonly runIds?: readonly string[] }) =>
+              Effect.succeed(
+                (request.runIds ?? []).map((runId) =>
+                  captureDrainRow({
+                    runId,
+                    retainedAt: new Date(NOW - MIN),
+                    recoveryAttempts: 0,
+                    captureTokenSealed: "sealed",
+                  }),
+                ),
+              ),
+            recordRecoveryAttempt: () => Effect.void,
+          }),
+        ),
       ),
       fakeCaptureDaemon(["unreachable"]).layer,
     );
@@ -753,17 +885,32 @@ describe("no all-plans barrier before a due FINAL (review 6 #11)", () => {
         }),
     });
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listPreservationCandidates: () => Effect.succeed(rows),
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(rows.find((row) => row.runId === runId)),
-          markStopRequested: () => Effect.void,
-          markStopped: (stopped) =>
-            Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
-          markRemoved: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(rows.find((row) => row.runId === runId)),
+            markStopRequested: () => Effect.void,
+            markStopped: (stopped) =>
+              Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
+            markRemoved: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({
+            listPreservationCandidates: () => Effect.succeed(rows),
+          }),
+        ),
       ),
       Layer.succeed(
         WorkspaceRepo,
@@ -777,14 +924,41 @@ describe("no all-plans barrier before a due FINAL (review 6 #11)", () => {
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-      Layer.succeed(
-        WorkspaceCaptureDrainRepo,
-        fakeService<WorkspaceCaptureDrainRepoService>({
-          getByRunId: () => Effect.succeed(undefined),
-          recordSchedule: () => Effect.succeed(captureDrainRow()),
-          recordStatus: () => Effect.succeed(true),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceCaptureDrainRepo,
+          fakeService<
+            WorkspaceCaptureDrainRepoService &
+              WorkspaceCaptureObservationRepoService &
+              WorkspaceCaptureDeletionRepoService &
+              WorkspaceCaptureRecoveryRepoService
+          >({
+            getByRunId: () => Effect.succeed(undefined),
+            recordSchedule: () => Effect.succeed(captureDrainRow()),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureObservationRepo,
+          fakeService<WorkspaceCaptureObservationRepoService>({
+            recordStatus: () => Effect.succeed(true),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureDeletionRepo,
+          fakeService<WorkspaceCaptureDeletionRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureRecoveryRepo,
+          fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+        ),
       ),
       Layer.succeed(
         SealantRuntime,
@@ -939,17 +1113,32 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
     const removed = new Map<string, number>();
     const logs: string[] = [];
     const layer = Layer.mergeAll(
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listPreservationCandidates: () => Effect.succeed(input.rows),
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(input.rows.find((row) => row.runId === runId)),
-          markStopRequested: () => Effect.void,
-          markStopped: (stopped) =>
-            Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
-          markRemoved: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(input.rows.find((row) => row.runId === runId)),
+            markStopRequested: () => Effect.void,
+            markStopped: (stopped) =>
+              Effect.succeed(runtimeInstanceRow({ runId: stopped.runId, status: "stopped" })),
+            markRemoved: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({
+            listPreservationCandidates: () => Effect.succeed(input.rows),
+          }),
+        ),
       ),
       Layer.succeed(
         WorkspaceRepo,
@@ -963,21 +1152,48 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
           getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
         }),
       ),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-      Layer.succeed(
-        WorkspaceCaptureDrainRepo,
-        fakeService<WorkspaceCaptureDrainRepoService>({
-          getByRunId: () => Effect.succeed(undefined),
-          recordSchedule: (request: { runId: string; schedule: WorkspaceCaptureDrainSchedule }) =>
-            Effect.sync(() => {
-              input.schedules?.push({
-                runId: request.runId,
-                startsAtMs: request.schedule.preservationStartsAt?.getTime(),
-              });
-              return captureDrainRow();
-            }),
-          recordStatus: () => Effect.succeed(true),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceCaptureDrainRepo,
+          fakeService<
+            WorkspaceCaptureDrainRepoService &
+              WorkspaceCaptureObservationRepoService &
+              WorkspaceCaptureDeletionRepoService &
+              WorkspaceCaptureRecoveryRepoService
+          >({
+            getByRunId: () => Effect.succeed(undefined),
+            recordSchedule: (request: { runId: string; schedule: WorkspaceCaptureDrainSchedule }) =>
+              Effect.sync(() => {
+                input.schedules?.push({
+                  runId: request.runId,
+                  startsAtMs: request.schedule.preservationStartsAt?.getTime(),
+                });
+                return captureDrainRow();
+              }),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureObservationRepo,
+          fakeService<WorkspaceCaptureObservationRepoService>({
+            recordStatus: () => Effect.succeed(true),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureDeletionRepo,
+          fakeService<WorkspaceCaptureDeletionRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceCaptureRecoveryRepo,
+          fakeService<WorkspaceCaptureRecoveryRepoService>({}),
+        ),
       ),
       Layer.succeed(
         SealantRuntime,

@@ -13,6 +13,12 @@ import {
   type Workspace,
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, sourceSpec } from "@sealant/db/testing/rows";
@@ -121,8 +127,12 @@ interface Harness {
   readonly layer: Layer.Layer<
     | WorkspaceRepo
     | WorkspaceRuntimeInstanceRepo
+    | WorkspaceRuntimeLaunchRepo
+    | WorkspaceRuntimeRemainsRepo
     | WorkspaceAttemptRepo
     | ConnectedAccountRepo
+    | ConnectedAccountSyncRepo
+    | ConnectedAccountBindingRepo
     | SealantRuntime
   >;
 }
@@ -160,35 +170,41 @@ const makeHarness = (input: {
     setWorkspaceStatus,
   });
 
-  const runtimeInstanceRepoLayer = Layer.succeed(WorkspaceRuntimeInstanceRepo, {
-    upsertRuntimeInstance: () => Effect.die("unused"),
-    markExited: () => Effect.die("unused"),
-    markStopped,
-    getRuntimeInstanceByRunId: () =>
-      Effect.succeed(
-        input.instance !== undefined && input.captureSourced === false
-          ? { ...input.instance, sourceKind: "github" }
-          : input.instance,
-      ),
-    listRuntimeInstancesByRunIds: () => Effect.succeed(new Map()),
-    listRunningInstances: () => Effect.succeed(input.instance ? [input.instance] : []),
-    listRetainedLaunches: () => Effect.succeed([]),
-    listStrandedLaunches: () => Effect.succeed([]),
-    adoptStrandedLaunch: () => Effect.succeed(undefined),
-    listUnidentifiedStrandedLaunches: () => Effect.succeed([]),
-    identifyStrandedLaunch: () => Effect.succeed(undefined),
-    failLostLaunch: () => Effect.succeed(undefined),
-    renewLaunchLease: () => Effect.succeed(false),
-    listPreservationCandidates: () => Effect.succeed([]),
-    preemptLaunch: () => Effect.succeed(undefined),
-    listUnsettledCaptureExecutors: () => Effect.succeed([]),
-    listStoppedWithRemains: () => Effect.succeed([]),
-    recordHostVmDisk: () => Effect.die("unused"),
-    listHostVmBaseImages: () => Effect.succeed([]),
-    markCaptureClaimed: () => Effect.void,
-    markStopRequested,
-    markRemoved,
-  });
+  const runtimeInstanceRepoLayer = Layer.mergeAll(
+    Layer.succeed(WorkspaceRuntimeInstanceRepo, {
+      upsertRuntimeInstance: () => Effect.die("unused"),
+      markExited: () => Effect.die("unused"),
+      markStopped,
+      getRuntimeInstanceByRunId: () =>
+        Effect.succeed(
+          input.instance !== undefined && input.captureSourced === false
+            ? { ...input.instance, sourceKind: "github" }
+            : input.instance,
+        ),
+      listRuntimeInstancesByRunIds: () => Effect.succeed(new Map()),
+      listRunningInstances: () => Effect.succeed(input.instance ? [input.instance] : []),
+      markCaptureClaimed: () => Effect.void,
+      markStopRequested,
+      markRemoved,
+    }),
+    Layer.succeed(WorkspaceRuntimeLaunchRepo, {
+      listRetainedLaunches: () => Effect.succeed([]),
+      listStrandedLaunches: () => Effect.succeed([]),
+      adoptStrandedLaunch: () => Effect.succeed(undefined),
+      listUnidentifiedStrandedLaunches: () => Effect.succeed([]),
+      identifyStrandedLaunch: () => Effect.succeed(undefined),
+      failLostLaunch: () => Effect.succeed(undefined),
+      renewLaunchLease: () => Effect.succeed(false),
+      preemptLaunch: () => Effect.succeed(undefined),
+    }),
+    Layer.succeed(WorkspaceRuntimeRemainsRepo, {
+      listPreservationCandidates: () => Effect.succeed([]),
+      listUnsettledCaptureExecutors: () => Effect.succeed([]),
+      listStoppedWithRemains: () => Effect.succeed([]),
+      recordHostVmDisk: () => Effect.die("unused"),
+      listHostVmBaseImages: () => Effect.succeed([]),
+    }),
+  );
 
   // The pre-teardown credential sync-back consults the attempt snapshot before the adapter stop;
   // returning undefined makes it a logged no-op without touching accounts or the exec bridge.
@@ -205,9 +221,10 @@ const makeHarness = (input: {
       getAttemptSnapshotByRunId,
     }),
   );
-  const connectedAccountRepoLayer = Layer.succeed(
-    ConnectedAccountRepo,
-    fakeService<ConnectedAccountRepoService>({}),
+  const connectedAccountRepoLayer = Layer.mergeAll(
+    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+    Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+    Layer.succeed(ConnectedAccountBindingRepo, fakeService<ConnectedAccountBindingRepoService>({})),
   );
   const sealantRuntimeLayer =
     input.daemon ??

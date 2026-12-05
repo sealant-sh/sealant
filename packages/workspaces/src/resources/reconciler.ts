@@ -8,6 +8,8 @@
 import type {
   ResourceDomainRepoService,
   ResourceInstanceRepoService,
+  ResourceLinkRepoService,
+  ResourceNetworkRepoService,
   ResourceInstanceRecord,
   ResourceWorkspaceLink,
 } from "@sealant/db";
@@ -43,18 +45,20 @@ const message = (error: unknown) =>
 
 export const makeResourceReconciler = (input: {
   readonly repo: ResourceInstanceRepoService;
+  readonly links: ResourceLinkRepoService;
+  readonly network: ResourceNetworkRepoService;
   readonly budgets?: ResourceDomainRepoService;
   readonly runtime: ResourceRuntime;
   /** External executors count as reached, but keep ownership of their network convergence. */
   readonly externalReach?: () => Promise<readonly ResourceWorkspaceLink[]>;
 }): ResourceReconciler => {
-  const { repo, runtime } = input;
+  const { repo, links, network, runtime } = input;
   const accounting =
     input.budgets === undefined ? undefined : makeResourceAccounting(repo, input.budgets);
 
   /** Start one instance and record what the runtime saw. */
   const start = async (instance: ResourceInstanceRecord) => {
-    const executors = await run(repo.linkedExecutors(instance.resourceDomainId));
+    const executors = await run(links.linkedExecutors(instance.resourceDomainId));
     const admitted = accounting === undefined ? instance : await run(accounting.admit(instance));
     const result = await runtime.up(admitted, desiredAttachments(executors, [admitted]));
     if (result.state.kind === "running" && accounting !== undefined)
@@ -71,7 +75,7 @@ export const makeResourceReconciler = (input: {
   const hooks: DockerExecutorNetworkHooks = {
     launched: async ({ runId, executor }) => {
       if (runId === undefined) return;
-      const link = await run(repo.linkOfRun(runId));
+      const link = await run(links.linkOfRun(runId));
       if (link === undefined) return;
       const instances = await run(repo.list(link.resourceDomainId, { archived: false }));
       await runtime.attachExecutor(
@@ -97,7 +101,7 @@ export const makeResourceReconciler = (input: {
 
     const [instances, executors, observed] = await Promise.all([
       run(repo.listLive()),
-      run(repo.linkedExecutors()),
+      run(links.linkedExecutors()),
       runtime.observe(),
     ]);
     const external = (await input.externalReach?.()) ?? [];
@@ -202,7 +206,7 @@ export const makeResourceReconciler = (input: {
     }
 
     await attempt("converge reach", async () => {
-      const known = await run(repo.networks("reach"));
+      const known = await run(network.networks("reach"));
       await runtime.converge({
         desired: desiredAttachments(executors, stillRunning),
         liveExecutors: [...new Set(executors.map(({ executor }) => executor))],

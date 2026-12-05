@@ -36,7 +36,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { Effect, ManagedRuntime, Redacted } from "effect";
+import { ConfigProvider, Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { z } from "zod";
@@ -66,7 +66,8 @@ import {
   boatAgentRefusalSchema,
   type BoatAgentBindRequest,
 } from "./agent-contract.js";
-import { BoatTunnelCarrier, makeBoatTunnelCarrierLayer } from "./tunnel-carrier.js";
+import * as BoatTunnelCarrierLayer from "./tunnel-carrier.js";
+import { BoatTunnelCarrier } from "./tunnel-carrier.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const AGENT = path.join(PACKAGE_ROOT, "microvm-image/agent.mjs");
@@ -1702,7 +1703,16 @@ describe("boat agent · network", () => {
     const atWireguard: Buffer[] = [];
     wireguard.on("message", (data) => atWireguard.push(data));
     const runtime = ManagedRuntime.make(
-      makeBoatTunnelCarrierLayer({ reconnectMinMs: 20, reconnectMaxMs: 40 }),
+      BoatTunnelCarrierLayer.layer.pipe(
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown({
+              SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
+              SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
+            }),
+          ),
+        ),
+      ),
     );
     try {
       await runtime.runPromise(

@@ -7,12 +7,18 @@ import { it } from "@effect/vitest";
 import {
   makeSealantDBLayer,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   SealantDB,
   user,
   workspaceAttempts,
   type DB,
   type NativePublicationRepoService,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationConsumerRepo,
+  type NativePublicationConsumerRepoService,
+  NativePublicationRetentionRepo,
+  type NativePublicationRetentionRepoService,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import {
@@ -38,19 +44,32 @@ import { nativeBuilderFixture } from "./builder.fixture.js";
 import {
   BoatNativeCatalog,
   NativeCatalogError,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   type BoatNativeCatalogService,
 } from "./catalog.js";
+import * as BoatNativeCatalogLayer from "./catalog.js";
 
 const databaseUrl = process.env.SEALANT_BOAT_CATALOG_TEST_DATABASE_URL;
 const enabled = databaseUrl !== undefined && process.env.SEALANT_BOAT_RUNTIME_BUNDLE !== undefined;
 const infrastructure = makeSealantDBLayer(
   databaseUrl ?? "postgresql://invalid:invalid@127.0.0.1:1/invalid",
 );
-const TestLayer = NativePublicationRepoLive.pipe(Layer.provideMerge(infrastructure));
-const test = <A, E>(run: (repo: NativePublicationRepoService, db: DB) => Effect.Effect<A, E>) =>
+const TestLayer = Layer.mergeAll(
+  NativePublicationRepoLayer.layer,
+  NativePublicationConsumerRepoLayer.layer,
+  NativePublicationRetentionRepoLayer.layer,
+).pipe(Layer.provideMerge(infrastructure));
+/** The three publication repositories as one handle, for tests that drive every step. */
+type Publications = NativePublicationRepoService &
+  NativePublicationConsumerRepoService &
+  NativePublicationRetentionRepoService;
+const test = <A, E>(run: (repo: Publications, db: DB) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    const repo = yield* NativePublicationRepo;
+    const repo: Publications = {
+      ...(yield* NativePublicationRepo),
+      ...(yield* NativePublicationConsumerRepo),
+      ...(yield* NativePublicationRetentionRepo),
+    };
     const db = yield* SealantDB;
     return yield* run(repo, db);
   }).pipe(Effect.provide(TestLayer));
@@ -82,7 +101,7 @@ const prepare = (db: DB) =>
     };
     return { ...fixture, owner, key };
   });
-const published = (repo: NativePublicationRepoService, db: DB) =>
+const published = (repo: Publications, db: DB) =>
   Effect.gen(function* () {
     const fixture = yield* prepare(db);
     const pin = yield* consumer(db, fixture.owner);
@@ -113,8 +132,11 @@ const throughCatalog = <A, E>(
     return yield* run(catalog);
   }).pipe(
     Effect.provide(
-      boatNativeCatalogLayer({ builder: fixture.builder, deploymentId }).pipe(
-        Layer.provide(Layer.succeed(SealantDB, db)),
+      BoatNativeCatalogLayer.layer.pipe(
+        Layer.provide([
+          Layer.succeed(SealantDB, db),
+          Layer.succeed(BoatNativeCatalogTarget, { builder: fixture.builder, deploymentId }),
+        ]),
       ),
     ),
   );

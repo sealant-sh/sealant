@@ -35,6 +35,10 @@ import {
   type ConnectedAccount,
   type ConnectedAccountRepoService,
   type ProfileRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
 } from "@sealant/db";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
@@ -45,12 +49,9 @@ import type {
   InferenceEngineTurn,
   InferenceStartInput,
 } from "./claude-engine.js";
-import { claudeEngineLayer, InferenceEngine, InferenceEngineError } from "./claude-engine.js";
-import {
-  CodexInferenceEngine,
-  codexEngineLayer,
-  type CodexInferenceStartInput,
-} from "./codex-engine.js";
+import { InferenceEngine, InferenceEngineError } from "./claude-engine.js";
+import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
 import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";
@@ -205,9 +206,14 @@ const makeLayers = (input: {
     ).pipe(Effect.ensuring(Effect.promise(async () => startInput.onSessionEnd?.()))),
   );
 
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
+  const accounts = input.accounts as unknown as ConnectedAccountRepoService &
+    ConnectedAccountSyncRepoService &
+    ConnectedAccountBindingRepoService;
   const layer = Layer.mergeAll(
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
-    Layer.succeed(ConnectedAccountRepo, input.accounts as unknown as ConnectedAccountRepoService),
+    Layer.succeed(ConnectedAccountRepo, accounts),
+    Layer.succeed(ConnectedAccountSyncRepo, accounts),
+    Layer.succeed(ConnectedAccountBindingRepo, accounts),
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
     Layer.succeed(ProfileRepo, profilesStub() as unknown as ProfileRepoService),
     Layer.succeed(CredentialCipher, fakeCipher),
@@ -1075,7 +1081,7 @@ describe("inference.module on a Claude key, against the real CLI", () => {
     fake = await startFakeAnthropic();
     engineScope = Effect.runSync(Scope.make());
     const realEngine = Effect.runSync(
-      Layer.buildWithScope(claudeEngineLayer({ anthropicBaseUrl: fake.baseUrl }), engineScope).pipe(
+      Layer.buildWithScope(claudeEngineFor({ anthropicBaseUrl: fake.baseUrl }), engineScope).pipe(
         Effect.map((context) => Context.get(context, InferenceEngine)),
       ),
     );
@@ -1330,7 +1336,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
       const accounts = gatewayAccounts(onEndpoint("claude", gateway.baseUrl));
       const layer = Layer.mergeAll(
         makeLayers({ accounts }).layer,
-        claudeEngineLayer({ anthropicBaseUrl: anthropic.baseUrl }),
+        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
       gateway.reply({ type: "text", text: "answered by the gateway" });
 
@@ -1363,7 +1369,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
       const accounts = gatewayAccounts(onEndpoint("codex", gateway.baseUrl));
       const layer = Layer.mergeAll(
         makeLayers({ accounts }).layer,
-        codexEngineLayer({ timeoutMs: 60_000 }),
+        codexEngineFor({ timeoutMs: 60_000 }),
       );
 
       const answer = await run(
@@ -1390,7 +1396,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const layer = Layer.mergeAll(
         makeLayers({ accounts: gatewayAccounts(onEndpoint("claude", gateway.baseUrl)) }).layer,
-        claudeEngineLayer({ anthropicBaseUrl: anthropic.baseUrl }),
+        claudeEngineFor({ anthropicBaseUrl: anthropic.baseUrl }),
       );
       gateway.reply({
         type: "status",
@@ -1418,7 +1424,7 @@ describe("inference.module on a key with an endpoint, against the real CLIs", ()
     try {
       const layer = Layer.mergeAll(
         makeLayers({ accounts: gatewayAccounts(onEndpoint("codex", gateway.baseUrl)) }).layer,
-        codexEngineLayer({ timeoutMs: 60_000 }),
+        codexEngineFor({ timeoutMs: 60_000 }),
       );
 
       const refused = await runFlipped(

@@ -8,6 +8,8 @@ import {
   type WorkspaceRepo,
   type WorkspaceRuntimeInstanceRepo,
   type WorkspaceSessionRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import type { ForwardEndpoint } from "@sealant/sdk/internal/forward";
 import type { SealantRuntime } from "@sealant/workspaces";
@@ -46,6 +48,8 @@ export const serveForwardRoutes = async (options: {
     | SealantRuntime
     | WorkspaceRepo
     | WorkspaceRuntimeInstanceRepo
+    | WorkspaceRuntimeLaunchRepo
+    | WorkspaceRuntimeRemainsRepo
     | WorkspaceSessionRepo
   >;
   readonly release: "current" | "previous";

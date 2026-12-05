@@ -8,7 +8,6 @@
 import { randomUUID } from "node:crypto";
 
 import {
-  ConnectedAccountRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
@@ -17,7 +16,12 @@ import {
   workspaceAttempts,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -71,10 +75,14 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
 
   const repos = () =>
     Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       WorkspaceAttemptRepoLive,
       WorkspaceRepoLive,
-      ConnectedAccountRepoLive,
+      ConnectedAccountRepoLayer.layer,
+      ConnectedAccountSyncRepoLayer.layer,
+      ConnectedAccountBindingRepoLayer.layer,
     ).pipe(
       Layer.provide(Layer.succeed(SealantDB, db)),
       // No runtime here has a daemon to reach: the stop's pre-removal sync-back finds none.

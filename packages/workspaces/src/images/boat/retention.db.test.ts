@@ -17,10 +17,14 @@ import {
   type DB,
   makeSealantDBs,
   NativePublicationRepo,
-  NativePublicationRepoLive,
   type NativePublicationRepoService,
   schema,
   SealantDB,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationRetentionRepo,
+  type NativePublicationRetentionRepoService,
 } from "@sealant/db";
 import { expireNativeClaim } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -47,9 +51,10 @@ import { BoatSnapshotBuilder, type IBoatSnapshotBuilder } from "./builder.js";
 import {
   BoatNativeCatalog,
   NativeCatalogError,
-  boatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
   type BoatNativeCatalogService,
 } from "./catalog.js";
+import * as BoatNativeCatalogLayer from "./catalog.js";
 import { createNativeRecipe } from "./recipe.js";
 import { NativeBuildError, VerifiedRuntimeBundle } from "./runtime-bundle.js";
 
@@ -118,6 +123,7 @@ interface Context {
   readonly db: DB;
   readonly boat: FakeBoat;
   readonly repo: NativePublicationRepoService;
+  readonly retention: NativePublicationRetentionRepoService;
   /** The install's own account's catalog, on the fake Boat's one key. */
   readonly catalog: Catalog;
   /** Another catalog over the same Boat account: a second stored account, or another install. */
@@ -217,9 +223,16 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         deleteSnapshot: client.deleteSnapshot.bind(client),
       };
       const Db = Layer.succeed(SealantDB, db);
-      const repos = ManagedRuntime.make(NativePublicationRepoLive.pipe(Layer.provide(Db)));
+      const repos = ManagedRuntime.make(
+        Layer.mergeAll(
+          NativePublicationRepoLayer.layer,
+          NativePublicationConsumerRepoLayer.layer,
+          NativePublicationRetentionRepoLayer.layer,
+        ).pipe(Layer.provide(Db)),
+      );
       runtimes.push(repos);
       const repo = await repos.runPromise(NativePublicationRepo);
+      const retention = await repos.runPromise(NativePublicationRetentionRepo);
       const failPlans = { value: false };
       const makeCatalog = async (deploymentId: string, plans = false): Promise<Catalog> => {
         const directory = await mkdtemp(join(tmpdir(), "core4-retention-journals-"));
@@ -246,7 +259,12 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
           reconcileBuild: (ownership, expected) => builder.reconcileBuild(ownership, expected),
         };
         const runtime = ManagedRuntime.make(
-          boatNativeCatalogLayer({ deploymentId, builder: wrapped }).pipe(Layer.provide(Db)),
+          BoatNativeCatalogLayer.layer.pipe(
+            Layer.provide([
+              Db,
+              Layer.succeed(BoatNativeCatalogTarget, { deploymentId, builder: wrapped }),
+            ]),
+          ),
         );
         runtimes.push(runtime);
         return { deploymentId, owner, service: await runtime.runPromise(BoatNativeCatalog) };
@@ -293,6 +311,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         db,
         boat,
         repo,
+        retention,
         catalog,
         other: () => makeCatalog(`sealant-account-${randomUUID()}`),
         person,
@@ -653,9 +672,9 @@ describe.skipIf(databaseUrl === undefined || bundleDirectory === undefined)(
 
         // The crash: the removal is recorded (retiring) and claimed, and the process dies before
         // it asks Boat for anything. Boat still holds the image; sealant no longer launches on it.
-        expect((await Effect.runPromise(c.repo.retire(crashed.publicationId, policy)))?.state).toBe(
-          "retiring",
-        );
+        expect(
+          (await Effect.runPromise(c.retention.retire(crashed.publicationId, policy)))?.state,
+        ).toBe("retiring");
         expect(
           await Effect.runPromise(c.repo.claim(crashed.publicationId, "remove", 60_000)),
         ).toBeDefined();

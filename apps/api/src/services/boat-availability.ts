@@ -5,7 +5,7 @@ import {
   WorkspaceNotFoundError,
   WorkspaceServiceUnavailableError,
 } from "@sealant/api-contracts";
-import { BoatAccountRepo, createBoatWalletOf } from "@sealant/db";
+import { BoatAccountRepo, createBoatWalletOf, BoatInstallRepo } from "@sealant/db";
 import { BOAT_RUNTIME_ID } from "@sealant/validators";
 import {
   BOAT_LAUNCH_REPORT_FRESH_MS,
@@ -52,7 +52,7 @@ export const BoatApiStartedAt = Context.Reference<number>("@sealant/api/BoatApiS
  * the create is accepted and waits for the worker, as it did before workers reported.
  */
 const boatLaunchSupport = Effect.gen(function* () {
-  const reports = yield* (yield* BoatAccountRepo)
+  const reports = yield* (yield* BoatInstallRepo)
     .launchReports(BOAT_LAUNCH_REPORT_FRESH_MS)
     .pipe(Effect.mapError(storeFailed));
   const support = boatLaunchSupportOf(reports);

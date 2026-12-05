@@ -27,6 +27,16 @@ import {
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  ConnectedAccountSyncRepo,
+  type ConnectedAccountSyncRepoService,
+  ConnectedAccountBindingRepo,
+  type ConnectedAccountBindingRepoService,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -268,16 +278,30 @@ describe("a process as a Linux user", () => {
             Effect.succeed(id === workspace.id ? workspace : undefined),
         }),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          getRuntimeInstanceByRunId: () =>
-            Effect.succeed(
-              options.ready === false
-                ? undefined
-                : { ...instance, adapter: options.adapter ?? instance.adapter },
-            ),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: () =>
+              Effect.succeed(
+                options.ready === false
+                  ? undefined
+                  : { ...instance, adapter: options.adapter ?? instance.adapter },
+              ),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(
         RunRepo,
@@ -308,7 +332,14 @@ describe("a process as a Linux user", () => {
           return Promise.resolve();
         },
       }),
-      Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+      Layer.mergeAll(
+        Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
+        Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
+        Layer.succeed(
+          ConnectedAccountBindingRepo,
+          fakeService<ConnectedAccountBindingRepoService>({}),
+        ),
+      ),
       Layer.succeed(AccessTokenRepo, fakeService({})),
       DaemonConnections.layer.pipe(
         Layer.provideMerge(
@@ -522,21 +553,35 @@ describe("a session as a user, on the connection that opens it", () => {
           getWorkspaceById: () => Effect.succeed(workspace),
         }),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          getRuntimeInstanceByRunId: () =>
-            Effect.succeed(
-              runtimeInstanceRow({
-                runId: "run_1",
-                status: "ready",
-                adapter: "docker",
-                resourceId: "container-1",
-                reference: "container-1",
-                endpoint: null,
-              }),
-            ),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: () =>
+              Effect.succeed(
+                runtimeInstanceRow({
+                  runId: "run_1",
+                  status: "ready",
+                  adapter: "docker",
+                  resourceId: "container-1",
+                  reference: "container-1",
+                  endpoint: null,
+                }),
+              ),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(
         WorkspaceAttemptRepo,
@@ -650,13 +695,16 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
-              Layer.mock(WorkspaceBuildJobRepo, {
-                getLatestSucceededJobByPlanHash: (input) =>
-                  Effect.sync(() => {
-                    lookedUp = input.planHash;
-                    return undefined;
-                  }),
-              }),
+              Layer.mergeAll(
+                Layer.mock(WorkspaceBuildJobRepo, {
+                  getLatestSucceededJobByPlanHash: (input) =>
+                    Effect.sync(() => {
+                      lookedUp = input.planHash;
+                      return undefined;
+                    }),
+                }),
+                Layer.mock(WorkspaceBuildJobStateRepo, {}),
+              ),
               Layer.mock(WorkspaceAttemptRepo, {}),
             ),
           ),
@@ -709,12 +757,18 @@ describe("inspectWorkspaceImage", () => {
         .pipe(
           Effect.provide(
             Layer.mergeAll(
-              Layer.succeed(
-                WorkspaceBuildJobRepo,
-                fakeService<WorkspaceBuildJobRepoService>({
-                  getLatestSucceededJobByPlanHash: (input: { planHash: string }) =>
-                    Effect.succeed(input.planHash === planHash ? found : undefined),
-                }),
+              Layer.mergeAll(
+                Layer.succeed(
+                  WorkspaceBuildJobRepo,
+                  fakeService<WorkspaceBuildJobRepoService>({
+                    getLatestSucceededJobByPlanHash: (input: { planHash: string }) =>
+                      Effect.succeed(input.planHash === planHash ? found : undefined),
+                  }),
+                ),
+                Layer.succeed(
+                  WorkspaceBuildJobStateRepo,
+                  fakeService<WorkspaceBuildJobStateRepoService>({}),
+                ),
               ),
               Layer.succeed(
                 WorkspaceAttemptRepo,
@@ -842,12 +896,15 @@ describe("inspectWorkspaceImage", () => {
                   return Effect.succeed({ planHash: hash });
                 },
               }),
-              Layer.mock(WorkspaceBuildJobRepo, {
-                getLatestSucceededJobByPlanHash: (input) => {
-                  lookups.push(input);
-                  return Effect.succeed(found);
-                },
-              }),
+              Layer.mergeAll(
+                Layer.mock(WorkspaceBuildJobRepo, {
+                  getLatestSucceededJobByPlanHash: (input) => {
+                    lookups.push(input);
+                    return Effect.succeed(found);
+                  },
+                }),
+                Layer.mock(WorkspaceBuildJobStateRepo, {}),
+              ),
               Layer.mock(WorkspaceAttemptRepo, { getAttemptById: () => Effect.succeed(undefined) }),
             ),
           ),

@@ -83,7 +83,6 @@ import {
 } from "@sealant/credentials";
 import {
   ResourceDomainRepo,
-  ConnectedAccountRepo,
   GitHubInstallationRepo,
   GitHubInstallationRepositoryCacheRepo,
   ProfileRepo,
@@ -102,6 +101,10 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type ConnectedAccount,
   type WorkspaceCaptureDrain as WorkspaceCaptureDrainRecord,
+  ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
@@ -1168,7 +1171,7 @@ export const resolveWorkspaceCredentialRefs = Effect.fn(
     return refs;
   }
 
-  const connectedAccountRepo = yield* ConnectedAccountRepo;
+  const connectedAccountRepo = yield* ConnectedAccountBindingRepo;
   const profileBound = new Map<ConnectedAccount["provider"], ConnectedAccount>();
 
   if (credentials.profileId !== undefined) {
@@ -1904,6 +1907,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
 
   const workspaces = yield* WorkspaceRepo;
   const workspaceBuildJobs = yield* WorkspaceBuildJobRepo;
+  const jobStates = yield* WorkspaceBuildJobStateRepo;
   const workspaceAttempts = yield* WorkspaceAttemptRepo;
   const egress = yield* WorkspaceEgressRepo;
   const transaction = yield* DatabaseTransaction;
@@ -2068,7 +2072,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
       Effect.gen(function* () {
         yield* Effect.all(
           [
-            workspaceBuildJobs.markJobFailed({
+            jobStates.markJobFailed({
               id: jobId,
               errorCode: "queue_publish_failed",
               errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
@@ -3256,7 +3260,7 @@ const API_CAPTURE_ROUND_TRIP_MS = 55 * 60_000;
  */
 const apiObservationRecorder = (runId: string) =>
   Effect.gen(function* () {
-    const drains = yield* WorkspaceCaptureDrainRepo;
+    const drains = yield* WorkspaceCaptureObservationRepo;
     return {
       open: Effect.gen(function* () {
         const token = randomUUID();
@@ -3697,6 +3701,7 @@ export const stopWorkspace = Effect.fn("sealant.workspace.stop")(function* (inpu
   );
   if (instance === undefined) {
     const jobs = yield* WorkspaceBuildJobRepo;
+    const jobsWorkspaceBuildJobState = yield* WorkspaceBuildJobStateRepo;
     const latestJob = yield* withInternalError(
       jobs.getLatestJobByRunId(latestRunId),
       "Failed to load the workspace build job.",
@@ -3705,7 +3710,7 @@ export const stopWorkspace = Effect.fn("sealant.workspace.stop")(function* (inpu
       latestJob === undefined || (latestJob.status !== "queued" && latestJob.status !== "running")
         ? null
         : yield* withInternalError(
-            jobs.cancelUnbuiltJob({
+            jobsWorkspaceBuildJobState.cancelUnbuiltJob({
               id: latestJob.id,
               errorCode: "launch-stopped",
               errorMessage:
@@ -3885,7 +3890,7 @@ export const recoverWorkspace = Effect.fn("sealant.workspace.recover")(function*
       message: `Workspace ${input.workspaceId} has never launched a runtime.`,
     });
   }
-  const drains = yield* WorkspaceCaptureDrainRepo;
+  const drains = yield* WorkspaceCaptureRecoveryRepo;
   const row = yield* withInternalError(
     drains.requestRecovery(latestRunId),
     "Failed to request the recovery of the workspace's retained executor.",
@@ -3944,6 +3949,7 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
   const workspaces = yield* WorkspaceRepo;
   const workspaceAttempts = yield* WorkspaceAttemptRepo;
   const workspaceBuildJobs = yield* WorkspaceBuildJobRepo;
+  const workspaceBuildJobsWorkspaceBuildJobState = yield* WorkspaceBuildJobStateRepo;
 
   const previousAttempt = yield* withInternalError(
     workspaceAttempts.getAttemptById(previousRunId),
@@ -4146,7 +4152,7 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
       Effect.gen(function* () {
         yield* Effect.all(
           [
-            workspaceBuildJobs.markJobFailed({
+            workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
               id: jobId,
               errorCode: "queue_publish_failed",
               errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),

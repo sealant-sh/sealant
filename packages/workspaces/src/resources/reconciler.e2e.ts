@@ -23,11 +23,17 @@ import {
   ResourceDomainRepoLive,
   type ResourceInstanceRecord,
   ResourceInstanceRepo,
-  ResourceInstanceRepoLive,
   type ResourceInstanceRepoService,
   schema,
   SealantDB,
   user,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepo,
+  ResourceLinkRepoLayer,
+  type ResourceLinkRepoService,
+  ResourceNetworkRepo,
+  ResourceNetworkRepoLayer,
+  type ResourceNetworkRepoService,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -78,6 +84,8 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
   let adminDb: DB;
   let db: DB;
   let repo: ResourceInstanceRepoService;
+  let links: ResourceLinkRepoService;
+  let networkRepo: ResourceNetworkRepoService;
   let reconciler: ResourceReconciler;
   let domainId: string;
   let instance: ResourceInstanceRecord;
@@ -87,13 +95,22 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
   const runs = { first: `run_${randomUUID()}`, replacement: `run_${randomUUID()}` } as const;
   const created = { containers: new Set<string>(), networks: new Set<string>() };
 
-  const run = <A, E>(effect: Effect.Effect<A, E, ResourceInstanceRepo | ResourceDomainRepo>) =>
+  const run = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      ResourceInstanceRepo | ResourceLinkRepo | ResourceNetworkRepo | ResourceDomainRepo
+    >,
+  ) =>
     Effect.runPromise(
       effect.pipe(
         Effect.provide(
-          Layer.mergeAll(ResourceInstanceRepoLive, ResourceDomainRepoLive).pipe(
-            Layer.provide(Layer.succeed(SealantDB, db)),
-          ),
+          Layer.mergeAll(
+            ResourceInstanceRepoLayer.layer,
+            ResourceLinkRepoLayer.layer,
+            ResourceNetworkRepoLayer.layer,
+            ResourceDomainRepoLive,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
     );
@@ -151,15 +168,17 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     await runMigrations({ databaseUrl: fresh.toString(), migrationsFolder, log: () => {} });
     db = await databases.open(fresh.toString());
     repo = await run(ResourceInstanceRepo);
+    links = await run(ResourceLinkRepo);
+    networkRepo = await run(ResourceNetworkRepo);
     const third = 16 * Math.floor(Math.random() * 15);
     const runtime = new DockerResourceRuntime({
-      subnets: repositorySubnets(repo, {
+      subnets: repositorySubnets(networkRepo, {
         reach: parseSubnetPool(`10.246.${String(third)}.0/20`, 27),
         egress: parseSubnetPool(`10.245.${String(third)}.0/20`, 28),
       }),
       readyTimeoutMs: 90_000,
     });
-    reconciler = makeResourceReconciler({ repo, runtime });
+    reconciler = makeResourceReconciler({ repo, links, network: networkRepo, runtime });
     await Effect.runPromise(
       db.insert(user).values({ id: person, name: "tick", email: `${person}@example.test` }),
     );
@@ -189,7 +208,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     created.containers.add(instanceContainerName(instance.id));
     created.networks.add(egressNetworkName(instance.id));
     await Effect.runPromise(
-      repo.link({
+      links.link({
         workspaceId,
         resourceDomainId: domainId,
         worktreeKey: ResourceWorktreeKey.make("w1"),
@@ -234,7 +253,7 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     );
     expect(await succeeds("network", "inspect", reachNetworkName(executors.first))).toBe(false);
     expect(
-      (await Effect.runPromise(repo.networks("reach"))).map((network) => network.owner),
+      (await Effect.runPromise(networkRepo.networks("reach"))).map((network) => network.owner),
     ).not.toContain(executors.first);
     const report = await reconciler.tick();
     expect(report.problems).toEqual([]);

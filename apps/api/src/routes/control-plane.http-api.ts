@@ -40,10 +40,17 @@ const ControlPlaneHandlersLive = Layer.mergeAll(
   ResourceInstancesHandlersLive,
 );
 
-export const makeControlPlaneHttpApiLayer = () => {
-  return HttpApiBuilder.layer(ControlPlaneAPI, { openapiPath: "/openapi.json" }).pipe(
-    Layer.provide(ControlPlaneHandlersLive),
-    Layer.provide(RequestRefusalLive),
-    Layer.provide(RequestBudgetLive),
-  );
-};
+/**
+ * The contract-first control-plane API, its handlers registered and `/openapi.json` served. It
+ * provides no service and fails to build with no error; its handlers' request services (every
+ * repository and capability they yield) stay open for the server's one `provideRequest`.
+ */
+export const ControlPlaneHttpApiLayer = Layer.satisfiesErrorType<never>()(
+  Layer.satisfiesSuccessType<never>()(
+    HttpApiBuilder.layer(ControlPlaneAPI, { openapiPath: "/openapi.json" }).pipe(
+      Layer.provide(ControlPlaneHandlersLive),
+      Layer.provide(RequestRefusalLive),
+      Layer.provide(RequestBudgetLive),
+    ),
+  ),
+);

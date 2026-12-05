@@ -48,13 +48,6 @@ const IngesterLayer = TelemetryIngesterLive.pipe(
   ),
 );
 
-/** Run targets reached with the assembly's exec target options (Boat's control relay included). */
-const RunTargetsLayer = Layer.unwrap(
-  Effect.map(WorkspaceAssembly, (assembly) =>
-    TelemetryIngest.layerRunTargets(assembly.targetOptions),
-  ),
-);
-
 /**
  * Interactive runs settled in the background (`settle-interactive-runs.ts`): a run whose session
  * ended or whose workspace stopped settles without waiting for a client to read it.
@@ -89,7 +82,7 @@ export const layer: Layer.Layer<
     Layer.provide(
       Layer.mergeAll(
         IngesterLayer,
-        RunTargetsLayer,
+        TelemetryIngest.layerRunTargets,
         TelemetryIngestLeasesLayer.layer,
         ControlPlaneEventBusLayer.layer,
       ),
