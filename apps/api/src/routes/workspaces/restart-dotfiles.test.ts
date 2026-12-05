@@ -632,133 +632,160 @@ describe("restartWorkspace · the workspace's pinned network policy", () => {
   /** Create, settle, apply `prepare`, then restart: what came of it, and what the restart spent. */
   const restartAfter = (owner: string, prepare: (store: Store, runId: string) => void) => {
     const store = newStore();
-    return Effect.runPromise(
-      Effect.gen(function* () {
-        const created = yield* createWorkspace({ payload: resourcesPayload(owner), headers: {} });
-        const runId = store.workspace?.latestRunId ?? "";
-        settle(store, runId);
-        prepare(store, runId);
-        const jobs = store.jobs.size;
-        const result = yield* Effect.result(
-          restartWorkspace({ workspaceId: created.workspaceId, payload: { ownerUserId: owner } }),
-        );
-        return { result, stops: store.stops, newJobs: store.jobs.size - jobs };
-      }).pipe(Effect.provide(makeLayer(store))),
-    );
+    return Effect.gen(function* () {
+      const created = yield* createWorkspace({ payload: resourcesPayload(owner), headers: {} });
+      const runId = store.workspace?.latestRunId ?? "";
+      settle(store, runId);
+      prepare(store, runId);
+      const jobs = store.jobs.size;
+      const result = yield* Effect.result(
+        restartWorkspace({ workspaceId: created.workspaceId, payload: { ownerUserId: owner } }),
+      );
+      return { result, stops: store.stops, newJobs: store.jobs.size - jobs };
+    }).pipe(Effect.provide(makeLayer(store)));
   };
 
-  it("judges the pinned policy, not the one created with, before stopping the old run", async () => {
-    // A Docker workspace whose updated policy asks for its own VM: the worker would refuse it.
-    const { result, stops, newJobs } = await restartAfter("usr_pinned_vm", (store) => {
-      store.egressPolicy = pinnedPolicy({
-        mode: "standard",
-        policyHash: "ph_vm",
-        requireVmIsolation: true,
-        allowHosts: [],
-      });
-    });
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    expect(stops).toEqual([]);
-    expect(newJobs).toBe(0);
-  });
-
-  it("refuses a workspace holding revoked hosts on a runtime that runs no egress proxy", async () => {
-    const { result, stops, newJobs } = await restartAfter("usr_revoked_k8s", (store, runId) => {
-      const spec = store.snapshots.get(runId);
-      if (spec === undefined) throw new Error("the create recorded no snapshot");
-      store.snapshots.set(runId, {
-        ...spec,
-        target: { ...spec.target, runtime: { ...spec.target.runtime, family: "k8s" } },
-      });
-      store.egressPolicy = pinnedPolicy(null, 1);
-      store.revocations.push({
-        id: 1,
-        workspaceId: store.workspace?.id ?? "",
-        revocationWatermark: 1,
-        kind: "host",
-        target: "api.vercel.com",
-        createdAt: now,
-      });
-    });
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    if (Result.isFailure(result)) expect(result.failure.message).toContain("api.vercel.com");
-    expect(stops).toEqual([]);
-    expect(newJobs).toBe(0);
-  });
-
-  it("restarts a Docker workspace holding revoked hosts: its proxy refuses them", async () => {
-    const { result, stops, newJobs } = await restartAfter("usr_revoked_docker", (store) => {
-      store.egressPolicy = pinnedPolicy(null, 1);
-      store.revocations.push({
-        id: 1,
-        workspaceId: store.workspace?.id ?? "",
-        revocationWatermark: 1,
-        kind: "host",
-        target: "api.vercel.com",
-        createdAt: now,
-      });
-    });
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(stops).toHaveLength(1);
-    expect(newJobs).toBe(1);
-  });
-
-  it("refuses a Docker workspace holding revoked hosts that runs Docker inside, past its proxy", async () => {
-    const { result, stops, newJobs } = await restartAfter("usr_revoked_dind", (store, runId) => {
-      const spec = store.snapshots.get(runId);
-      if (spec === undefined) throw new Error("the create recorded no snapshot");
-      store.snapshots.set(runId, {
-        ...spec,
-        tooling: { ...spec.tooling, services: { docker: { enabled: true } } },
-      });
-      store.egressPolicy = pinnedPolicy(null, 1);
-      store.revocations.push({
-        id: 1,
-        workspaceId: store.workspace?.id ?? "",
-        revocationWatermark: 1,
-        kind: "host",
-        target: "api.vercel.com",
-        createdAt: now,
-      });
-    });
-    expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
-      WorkspaceRuntimeRequirementUnsupportedError,
-    );
-    expect(stops).toEqual([]);
-    expect(newJobs).toBe(0);
-  });
-
-  it("restarts a Docker workspace with Docker inside after a revocation of all: no host was stored", async () => {
-    const { result, stops, newJobs } = await restartAfter(
-      "usr_revoked_all_dind",
-      (store, runId) => {
-        const spec = store.snapshots.get(runId);
-        if (spec === undefined) throw new Error("the create recorded no snapshot");
-        store.snapshots.set(runId, {
-          ...spec,
-          tooling: { ...spec.tooling, services: { docker: { enabled: true } } },
+  it.effect("judges the pinned policy, not the one created with, before stopping the old run", () =>
+    Effect.gen(function* () {
+      // A Docker workspace whose updated policy asks for its own VM: the worker would refuse it.
+      const { result, stops, newJobs } = yield* restartAfter("usr_pinned_vm", (store) => {
+        store.egressPolicy = pinnedPolicy({
+          mode: "standard",
+          policyHash: "ph_vm",
+          requireVmIsolation: true,
+          allowHosts: [],
         });
-        store.egressPolicy = pinnedPolicy(null, 1);
-        const workspaceId = store.workspace?.id ?? "";
-        store.revocations.push(
-          {
-            id: 1,
-            workspaceId,
-            revocationWatermark: 1,
-            kind: "secret",
-            target: "sec_vercel",
-            createdAt: now,
+      });
+      expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+        WorkspaceRuntimeRequirementUnsupportedError,
+      );
+      expect(stops).toEqual([]);
+      expect(newJobs).toBe(0);
+    }),
+  );
+
+  it.effect(
+    "refuses a workspace holding revoked hosts on a runtime that runs no egress proxy",
+    () =>
+      Effect.gen(function* () {
+        const { result, stops, newJobs } = yield* restartAfter(
+          "usr_revoked_k8s",
+          (store, runId) => {
+            const spec = store.snapshots.get(runId);
+            if (spec === undefined) throw new Error("the create recorded no snapshot");
+            store.snapshots.set(runId, {
+              ...spec,
+              target: { ...spec.target, runtime: { ...spec.target.runtime, family: "k8s" } },
+            });
+            store.egressPolicy = pinnedPolicy(null, 1);
+            store.revocations.push({
+              id: 1,
+              workspaceId: store.workspace?.id ?? "",
+              revocationWatermark: 1,
+              kind: "host",
+              target: "api.vercel.com",
+              createdAt: now,
+            });
           },
-          { id: 2, workspaceId, revocationWatermark: 1, kind: "all", target: null, createdAt: now },
         );
-      },
-    );
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(stops).toHaveLength(1);
-    expect(newJobs).toBe(1);
-  });
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        if (Result.isFailure(result)) expect(result.failure.message).toContain("api.vercel.com");
+        expect(stops).toEqual([]);
+        expect(newJobs).toBe(0);
+      }),
+  );
+
+  it.effect("restarts a Docker workspace holding revoked hosts: its proxy refuses them", () =>
+    Effect.gen(function* () {
+      const { result, stops, newJobs } = yield* restartAfter("usr_revoked_docker", (store) => {
+        store.egressPolicy = pinnedPolicy(null, 1);
+        store.revocations.push({
+          id: 1,
+          workspaceId: store.workspace?.id ?? "",
+          revocationWatermark: 1,
+          kind: "host",
+          target: "api.vercel.com",
+          createdAt: now,
+        });
+      });
+      expect(Result.isSuccess(result)).toBe(true);
+      expect(stops).toHaveLength(1);
+      expect(newJobs).toBe(1);
+    }),
+  );
+
+  it.effect(
+    "refuses a Docker workspace holding revoked hosts that runs Docker inside, past its proxy",
+    () =>
+      Effect.gen(function* () {
+        const { result, stops, newJobs } = yield* restartAfter(
+          "usr_revoked_dind",
+          (store, runId) => {
+            const spec = store.snapshots.get(runId);
+            if (spec === undefined) throw new Error("the create recorded no snapshot");
+            store.snapshots.set(runId, {
+              ...spec,
+              tooling: { ...spec.tooling, services: { docker: { enabled: true } } },
+            });
+            store.egressPolicy = pinnedPolicy(null, 1);
+            store.revocations.push({
+              id: 1,
+              workspaceId: store.workspace?.id ?? "",
+              revocationWatermark: 1,
+              kind: "host",
+              target: "api.vercel.com",
+              createdAt: now,
+            });
+          },
+        );
+        expect(Result.isFailure(result) && result.failure).toBeInstanceOf(
+          WorkspaceRuntimeRequirementUnsupportedError,
+        );
+        expect(stops).toEqual([]);
+        expect(newJobs).toBe(0);
+      }),
+  );
+
+  it.effect(
+    "restarts a Docker workspace with Docker inside after a revocation of all: no host was stored",
+    () =>
+      Effect.gen(function* () {
+        const { result, stops, newJobs } = yield* restartAfter(
+          "usr_revoked_all_dind",
+          (store, runId) => {
+            const spec = store.snapshots.get(runId);
+            if (spec === undefined) throw new Error("the create recorded no snapshot");
+            store.snapshots.set(runId, {
+              ...spec,
+              tooling: { ...spec.tooling, services: { docker: { enabled: true } } },
+            });
+            store.egressPolicy = pinnedPolicy(null, 1);
+            const workspaceId = store.workspace?.id ?? "";
+            store.revocations.push(
+              {
+                id: 1,
+                workspaceId,
+                revocationWatermark: 1,
+                kind: "secret",
+                target: "sec_vercel",
+                createdAt: now,
+              },
+              {
+                id: 2,
+                workspaceId,
+                revocationWatermark: 1,
+                kind: "all",
+                target: null,
+                createdAt: now,
+              },
+            );
+          },
+        );
+        expect(Result.isSuccess(result)).toBe(true);
+        expect(stops).toHaveLength(1);
+        expect(newJobs).toBe(1);
+      }),
+  );
 });

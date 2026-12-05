@@ -1430,71 +1430,81 @@ describe("Boat runtime selection", () => {
   ) => {
     const state: RecordingState = {};
     const payload = capturePayload("/workspace/harness-home");
-    return Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...payload,
-          spec: {
-            ...z.record(z.string(), z.unknown()).parse(payload.spec),
-            ...(explicit === undefined
-              ? {}
-              : {
-                  target: {
-                    os: { family: "ubuntu" },
-                    runtime: { family: explicit, mode: "require" },
-                  },
-                }),
-          },
+    return createWorkspace({
+      payload: {
+        ...payload,
+        spec: {
+          ...z.record(z.string(), z.unknown()).parse(payload.spec),
+          ...(explicit === undefined
+            ? {}
+            : {
+                target: {
+                  os: { family: "ubuntu" },
+                  runtime: { family: explicit, mode: "require" },
+                },
+              }),
         },
-        headers: {},
-      }).pipe(
+      },
+      headers: {},
+    })
+      .pipe(
         Effect.result,
         Effect.provide(makeRecordingLayer(state)),
         Effect.provideService(CurrentPrincipal, principal),
         Effect.provideService(BoatConfigured, boatConfigured),
-      ),
-    ).then((result) => ({ state, result }));
+      )
+      .pipe(Effect.map((result) => ({ state, result })));
   };
-  it("queues Boat for every principal that may create workspaces where Boat is configured", async () => {
-    for (const principal of principals) {
-      const { state, result } = await create(principal, true, "boat");
-      expect(Result.isSuccess(result), principal.kind).toBe(true);
-      expect(state.job, principal.kind).toMatchObject({
-        target: { runtime: { family: "boat", mode: "require" } },
-      });
-      expect(state.imageScope, principal.kind).toEqual({
-        kind: "owner",
-        ownerUserId: "usr_capture",
-      });
-    }
-  });
-  it("never reroutes auto to Boat, whoever owns the workspace, and keeps explicit Docker", async () => {
-    for (const principal of principals) {
-      const { state, result } = await create(principal, true);
-      expect(Result.isSuccess(result), principal.kind).toBe(true);
-      expect(state.job, principal.kind).not.toMatchObject({
-        target: { runtime: { family: "boat" } },
-      });
-    }
-    const docker = await create({ kind: "service" }, true, "docker");
-    expect(Result.isSuccess(docker.result)).toBe(true);
-    expect(docker.state.job).toMatchObject({ target: { runtime: { family: "docker" } } });
-  });
-  it("refuses Boat where it is not configured as any unregistered runtime is refused", async () => {
-    for (const principal of principals) {
-      const denied = await create(principal, false, "boat");
-      expect(
-        Result.isFailure(denied.result) && denied.result.failure,
-        principal.kind,
-      ).toMatchObject({
-        _tag: "WorkspaceServiceUnavailableError",
-        code: "unsupported-runtime",
-        message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
-      });
-      expect(denied.state.job, principal.kind).toBeUndefined();
-      expect(denied.state.reservations?.size ?? 0, principal.kind).toBe(0);
-    }
-  });
+  it.effect(
+    "queues Boat for every principal that may create workspaces where Boat is configured",
+    () =>
+      Effect.gen(function* () {
+        for (const principal of principals) {
+          const { state, result } = yield* create(principal, true, "boat");
+          expect(Result.isSuccess(result), principal.kind).toBe(true);
+          expect(state.job, principal.kind).toMatchObject({
+            target: { runtime: { family: "boat", mode: "require" } },
+          });
+          expect(state.imageScope, principal.kind).toEqual({
+            kind: "owner",
+            ownerUserId: "usr_capture",
+          });
+        }
+      }),
+  );
+  it.effect(
+    "never reroutes auto to Boat, whoever owns the workspace, and keeps explicit Docker",
+    () =>
+      Effect.gen(function* () {
+        for (const principal of principals) {
+          const { state, result } = yield* create(principal, true);
+          expect(Result.isSuccess(result), principal.kind).toBe(true);
+          expect(state.job, principal.kind).not.toMatchObject({
+            target: { runtime: { family: "boat" } },
+          });
+        }
+        const docker = yield* create({ kind: "service" }, true, "docker");
+        expect(Result.isSuccess(docker.result)).toBe(true);
+        expect(docker.state.job).toMatchObject({ target: { runtime: { family: "docker" } } });
+      }),
+  );
+  it.effect("refuses Boat where it is not configured as any unregistered runtime is refused", () =>
+    Effect.gen(function* () {
+      for (const principal of principals) {
+        const denied = yield* create(principal, false, "boat");
+        expect(
+          Result.isFailure(denied.result) && denied.result.failure,
+          principal.kind,
+        ).toMatchObject({
+          _tag: "WorkspaceServiceUnavailableError",
+          code: "unsupported-runtime",
+          message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+        });
+        expect(denied.state.job, principal.kind).toBeUndefined();
+        expect(denied.state.reservations?.size ?? 0, principal.kind).toBe(0);
+      }
+    }),
+  );
 });
 
 /**
@@ -1613,7 +1623,6 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
 
   const createOn = (runtime: RuntimeAdapterId, extra: Record<string, unknown>) => {
     const state: RecordingState = {};
-    // A capture token goes only with a capture source.
     const { captureToken, ...uncaptured } = capturePayload(harnessHome);
     const spec = z.record(z.string(), z.unknown()).parse(uncaptured.spec);
     const target = extra["target"] ?? { runtime: { family: runtime, mode: "require" } };
@@ -1621,20 +1630,20 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
       .object({ workspace: z.object({ kind: z.string() }) })
       .safeParse(extra["sources"]);
     const kind = sources.success ? sources.data.workspace.kind : "capture";
-    return Effect.runPromise(
-      createWorkspace({
-        payload: {
-          ...uncaptured,
-          ...(kind === "capture" ? { captureToken } : {}),
-          spec: { ...spec, ...extra, target },
-        },
-        headers: {},
-      }).pipe(
+    return createWorkspace({
+      payload: {
+        ...uncaptured,
+        ...(kind === "capture" ? { captureToken } : {}),
+        spec: { ...spec, ...extra, target },
+      },
+      headers: {},
+    })
+      .pipe(
         Effect.result,
         Effect.provide(makeRecordingLayer(state)),
         Effect.provideService(BoatConfigured, true),
-      ),
-    ).then((result) => ({ state, result }));
+      )
+      .pipe(Effect.map((result) => ({ state, result })));
   };
 
   for (const runtime of runtimeAdapterIds)
@@ -1648,9 +1657,7 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
               yield* runtimeInstall.pipe(Effect.provide(testApiEnv())),
             );
             const item = ask.item(support);
-            const { state, result } = yield* Effect.promise(() =>
-              createOn(runtime, ask.spec(runtime)),
-            );
+            const { state, result } = yield* createOn(runtime, ask.spec(runtime));
             if (item.supported) {
               if (ask.accepts !== false) expect(Result.isSuccess(result)).toBe(true);
               else
