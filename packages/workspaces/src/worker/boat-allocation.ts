@@ -1,6 +1,6 @@
 import type { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, type SealantDB } from "@sealant/db";
-import { Effect, FiberSet, Layer } from "effect";
+import { Effect, Layer } from "effect";
 
 import * as BoatGuestBindingLayer from "../runtime/boat/execution/binding/layer.js";
 import { BoatGuestBinding } from "../runtime/boat/execution/binding/service.js";
@@ -37,9 +37,7 @@ export const boatGuestTransportLayer: Layer.Layer<
   Effect.gen(function* () {
     const provider = yield* BoatAllocationProvider;
     const runtime = yield* SealantRuntime;
-    // The transport is Promise code: its control effects run on this layer's services and
-    // observers, as fibers its scope interrupts when it closes.
-    return createBoatGuestTransport(provider.api, runtime, yield* FiberSet.makeRuntimePromise());
+    return createBoatGuestTransport(provider.api, runtime);
   }),
 ).pipe(Layer.provide(SealantRuntimeLayer.layer));
 

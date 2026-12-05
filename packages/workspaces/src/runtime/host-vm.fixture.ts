@@ -9,7 +9,10 @@ import { access, mkdir, mkdtemp, readdir, readFile, rm, rmdir, writeFile } from 
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
+import { Effect } from "effect";
+
 import { HostVmStorage, type DockerPipeRunner } from "../images/host-vm-disk.js";
+import { effectControlChannel } from "./control-channel.fixture.js";
 import type { DockerCommandRunner } from "./docker-runtime-adapter.js";
 import { EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
 import type { EgressProxyLaunch, ProxyPolicyDocument } from "./egress-proxy-types.js";
@@ -19,6 +22,7 @@ import {
   type HostVmRuntimeAdapterOptions,
 } from "./host-vm-runtime-adapter.js";
 import type { ControlChannel } from "./kubernetes/adapter.js";
+import { effectSubnets, promisedAdapter, type PromisedAdapter } from "./runtime-adapter.fixture.js";
 
 export const HOST_VM_DIGEST = `sha256:${"ab".repeat(32)}`;
 export const HOST_VM_KEY = `sha256-${"ab".repeat(32)}`;
@@ -38,7 +42,10 @@ export interface FakeContainer {
 }
 
 export interface HostVmHarness {
-  readonly adapter: HostVmRuntimeAdapter;
+  /** The adapter, its lifecycle calls awaited. */
+  readonly adapter: PromisedAdapter<HostVmRuntimeAdapter>;
+  /** The adapter itself, for the worker code a test hands it to. */
+  readonly runtimeAdapter: HostVmRuntimeAdapter;
   readonly storage: HostVmStorage;
   readonly root: string;
   readonly imagesDir: string;
@@ -95,24 +102,25 @@ export const EXECUTOR_CA_PEM =
 export const fakeEgressLaunch = (
   mode: "standard" | "restricted" = "standard",
 ): EgressProxyLaunch => ({
-  prepare: async (measured) => ({
-    caCertPem: EXECUTOR_CA_PEM,
-    document: {
-      mode,
-      policyHash: `sha256:${mode}`,
-      revocationWatermark: 0,
-      leaseTtlSecs: 120,
-      operatorAllowedPrivateCidrs: [...measured.host.operatorAllowedPrivateCidrs],
-      hostPublicIps: [...measured.host.hostPublicIps],
-      blockedCidrs: [...measured.host.blockedCidrs],
-      allowHosts: [],
-      allowMirrors: [],
-      allowResources: [],
-      brokeredSecrets: [],
-      revokedHosts: [],
-      revokedSecretIds: [],
-    },
-  }),
+  prepare: (measured) =>
+    Effect.succeed({
+      caCertPem: EXECUTOR_CA_PEM,
+      document: {
+        mode,
+        policyHash: `sha256:${mode}`,
+        revocationWatermark: 0,
+        leaseTtlSecs: 120,
+        operatorAllowedPrivateCidrs: [...measured.host.operatorAllowedPrivateCidrs],
+        hostPublicIps: [...measured.host.hostPublicIps],
+        blockedCidrs: [...measured.host.blockedCidrs],
+        allowHosts: [],
+        allowMirrors: [],
+        allowResources: [],
+        brokeredSecrets: [],
+        revokedHosts: [],
+        revokedSecretIds: [],
+      },
+    }),
 });
 
 /** The host directory a converter's argv mounts at /out. */
@@ -419,7 +427,7 @@ export const createHostVmHarness = async (
     freeBytes: async () => harness.freeBytes,
   });
 
-  const controlChannel: ControlChannel = {
+  const controlChannel: ControlChannel = effectControlChannel({
     health: async (target) => {
       if (target.kind !== "unix-socket") throw new Error("not a socket target");
       // The socket is in the runner's control scope, which need not be its name.
@@ -433,18 +441,18 @@ export const createHostVmHarness = async (
       if (container === undefined || !container.running) throw new Error("connection closed");
     },
     writeCredentialFiles: async () => undefined,
-  };
+  });
 
   let subnets = 0;
   const orchestrator = new EgressProxyOrchestrator({
     run: commandRunner,
-    subnets: {
+    subnets: effectSubnets({
       allocate: async () => {
         subnets += 1;
         return `10.250.${String(subnets)}.0/29`;
       },
       release: async () => undefined,
-    },
+    }),
     controlDir,
     controlMountArgs: (proxyName) => ["-v", `${joinPath(controlDir, proxyName)}:/run/sealant`],
     ownControlDirectory: async () => undefined,
@@ -485,11 +493,12 @@ export const createHostVmHarness = async (
   const adapter = new HostVmRuntimeAdapter({
     storage,
     diskRecords: {
-      record: async ({ runId, ...record }) => {
-        events.push(`record:${runId}`);
-        records.set(runId, record);
-      },
-      load: async (runId) => records.get(runId),
+      record: ({ runId, ...record }) =>
+        Effect.sync(() => {
+          events.push(`record:${runId}`);
+          records.set(runId, record);
+        }),
+      load: (runId) => Effect.sync(() => records.get(runId)),
     },
     commandRunner,
     runnerImage: "ghcr.io/sealant-sh/vm-runner:test",
@@ -511,7 +520,9 @@ export const createHostVmHarness = async (
   });
 
   return Object.assign(harness, {
-    adapter,
+    adapter: promisedAdapter(adapter),
+    /** The adapter itself, for the worker code a test hands it to. */
+    runtimeAdapter: adapter,
     storage,
     cleanup: () => rm(root, { recursive: true, force: true }),
   });

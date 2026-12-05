@@ -27,6 +27,7 @@ import {
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
+import type { HostVmDiskRecords } from "../runtime/host-vm-runtime-adapter.js";
 import { databaseHostVmDiskRecords } from "./host-vm-disk-records.js";
 
 /** The 3 repositories that replaced `WorkspaceRuntimeInstanceRepo`, as one handle for the tests below. */
@@ -47,23 +48,19 @@ const RuntimeInstances: Effect.Effect<
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const DIGEST = `sha256:${"cd".repeat(32)}`;
-/**
- * The adapter's owner's runner: the run's rows over this test's database. The adapter takes a
- * Promise runner, so its effects run on their own.
- */
-const records = (db: DB) =>
-  databaseHostVmDiskRecords((effect, options) =>
-    Effect.runPromise(
-      Effect.provide(
-        effect,
-        Layer.mergeAll(
-          WorkspaceRuntimeInstanceRepoLayer.layer,
-          WorkspaceRuntimeRemainsRepoLayer.layer,
-        ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
-      ),
-      options,
-    ),
-  );
+/** The records over this test's database, each call awaited. */
+const records = (db: DB) => {
+  const repos = Layer.mergeAll(
+    WorkspaceRuntimeInstanceRepoLayer.layer,
+    WorkspaceRuntimeRemainsRepoLayer.layer,
+  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
+  const built = Effect.runPromise(Effect.provide(databaseHostVmDiskRecords, repos));
+  return {
+    record: async (input: Parameters<HostVmDiskRecords["record"]>[0]) =>
+      Effect.runPromise((await built).record(input)),
+    load: async (runId: string) => Effect.runPromise((await built).load(runId)),
+  };
+};
 
 describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", () => {
   const userId = `user_host_vm_${randomUUID()}`;

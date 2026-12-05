@@ -1,7 +1,7 @@
 import http from "node:http";
 import { inspect } from "node:util";
 
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from "undici";
 import { afterEach, describe, expect, expectTypeOf, it } from "vitest";
 
@@ -1207,7 +1207,7 @@ describe("Boat connection credentials", () => {
     expect(inspect(access)).not.toContain(token);
     // oxlint-disable-next-line typescript/restrict-template-expressions -- checks what a template makes of a Redacted, which defines its own toString at runtime though its type does not say so.
     expect(`${access.cookie}`).toBe("[REDACTED]");
-    expect(await connection.prepare()).toEqual({
+    expect(await Effect.runPromise(connection.prepare)).toEqual({
       headers: { Cookie: `_port_auth=${token}`, Authorization: `Bearer ${"b".repeat(64)}` },
     });
   });
@@ -1218,7 +1218,9 @@ describe("Boat connection credentials", () => {
     );
     expect(access.origin).toBe("https://sample-8080.on.boat.dev");
     expect(
-      await boatControlConnection(access, must(BoatSecret.parse("b".repeat(64)))).prepare(),
+      await Effect.runPromise(
+        boatControlConnection(access, must(BoatSecret.parse("b".repeat(64)))).prepare,
+      ),
     ).toEqual({
       headers: { Cookie: `_port_auth=${token}`, Authorization: `Bearer ${"b".repeat(64)}` },
     });

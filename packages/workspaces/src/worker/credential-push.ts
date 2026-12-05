@@ -32,7 +32,7 @@ import {
   type HomeCredentialProvider,
 } from "../runtime/home-credentials.js";
 import { type ControlChannel, writeControlCredentialFiles } from "../runtime/kubernetes/adapter.js";
-import { runtimeCall } from "../runtime/runtime-call.js";
+import type { RuntimeAdapterError } from "../runtime/runtime-call.js";
 import type { SealantRuntime } from "../sealantd/runtime/service.js";
 import {
   sealantTargetForRuntimeInstance,
@@ -194,12 +194,14 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
             contentBase64: Buffer.from(launchCopy.copyJson, "utf8").toString("base64"),
             mode: "600",
           };
-          const write: Effect.Effect<void, unknown, SealantRuntime> =
+          const write: Effect.Effect<
+            void,
+            Effect.Error<ReturnType<typeof writeControlCredentialFiles>> | RuntimeAdapterError,
+            SealantRuntime
+          > =
             channel === undefined
               ? writeControlCredentialFiles(target, [file])
-              : runtimeCall("writing the credential file", () =>
-                  channel.writeCredentialFiles(target, [file]),
-                );
+              : channel.writeCredentialFiles(target, [file]);
           return write.pipe(
             Effect.timeout(PUSH_TIMEOUT),
             Effect.tapError((error) =>

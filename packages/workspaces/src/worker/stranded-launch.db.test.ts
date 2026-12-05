@@ -35,6 +35,7 @@ import {
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
+import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter, RuntimeAdapterInspectResult } from "../runtime/runtime-adapter.js";
 import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
@@ -46,13 +47,15 @@ const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const adapterReporting = (states: Record<string, RuntimeAdapterInspectResult>): RuntimeAdapter => ({
   id: "docker",
   supports: () => ({ supported: true }),
-  launch: async () => {
-    throw new Error("unused");
-  },
-  stop: async () => {
-    throw new Error("a stranded capture executor must never be removed by this sweep");
-  },
-  inspect: async ({ resourceId }) => states[resourceId] ?? { state: "running" },
+  ...effectCalls({
+    launch: async () => {
+      throw new Error("unused");
+    },
+    stop: async () => {
+      throw new Error("a stranded capture executor must never be removed by this sweep");
+    },
+    inspect: async ({ resourceId }) => states[resourceId] ?? { state: "running" },
+  }),
 });
 const repos = () =>
   Layer.mergeAll(

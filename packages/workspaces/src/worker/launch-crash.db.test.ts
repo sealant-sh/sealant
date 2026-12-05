@@ -45,6 +45,7 @@ import { Effect, Layer } from "effect";
 
 import { executorIsRetained, resolveWorkspaceStatus } from "../api/workspace.js";
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
+import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { SealantRuntime } from "../sealantd/runtime/service.js";
 import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
@@ -77,21 +78,23 @@ const adapterFor = (
 ): RuntimeAdapter => ({
   id: "docker",
   supports: () => ({ supported: true }),
-  launch: async () => {
-    throw new Error("unused");
-  },
-  stop: vi.fn(async ({ resourceId }: { resourceId: string }) => ({
-    adapter: "docker" as const,
-    resourceId,
-    outcome: "stopped" as const,
-  })),
-  inspect: async () => ({ state: "running" }),
-  locate: async ({ runId }) => {
-    if (!mine.has(runId)) {
-      throw new Error("not this test's run");
-    }
-    return located.get(runId);
-  },
+  ...effectCalls({
+    launch: async () => {
+      throw new Error("unused");
+    },
+    stop: vi.fn(async ({ resourceId }: { resourceId: string }) => ({
+      adapter: "docker" as const,
+      resourceId,
+      outcome: "stopped" as const,
+    })),
+    inspect: async () => ({ state: "running" }),
+    locate: async ({ runId }) => {
+      if (!mine.has(runId)) {
+        throw new Error("not this test's run");
+      }
+      return located.get(runId);
+    },
+  }),
 });
 const repos = () =>
   Layer.mergeAll(

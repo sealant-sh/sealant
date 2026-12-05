@@ -64,10 +64,11 @@ const probeFailure = (origin: string) =>
     const transport = createBoatGuestTransport(
       { get: unused, execute: unused, hostControl: unused },
       runtime,
-      Effect.runPromise,
     );
     return yield* Effect.promise(() =>
-      transport.probe({ origin, cookie: secret("local-cookie-only") }, secret("a".repeat(64))).then(
+      Effect.runPromise(
+        transport.probe({ origin, cookie: secret("local-cookie-only") }, secret("a".repeat(64))),
+      ).then(
         () => undefined,
         (error: unknown) => error,
       ),

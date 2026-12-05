@@ -38,7 +38,7 @@ import { Effect } from "effect";
 
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { runtimeCall } from "../runtime/runtime-call.js";
+import { adapterCall } from "../runtime/runtime-call.js";
 import { runIsCaptureSourced, type CaptureDrainLedger } from "./capture-drain.js";
 import { fallingBackTo } from "./errors.js";
 import { asLaunchFollowUp } from "./launch-trace.js";
@@ -90,8 +90,9 @@ const identifyUnrecordedExecutors = (
             everyRuntimeLooked = false;
             continue;
           }
-          const located = yield* runtimeCall("locating the run's executor", (signal) =>
-            locate.call(adapter, { runId }, { signal }),
+          const located = yield* adapterCall(
+            "locating the run's executor",
+            locate.call(adapter, { runId }),
           ).pipe(
             Effect.map((identity) => ({ read: true as const, identity })),
             Effect.catchCause((cause) =>
@@ -231,8 +232,9 @@ export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stra
         if (!captureSourced) {
           return true;
         }
-        const state = yield* runtimeCall("inspecting the executor", (signal) =>
-          inspect.call(adapter, { resourceId: row.resourceId ?? "" }, { signal }),
+        const state = yield* adapterCall(
+          "inspecting the executor",
+          inspect.call(adapter, { resourceId: row.resourceId ?? "" }),
         ).pipe(
           Effect.map((result) => result.state),
           fallingBackTo(`Stranded launch: inspecting run ${runId}'s executor`, "running" as const),

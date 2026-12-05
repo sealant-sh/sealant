@@ -65,7 +65,13 @@ into `service.ts` and `layer.ts` modules). No model change; `sync` moves to `ecb
 at `d427780b` (SLNT-1542, 2026-12-05): the covered files decode the stored drain status, sealed
 capture token and blueprint fields with Effect `Schema` instead of zod, one call for one call, and
 take the same branch on a refusal; no ledger transaction or runtime call changed. No model change;
-`sync` moves to `d427780b`.
+`sync` moves to `d427780b`. Read again at `1840c7ed` (SLNT-1531, 2026-12-05): the runtime adapters'
+calls return effects instead of Promises, so the stop job, the exit reconciler and the recovery
+sweep run `stop`, `inspect`, `parkRetained` and `recover` as effects (`adapterCall`), and a bounded
+call is interrupted at its bound instead of handed an aborted signal. Every adapter's call does
+nothing until it runs, so a removal still reaches the runtime only once the ledger authorized it. No
+ledger transaction, runtime call, guard or order changed; no model change. `sync` moves to
+`1840c7ed`.
 
 ## The promise
 

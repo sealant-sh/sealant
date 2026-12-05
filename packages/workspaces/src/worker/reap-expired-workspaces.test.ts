@@ -27,6 +27,7 @@ import {
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer, Option, Tracer } from "effect";
 
+import { type PromiseStop, effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import { removalPending, type RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger } from "./capture-drain.js";
@@ -89,11 +90,13 @@ const sweep = (
     const adapter: RuntimeAdapter = {
       id: "docker",
       supports: () => ({ supported: true }),
-      launch: async () => {
-        throw new Error("unused");
-      },
-      stop,
-      inspect: async () => ({ state: "running" }),
+      ...effectCalls({
+        launch: async () => {
+          throw new Error("unused");
+        },
+        stop,
+        inspect: async () => ({ state: "running" }),
+      }),
     };
     const serviceLayer = Layer.mergeAll(
       Layer.mergeAll(
@@ -227,7 +230,7 @@ describe("reapExpiredWorkspaces · a removal the runtime has not finished", () =
         const markStopped = vi.fn((input: { runId: string; stopReason: string }) =>
           Effect.succeed({ ...retainedRow, status: "stopped" as const, runId: input.runId }),
         );
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async (input) => {
+        const stop = vi.fn<PromiseStop>(async (input) => {
           if (input.resourceId === "container-stuck")
             throw removalPending(new Error("the provider is still deleting it"));
           return { adapter: "docker", resourceId: input.resourceId, outcome: "stopped" };
@@ -235,11 +238,13 @@ describe("reapExpiredWorkspaces · a removal the runtime has not finished", () =
         const adapter: RuntimeAdapter = {
           id: "docker",
           supports: () => ({ supported: true }),
-          launch: async () => {
-            throw new Error("unused");
-          },
-          stop,
-          inspect: async () => ({ state: "running" }),
+          ...effectCalls({
+            launch: async () => {
+              throw new Error("unused");
+            },
+            stop,
+            inspect: async () => ({ state: "running" }),
+          }),
         };
         const ledger = inMemoryCaptureDrainLedger();
         const serviceLayer = Layer.mergeAll(

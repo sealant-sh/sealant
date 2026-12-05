@@ -112,7 +112,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         subnets: repositorySubnets(
           networkRepo,
           resourceSubnetPools({ reach: "10.229.0.0/16", egress: "10.230.0.0/16" }),
-          Effect.runPromise,
+          Context.empty(),
         ),
         callers: parseResourceCallers(
           JSON.stringify([
@@ -316,20 +316,21 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
       ).toBe(0);
       await docker("kill", workload);
       const reconciler = makeResourceReconciler({
-        run: Effect.runPromise,
         repo,
         links,
         network: networkRepo,
         budgets,
         runtime,
       });
-      const tick = await reconciler.tick(new Date("2126-01-01"));
+      const tick = await Effect.runPromise(reconciler.tick(new Date("2126-01-01")));
       expect(tick.problems).toEqual([]);
       expect(tick.idleStopped).toEqual([]);
       expect((await services.get("executor")).state.kind).toBe("running");
       const beforeAnchorRestart = await docker("inspect", "--format", "{{.Id}}", workload);
       await docker("restart", "-t", "1", instanceName);
-      expect((await reconciler.tick(new Date("2126-01-02"))).problems).toEqual([]);
+      expect((await Effect.runPromise(reconciler.tick(new Date("2126-01-02")))).problems).toEqual(
+        [],
+      );
       expect(await docker("inspect", "--format", "{{.Id}}", workload)).not.toBe(
         beforeAnchorRestart,
       );

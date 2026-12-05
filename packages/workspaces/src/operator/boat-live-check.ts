@@ -103,50 +103,59 @@ export interface ProofFailure {
   readonly errorMessage: string | null;
 }
 /** The rows the failure lookup reads. The proof core passes sealant's repositories. */
-export interface ProofFailureReads {
+export interface ProofFailureReads<EW, EA, ER, R> {
   readonly workspace: (
     id: string,
-  ) => Promise<{ readonly ownerUserId: string; readonly latestRunId: string | null } | undefined>;
+  ) => Effect.Effect<
+    { readonly ownerUserId: string; readonly latestRunId: string | null } | undefined,
+    EW,
+    R
+  >;
   readonly attempt: (
     id: string,
-  ) => Promise<{ readonly ownerUserId: string; readonly status: string } | undefined>;
-  readonly runtime: (runId: string) => Promise<
+  ) => Effect.Effect<{ readonly ownerUserId: string; readonly status: string } | undefined, EA, R>;
+  readonly runtime: (runId: string) => Effect.Effect<
     | {
         readonly status: string;
         readonly errorCode: string | null;
         readonly errorMessage: string | null;
       }
-    | undefined
+    | undefined,
+    ER,
+    R
   >;
 }
 /**
  * sealant's verdict on the workspace's current attempt. Mend sets sealantRunId only once the agent
  * starts, so a launch that fails earlier is found through the workspace, as publication() does.
  */
-export const findProofFailure = async (
+export const findProofFailure = <EW, EA, ER, R>(
   session: ProofSession,
   ownerId: string,
-  reads: ProofFailureReads,
-): Promise<ProofFailure | undefined> => {
-  if (session.sealantWorkspaceId === null) return undefined;
-  const workspace = await reads.workspace(session.sealantWorkspaceId);
-  if (workspace === undefined) return undefined;
-  if (workspace.ownerUserId !== ownerId) throw new BoatProofError("owner-mismatch");
-  if (workspace.latestRunId === null) return undefined;
-  const attempt = await reads.attempt(workspace.latestRunId);
-  if (attempt === undefined) return undefined;
-  if (attempt.ownerUserId !== ownerId) throw new BoatProofError("owner-mismatch");
-  const instance = await reads.runtime(workspace.latestRunId);
-  if (!["failed", "cancelled"].includes(attempt.status) && instance?.status !== "failed")
-    return undefined;
-  return {
-    runId: workspace.latestRunId,
-    attemptStatus: attempt.status,
-    runtimeStatus: instance?.status ?? null,
-    errorCode: instance?.errorCode ?? null,
-    errorMessage: instance?.errorMessage ?? null,
-  };
-};
+  reads: ProofFailureReads<EW, EA, ER, R>,
+): Effect.Effect<ProofFailure | undefined, EW | EA | ER | BoatProofError, R> =>
+  Effect.gen(function* () {
+    if (session.sealantWorkspaceId === null) return undefined;
+    const workspace = yield* reads.workspace(session.sealantWorkspaceId);
+    if (workspace === undefined) return undefined;
+    if (workspace.ownerUserId !== ownerId)
+      return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+    if (workspace.latestRunId === null) return undefined;
+    const attempt = yield* reads.attempt(workspace.latestRunId);
+    if (attempt === undefined) return undefined;
+    if (attempt.ownerUserId !== ownerId)
+      return yield* Effect.fail(new BoatProofError("owner-mismatch"));
+    const instance = yield* reads.runtime(workspace.latestRunId);
+    if (!["failed", "cancelled"].includes(attempt.status) && instance?.status !== "failed")
+      return undefined;
+    return {
+      runId: workspace.latestRunId,
+      attemptStatus: attempt.status,
+      runtimeStatus: instance?.status ?? null,
+      errorCode: instance?.errorCode ?? null,
+      errorMessage: instance?.errorMessage ?? null,
+    };
+  });
 /** The checker reads canonical facts; it cannot manufacture a launch, readiness or deletion receipt. */
 export interface BoatProofServices {
   readonly runtime: (session: ProofSession) => Promise<ProofRuntime | undefined>;

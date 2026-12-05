@@ -56,6 +56,7 @@ import {
   type DockerCommandRunner,
 } from "../runtime/index.js";
 import { inspectLocalPublishedImage } from "../runtime/local-image.e2e-support.js";
+import { promisedAdapter } from "../runtime/runtime-adapter.fixture.js";
 import {
   assertImageRequirement,
   DEFAULT_IMAGE_REF,
@@ -168,17 +169,19 @@ describe.skipIf(!imageAvailable)(
         return realRunner(command, augmented);
       };
 
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: mountingRunner,
-        autoRemove: false,
-        // Report `runc` so the real assertRuntimeConfigured passes deterministically without
-        // depending on this host's docker /info socket shape.
-        runtimeCatalogLoader: async () => ({
-          defaultRuntime: "runc",
-          runtimes: new Set(["runc"]),
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: mountingRunner,
+          autoRemove: false,
+          // Report `runc` so the real assertRuntimeConfigured passes deterministically without
+          // depending on this host's docker /info socket shape.
+          runtimeCatalogLoader: async () => ({
+            defaultRuntime: "runc",
+            runtimes: new Set(["runc"]),
+          }),
+          containerNamePrefix: "sealant-p6",
         }),
-        containerNamePrefix: "sealant-p6",
-      });
+      );
 
       // The transient secret channel, staged exactly as the worker stages it (0700 dir, 0600 file).
       secretEnvDir = mkdtempSync(join(tmpdir(), "sealantd-p6-secrets-"));

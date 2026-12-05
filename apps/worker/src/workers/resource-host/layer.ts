@@ -1,12 +1,13 @@
 import { ResourceNetworkRepo } from "@sealant/db";
 import {
   DockerResourceRuntime,
+  hostBridge,
   KubernetesCallerRuntime,
   parseResourceCallers,
   repositorySubnets,
   resourceSubnetPools,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
+import { Effect, Layer, Option, type Scope } from "effect";
 
 import { WorkerCredentialCipher, WorkerSettings } from "../../settings/service.js";
 import { ResourceHost, type ResourceHostShape } from "./service.js";
@@ -26,9 +27,10 @@ const make: Effect.Effect<
   )
     return Option.none();
   const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
-  // The resource runtime is Promise code: its database and cipher calls run on this graph's
-  // services and observers, as fibers this layer's scope interrupts when it closes.
-  const run = yield* FiberSet.makeRuntimePromise();
+  // The resource runtimes are Promise code over the `docker` CLI and the Kubernetes client: the
+  // subnet reads and the cipher they need run on this graph's context (`hostBridge`).
+  const context = yield* Effect.context();
+  const run = hostBridge(context);
   const openSecrets =
     credentialCipher === undefined
       ? {}
@@ -53,7 +55,7 @@ const make: Effect.Effect<
       reach: env.SEALANT_RESOURCE_REACH_SUBNETS,
       egress: env.SEALANT_RESOURCE_EGRESS_SUBNETS,
     }),
-    run,
+    context,
   );
   return Option.some({
     subnets,

@@ -5,6 +5,7 @@
  * (`RuntimeAdapterLaunchInput.egressProxy`). Kept apart so the adapter seam can name them without
  * pulling Node-only modules into every program that reads it (the Cloudflare bridge's Worker).
  */
+import { type Effect, Schema } from "effect";
 
 /** `allowHosts[]` of a policy (`AllowHostDocument`). */
 export interface ProxyAllowHost {
@@ -130,7 +131,19 @@ export interface EgressProxyLaunch {
     readonly adminSocketPath: string;
     readonly proxyIp: string;
     readonly host: EgressProxyHostFacts;
-  }) => Promise<{ readonly caCertPem: string; readonly document: ProxyPolicyDocument }>;
+  }) => Effect.Effect<
+    { readonly caCertPem: string; readonly document: ProxyPolicyDocument },
+    EgressProxyLaunchError
+  >;
   /** What the proxy confirmed taking. */
-  readonly confirmed?: (applied: ProxyPolicyApplied) => Promise<void>;
+  readonly confirmed?: (applied: ProxyPolicyApplied) => Effect.Effect<void, EgressProxyLaunchError>;
 }
+
+/**
+ * The worker's half of a proxy launch failed (`EgressProxyLaunch`): the run's proxy could not be
+ * recorded, its CA minted or sealed, or its policy built from storage. `cause` is what failed.
+ */
+export class EgressProxyLaunchError extends Schema.TaggedError<EgressProxyLaunchError>()(
+  "EgressProxyLaunchError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}

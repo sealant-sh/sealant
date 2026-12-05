@@ -583,15 +583,16 @@ const core = (vm: Vm, t: BoatExecutionTarget, agent: Agent): Effect.Effect<Core,
     );
     const probe = { healthy: true };
     const runtime = yield* SealantRuntime.pipe(Effect.provide(SealantRuntimeLayer.layer));
-    const real = createBoatGuestTransport(providerApi(vm, t), runtime, Effect.runPromise);
+    const real = createBoatGuestTransport(providerApi(vm, t), runtime);
     // The daemon probe crosses the agent's WebSocket relay into sealantd's own protocol, which the
     // fake daemon does not speak; its refusal path is checked for real below, its answer is stubbed.
     const transport: BoatGuestTransport = {
       ...real,
-      probe: async () => ({
-        runtimeId: "rt_fixture",
-        healthy: probe.healthy,
-      }),
+      probe: () =>
+        Effect.sync(() => ({
+          runtimeId: "rt_fixture",
+          healthy: probe.healthy,
+        })),
     };
     const repo = memoryRepo(t);
     const context = yield* Layer.build(
@@ -773,7 +774,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
                 Layer.succeed(BoatRunLaunchRepo, c.repo),
                 Layer.succeed(BoatGuestTransportService, {
                   ...lossy,
-                  probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),
+                  probe: () => Effect.succeed({ runtimeId: "rt_fixture", healthy: true }),
                 }),
                 CredentialCipherLayer.layerFromOptions({
                   key: Buffer.alloc(32, 7).toString("base64"),
@@ -936,20 +937,15 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
             ),
           ),
         );
-        const failure = yield* Effect.promise(() =>
-          c.transport
-            .probe(
-              {
-                origin: `http://127.0.0.1:${String(agent.port)}`,
-                cookie: secret("local-cookie-only"),
-              },
-              secret(arm.bearer),
-            )
-            .then(
-              () => undefined,
-              (error: unknown) => error,
-            ),
-        );
+        const failure = yield* c.transport
+          .probe(
+            {
+              origin: `http://127.0.0.1:${String(agent.port)}`,
+              cookie: secret("local-cookie-only"),
+            },
+            secret(arm.bearer),
+          )
+          .pipe(Effect.flip);
         expect(failure).toBeInstanceOf(BoatExecutionError);
         expect(boatLaunchDiagnostic(failure, "readiness")).toEqual({
           step: "readiness",

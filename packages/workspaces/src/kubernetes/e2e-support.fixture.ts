@@ -22,6 +22,8 @@ import { kubernetesBuildConfigSchema } from "../images/kubernetes/config.js";
 import { createZotRegistryClient } from "../registry/client.js";
 import { testControlChannel } from "../runtime/control-channel.fixture.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
+import { runAdapterCall } from "../runtime/runtime-adapter.fixture.js";
+import { adapterTry } from "../runtime/runtime-call.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { type SealantTarget } from "../sealantd/runtime/service.js";
 import { execInWorkspace } from "../sealantd/target.js";
@@ -102,10 +104,16 @@ export const withForwardedTarget = async <T>(
 /** The adapter's readiness + credential-file channel, routed through the port-forward. */
 export const forwardedControlChannel: ControlChannel = {
   health: (target) =>
-    withForwardedTarget(target, (forwarded) => testControlChannel.health(forwarded)),
+    adapterTry(() =>
+      withForwardedTarget(target, (forwarded) =>
+        runAdapterCall(testControlChannel.health(forwarded)),
+      ),
+    ),
   writeCredentialFiles: (target, files) =>
-    withForwardedTarget(target, (forwarded) =>
-      testControlChannel.writeCredentialFiles(forwarded, files),
+    adapterTry(() =>
+      withForwardedTarget(target, (forwarded) =>
+        runAdapterCall(testControlChannel.writeCredentialFiles(forwarded, files)),
+      ),
     ),
 };
 

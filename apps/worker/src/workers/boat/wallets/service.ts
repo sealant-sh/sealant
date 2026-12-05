@@ -1,4 +1,6 @@
-import { Context, type Option } from "effect";
+import { Context, type Effect, type Option } from "effect";
+
+import type { StackCall } from "../shared.js";
 
 /** Where Boat things whose wallet sealant does not know are, and the owners it has not pinned. */
 export interface BoatWalletResolverService {
@@ -7,17 +9,20 @@ export interface BoatWalletResolverService {
    * then applies the install's wallet setting if it changed. Per owner that was not already
    * resolved: what the pass did.
    */
-  readonly resolveWallets: () => Promise<
+  readonly resolveWallets: () => StackCall<
     readonly { readonly accountId: string; readonly outcome: string }[]
   >;
-  /** The pass above as the worker's start runs it, which nothing in the worker waits on. */
-  readonly startup: Promise<void>;
+  /**
+   * The pass above as the worker's start runs it, in the background (nothing in the worker waits
+   * on it): this ends once it has.
+   */
+  readonly startup: Effect.Effect<void>;
   /**
    * One pass over what is recorded in another wallet than its account's now: unfinished builds
    * reconciled there, and saved images removed there. Only a worker that builds images has one.
    */
   readonly removeImagesElsewhere:
-    | (() => Promise<
+    | (() => StackCall<
         readonly {
           readonly accountId: string;
           readonly removed: number;

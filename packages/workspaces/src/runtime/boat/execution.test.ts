@@ -139,7 +139,6 @@ describe("Boat worker public bootstrap transport", () => {
           hostControl: unavailable,
         },
         runtime,
-        Effect.runPromise,
       );
       await expect(transport.bind(target, {})).rejects.toThrow("target-mismatch");
       await expect(transport.host(target)).rejects.toThrow("target-mismatch");
@@ -172,7 +171,6 @@ describe("Boat worker public bootstrap transport", () => {
         hostControl: unavailable,
       },
       runtime,
-      Effect.runPromise,
     );
     await expect(transport.bind(target, bindRequest())).rejects.toThrow(
       /transport-unavailable.*stderrTail.*REDACTED_AUTH/,
@@ -190,7 +188,6 @@ describe("Boat worker public bootstrap transport", () => {
         hostControl: unavailable,
       },
       runtime,
-      Effect.runPromise,
     );
     const failure = await transport.bind(target, bindRequest()).then(
       () => undefined,
@@ -269,7 +266,6 @@ const cookie = secret("local-cookie-only");
 const transport = createBoatGuestTransport(
   { get: unavailable, execute: unavailable, hostControl: unavailable },
   runtime,
-  Effect.runPromise,
 );
 
 describe("Boat agent requests over the hosted proxy", () => {

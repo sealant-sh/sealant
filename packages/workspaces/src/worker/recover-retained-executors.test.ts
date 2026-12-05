@@ -40,6 +40,7 @@ import {
   runtimeRecoveryTakesSecretEnv,
   runtimeRestartsRetainedExecutors,
 } from "../runtime/executor-preservation.js";
+import { type PromiseStop, effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import {
   removalPending,
   type RuntimeAdapter,
@@ -54,9 +55,6 @@ import {
   recoverRetainedExecutorsEffect,
   type RecoveryBounds,
 } from "./recover-retained-executors.js";
-
-/** What every runtime call is handed: the signal of the fiber that asked for it. */
-const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
 
 const NOW = Date.parse("2026-09-28T00:00:00.000Z");
 
@@ -108,7 +106,7 @@ const harness = (input: {
   readonly instance?: Partial<WorkspaceRuntimeInstance>;
   readonly targetOptions?: SealantTargetDerivationOptions;
   /** The runtime's removal of the executor, in place of one that succeeds. */
-  readonly stop?: RuntimeAdapter["stop"];
+  readonly stop?: PromiseStop;
   /** Bounds on the attempt's runtime calls, over the defaults. */
   readonly bounds?: Partial<RecoveryBounds>;
   /** The runtime answers for an executor nothing was started on (`recoverAnswersUnstarted`). */
@@ -161,14 +159,14 @@ const harness = (input: {
     markStopped,
     markRemoved: () => Effect.void,
   });
-  const stop = vi.fn<RuntimeAdapter["stop"]>(
+  // A stop the test gives keeps its own parameters (one that takes the signal is handed it).
+  const stop: PromiseStop =
     input.stop ??
-      (async (request) => ({
-        adapter: input.adapterId ?? ("docker" as const),
-        resourceId: request.resourceId,
-        outcome: "stopped" as const,
-      })),
-  );
+    (async (request) => ({
+      adapter: input.adapterId ?? ("docker" as const),
+      resourceId: request.resourceId,
+      outcome: "stopped" as const,
+    }));
   const parkRetained = vi.fn(async () => {
     order.push("park");
     return { stopped: ["sealant-run-1-docker"] };
@@ -203,13 +201,16 @@ const harness = (input: {
   const adapter: RuntimeAdapter = {
     id: input.adapterId ?? "docker",
     supports: () => ({ supported: true }),
-    launch: async () => {
-      throw new Error("unused");
-    },
-    stop,
-    inspect,
-    recover,
-    parkRetained,
+    ...effectCalls({
+      launch: async () => {
+        throw new Error("unused");
+      },
+      stop,
+      inspect,
+      recover,
+      parkRetained,
+    }),
+
     ...(input.recoverAnswersUnstarted === true ? { recoverAnswersUnstarted: true } : {}),
   };
   const daemon = input.daemon ?? fakeCaptureDaemon(["unreachable"]);
@@ -270,7 +271,8 @@ const harness = (input: {
     run,
     ledger,
     attempts,
-    stop,
+    // The adapter's own call, a spy of the stop above.
+    stop: adapter.stop,
     inspect,
     recover,
     parkRetained,
@@ -296,13 +298,10 @@ describe("recoverRetainedExecutorsEffect", () => {
         const outcomes = yield* h.run();
 
         expect(outcomes.get("run_1")).toBe("released");
-        expect(h.recover).toHaveBeenCalledWith(
-          {
-            resourceId: "container-1",
-            reference: "sealant-run-1",
-          },
-          RUNTIME_CALL,
-        );
+        expect(h.recover).toHaveBeenCalledWith({
+          resourceId: "container-1",
+          reference: "sealant-run-1",
+        });
         expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));
         expect(h.stop).toHaveBeenCalledTimes(1);
         expect(h.markStopped).toHaveBeenCalledWith({ runId: "run_1", stopReason: "failed" });
@@ -350,13 +349,10 @@ describe("recoverRetainedExecutorsEffect", () => {
       });
 
       expect((yield* h.run()).get("run_1")).toBe("retained");
-      expect(h.parkRetained).toHaveBeenCalledWith(
-        {
-          resourceId: "container-1",
-          reference: "sealant-run-1",
-        },
-        RUNTIME_CALL,
-      );
+      expect(h.parkRetained).toHaveBeenCalledWith({
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+      });
       expect(h.order[0]).toBe("park");
       // Its disk is kept: nothing removed it.
       expect(h.stop).not.toHaveBeenCalled();
@@ -775,7 +771,7 @@ describe("recoverRetainedExecutorsEffect · a Boat VM (the shared recovery, no c
   const boat = {
     adapterId: "boat" as const,
     instance: { endpoint: "wss://fixture-8080.on.boat.dev/sealant/control" },
-    targetOptions: { boatConnectMaterial: async () => ({}) },
+    targetOptions: { boatConnectMaterial: () => Effect.succeed({}) },
   };
 
   it.effect(
@@ -787,15 +783,12 @@ describe("recoverRetainedExecutorsEffect · a Boat VM (the shared recovery, no c
 
         expect((yield* h.run()).get("run_1")).toBe("released");
 
-        expect(h.recover).toHaveBeenCalledWith(
-          {
-            resourceId: "container-1",
-            reference: "sealant-run-1",
-            runId: "run_1",
-            secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-          },
-          RUNTIME_CALL,
-        );
+        expect(h.recover).toHaveBeenCalledWith({
+          resourceId: "container-1",
+          reference: "sealant-run-1",
+          runId: "run_1",
+          secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+        });
         // Nothing is staged on the worker's host for a VM: the token went with the request.
         expect(h.staged).toEqual([]);
         expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));
@@ -930,18 +923,15 @@ describe("recoverRetainedExecutorsEffect · a runtime that answers for an execut
       expect((yield* h.run()).get("run_1")).toBe("released");
 
       const kept = !("captureTokenSealed" in gate);
-      expect(h.recover).toHaveBeenCalledWith(
-        {
-          resourceId: "container-1",
-          reference: "sealant-run-1",
-          // Its token goes with the request when one was kept and unsealed; none is invented.
-          ...(kept
-            ? { runId: "run_1", secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" } }
-            : {}),
-          daemonRecoveryBoot: "instance" in gate ? gate.instance.daemonRecoveryBoot : true,
-        },
-        RUNTIME_CALL,
-      );
+      expect(h.recover).toHaveBeenCalledWith({
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        // Its token goes with the request when one was kept and unsealed; none is invented.
+        ...(kept
+          ? { runId: "run_1", secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" } }
+          : {}),
+        daemonRecoveryBoot: "instance" in gate ? gate.instance.daemonRecoveryBoot : true,
+      });
       expect(h.stop).toHaveBeenCalledTimes(1);
       expect(h.staged).toEqual([]);
     }),
@@ -983,15 +973,12 @@ describe("recoverRetainedExecutorsEffect · a runtime that answers for an execut
         recover: unstarted,
       });
       yield* h.run();
-      expect(h.recover).toHaveBeenCalledWith(
-        {
-          resourceId: "container-1",
-          reference: "sealant-run-1",
-          runId: "run_1",
-          secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-        },
-        RUNTIME_CALL,
-      );
+      expect(h.recover).toHaveBeenCalledWith({
+        resourceId: "container-1",
+        reference: "sealant-run-1",
+        runId: "run_1",
+        secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+      });
     }),
   );
 });
@@ -1168,20 +1155,17 @@ describe("recoverRetainedExecutorsEffect · a MicroVM whose daemon exited on a l
           instance: { endpoint: "wss://abc.lambda-microvm.eu-central-1.on.aws/sealant/control" },
           targetOptions: {
             controlBearerToken: "control-token",
-            microvmConnectMaterial: () => async () => ({}),
+            microvmConnectMaterial: () => Effect.succeed({}),
           },
         });
 
         expect((yield* h.run()).get("run_1")).toBe("released");
-        expect(h.recover).toHaveBeenCalledWith(
-          {
-            resourceId: "container-1",
-            reference: "sealant-run-1",
-            runId: "run_1",
-            secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
-          },
-          RUNTIME_CALL,
-        );
+        expect(h.recover).toHaveBeenCalledWith({
+          resourceId: "container-1",
+          reference: "sealant-run-1",
+          runId: "run_1",
+          secretEnv: { SEALANT_CAPTURE_TOKEN: "mend-capture-token" },
+        });
         // Nothing is staged on the worker's host for a VM: the token went with the request.
         expect(h.staged).toEqual([]);
         expect(daemon.flushRequests).toContainEqual(expect.objectContaining({ kind: "final" }));
@@ -1305,23 +1289,25 @@ describe("recovery attempts are independent, bounded and ordered by deadline (re
         const adapter: RuntimeAdapter = {
           id: "microvm",
           supports: () => ({ supported: true }),
-          launch: async () => {
-            throw new Error("unused");
-          },
-          stop: async () => {
-            throw new Error("never saved");
-          },
-          inspect: async ({ resourceId }) =>
-            resourceId === "urgent" && Date.now() >= NOW + 60_000
-              ? { state: "missing" }
-              : { state: "exited", exitCode: 75 },
-          recover: async ({ resourceId }) => {
-            asked.push({ id: resourceId, at: Date.now() - NOW });
-            if (resourceId === "older") {
-              await new Promise((resolve) => setTimeout(resolve, 120_000));
-            }
-            return { outcome: "unsupported", detail: "delayed agent refusal" };
-          },
+          ...effectCalls({
+            launch: async () => {
+              throw new Error("unused");
+            },
+            stop: async () => {
+              throw new Error("never saved");
+            },
+            inspect: async ({ resourceId }) =>
+              resourceId === "urgent" && Date.now() >= NOW + 60_000
+                ? { state: "missing" }
+                : { state: "exited", exitCode: 75 },
+            recover: async ({ resourceId }) => {
+              asked.push({ id: resourceId, at: Date.now() - NOW });
+              if (resourceId === "older") {
+                await new Promise((resolve) => setTimeout(resolve, 120_000));
+              }
+              return { outcome: "unsupported", detail: "delayed agent refusal" };
+            },
+          }),
         };
         const { layer: serviceLayer } = layerFor(rows, { older: 3_600_000, urgent: 60_000 });
         let result: ReadonlyMap<string, string> | undefined;
@@ -1365,15 +1351,18 @@ describe("recovery attempts are independent, bounded and ordered by deadline (re
           const adapter: RuntimeAdapter = {
             id: "microvm",
             supports: () => ({ supported: true }),
-            launch: async () => {
-              throw new Error("unused");
-            },
-            stop: async () => {
-              throw new Error("never saved");
-            },
-            inspect: async () => ({ state: "exited", exitCode: 75 }),
+            ...effectCalls({
+              launch: async () => {
+                throw new Error("unused");
+              },
+              stop: async () => {
+                throw new Error("never saved");
+              },
+              inspect: async () => ({ state: "exited", exitCode: 75 }),
+              recover: () => new Promise(() => undefined),
+            }),
+
             // The agent never answers.
-            recover: () => new Promise(() => undefined),
           };
           const { layer: serviceLayer, attempts } = layerFor(rows, {});
           let result: ReadonlyMap<string, string> | undefined;
@@ -1420,14 +1409,16 @@ describe("recovery attempts are independent, bounded and ordered by deadline (re
       const adapter: RuntimeAdapter = {
         id: "microvm",
         supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        stop: async () => {
-          throw new Error("never saved");
-        },
-        inspect: async () => ({ state: "exited", exitCode: 75 }),
-        recover,
+        ...effectCalls({
+          launch: async () => {
+            throw new Error("unused");
+          },
+          stop: async () => {
+            throw new Error("never saved");
+          },
+          inspect: async () => ({ state: "exited", exitCode: 75 }),
+          recover,
+        }),
       };
       const { layer: serviceLayer } = layerFor(rows, {});
       const sweep = () =>

@@ -10,9 +10,8 @@ import {
   BoatWalletRepoLayer,
   type SealantDB,
 } from "@sealant/db";
-import { Context, Effect, FiberSet, Layer, RcMap, type Scope } from "effect";
+import { Context, Effect, Layer, RcMap, type Scope } from "effect";
 
-import { runtimeCall } from "../../runtime-call.js";
 import { boatAccountControl } from "../account-router.js";
 import {
   BoatAccountDirectory,
@@ -46,9 +45,8 @@ const make: Effect.Effect<
 > = Effect.gen(function* () {
   const options = yield* BoatRunControlSettings;
   const cipher = yield* CredentialCipher;
-  // The directory and the install's client are Promise code: their reads run on this layer's
-  // services and observers, as fibers its scope interrupts when it closes.
-  const runOnRepos = yield* FiberSet.makeRuntimePromise<BoatAccountRepos>();
+  // The repositories the directory reads, and the wallet routing of its Promise clients.
+  const repos = yield* Effect.context<BoatAccountRepos>();
   const runs = yield* BoatRunRepo;
   // Each account's subgraph is built from the services this layer was given, never from a
   // second copy of them.
@@ -67,7 +65,7 @@ const make: Effect.Effect<
       ? undefined
       : {
           api: installBoatApi({
-            run: runOnRepos,
+            context: repos,
             credential: fallback.credential,
             deploymentId: fallbackDeployment,
             ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
@@ -75,7 +73,7 @@ const make: Effect.Effect<
           deploymentId: fallbackDeployment,
         };
   const directory = new BoatAccountDirectory({
-    run: runOnRepos,
+    context: repos,
     cipher,
     ...(defaultAccount === undefined ? {} : { defaultAccount }),
     ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
@@ -83,9 +81,7 @@ const make: Effect.Effect<
 
   /** One account's control, built in the scope the map gives its entry. */
   const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
-    const provider = yield* runtimeCall("reading the Boat account", () =>
-      directory.provider(accountId),
-    );
+    const provider = yield* directory.provider(accountId);
     if (provider === undefined) return undefined;
     const built = yield* Layer.build(
       BoatControlMaterialLayer.layer.pipe(

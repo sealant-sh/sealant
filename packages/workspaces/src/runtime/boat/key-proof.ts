@@ -23,7 +23,6 @@ import type { BoatKeyProof, BoatKeyProofStep, BoatKeyProofStepName } from "@seal
 import type { BoatKeyProofRecord, BoatKeyProofRepoService } from "@sealant/db";
 import { Effect, Result, Schema } from "effect";
 
-import type { EffectRunner } from "../../effect-runner.js";
 import type { HttpBoatApi } from "./api.js";
 import {
   boatSandboxIdSchema,
@@ -60,8 +59,6 @@ export const BOAT_KEY_PROOF_LISTING_LAG_MS = 10 * 60_000;
 export interface BoatKeyProofOptions {
   /** The ledger (`BoatKeyProofRepo`). */
   readonly proofs: BoatKeyProofRepoService;
-  /** Runs the ledger's effects on the check's owner's services and observers. */
-  readonly run: EffectRunner;
   /** A stored account's id, or `default` for the install's own key. */
   readonly account: string;
   readonly client: BoatKeyProofClient;
@@ -79,14 +76,17 @@ export interface BoatKeyProofOptions {
    * Runs after each step that creates something (`start-vm`, `save-snapshot`): a test stops the
    * check there for good, as a process that died would.
    */
-  readonly afterStep?: (step: BoatKeyProofStepName) => Promise<void>;
+  readonly afterStep?: (step: BoatKeyProofStepName) => Effect.Effect<void>;
 }
 
-const ledger = (proofs: BoatKeyProofRepoService, run: EffectRunner) => ({
-  do: <A, E>(f: (repo: BoatKeyProofRepoService) => Effect.Effect<A, E>) => run(f(proofs)),
-});
-
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * One call of the check's Boat client. The client answers Boat's refusals as results; a call that
+ * throws anyway (Boat did not answer) is `undefined`, as every step reads it.
+ */
+const ask = <A>(call: () => Promise<A>): Effect.Effect<A | undefined> =>
+  Effect.promise(() => call().catch(() => undefined));
 
 /** A step Boat refused, or did not answer, with Boat's reason. */
 const failedStep = (step: BoatKeyProofStepName, error: BoatApiError): BoatKeyProofStep =>
@@ -153,25 +153,18 @@ const locateVm = async (client: BoatKeyProofClient, record: BoatKeyProofRecord) 
  * the same account is unfinished. Never throws for what Boat answers; a store failure throws, with
  * the ledger as far as it got, for the sweep.
  */
-export const proveBoatKey = async (
-  options: BoatKeyProofOptions,
-): Promise<
-  | { readonly kind: "running" }
-  /** The account's wallet changed since `client` was opened: nothing was started. */
-  | { readonly kind: "wallet-changed" }
-  | { readonly kind: "proven"; readonly proof: BoatKeyProof }
-> => {
-  const now = options.now ?? (() => new Date());
-  const pollMs = options.pollMs ?? 2_000;
-  const waitMs = options.waitMs ?? 180_000;
-  const { client } = options;
-  const store = ledger(options.proofs, options.run);
-  const id = randomUUID();
-  const createKey = randomUUID();
-  const snapshot = Schema.decodeUnknownSync(boatSnapshotNameSchema)(`sealant-key-proof-${id}`);
-  const startedAt = now();
-  const started = await store.do((repo) =>
-    repo.start({
+export const proveBoatKey = (options: BoatKeyProofOptions) =>
+  Effect.gen(function* () {
+    const now = options.now ?? (() => new Date());
+    const pollMs = options.pollMs ?? 2_000;
+    const waitMs = options.waitMs ?? 180_000;
+    const { client } = options;
+    const repo = options.proofs;
+    const id = randomUUID();
+    const createKey = randomUUID();
+    const snapshot = Schema.decodeUnknownSync(boatSnapshotNameSchema)(`sealant-key-proof-${id}`);
+    const startedAt = now();
+    const started = yield* repo.start({
       id,
       account: options.account,
       createKey,
@@ -179,210 +172,214 @@ export const proveBoatKey = async (
       startedAt,
       claimedUntil: new Date(startedAt.getTime() + BOAT_KEY_PROOF_CLAIM_MS),
       wallet: options.wallet,
-    }),
-  );
-  if (started === "running") return { kind: "running" };
-  if (started === "wallet-changed") return { kind: "wallet-changed" };
+    });
+    if (started === "running") return { kind: "running" } as const;
+    if (started === "wallet-changed") return { kind: "wallet-changed" } as const;
 
-  const steps = new Map<BoatKeyProofStepName, BoatKeyProofStep>();
-  const set = (step: BoatKeyProofStep) => steps.set(step.step, step);
-  let vm: BoatSandboxId | undefined;
-  /** Boat may hold a VM of this check: the create was sent and not refused outright. */
-  let vmMayExist = false;
-  let snapshotMayExist = false;
-  let starts = 0;
+    const steps = new Map<BoatKeyProofStepName, BoatKeyProofStep>();
+    const set = (step: BoatKeyProofStep) => steps.set(step.step, step);
+    let vm: BoatSandboxId | undefined;
+    /** Boat may hold a VM of this check: the create was sent and not refused outright. */
+    let vmMayExist = false;
+    let snapshotMayExist = false;
+    let starts = 0;
 
-  const body = async () => {
-    // start-vm
-    await store.do((repo) => repo.createIssued(id, now()));
-    starts = 1;
-    vmMayExist = true;
-    const created = await client
-      .create({
-        idempotencyKey: createKey,
-        lifetime: { kind: "bounded", ttlSeconds: VM_TTL_SECONDS },
-        requestVersion: 2,
-        marker: createKey,
-        purpose: "key-proof",
-      })
-      .catch(() => undefined);
-    if (created === undefined) {
-      set({ step: "start-vm", outcome: "no-answer" });
-      return;
-    }
-    if (!created.ok) {
-      set(failedStep("start-vm", created.error));
-      if (definiteRefusal(created.error)) vmMayExist = false;
-      return;
-    }
-    vm = created.value.id;
-    await store.do((repo) => repo.sandboxSeen(id, created.value.id));
-    const until = Date.now() + waitMs;
-    for (let state = created.value.state; !STARTED.has(state); ) {
-      if (FAILED.has(state) || Date.now() >= until) {
-        set({ step: "start-vm", outcome: "refused" });
-        return;
-      }
-      await sleep(pollMs);
-      const read = await client.get(created.value.id).catch(() => undefined);
-      if (read !== undefined && !read.ok) {
-        set(failedStep("start-vm", read.error));
-        return;
-      }
-      if (read !== undefined) state = read.value.state;
-    }
-    set({ step: "start-vm", outcome: "passed" });
-    await options.afterStep?.("start-vm");
-
-    // run-command
-    const ran = await client
-      .execute(created.value.id, "true", { timeoutSeconds: 30 })
-      .catch(() => undefined);
-    if (ran === undefined || !ran.ok) {
-      set(
-        ran === undefined
-          ? { step: "run-command", outcome: "no-answer" }
-          : failedStep("run-command", ran.error),
+    const body = Effect.gen(function* () {
+      // start-vm
+      yield* repo.createIssued(id, now());
+      starts = 1;
+      vmMayExist = true;
+      const created = yield* ask(() =>
+        client.create({
+          idempotencyKey: createKey,
+          lifetime: { kind: "bounded", ttlSeconds: VM_TTL_SECONDS },
+          requestVersion: 2,
+          marker: createKey,
+          purpose: "key-proof",
+        }),
       );
-      return;
-    }
-    if (ran.value.exitCode !== 0) {
-      set({ step: "run-command", outcome: "refused" });
-      return;
-    }
-    set({ step: "run-command", outcome: "passed" });
-
-    // publish-port
-    const hosted = await client.hostControl(created.value.id).catch(() => undefined);
-    if (hosted === undefined || !hosted.ok) {
-      set(
-        hosted === undefined
-          ? { step: "publish-port", outcome: "no-answer" }
-          : failedStep("publish-port", hosted.error),
-      );
-      return;
-    }
-    set({ step: "publish-port", outcome: "passed" });
-
-    // save-snapshot
-    await store.do((repo) => repo.saveIssued(id, now()));
-    snapshotMayExist = true;
-    const saved = await client.saveSnapshot(created.value.id, snapshot).catch(() => undefined);
-    if (saved === undefined) {
-      set({ step: "save-snapshot", outcome: "no-answer" });
-      return;
-    }
-    if (!saved.ok) {
-      set(failedStep("save-snapshot", saved.error));
-      return;
-    }
-    for (let status = saved.value.status; status !== "ready"; ) {
-      if (status === "failed" || Date.now() >= until) {
-        set({ step: "save-snapshot", outcome: "refused" });
+      if (created === undefined) {
+        set({ step: "start-vm", outcome: "no-answer" });
         return;
       }
-      await sleep(pollMs);
-      const read = await client.getSnapshot(snapshot).catch(() => undefined);
-      if (read !== undefined && read.ok) status = read.value.status;
-    }
-    set({ step: "save-snapshot", outcome: "passed" });
-    await options.afterStep?.("save-snapshot");
-  };
+      if (!created.ok) {
+        set(failedStep("start-vm", created.error));
+        if (definiteRefusal(created.error)) vmMayExist = false;
+        return;
+      }
+      vm = created.value.id;
+      yield* repo.sandboxSeen(id, created.value.id);
+      const until = Date.now() + waitMs;
+      for (let state = created.value.state; !STARTED.has(state); ) {
+        if (FAILED.has(state) || Date.now() >= until) {
+          set({ step: "start-vm", outcome: "refused" });
+          return;
+        }
+        yield* Effect.sleep(pollMs);
+        const read = yield* ask(() => client.get(created.value.id));
+        if (read !== undefined && !read.ok) {
+          set(failedStep("start-vm", read.error));
+          return;
+        }
+        if (read !== undefined) state = read.value.state;
+      }
+      set({ step: "start-vm", outcome: "passed" });
+      if (options.afterStep !== undefined) yield* options.afterStep("start-vm");
 
-  let finished: BoatKeyProof | undefined;
-  try {
-    await body();
-  } finally {
-    // The cleanup steps run whatever happened above: they are the proof's last two steps and
-    // what keeps nothing behind.
-    let snapshotLeft = false;
-    if (snapshotMayExist) {
-      const removed = await deleteSnapshot(client, snapshot);
-      if (removed.done) {
-        await store.do((repo) => repo.snapshotDeleted(id, now()));
-        set({ step: "delete-snapshot", outcome: "passed" });
-      } else {
-        snapshotLeft = true;
+      // run-command
+      const ran = yield* ask(() =>
+        client.execute(created.value.id, "true", { timeoutSeconds: 30 }),
+      );
+      if (ran === undefined || !ran.ok) {
         set(
-          removed.error === undefined
-            ? { step: "delete-snapshot", outcome: "no-answer" }
-            : failedStep("delete-snapshot", removed.error),
+          ran === undefined
+            ? { step: "run-command", outcome: "no-answer" }
+            : failedStep("run-command", ran.error),
         );
+        return;
       }
-    }
-    let vmLeft: string | null = null;
-    if (vmMayExist) {
-      const located =
-        vm === undefined
-          ? await locateVm(client, {
-              id,
-              account: options.account,
-              createKey,
-              snapshotName: snapshot,
-              startedAt,
-              claimedUntil: startedAt,
-              wallet: options.wallet,
-              createIssuedAt: startedAt,
-              sandboxId: null,
-              saveIssuedAt: null,
-              vmDeletedAt: null,
-              snapshotDeletedAt: null,
-              finishedAt: null,
-              cleanupPending: true,
-              result: null,
-            })
-          : { kind: "found" as const, id: vm };
-      if (located.kind === "found") {
-        if (vm === undefined) await store.do((repo) => repo.sandboxSeen(id, located.id));
-        const removed = await deleteVm(client, located.id, { pollMs, waitMs });
+      if (ran.value.exitCode !== 0) {
+        set({ step: "run-command", outcome: "refused" });
+        return;
+      }
+      set({ step: "run-command", outcome: "passed" });
+
+      // publish-port
+      const hosted = yield* ask(() => client.hostControl(created.value.id));
+      if (hosted === undefined || !hosted.ok) {
+        set(
+          hosted === undefined
+            ? { step: "publish-port", outcome: "no-answer" }
+            : failedStep("publish-port", hosted.error),
+        );
+        return;
+      }
+      set({ step: "publish-port", outcome: "passed" });
+
+      // save-snapshot
+      yield* repo.saveIssued(id, now());
+      snapshotMayExist = true;
+      const saved = yield* ask(() => client.saveSnapshot(created.value.id, snapshot));
+      if (saved === undefined) {
+        set({ step: "save-snapshot", outcome: "no-answer" });
+        return;
+      }
+      if (!saved.ok) {
+        set(failedStep("save-snapshot", saved.error));
+        return;
+      }
+      for (let status = saved.value.status; status !== "ready"; ) {
+        if (status === "failed" || Date.now() >= until) {
+          set({ step: "save-snapshot", outcome: "refused" });
+          return;
+        }
+        yield* Effect.sleep(pollMs);
+        const read = yield* ask(() => client.getSnapshot(snapshot));
+        if (read !== undefined && read.ok) status = read.value.status;
+      }
+      set({ step: "save-snapshot", outcome: "passed" });
+      if (options.afterStep !== undefined) yield* options.afterStep("save-snapshot");
+    });
+
+    let finished: BoatKeyProof | undefined;
+    // The cleanup steps run whatever happened above: they are the proof's last two steps and what
+    // keeps nothing behind. A store failure in the body still fails the check, after them.
+    const finish = Effect.gen(function* () {
+      let snapshotLeft = false;
+      if (snapshotMayExist) {
+        const removed = yield* Effect.promise(() => deleteSnapshot(client, snapshot));
         if (removed.done) {
-          await store.do((repo) => repo.vmDeleted(id, now()));
-          set({ step: "delete-vm", outcome: "passed" });
+          yield* repo.snapshotDeleted(id, now());
+          set({ step: "delete-snapshot", outcome: "passed" });
         } else {
-          vmLeft = located.id;
+          snapshotLeft = true;
           set(
             removed.error === undefined
-              ? { step: "delete-vm", outcome: "no-answer" }
-              : failedStep("delete-vm", removed.error),
+              ? { step: "delete-snapshot", outcome: "no-answer" }
+              : failedStep("delete-snapshot", removed.error),
           );
         }
-      } else {
-        // Not found yet: Boat may still list it later. The sweep looks again.
-        vmLeft = "unknown";
-        set({ step: "delete-vm", outcome: "no-answer" });
       }
-    }
-    const ordered = (
-      [
-        "start-vm",
-        "run-command",
-        "publish-port",
-        "save-snapshot",
-        "delete-snapshot",
-        "delete-vm",
-      ] as const
-    ).map((step): BoatKeyProofStep => steps.get(step) ?? { step, outcome: "not-reached" });
-    const passed = ordered.every((step) => step.outcome === "passed");
-    const proof: BoatKeyProof = {
-      proofId: id,
-      startedAt: startedAt.toISOString(),
-      finishedAt: now().toISOString(),
-      outcome: passed ? "passed" : "refused",
-      steps: ordered,
-      starts,
-      leftBehind: {
-        vm: vmLeft === "unknown" ? null : vmLeft,
-        snapshot: snapshotLeft ? snapshot : null,
-        // A VM whose id Boat never answered counts too: its removal is not confirmed.
-        removalConfirmed: !snapshotLeft && vmLeft === null,
-      },
-    };
-    const cleanupPending = snapshotLeft || vmLeft !== null;
-    await store.do((repo) => repo.finish(id, { at: now(), result: proof, cleanupPending }));
-    finished = proof;
-  }
-  return { kind: "proven", proof: finished };
-};
+      let vmLeft: string | null = null;
+      if (vmMayExist) {
+        const located =
+          vm === undefined
+            ? yield* Effect.promise(() =>
+                locateVm(client, {
+                  id,
+                  account: options.account,
+                  createKey,
+                  snapshotName: snapshot,
+                  startedAt,
+                  claimedUntil: startedAt,
+                  wallet: options.wallet,
+                  createIssuedAt: startedAt,
+                  sandboxId: null,
+                  saveIssuedAt: null,
+                  vmDeletedAt: null,
+                  snapshotDeletedAt: null,
+                  finishedAt: null,
+                  cleanupPending: true,
+                  result: null,
+                }),
+              )
+            : { kind: "found" as const, id: vm };
+        if (located.kind === "found") {
+          if (vm === undefined) yield* repo.sandboxSeen(id, located.id);
+          const removed = yield* Effect.promise(() =>
+            deleteVm(client, located.id, { pollMs, waitMs }),
+          );
+          if (removed.done) {
+            yield* repo.vmDeleted(id, now());
+            set({ step: "delete-vm", outcome: "passed" });
+          } else {
+            vmLeft = located.id;
+            set(
+              removed.error === undefined
+                ? { step: "delete-vm", outcome: "no-answer" }
+                : failedStep("delete-vm", removed.error),
+            );
+          }
+        } else {
+          // Not found yet: Boat may still list it later. The sweep looks again.
+          vmLeft = "unknown";
+          set({ step: "delete-vm", outcome: "no-answer" });
+        }
+      }
+      const ordered = (
+        [
+          "start-vm",
+          "run-command",
+          "publish-port",
+          "save-snapshot",
+          "delete-snapshot",
+          "delete-vm",
+        ] as const
+      ).map((step): BoatKeyProofStep => steps.get(step) ?? { step, outcome: "not-reached" });
+      const passed = ordered.every((step) => step.outcome === "passed");
+      const proof: BoatKeyProof = {
+        proofId: id,
+        startedAt: startedAt.toISOString(),
+        finishedAt: now().toISOString(),
+        outcome: passed ? "passed" : "refused",
+        steps: ordered,
+        starts,
+        leftBehind: {
+          vm: vmLeft === "unknown" ? null : vmLeft,
+          snapshot: snapshotLeft ? snapshot : null,
+          // A VM whose id Boat never answered counts too: its removal is not confirmed.
+          removalConfirmed: !snapshotLeft && vmLeft === null,
+        },
+      };
+      const cleanupPending = snapshotLeft || vmLeft !== null;
+      yield* repo.finish(id, { at: now(), result: proof, cleanupPending });
+      finished = proof;
+    });
+    yield* body.pipe(Effect.onExit(() => finish));
+    if (finished === undefined)
+      return yield* Effect.die(new Error("the key check ended unfinished"));
+    return { kind: "proven", proof: finished } as const;
+  });
 
 /** One check's sweep outcome. */
 export interface BoatKeyProofSweepOutcome {
@@ -397,10 +394,8 @@ export interface BoatKeyProofSweepOutcome {
  * its result then (`interrupted`). `clientFor` opens the account's key; `undefined` when it cannot
  * (the account is gone): the check stays pending.
  */
-export const sweepBoatKeyProofs = async (options: {
+export const sweepBoatKeyProofs = <E>(options: {
   readonly proofs: BoatKeyProofRepoService;
-  /** Runs the ledger's effects on the sweep's owner's services and observers. */
-  readonly run: EffectRunner;
   /**
    * A client for the account's key that names `wallet` on every request (null: none): the wallet
    * the check was recorded in, never the account's current one. Undefined: the check was made
@@ -410,76 +405,83 @@ export const sweepBoatKeyProofs = async (options: {
   readonly clientFor: (
     account: string,
     wallet: string | null | undefined,
-  ) => Promise<BoatKeyProofClient | undefined>;
+  ) => Effect.Effect<BoatKeyProofClient | undefined, E>;
   readonly now?: () => Date;
   readonly pollMs?: number;
   readonly waitMs?: number;
-}): Promise<readonly BoatKeyProofSweepOutcome[]> => {
-  const now = options.now ?? (() => new Date());
-  const store = ledger(options.proofs, options.run);
-  const outcomes: BoatKeyProofSweepOutcome[] = [];
-  for (const record of await store.do((repo) => repo.toSweep(now()))) {
-    const settled = await (async () => {
-      const client = await options.clientFor(record.account, record.wallet).catch(() => undefined);
-      if (client === undefined) return false;
-      let snapshotGone = record.saveIssuedAt === null || record.snapshotDeletedAt !== null;
-      if (!snapshotGone) {
-        const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(record.snapshotName);
-        if (Result.isSuccess(name) && (await deleteSnapshot(client, name.success)).done) {
-          await store.do((repo) => repo.snapshotDeleted(record.id, now()));
-          snapshotGone = true;
+}) =>
+  Effect.gen(function* () {
+    const now = options.now ?? (() => new Date());
+    const repo = options.proofs;
+    const outcomes: BoatKeyProofSweepOutcome[] = [];
+    for (const record of yield* repo.toSweep(now())) {
+      const settled = yield* Effect.gen(function* () {
+        const client = yield* options
+          .clientFor(record.account, record.wallet)
+          .pipe(Effect.orElseSucceed(() => undefined));
+        if (client === undefined) return false;
+        let snapshotGone = record.saveIssuedAt === null || record.snapshotDeletedAt !== null;
+        if (!snapshotGone) {
+          const name = Schema.decodeUnknownResult(boatSnapshotNameSchema)(record.snapshotName);
+          if (
+            Result.isSuccess(name) &&
+            (yield* Effect.promise(() => deleteSnapshot(client, name.success))).done
+          ) {
+            yield* repo.snapshotDeleted(record.id, now());
+            snapshotGone = true;
+          }
         }
-      }
-      let vmGone = record.createIssuedAt === null || record.vmDeletedAt !== null;
-      if (!vmGone) {
-        const located = await locateVm(client, record);
-        if (located.kind === "found") {
-          if (record.sandboxId === null)
-            await store.do((repo) => repo.sandboxSeen(record.id, located.id));
-          const removed = await deleteVm(client, located.id, {
-            pollMs: options.pollMs ?? 2_000,
-            waitMs: options.waitMs ?? 60_000,
-          });
-          vmGone = removed.done;
-        } else if (
-          located.kind === "none" &&
-          record.createIssuedAt !== null &&
-          now().getTime() - record.createIssuedAt.getTime() >= BOAT_KEY_PROOF_LISTING_LAG_MS
-        )
-          // Long enough after the create that Boat's list would show it: it was never made.
-          vmGone = true;
-        if (vmGone) await store.do((repo) => repo.vmDeleted(record.id, now()));
-      }
-      if (!snapshotGone || !vmGone) return false;
-      const interrupted: BoatKeyProof = {
-        proofId: record.id,
-        startedAt: record.startedAt.toISOString(),
-        finishedAt: now().toISOString(),
-        outcome: "interrupted",
-        steps: (
-          [
-            ["start-vm", record.createIssuedAt !== null],
-            ["run-command", false],
-            ["publish-port", false],
-            ["save-snapshot", record.saveIssuedAt !== null],
-            ["delete-snapshot", record.saveIssuedAt !== null],
-            ["delete-vm", record.createIssuedAt !== null],
-          ] as const
-        ).map(
-          ([step, reached]): BoatKeyProofStep =>
-            !reached
-              ? { step, outcome: "not-reached" }
-              : step === "delete-snapshot" || step === "delete-vm"
-                ? { step, outcome: "passed" }
-                : { step, outcome: "no-answer" },
-        ),
-        starts: record.createIssuedAt === null ? 0 : 1,
-        leftBehind: { vm: null, snapshot: null, removalConfirmed: true },
-      };
-      await store.do((repo) => repo.settle(record.id, { at: now(), result: interrupted }));
-      return true;
-    })().catch(() => false);
-    outcomes.push({ proofId: record.id, outcome: settled ? "settled" : "pending" });
-  }
-  return outcomes;
-};
+        let vmGone = record.createIssuedAt === null || record.vmDeletedAt !== null;
+        if (!vmGone) {
+          const located = yield* Effect.promise(() => locateVm(client, record));
+          if (located.kind === "found") {
+            if (record.sandboxId === null) yield* repo.sandboxSeen(record.id, located.id);
+            const removed = yield* Effect.promise(() =>
+              deleteVm(client, located.id, {
+                pollMs: options.pollMs ?? 2_000,
+                waitMs: options.waitMs ?? 60_000,
+              }),
+            );
+            vmGone = removed.done;
+          } else if (
+            located.kind === "none" &&
+            record.createIssuedAt !== null &&
+            now().getTime() - record.createIssuedAt.getTime() >= BOAT_KEY_PROOF_LISTING_LAG_MS
+          )
+            // Long enough after the create that Boat's list would show it: it was never made.
+            vmGone = true;
+          if (vmGone) yield* repo.vmDeleted(record.id, now());
+        }
+        if (!snapshotGone || !vmGone) return false;
+        const interrupted: BoatKeyProof = {
+          proofId: record.id,
+          startedAt: record.startedAt.toISOString(),
+          finishedAt: now().toISOString(),
+          outcome: "interrupted",
+          steps: (
+            [
+              ["start-vm", record.createIssuedAt !== null],
+              ["run-command", false],
+              ["publish-port", false],
+              ["save-snapshot", record.saveIssuedAt !== null],
+              ["delete-snapshot", record.saveIssuedAt !== null],
+              ["delete-vm", record.createIssuedAt !== null],
+            ] as const
+          ).map(
+            ([step, reached]): BoatKeyProofStep =>
+              !reached
+                ? { step, outcome: "not-reached" }
+                : step === "delete-snapshot" || step === "delete-vm"
+                  ? { step, outcome: "passed" }
+                  : { step, outcome: "no-answer" },
+          ),
+          starts: record.createIssuedAt === null ? 0 : 1,
+          leftBehind: { vm: null, snapshot: null, removalConfirmed: true },
+        };
+        yield* repo.settle(record.id, { at: now(), result: interrupted });
+        return true;
+      }).pipe(Effect.orElseSucceed(() => false));
+      outcomes.push({ proofId: record.id, outcome: settled ? "settled" : "pending" });
+    }
+    return outcomes;
+  });

@@ -26,6 +26,7 @@ import {
 import { Effect, Layer } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
+import { type PromiseStop, effectCalls } from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { fakeCaptureDaemon } from "./capture-daemon.fixture.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
@@ -34,7 +35,7 @@ const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
 /** A runtime that answers every stop; the launch's writes are made in the tests as it makes them. */
 const runtime = () => {
-  const stop = vi.fn<RuntimeAdapter["stop"]>(async (input) => ({
+  const stop = vi.fn<PromiseStop>(async (input) => ({
     adapter: "docker",
     resourceId: input.resourceId,
     outcome: "stopped",
@@ -42,11 +43,13 @@ const runtime = () => {
   const adapter: RuntimeAdapter = {
     id: "docker",
     supports: () => ({ supported: true }),
-    launch: async () => {
-      throw new Error("not used");
-    },
-    stop,
-    inspect: async () => ({ state: "running" }),
+    ...effectCalls({
+      launch: async () => {
+        throw new Error("not used");
+      },
+      stop,
+      inspect: async () => ({ state: "running" }),
+    }),
   };
   return { adapter, stop };
 };
@@ -153,10 +156,7 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
 
           // The stop it hands over removes the executor and records the run stopped.
           expect(yield* stopRun()).toBe("stopped");
-          expect(stop).toHaveBeenCalledWith(
-            expect.objectContaining({ resourceId }),
-            expect.anything(),
-          );
+          expect(stop).toHaveBeenCalledWith(expect.objectContaining({ resourceId }));
           expect(yield* instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
             status: "stopped",
             stopReason: "user",
@@ -214,10 +214,7 @@ describe.skipIf(DATABASE_URL === undefined)("a stop during a launch (Postgres)",
         );
 
         expect(outcome).toBe("stopped");
-        expect(stop).toHaveBeenCalledWith(
-          expect.objectContaining({ resourceId }),
-          expect.anything(),
-        );
+        expect(stop).toHaveBeenCalledWith(expect.objectContaining({ resourceId }));
         expect(yield* instances((repo) => repo.getRuntimeInstanceByRunId(runId))).toMatchObject({
           status: "stopped",
           resourceId,

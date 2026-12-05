@@ -8,7 +8,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Redacted, Schema } from "effect";
+import { Effect, Redacted, Schema } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { cidr, cidrContains, cidrsOverlap, formatCidr, type Cidr } from "./cidr.js";
@@ -17,6 +17,7 @@ import { parseDockerEgressPolicy } from "./docker-egress.js";
 import { DockerRuntimeAdapter } from "./docker-runtime-adapter.js";
 import { buildProxyPolicyDocument } from "./egress-proxy-policy.js";
 import { generateExecutorCa } from "./executor-ca.js";
+import { effectSubnets, promisedAdapter } from "./runtime-adapter.fixture.js";
 import {
   parseRuntimeAdapterLaunchInput,
   parseRuntimeAdapterSupportInput,
@@ -228,14 +229,16 @@ const subnetPool = () => {
   let next = 0;
   return {
     held,
-    allocate: async ({ name }: { name: string; owner: string }) => {
-      const subnet = held.get(name) ?? `10.233.0.${String(16 * next++)}/28`;
-      held.set(name, subnet);
-      return subnet;
-    },
-    release: async (name: string) => {
-      held.delete(name);
-    },
+    ...effectSubnets({
+      allocate: async ({ name }: { name: string; owner: string }) => {
+        const subnet = held.get(name) ?? `10.233.0.${String(16 * next++)}/28`;
+        held.set(name, subnet);
+        return subnet;
+      },
+      release: async (name: string) => {
+        held.delete(name);
+      },
+    }),
   };
 };
 
@@ -300,23 +303,25 @@ describe("a Docker workspace behind its own egress proxy", () => {
   });
 
   const adapterOn = (docker: ReturnType<typeof dockerHost>, pool = subnetPool()) =>
-    new DockerRuntimeAdapter({
-      commandRunner: docker.run,
-      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-      verifyRunning: false,
-      controlSocketHostDir: controlDir,
-      egress: {
-        policy: parseDockerEgressPolicy({
-          workspaceSubnets: "10.233.0.0/16",
-          reachSubnets: "10.231.0.0/16",
-          resourceEgressSubnets: "10.232.0.0/16",
-          operatorAllowedPrivateEgress: "10.42.0.0/16",
-          hostPublicIps: "203.0.113.9",
-        }),
-        subnets: pool,
-      },
-      egressProxy: { image: "egress-proxy:test", ownControlDirectory: async () => undefined },
-    });
+    promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.run,
+        runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+        verifyRunning: false,
+        controlSocketHostDir: controlDir,
+        egress: {
+          policy: parseDockerEgressPolicy({
+            workspaceSubnets: "10.233.0.0/16",
+            reachSubnets: "10.231.0.0/16",
+            resourceEgressSubnets: "10.232.0.0/16",
+            operatorAllowedPrivateEgress: "10.42.0.0/16",
+            hostPublicIps: "203.0.113.9",
+          }),
+          subnets: pool,
+        },
+        egressProxy: { image: "egress-proxy:test", ownControlDirectory: async () => undefined },
+      }),
+    );
 
   const launchInput = (extra: Record<string, unknown> = {}) =>
     parseRuntimeAdapterLaunchInput({
@@ -324,21 +329,18 @@ describe("a Docker workspace behind its own egress proxy", () => {
       publication,
       runId: "run-1",
       egressProxy: {
-        prepare: async ({
-          host,
-        }: {
-          host: Parameters<typeof buildProxyPolicyDocument>[0]["host"];
-        }) => ({
-          caCertPem: ca.certPem,
-          document: buildProxyPolicyDocument({
-            networkPolicy: { mode: "restricted", policyHash: "sha256:policy" },
-            brokeredSecrets: [BROKERED],
-            brokeredValues: Redacted.make({ "ref-vercel": SECRET_VALUE }),
-            ca,
-            tombstones: { revocationWatermark: 0, revokedHosts: [], revokedSecretIds: [] },
-            host,
+        prepare: ({ host }: { host: Parameters<typeof buildProxyPolicyDocument>[0]["host"] }) =>
+          Effect.succeed({
+            caCertPem: ca.certPem,
+            document: buildProxyPolicyDocument({
+              networkPolicy: { mode: "restricted", policyHash: "sha256:policy" },
+              brokeredSecrets: [BROKERED],
+              brokeredValues: Redacted.make({ "ref-vercel": SECRET_VALUE }),
+              ca,
+              tombstones: { revocationWatermark: 0, revokedHosts: [], revokedSecretIds: [] },
+              host,
+            }),
           }),
-        }),
       },
     });
 

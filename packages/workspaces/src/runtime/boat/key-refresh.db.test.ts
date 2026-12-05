@@ -31,7 +31,7 @@ import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
 import { BOAT_KEY_REFRESH_MS, refreshBoatKeyReports } from "./key-refresh.js";
-import { boatKeyReposRunner } from "./repo-runners.fixture.js";
+import { boatKeyRepos } from "./repo-runners.fixture.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -111,7 +111,6 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         if (!installKey.ok) throw installKey.error;
         let clock = new Date("2026-11-13T08:00:00.000Z");
         const options = {
-          run: boatKeyReposRunner(db),
           cipher,
           defaultKey: { credential: installKey.value, organization: "team_acme" },
           clientFor: (credential: BoatSecret, opened?: { readonly organization?: string }) =>
@@ -126,7 +125,11 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         const reports = () => repo(Effect.flatMap(BoatInstallRepo, (store) => store.reports()));
 
         // No report yet: both keys are checked, and the install's own names its organization.
-        expect(await refreshBoatKeyReports(options)).toEqual([
+        expect(
+          await Effect.runPromise(
+            refreshBoatKeyReports(options).pipe(Effect.provide(boatKeyRepos(db))),
+          ),
+        ).toEqual([
           { account: "default", outcome: "refreshed" },
           { account: id, outcome: "refreshed" },
         ]);
@@ -144,7 +147,13 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
 
         // An hour later nothing is due; the install's own key is checked when asked (worker start).
         clock = new Date(clock.getTime() + 3_600_000);
-        expect(await refreshBoatKeyReports(options, { force: ["default"] })).toEqual([
+        expect(
+          await Effect.runPromise(
+            refreshBoatKeyReports(options, { force: ["default"] }).pipe(
+              Effect.provide(boatKeyRepos(db)),
+            ),
+          ),
+        ).toEqual([
           { account: "default", outcome: "refreshed" },
           { account: id, outcome: "fresh" },
         ]);
@@ -152,7 +161,9 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         // A day later Boat suspends the account: the report says so.
         clock = new Date(clock.getTime() + BOAT_KEY_REFRESH_MS);
         account.account = { suspended: true };
-        await refreshBoatKeyReports(options);
+        await Effect.runPromise(
+          refreshBoatKeyReports(options).pipe(Effect.provide(boatKeyRepos(db))),
+        );
         const suspended = await reports();
         expect(suspended.get(id)?.observedAt.toISOString()).toBe(clock.toISOString());
         expect(suspended.get(id)?.report).toMatchObject({
@@ -163,7 +174,11 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         // A day later again Boat does not answer for the stored key: its last report stays.
         clock = new Date(clock.getTime() + BOAT_KEY_REFRESH_MS);
         account.faults = { refuse: () => "no-answer" };
-        expect(await refreshBoatKeyReports(options)).toContainEqual({
+        expect(
+          await Effect.runPromise(
+            refreshBoatKeyReports(options).pipe(Effect.provide(boatKeyRepos(db))),
+          ),
+        ).toContainEqual({
           account: id,
           outcome: "kept",
         });
@@ -174,7 +189,11 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         account.faults = {
           refuse: () => BOAT_REFUSALS["key-expired"],
         };
-        expect(await refreshBoatKeyReports(options)).toContainEqual({
+        expect(
+          await Effect.runPromise(
+            refreshBoatKeyReports(options).pipe(Effect.provide(boatKeyRepos(db))),
+          ),
+        ).toContainEqual({
           account: id,
           outcome: "refreshed",
         });

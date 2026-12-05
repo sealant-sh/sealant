@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { baseBlueprint, publishedImage } from "./docker-runtime-adapter.golden-fixture.js";
 import { DockerRuntimeAdapter, type DockerCommandRunner } from "./docker-runtime-adapter.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import { parseRuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const execFileAsync = promisify(execFile);
@@ -213,14 +214,16 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     );
 
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      mountAllowedStoreRoots: storeRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        mountAllowedStoreRoots: storeRoot,
+        volumeMappings: mappings,
+      }),
+    );
     const input = createInput(
       {
         sources: {
@@ -265,14 +268,16 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     const sibling = join(storeRoot, "api", "worktrees");
     await Promise.all([standby, sibling].map((directory) => mkdir(directory, { recursive: true })));
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      mountAllowedStoreRoots: storeRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        mountAllowedStoreRoots: storeRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await adapter.launch(
       createInput(
@@ -312,14 +317,16 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
   it("checks source directories before provisioning a requested sidecar", async () => {
     const { storeRoot, socketRoot, mappings } = await deployment();
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      mountAllowedStoreRoots: storeRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        mountAllowedStoreRoots: storeRoot,
+        volumeMappings: mappings,
+      }),
+    );
     const missing = join(storeRoot, "missing", "session");
 
     await expect(
@@ -341,14 +348,16 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     await mkdir(target, { recursive: true });
     await symlink(join(storeRoot, "target"), join(storeRoot, "linked"));
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      mountAllowedStoreRoots: storeRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        mountAllowedStoreRoots: storeRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -369,14 +378,16 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       recordingRunner({ apiVersion: "1.44" }),
       recordingRunner({ missingVolume: "mend-store" }),
     ]) {
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: recording.runner,
-        runtimeCatalogLoader: catalog,
-        verifyRunning: false,
-        controlSocketHostDir: socketRoot,
-        mountAllowedStoreRoots: storeRoot,
-        volumeMappings: mappings,
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: recording.runner,
+          runtimeCatalogLoader: catalog,
+          verifyRunning: false,
+          controlSocketHostDir: socketRoot,
+          mountAllowedStoreRoots: storeRoot,
+          volumeMappings: mappings,
+        }),
+      );
       await expect(
         adapter.launch(
           createInput({
@@ -397,12 +408,14 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     await mkdir(socketTarget);
     await symlink(socketTarget, socketRoot);
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+      }),
+    );
 
     await adapter.launch(createInput({}));
 
@@ -414,13 +427,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
   it("retains strict control directories but cleans owned Docker resources after a pre-run auth failure", async () => {
     const { root, socketRoot, mappings } = await deployment();
     const recording = lifecycleRunner({ workspaceNameOutcome: "absent" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -458,13 +473,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       workspaceNameOutcome: "unknown",
       workspaceRunError: originalError,
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -485,13 +502,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       sidecarNameOutcome: "unknown",
       sidecarRunError: originalError,
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -511,13 +530,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       workspaceNameOutcome: "absent",
       workspaceRunError: originalError,
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -537,13 +558,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       workspaceRunError: new Error("name conflict"),
       credentialWriteError: new Error("credential write failed"),
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -573,13 +596,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       workspaceNameOutcome: "absent",
       cleanupError: new Error("network cleanup failed"),
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -618,13 +643,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     expect((await stat(socketPath)).isSocket()).toBe(true);
 
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      readinessTimeoutMs: 100,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        readinessTimeoutMs: 100,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(adapter.launch(createInput({}))).rejects.toThrow(/did not become ready/);
     expect(recording.calls.some((args) => args[0] === "rm" && args[1] === "-f")).toBe(true);
@@ -645,12 +672,14 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       adopted: true,
       credentialWriteError: new Error("credential write failed"),
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -715,12 +744,14 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
         }
         return { stdout: "", stderr: "" };
       };
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: runner,
-        runtimeCatalogLoader: catalog,
-        controlSocketHostDir: socketRoot,
-        volumeMappings: mappings,
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: runner,
+          runtimeCatalogLoader: catalog,
+          controlSocketHostDir: socketRoot,
+          volumeMappings: mappings,
+        }),
+      );
 
       await expect(
         adapter.stop({ resourceId: "old-workspace-id", reference: "sealant-volume-1" }),
@@ -760,13 +791,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       }
       return recording.runner(command, args, options);
     };
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -821,13 +854,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
         }
         return recording.runner(command, args, options);
       };
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: runner,
-        runtimeCatalogLoader: catalog,
-        verifyRunning: false,
-        controlSocketHostDir: socketRoot,
-        volumeMappings: mappings,
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: runner,
+          runtimeCatalogLoader: catalog,
+          verifyRunning: false,
+          controlSocketHostDir: socketRoot,
+          volumeMappings: mappings,
+        }),
+      );
 
       await expect(
         adapter.launch(
@@ -852,7 +887,7 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
         }
         return { stdout: inspection === "malformed" ? "container-id\tunknown\n" : "", stderr: "" };
       };
-      const adapter = new DockerRuntimeAdapter({ commandRunner: runner });
+      const adapter = promisedAdapter(new DockerRuntimeAdapter({ commandRunner: runner }));
 
       // Unknown is not gone: nothing is deleted by name, and the stop is not reported done over
       // a sidecar that may still be there (its caller leaves the removal unrecorded and asks again).
@@ -873,7 +908,7 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       calls.push([...args]);
       return { stdout: "", stderr: "" };
     };
-    const adapter = new DockerRuntimeAdapter({ commandRunner: runner });
+    const adapter = promisedAdapter(new DockerRuntimeAdapter({ commandRunner: runner }));
 
     // The exact-name listing proves the sidecar absent; a network inspection answering none is
     // none to remove.
@@ -900,11 +935,13 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
         }
         return recording.runner(command, args, options);
       };
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: runner,
-        runtimeCatalogLoader: catalog,
-        verifyRunning: false,
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: runner,
+          runtimeCatalogLoader: catalog,
+          verifyRunning: false,
+        }),
+      );
 
       await expect(
         adapter.launch(
@@ -925,11 +962,13 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       sidecarNameOutcome: "live",
       sidecarRunError: new Error("sidecar name conflict"),
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      verifyRunning: false,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        verifyRunning: false,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -950,12 +989,14 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
       if (args[0] === "inspect") return { stdout: RUNNING_STATE, stderr: "" };
       return { stdout: "", stderr: "" };
     };
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: socketRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: socketRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await expect(
       adapter.stop({ resourceId: "container-volume-1", reference: "sealant-volume-1" }),
@@ -972,13 +1013,15 @@ describe("DockerRuntimeAdapter strict named-volume mode", () => {
     await writeFile(join(controlDirectory, "stale.sock"), "stale");
     await writeFile(userData, "keep");
     const recording = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: recording.runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: socketRoot,
-      mountAllowedStoreRoots: storeRoot,
-      volumeMappings: mappings,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: recording.runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: socketRoot,
+        mountAllowedStoreRoots: storeRoot,
+        volumeMappings: mappings,
+      }),
+    );
 
     await adapter.stop({ resourceId: "container-volume-1", reference: "sealant-volume-1" });
 

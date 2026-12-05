@@ -12,11 +12,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { cases } from "./docker-runtime-adapter.golden-fixture.js";
 import { DockerRuntimeAdapter } from "./docker-runtime-adapter.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import {
   selectRuntimeAdapter,
   type RuntimeAdapter,
   type RuntimeAdapterLaunchInput,
 } from "./runtime-adapter.js";
+import { adapterFail } from "./runtime-call.js";
 
 const RUNNING_STATE = '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n';
 const EXITED_STATE = '{"Status":"exited","Running":false,"ExitCode":0,"Error":""}\n';
@@ -86,11 +88,13 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
   it("mounts that scope at /run/sealant and leaves the caller's sockets bound there", async () => {
     const { root, dir } = await controlRoot(SCOPE);
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: root,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: root,
+      }),
+    );
 
     const result = await adapter.launch({ ...cases.capture, controlScope: SCOPE });
 
@@ -111,11 +115,13 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
   it("reports the container's name as the scope when the launch names none", async () => {
     const { root } = await controlRoot("sealant-run-golden-4");
     const { runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: root,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: root,
+      }),
+    );
     const result = await adapter.launch(cases.capture);
     expect(result.controlScope).toBe("sealant-run-golden-4");
   });
@@ -123,11 +129,13 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
   it("dials the caller's capture relay and opens the session channel to non-root processes", async () => {
     const { root, dir } = await controlRoot(SCOPE);
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: root,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: root,
+      }),
+    );
 
     await adapter.launch({
       ...withSockets(cases.capture, { capture: true, session: true }),
@@ -142,11 +150,13 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
   it("sets no capture dial when only the session channel is asked for", async () => {
     const { root } = await controlRoot(SCOPE);
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: root,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: root,
+      }),
+    );
     await adapter.launch({
       ...withSockets(cases.capture, { capture: false, session: true }),
       controlScope: SCOPE,
@@ -156,10 +166,12 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
 
   it("refuses a scope or the caller's channels on a worker with no control root", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+      }),
+    );
     expect(adapter.hasControlScopes).toBe(false);
     await expect(adapter.launch({ ...cases.capture, controlScope: SCOPE })).rejects.toMatchObject({
       code: "runtime-requirement-unsupported",
@@ -188,12 +200,14 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: root,
-      readinessTimeoutMs: 1_000,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: root,
+        readinessTimeoutMs: 1_000,
+      }),
+    );
 
     // Only the scope holds a control.sock: waiting under the container's name would time out.
     await expect(
@@ -205,17 +219,18 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
   it("takes a launch a preferred Kubernetes runtime could not, as Docker, and launches it", async () => {
     const { root, dir } = await controlRoot(SCOPE);
     const { calls, runner } = recordingRunner();
-    const docker = new DockerRuntimeAdapter({
+    const real = new DockerRuntimeAdapter({
       commandRunner: runner,
       runtimeCatalogLoader: catalog,
       controlSocketHostDir: root,
     });
+    const docker = promisedAdapter(real);
     // Willing, but its executors mount no control scope.
     const kubernetes: RuntimeAdapter = {
       id: "k8s",
       supports: () => ({ supported: true }),
-      launch: () => Promise.reject(new Error("never launched")),
-      stop: () => Promise.reject(new Error("never stopped")),
+      launch: () => adapterFail("never launched"),
+      stop: () => adapterFail("never stopped"),
     };
     const preferred = {
       ...cases.capture,
@@ -231,7 +246,7 @@ describe("DockerRuntimeAdapter · a control scope the launch names", () => {
 
     const selection = selectRuntimeAdapter({
       blueprint: preferred.blueprint,
-      adapters: [kubernetes, docker],
+      adapters: [kubernetes, real],
       defaultAdapterId: "docker",
       controlScope: SCOPE,
     });

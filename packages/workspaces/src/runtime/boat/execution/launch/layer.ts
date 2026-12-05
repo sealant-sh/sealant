@@ -26,7 +26,6 @@ import {
   canonical,
   envelopeSchema,
   healthReply,
-  io,
   isolationReceiptOf,
   sha256,
   withoutResources,
@@ -192,10 +191,7 @@ export const make: Effect.Effect<
       return yield* Effect.fail(notReady(AGENT_HEALTH_ROUTE, "docker"));
     // 3. The daemon itself, through the agent's authenticated control relay.
     const probeDaemon = Effect.gen(function* () {
-      const daemon = yield* io(
-        () => transport.probe(connection.hosted, connection.bearer),
-        "readiness",
-      );
+      const daemon = yield* transport.probe(connection.hosted, connection.bearer);
       if (!daemon.healthy || !/^rt_[a-zA-Z0-9_-]+$/.test(daemon.runtimeId))
         return yield* Effect.fail(new BoatExecutionError("invalid-reply"));
       yield* guest.unchanged(run);

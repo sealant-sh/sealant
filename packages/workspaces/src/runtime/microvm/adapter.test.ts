@@ -17,9 +17,10 @@ import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { savedStatus } from "../../worker/capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger, removeUnderDeletion } from "../../worker/capture-drain.js";
 import { testControlChannel } from "../control-channel.fixture.js";
+import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
 import { cases as goldenCases } from "../docker-runtime-adapter.golden-fixture.js";
-import type { ControlChannel } from "../kubernetes/adapter.js";
 import { LaunchRetainedError } from "../launch-retention.js";
+import { type PromisedAdapter, effectHooks, promisedAdapter } from "../runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput, MicrovmLaunchInput } from "../runtime-adapter.js";
 import { isRemovalRefusal, type CredentialFileInjection } from "../runtime-adapter.js";
 import {
@@ -240,7 +241,7 @@ const fakeControl = (failures = 0) => {
   const healthTargets: SealantTarget[] = [];
   const written: Array<{ target: SealantTarget; files: readonly CredentialFileInjection[] }> = [];
   let remaining = failures;
-  const channel: ControlChannel = {
+  const channel: PromiseControlChannel = {
     health: (target) => {
       healthTargets.push(target);
       if (remaining > 0) {
@@ -263,13 +264,15 @@ const build = (
   control: ReturnType<typeof fakeControl>,
   runtimeConfig: MicrovmRuntimeConfig = config,
 ) =>
-  new MicrovmRuntimeAdapter({
-    config: runtimeConfig,
-    api,
-    fetchImpl: endpoint.fetchImpl,
-    controlChannel: control.channel,
-    pollIntervalMs: 1,
-  });
+  promisedAdapter(
+    new MicrovmRuntimeAdapter({
+      config: runtimeConfig,
+      api,
+      fetchImpl: endpoint.fetchImpl,
+      controlChannel: effectControlChannel(control.channel),
+      pollIntervalMs: 1,
+    }),
+  );
 
 const captureLaunch = cases.capture;
 /** The Mend-style mount launch with the (separately refused) gVisor selection removed. */
@@ -581,7 +584,7 @@ describe("MicrovmRuntimeAdapter.launch", () => {
       auth: { bearerToken: "control-token" },
     });
     if (target?.kind !== "websocket" || target.prepare === undefined) throw new Error("target");
-    await expect(target.prepare()).resolves.toEqual({
+    await expect(Effect.runPromise(target.prepare)).resolves.toEqual({
       headers: { "X-aws-proxy-auth": "endpoint-token-1", "X-aws-proxy-port": "8080" },
     });
     // One mint served the push and every control connection (the launch holds the token).
@@ -613,7 +616,7 @@ describe("MicrovmRuntimeAdapter.launch", () => {
             { path: "$HOME/.claude/.credentials.json", contentBase64: "e30=", mode: "600" },
           ],
         },
-        { onReady },
+        effectHooks({ onReady }),
       )
       .then(
         () => undefined,
@@ -1076,7 +1079,7 @@ const serviceError = (status: number, attempts = 1) => {
 };
 
 /** How a stop ended: removed, refused by the platform, or with an outcome nobody knows. */
-const stopOutcome = (adapter: MicrovmRuntimeAdapter) =>
+const stopOutcome = (adapter: PromisedAdapter<MicrovmRuntimeAdapter>) =>
   adapter.stop({ resourceId: "microvm-1" }).then(
     () => "stopped",
     (error: unknown) => (isRemovalRefusal(error) ? "refused" : "unknown"),
@@ -1120,13 +1123,15 @@ describe("MicrovmRuntimeAdapter.stop", () => {
   it("fence fails readably when the VM does not reach TERMINATED in time", async () => {
     const api = new FakeMicrovmApi();
     api.terminatingGets = Number.POSITIVE_INFINITY;
-    const adapter = new MicrovmRuntimeAdapter({
-      config: { ...config, terminateTimeoutMs: 20 },
-      api,
-      fetchImpl: fakeEndpoint([json(200, { outcome: "booting" })]).fetchImpl,
-      controlChannel: fakeControl().channel,
-      pollIntervalMs: 1,
-    });
+    const adapter = promisedAdapter(
+      new MicrovmRuntimeAdapter({
+        config: { ...config, terminateTimeoutMs: 20 },
+        api,
+        fetchImpl: fakeEndpoint([json(200, { outcome: "booting" })]).fetchImpl,
+        controlChannel: effectControlChannel(fakeControl().channel),
+        pollIntervalMs: 1,
+      }),
+    );
     await adapter.launch(captureLaunch);
     await expect(adapter.stop({ resourceId: "microvm-1", fence: true })).rejects.toThrow(
       /still TERMINATING .* the fence is not confirmed/,
@@ -1153,9 +1158,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
     });
     const readSignal = await Effect.runPromise(
       Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(
-          Effect.tryPromise((signal) => adapter.stop({ resourceId: "microvm-1" }, { signal })),
-        );
+        const fiber = yield* Effect.forkChild(adapter.stop({ resourceId: "microvm-1" }));
         const given = yield* Deferred.await(reading);
         yield* Fiber.interrupt(fiber);
         return given;
@@ -1172,24 +1175,26 @@ describe("MicrovmRuntimeAdapter.stop", () => {
     const failing = (failure: { readonly get?: Error; readonly terminate?: Error }) => {
       const api = new FakeMicrovmApi();
       const signals: (AbortSignal | undefined)[] = [];
-      const adapter = new MicrovmRuntimeAdapter({
-        controlChannel: testControlChannel,
-        config,
-        api: {
-          ...api,
-          getMicrovm: (id, options) => {
-            signals.push(options?.signal);
-            return failure.get === undefined ? api.getMicrovm(id) : Promise.reject(failure.get);
+      const adapter = promisedAdapter(
+        new MicrovmRuntimeAdapter({
+          controlChannel: testControlChannel,
+          config,
+          api: {
+            ...api,
+            getMicrovm: (id, options) => {
+              signals.push(options?.signal);
+              return failure.get === undefined ? api.getMicrovm(id) : Promise.reject(failure.get);
+            },
+            terminateMicrovm: (id, options) => {
+              signals.push(options?.signal);
+              return failure.terminate === undefined
+                ? api.terminateMicrovm(id)
+                : Promise.reject(failure.terminate);
+            },
           },
-          terminateMicrovm: (id, options) => {
-            signals.push(options?.signal);
-            return failure.terminate === undefined
-              ? api.terminateMicrovm(id)
-              : Promise.reject(failure.terminate);
-          },
-        },
-        pollIntervalMs: 1,
-      });
+          pollIntervalMs: 1,
+        }),
+      );
       return { adapter, signals };
     };
     // The service answered and did not act.
@@ -1439,12 +1444,14 @@ describe("MicrovmRuntimeAdapter.watchExits", () => {
           return api.getMicrovm(id);
         },
       };
-      const adapter = new MicrovmRuntimeAdapter({
-        controlChannel: testControlChannel,
-        config,
-        api: flaky,
-        pollIntervalMs: 1,
-      });
+      const adapter = promisedAdapter(
+        new MicrovmRuntimeAdapter({
+          controlChannel: testControlChannel,
+          config,
+          api: flaky,
+          pollIntervalMs: 1,
+        }),
+      );
       const exits: unknown[] = [];
       const errors: unknown[] = [];
       adapter.watchExits({
@@ -1587,7 +1594,7 @@ describe("MicrovmRuntimeAdapter.recover (review 3 #7)", () => {
 });
 
 /** A removal authorized on saved evidence, run through `removeUnderDeletion` with `stop`. */
-const removeWith = async (adapter: MicrovmRuntimeAdapter) => {
+const removeWith = async (adapter: PromisedAdapter<MicrovmRuntimeAdapter>) => {
   const ledger = inMemoryCaptureDrainLedger();
   await Effect.runPromise(ledger.recordStatus("run-terminate", savedStatus({ headN: 7 }), 0));
   const record = await Effect.runPromise(ledger.read("run-terminate"));
@@ -1657,12 +1664,14 @@ describe("TerminateMicrovm through the live SDK client (review 10 #3)", () => {
       credentials: { accessKeyId: "test", secretAccessKey: "test" },
       maxAttempts: 3,
     });
-    const adapter = new MicrovmRuntimeAdapter({
-      controlChannel: testControlChannel,
-      config,
-      api: createLiveMicrovmApi({ region: "eu-central-1", client }),
-      pollIntervalMs: 1,
-    });
+    const adapter = promisedAdapter(
+      new MicrovmRuntimeAdapter({
+        controlChannel: testControlChannel,
+        config,
+        api: createLiveMicrovmApi({ region: "eu-central-1", client }),
+        pollIntervalMs: 1,
+      }),
+    );
     return {
       adapter,
       deletes,

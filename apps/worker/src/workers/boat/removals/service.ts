@@ -1,5 +1,7 @@
 import { Context, type Option } from "effect";
 
+import type { StackCall } from "../shared.js";
+
 /** The removals of Boat accounts asked for, as this worker carries them out. */
 export interface BoatAccountRemovalsService {
   /**
@@ -7,7 +9,7 @@ export interface BoatAccountRemovalsService {
    * account (through its catalog, which refuses any still pinned), and once it holds none and has
    * no run left to settle, its sealed key is erased.
    */
-  readonly reconcileRemovals: () => Promise<
+  readonly reconcileRemovals: () => StackCall<
     readonly { readonly accountId: string; readonly outcome: "removed" | "pending" }[]
   >;
 }

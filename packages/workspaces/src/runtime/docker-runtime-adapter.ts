@@ -14,6 +14,7 @@ import {
 } from "@sealant/api-contracts/control-scope";
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import { wantsExecutorSockets } from "@sealant/validators";
+import { Effect, Fiber, Result, Schema } from "effect";
 
 import { childProcessEnv } from "../child-process-env.js";
 import { getHarnessIntegration } from "../harness/integrations.js";
@@ -105,7 +106,6 @@ import {
   type WorkspaceCloneAuth,
   type RuntimeAdapterSupportInput,
   type RuntimeAdapter,
-  type RuntimeAdapterCallOptions,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -120,14 +120,21 @@ import {
   type RuntimeAdapterStopResult,
   type RuntimeAdapterSupport,
 } from "./runtime-adapter.js";
+import {
+  adapterFail,
+  adapterSync,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "./runtime-call.js";
 
 const execFileAsync = promisify(execFile);
 
 /**
  * The signal of the lifecycle call (`stop`, `inspect`, `recover`, `parkRetained`, `locate`) that a
  * `docker` command runs for: every command the call starts, in whichever helper, is killed once
- * its caller gives the call up (`RuntimeAdapterCallOptions`). A launch runs under none: its
- * failure path must still remove what it made after its caller has gone.
+ * its calling fiber is interrupted (`dockerCall`). A launch runs under none: its failure path must
+ * still remove what it made after its caller has gone.
  */
 const callSignal = new AsyncLocalStorage<AbortSignal>();
 
@@ -151,6 +158,14 @@ const withCallSignal = async <A>(
   signal.throwIfAborted();
   return callSignal.run(signal, work);
 };
+
+/** A lifecycle call's `docker` work, every command it starts killed when its fiber is interrupted. */
+const dockerCall = <A>(work: () => Promise<A>): Effect.Effect<A, RuntimeAdapterError> =>
+  adapterTry((signal) => withCallSignal(signal, work));
+
+/** A launch's `docker` work: run to its end, so its failure path can remove what it made. */
+const launchStep = <A>(work: () => Promise<A>): Effect.Effect<A, RuntimeAdapterError> =>
+  adapterTry(() => work());
 
 /** `docker events` reconnect backoff: a dropped stream is retried at once, a dead daemon slowly. */
 const EVENT_STREAM_RECONNECT_MIN_MS = 1_000;
@@ -342,6 +357,16 @@ class DockerEndedContainerFound extends Error {
   }
 }
 
+/** What a launch has made so far, for its failure path (`cleanupFailedLaunch`, the policy). */
+interface DockerLaunchState {
+  acquisition: DockerContainerAcquisition | undefined;
+  dockerService: DockerServiceProvision | undefined;
+  egressNetworkName: string | undefined;
+  proxyLaunched: boolean;
+  /** The executor it created, adopted or found ended: from then on a capture launch keeps it. */
+  executor: { readonly identity: RuntimeLaunchIdentity; readonly ended: boolean } | undefined;
+}
+
 interface DockerVolumeLaunchMountPlan {
   readonly mountArgsForIntent: (intent: RuntimeMountIntent) => readonly string[];
   readonly controlSocketMountArgs: readonly string[];
@@ -358,17 +383,32 @@ export interface DockerExecutorNetworkHooks {
   readonly launched: (input: {
     readonly runId: string | undefined;
     readonly executor: string;
-  }) => Promise<void>;
-  readonly removed: (executor: string) => Promise<void>;
+  }) => Effect.Effect<void, ExecutorReachError>;
+  readonly removed: (executor: string) => Effect.Effect<void, ExecutorReachError>;
 }
+
+/** A launched or removed executor's resource reach could not be changed (`executorNetworks`). */
+export class ExecutorReachError extends Schema.TaggedError<ExecutorReachError>()(
+  "ExecutorReachError",
+  { message: Schema.String, cause: Schema.Defect() },
+) {}
 
 /** sealant's subnet pool for workspace egress networks, held in its table by name. */
 export interface DockerWorkspaceSubnets {
-  /** The network's subnet: the one it already holds, or a free one. Throws when none is free. */
-  readonly allocate: (input: { readonly name: string; readonly owner: string }) => Promise<string>;
+  /** The network's subnet: the one it already holds, or a free one. Fails when none is free. */
+  readonly allocate: (input: {
+    readonly name: string;
+    readonly owner: string;
+  }) => Effect.Effect<string, WorkspaceSubnetError>;
   /** Idempotent: releasing a name that holds nothing does nothing. */
-  readonly release: (name: string) => Promise<void>;
+  readonly release: (name: string) => Effect.Effect<void, WorkspaceSubnetError>;
 }
+
+/** A workspace egress network's subnet could not be allocated or released. */
+export class WorkspaceSubnetError extends Schema.TaggedError<WorkspaceSubnetError>()(
+  "WorkspaceSubnetError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
 
 /**
  * Per-workspace egress (`SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS`, `docker-egress.ts`): every
@@ -1707,46 +1747,53 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
     }
   }
 
-  private async cleanupFailedLaunch(
+  /** What a launch that is not kept leaves, removed; best effort, the launch's failure stands. */
+  private cleanupFailedLaunch(
     containerName: string,
     acquisition: DockerContainerAcquisition | undefined,
     dockerService: DockerServiceProvision | undefined,
     egressNetwork: string | undefined,
     proxyLaunched = false,
-  ): Promise<void> {
-    if (
-      acquisition?.adopted === true ||
-      (acquisition === undefined &&
-        dockerService === undefined &&
-        egressNetwork === undefined &&
-        !proxyLaunched)
-    ) {
-      return;
-    }
+  ): Effect.Effect<void> {
+    return Effect.gen({ self: this }, function* () {
+      if (
+        acquisition?.adopted === true ||
+        (acquisition === undefined &&
+          dockerService === undefined &&
+          egressNetwork === undefined &&
+          !proxyLaunched)
+      ) {
+        return;
+      }
 
-    try {
-      const removedOwnedContainer =
-        acquisition === undefined
-          ? true
-          : await this.removeContainerDefinitively(acquisition.containerId);
-      if (!removedOwnedContainer || !(await this.isContainerNameAbsent(containerName))) return;
-    } catch {
-      return;
-    }
+      const containerGone = yield* launchStep(async () => {
+        const removedOwnedContainer =
+          acquisition === undefined
+            ? true
+            : await this.removeContainerDefinitively(acquisition.containerId);
+        return removedOwnedContainer && (await this.isContainerNameAbsent(containerName));
+      }).pipe(Effect.orElseSucceed(() => false));
+      if (!containerGone) return;
 
-    // Keep the launch error and retain shared or unknown resources. Control directories are never
-    // deleted online, even after confirmed container removal: a retry can already be using them.
-    if (dockerService !== undefined) {
-      await this.removeOwnedDockerServiceBestEffort(dockerService);
-    }
-    // The run's own network, once no container of the run is on it: what a launch failing after
-    // `ensureEgressNetwork` left. Best effort, like the sidecar; the stop of the run removes it too.
-    if (proxyLaunched) {
-      // The proxy and its networks, which hold this run's subnets.
-      await this.proxies?.remove(containerName).catch(() => undefined);
-    } else if (egressNetwork !== undefined && this.egress !== undefined) {
-      await this.removeEgressNetwork(this.egress, containerName).catch(() => undefined);
-    }
+      // Keep the launch error and retain shared or unknown resources. Control directories are
+      // never deleted online, even after confirmed container removal: a retry can already be
+      // using them.
+      if (dockerService !== undefined) {
+        yield* launchStep(() => this.removeOwnedDockerServiceBestEffort(dockerService)).pipe(
+          Effect.ignore,
+        );
+      }
+      // The run's own network, once no container of the run is on it: what a launch failing
+      // after `ensureEgressNetwork` left. Best effort, like the sidecar; the stop of the run
+      // removes it too.
+      if (proxyLaunched) {
+        // The proxy and its networks, which hold this run's subnets.
+        const proxies = this.proxies;
+        if (proxies !== undefined) yield* proxies.remove(containerName).pipe(Effect.ignore);
+      } else if (egressNetwork !== undefined && this.egress !== undefined) {
+        yield* this.removeEgressNetwork(this.egress, containerName, launchStep).pipe(Effect.ignore);
+      }
+    });
   }
 
   /**
@@ -2244,38 +2291,50 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * found when a launch of the same run (or a retained container) already has it. Configured
    * mirrors join it before the workspace runs, so its first install already resolves them.
    */
-  private async ensureEgressNetwork(
+  private ensureEgressNetwork(
     egress: DockerWorkspaceEgressOptions,
     containerName: string,
-  ): Promise<string> {
-    const name = workspaceEgressNetworkName(containerName);
-    const found = await this.lookupNetwork(name);
-    if (found === "unknown") {
-      throw createAdapterError(
-        "adapter-unavailable",
-        `Whether the egress network '${name}' exists could not be told.`,
-      );
-    }
-    if (found === "absent") {
-      const subnet = await egress.subnets.allocate({ name, owner: containerName });
-      try {
-        await this.commandRunner("docker", [
-          ...workspaceEgressNetworkCreateArgv(name, subnet, containerName),
-        ]);
-      } catch (error) {
-        // A concurrent launch of the same run may have made it first.
-        if ((await this.lookupNetwork(name)) === "absent") {
-          await egress.subnets.release(name).catch(() => undefined);
-          const message = error instanceof Error ? error.message : String(error);
-          throw createAdapterError(
+    step: <A>(work: () => Promise<A>) => Effect.Effect<A, RuntimeAdapterError>,
+  ): Effect.Effect<string, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const name = workspaceEgressNetworkName(containerName);
+      const found = yield* step(() => this.lookupNetwork(name));
+      if (found === "unknown") {
+        return yield* adapterFail(
+          createAdapterError(
             "adapter-unavailable",
-            `Could not create the egress network '${name}' on ${subnet}: ${message}`,
+            `Whether the egress network '${name}' exists could not be told.`,
+          ),
+        );
+      }
+      if (found === "absent") {
+        const subnet = yield* egress.subnets
+          .allocate({ name, owner: containerName })
+          .pipe(Effect.mapError(runtimeAdapterError));
+        const created = yield* Effect.result(
+          step(() =>
+            this.commandRunner("docker", [
+              ...workspaceEgressNetworkCreateArgv(name, subnet, containerName),
+            ]),
+          ),
+        );
+        // A concurrent launch of the same run may have made it first.
+        if (
+          Result.isFailure(created) &&
+          (yield* step(() => this.lookupNetwork(name))) === "absent"
+        ) {
+          yield* Effect.ignore(egress.subnets.release(name));
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Could not create the egress network '${name}' on ${subnet}: ${created.failure.message}`,
+            ),
           );
         }
       }
-    }
-    await this.joinWorkspaceMirrors(egress, name);
-    return name;
+      yield* step(() => this.joinWorkspaceMirrors(egress, name));
+      return name;
+    });
   }
 
   /**
@@ -2299,41 +2358,49 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * (the container is reattached on the same subnet), and the mirrors on it again (one recreated
    * since the park is not).
    */
-  private async restoreEgressNetwork(
+  private restoreEgressNetwork(
     egress: DockerWorkspaceEgressOptions,
     reference: string,
     containerId: string,
-  ): Promise<void> {
-    const name = workspaceEgressNetworkName(reference);
-    const found = await this.lookupNetwork(name);
-    if (found === "unknown") {
-      throw createAdapterError(
-        "adapter-unavailable",
-        `Whether the egress network '${name}' of '${reference}' exists could not be told.`,
-      );
-    }
-    if (found !== "absent") {
-      await this.joinWorkspaceMirrors(egress, name);
-      // The container must be on this network, not on one of the same name since removed.
-      const inspected = await this.commandRunner("docker", [
-        "inspect",
-        "--format",
-        "{{json .NetworkSettings.Networks}}",
-        containerId,
-      ]);
-      if (attachedNetworks(inspected.stdout).ids[name] === found.id) return;
-    } else {
-      await this.ensureEgressNetwork(egress, reference);
-    }
-    // The stopped container names another network's id: drop that endpoint, join anew.
-    await this.commandRunner("docker", [
-      "network",
-      "disconnect",
-      "--force",
-      name,
-      containerId,
-    ]).catch(() => undefined);
-    await this.commandRunner("docker", ["network", "connect", name, containerId]);
+  ): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const name = workspaceEgressNetworkName(reference);
+      const found = yield* dockerCall(() => this.lookupNetwork(name));
+      if (found === "unknown") {
+        return yield* adapterFail(
+          createAdapterError(
+            "adapter-unavailable",
+            `Whether the egress network '${name}' of '${reference}' exists could not be told.`,
+          ),
+        );
+      }
+      if (found !== "absent") {
+        yield* dockerCall(() => this.joinWorkspaceMirrors(egress, name));
+        // The container must be on this network, not on one of the same name since removed.
+        const inspected = yield* dockerCall(() =>
+          this.commandRunner("docker", [
+            "inspect",
+            "--format",
+            "{{json .NetworkSettings.Networks}}",
+            containerId,
+          ]),
+        );
+        if (attachedNetworks(inspected.stdout).ids[name] === found.id) return;
+      } else {
+        yield* this.ensureEgressNetwork(egress, reference, dockerCall);
+      }
+      // The stopped container names another network's id: drop that endpoint, join anew.
+      yield* dockerCall(async () => {
+        await this.commandRunner("docker", [
+          "network",
+          "disconnect",
+          "--force",
+          name,
+          containerId,
+        ]).catch(() => undefined);
+        await this.commandRunner("docker", ["network", "connect", name, containerId]);
+      });
+    });
   }
 
   /** Whether a container was launched behind its own egress proxy (`EGRESS_PROXY_BACKED_LABEL`). */
@@ -2351,16 +2418,27 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * Before a retained proxy-backed container starts again: its isolated network back when
    * something removed it, and the container on it (not on one of the same name since removed).
    */
-  private async restoreIsolatedNetwork(reference: string, containerId: string): Promise<void> {
+  private restoreIsolatedNetwork(
+    reference: string,
+    containerId: string,
+  ): Effect.Effect<void, RuntimeAdapterError> {
     const proxies = this.proxies;
     if (proxies === undefined) {
-      throw createAdapterError(
-        "adapter-unavailable",
-        `Workspace container '${reference}' runs behind an egress proxy, and this worker runs none.`,
+      return adapterFail(
+        createAdapterError(
+          "adapter-unavailable",
+          `Workspace container '${reference}' runs behind an egress proxy, and this worker runs none.`,
+        ),
       );
     }
+    return proxies
+      .prepareNetworks(reference)
+      .pipe(Effect.andThen(dockerCall(() => this.reattachIsolatedNetwork(reference, containerId))));
+  }
+
+  /** The stopped container back on its isolated network, once the network is prepared. */
+  private async reattachIsolatedNetwork(reference: string, containerId: string): Promise<void> {
     const name = isolatedNetworkName(reference);
-    await proxies.prepareNetworks(reference);
     const found = await this.lookupNetwork(name);
     if (found === "unknown" || found === "absent") {
       throw createAdapterError(
@@ -2391,10 +2469,22 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * network with an endpoint on it. A network whose presence cannot be told, or that the daemon
    * will not remove, fails the call and keeps the subnet held, so nothing is reused under it.
    */
-  private async removeEgressNetwork(
+  private removeEgressNetwork(
     egress: DockerWorkspaceEgressOptions,
     reference: string,
-  ): Promise<void> {
+    step: <A>(work: () => Promise<A>) => Effect.Effect<A, RuntimeAdapterError>,
+  ): Effect.Effect<void, RuntimeAdapterError> {
+    return step(() => this.dropEgressNetwork(reference)).pipe(
+      Effect.andThen(
+        egress.subnets
+          .release(workspaceEgressNetworkName(reference))
+          .pipe(Effect.mapError(runtimeAdapterError)),
+      ),
+    );
+  }
+
+  /** The workspace's egress network gone from Docker: its subnet is released by the caller. */
+  private async dropEgressNetwork(reference: string): Promise<void> {
     const name = workspaceEgressNetworkName(reference);
     const found = await this.lookupNetwork(name);
     if (found === "unknown") {
@@ -2429,7 +2519,6 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
       }
       await this.removeNetworkDefinitively(found.id, name);
     }
-    await egress.subnets.release(name);
   }
 
   /**
@@ -2805,12 +2894,10 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * post-mortem); a container the daemon no longer knows — or is removing — is `missing`; every
    * other state (running, paused, restarting) is `running`.
    */
-  public inspect(
+  public readonly inspect = (
     input: RuntimeAdapterInspectInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterInspectResult> {
-    return withCallSignal(options?.signal, () => this.inspectExecutor(input));
-  }
+  ): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
+    dockerCall(() => this.inspectExecutor(input));
 
   private async inspectExecutor(
     input: RuntimeAdapterInspectInput,
@@ -2847,41 +2934,62 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * at once: it closes admission, terminates every managed process, snapshots both classes and
    * ships. Waits for the control socket when the adapter verifies readiness.
    */
-  public recover(
+  public readonly recover = (
     input: RuntimeAdapterRecoverInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterRecoverResult> {
-    return withCallSignal(options?.signal, () => this.recoverExecutor(input));
-  }
+  ): Effect.Effect<RuntimeAdapterRecoverResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const prepared = yield* dockerCall(() => this.prepareRecovery(input));
+      if (prepared.kind === "answered") return prepared.result;
+      const { reference } = prepared;
+      const egress = this.egress;
+      if (egress !== undefined && reference !== undefined) {
+        if (yield* dockerCall(() => this.isProxyBacked(input.resourceId))) {
+          // Back on its isolated network, with its proxy left parked: nothing of a recovery
+          // needs the network, and nothing it runs reaches out.
+          yield* this.restoreIsolatedNetwork(reference, input.resourceId);
+        } else {
+          yield* this.restoreEgressNetwork(egress, reference, input.resourceId);
+        }
+      }
+      return yield* dockerCall(() => this.startRecovery(input, reference));
+    });
+  };
 
-  private async recoverExecutor(
+  /** A recovery's first reads: what answers it at once, or the container's name to start it by. */
+  private async prepareRecovery(
     input: RuntimeAdapterRecoverInput,
-  ): Promise<RuntimeAdapterRecoverResult> {
+  ): Promise<
+    | { readonly kind: "answered"; readonly result: RuntimeAdapterRecoverResult }
+    | { readonly kind: "start"; readonly reference: string | undefined }
+  > {
     let state: Awaited<ReturnType<DockerRuntimeAdapter["inspectContainerState"]>>;
     try {
       state = await this.inspectContainerState(input.resourceId);
     } catch (error) {
-      if (isNoSuchContainerError(error)) return { outcome: "missing" };
+      if (isNoSuchContainerError(error))
+        return { kind: "answered", result: { outcome: "missing" } };
       throw error;
     }
-    if (state.status === "removing") return { outcome: "missing" };
-    if (state.running) return { outcome: "running" };
+    if (state.status === "removing") return { kind: "answered", result: { outcome: "missing" } };
+    if (state.running) return { kind: "answered", result: { outcome: "running" } };
     // A kept container starts with the environment it was created with, so the recovery boot is
     // asked for by a marker in its own filesystem (sealantd reads `/.sealantd-recovery`): no
     // lifecycle step, no dotfiles, no harness, admission closed, its own staging resumed.
     await this.writeRecoveryMarker(input.resourceId);
-    // Its Docker sidecar first, when the park stopped it: without it the recovery's FINAL never
-    // completes. A recovery that fails to start parks it again (the next attempt unparks it).
-    const reference = input.reference ?? (await this.containerName(input.resourceId));
-    if (this.egress !== undefined && reference !== undefined) {
-      if (await this.isProxyBacked(input.resourceId)) {
-        // Back on its isolated network, with its proxy left parked: nothing of a recovery needs
-        // the network, and nothing it runs reaches out.
-        await this.restoreIsolatedNetwork(reference, input.resourceId);
-      } else {
-        await this.restoreEgressNetwork(this.egress, reference, input.resourceId);
-      }
-    }
+    return {
+      kind: "start",
+      reference: input.reference ?? (await this.containerName(input.resourceId)),
+    };
+  }
+
+  /**
+   * Its Docker sidecar first, when the park stopped it: without it the recovery's FINAL never
+   * completes. A recovery that fails to start parks it again (the next attempt unparks it).
+   */
+  private async startRecovery(
+    input: RuntimeAdapterRecoverInput,
+    reference: string | undefined,
+  ): Promise<RuntimeAdapterRecoverResult> {
     const unparked = reference === undefined ? false : await this.unparkDockerService(reference);
     try {
       await this.commandRunner("docker", ["start", input.resourceId]);
@@ -2906,7 +3014,7 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         await this.commandRunner("docker", ["kill", input.resourceId]).catch(() => undefined);
       }
       if (unparked) {
-        await this.parkRetained({
+        await this.parkExecutor({
           resourceId: input.resourceId,
           ...(reference === undefined ? {} : { reference }),
         }).catch(() => undefined);
@@ -2942,12 +3050,10 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * recovered daemon's FINAL counts an unreachable workspace Docker daemon as a writer still
    * there), and parks it again when that start fails.
    */
-  public parkRetained(
+  public readonly parkRetained = (
     input: RuntimeAdapterParkInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterParkResult> {
-    return withCallSignal(options?.signal, () => this.parkExecutor(input));
-  }
+  ): Effect.Effect<RuntimeAdapterParkResult, RuntimeAdapterError> =>
+    dockerCall(() => this.parkExecutor(input));
 
   private async parkExecutor(input: RuntimeAdapterParkInput): Promise<RuntimeAdapterParkResult> {
     const container = await this.inspectContainerState(input.resourceId).catch(() => undefined);
@@ -2978,12 +3084,10 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * `<prefix>-<run>` (`buildContainerName`), so a worker lost between `docker run` and recording
    * the container still leaves it findable. `undefined` only when Docker says no such container.
    */
-  public locate(
-    input: { readonly runId: string },
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeLaunchIdentity | undefined> {
-    return withCallSignal(options?.signal, () => this.locateExecutor(input));
-  }
+  public readonly locate = (input: {
+    readonly runId: string;
+  }): Effect.Effect<RuntimeLaunchIdentity | undefined, RuntimeAdapterError> =>
+    dockerCall(() => this.locateExecutor(input));
 
   private async locateExecutor(input: {
     readonly runId: string;
@@ -3143,16 +3247,53 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * once it returns, its container kept exited with its disk and sidecar; `remove` is the removal
    * below with nothing signalled again. Absent, both.
    */
-  public stop(
+  public readonly stop = (
     input: RuntimeAdapterStopInput,
-    options?: RuntimeAdapterCallOptions,
-  ): Promise<RuntimeAdapterStopResult> {
-    return withCallSignal(options?.signal, () => this.stopExecutor(input));
-  }
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterStopInput(input));
+      if (parsed.phase === "end") return yield* dockerCall(() => this.endContainer(parsed));
+      const removed = yield* dockerCall(() => this.removeExecutor(parsed));
+      const reference = parsed.reference;
+      if (reference !== undefined && this.executorNetworks !== undefined) {
+        yield* this.executorNetworks.removed(reference).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("Resource reach could not detach a removed executor", {
+              container: reference,
+              error: error.message,
+            }),
+          ),
+        );
+      }
+      yield* dockerCall(() => this.removeExecutorNetwork(parsed, removed));
+      if (this.egress !== undefined && reference !== undefined) {
+        yield* this.removeEgressNetwork(this.egress, reference, dockerCall);
+      }
+      // The workspace's egress proxy and its two networks, when it had them (a no-op otherwise).
+      const proxies = this.proxies;
+      if (proxies !== undefined && reference !== undefined) {
+        yield* proxies.remove(reference);
+      }
+      // Retain the control directory: a concurrent launch can reuse it immediately after removal.
+      return yield* adapterSync(() =>
+        parseRuntimeAdapterStopResult({
+          adapter: this.id,
+          resourceId: parsed.resourceId,
+          outcome: removed.outcome,
+        }),
+      );
+    });
+  };
 
-  private async stopExecutor(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
-    const parsed = parseRuntimeAdapterStopInput(input);
-    if (parsed.phase === "end") return this.endContainer(parsed);
+  /**
+   * The removal of the container and its sidecar. Answers what the rest of the stop removes: the
+   * sidecar network as it was found before the container went.
+   */
+  private async removeExecutor(parsed: RuntimeAdapterStopInput): Promise<{
+    readonly outcome: "stopped" | "not-found";
+    readonly network: { id: string } | "absent" | "unknown" | undefined;
+    readonly networkName: string | undefined;
+  }> {
     let outcome: "stopped" | "not-found" = "stopped";
 
     const sidecarName = parsed.reference === undefined ? undefined : `${parsed.reference}-docker`;
@@ -3238,14 +3379,16 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         `Workspace container '${workspace}' was removed, but whether its Docker sidecar '${sidecarName}' remains could not be told.`,
       );
     }
-    if (parsed.reference !== undefined) {
-      await this.executorNetworks?.removed(parsed.reference).catch((error: unknown) => {
-        console.warn("Resource reach could not detach a removed executor", {
-          container: parsed.reference,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      });
-    }
+    return { outcome, network, networkName };
+  }
+
+  /** The workspace's sidecar network, once the container and sidecar on it are gone. */
+  private async removeExecutorNetwork(
+    parsed: RuntimeAdapterStopInput,
+    removed: Awaited<ReturnType<DockerRuntimeAdapter["removeExecutor"]>>,
+  ): Promise<void> {
+    const { network, networkName } = removed;
+    const workspace = parsed.reference ?? parsed.resourceId;
     if (network === "unknown") {
       throw createAdapterError(
         "adapter-unavailable",
@@ -3255,20 +3398,6 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
     if (network !== undefined && network !== "absent") {
       await this.removeNetworkDefinitively(network.id, networkName ?? network.id);
     }
-    if (this.egress !== undefined && parsed.reference !== undefined) {
-      await this.removeEgressNetwork(this.egress, parsed.reference);
-    }
-    // The workspace's egress proxy and its two networks, when it had them (a no-op otherwise).
-    if (this.proxies !== undefined && parsed.reference !== undefined) {
-      await this.proxies.remove(parsed.reference);
-    }
-    // Retain the control directory: a concurrent launch can reuse it immediately after removal.
-
-    return parseRuntimeAdapterStopResult({
-      adapter: this.id,
-      resourceId: parsed.resourceId,
-      outcome,
-    });
   }
 
   /**
@@ -3334,73 +3463,108 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
     });
   }
 
-  public async launch(
+  public readonly launch = (
     input: RuntimeAdapterLaunchInput,
     hooks?: RuntimeAdapterLaunchHooks,
-  ): Promise<RuntimeAdapterLaunchResult> {
-    // Before the first await: the launching fiber is still current (`withLaunchTelemetry`).
-    const parsed = withLaunchTelemetry(parseRuntimeAdapterLaunchInput(input), this.daemonTelemetry);
-    const support = this.supports({
-      blueprint: parsed.blueprint,
-    });
-
-    if (!support.supported) {
-      throw createAdapterError(support.reason, support.message);
-    }
-
-    await this.assertRuntimeConfigured(parsed.blueprint.runtime.ociRuntime);
-
-    const containerName = buildContainerName(parsed, this.containerNamePrefix);
-    // The directory of the control root this container mounts at `/run/sealant`: the one the
-    // launch names, where its caller may already serve `capture.sock` and `session.sock`, else
-    // the container's own name. None without a control root.
-    const sockets = parsed.blueprint.runtime.executorSockets;
-    if (
-      this.controlSocketHostDir === undefined &&
-      (parsed.controlScope !== undefined || wantsExecutorSockets(sockets))
-    ) {
-      throw createAdapterError(
-        "runtime-requirement-unsupported",
-        "This Docker worker mounts no control scope (WORKSPACE_CONTROL_SOCKET_HOST_DIR is unset), so it cannot take controlScope or runtime.executorSockets.",
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      // The launching fiber is current here (`withLaunchTelemetry`).
+      const parsed = withLaunchTelemetry(
+        yield* adapterSync(() => parseRuntimeAdapterLaunchInput(input)),
+        this.daemonTelemetry,
       );
-    }
-    const controlScope =
-      this.controlSocketHostDir === undefined ? undefined : (parsed.controlScope ?? containerName);
-    const controlScopeMode =
-      sockets?.session === true ? CONTROL_SCOPE_SESSION_MODE : CONTROL_SCOPE_PRIVATE_MODE;
-    const holdsCaptures = launchHoldsCaptures(parsed.blueprint);
-    const plannedStopGrace = holdsCaptures ? this.captureStopGraceSeconds : this.stopGraceSeconds;
-    let acquisition: DockerContainerAcquisition | undefined;
-    let dockerService: DockerServiceProvision | undefined;
-    let egressNetworkName: string | undefined;
-    let proxyLaunched = false;
-    // The executor this launch created, adopted or found ended: from the moment it exists a
-    // capture-sourced launch that fails keeps it (`launch-retention.ts`).
-    let executor: { readonly identity: RuntimeLaunchIdentity; readonly ended: boolean } | undefined;
-    const identityOf = (containerId: string): RuntimeLaunchIdentity => ({
-      adapter: this.id,
-      resourceId: containerId,
-      reference: containerName,
-      endpoint: this.resolveControlEndpoint(containerId, controlScope ?? containerName),
-      ...(controlScope === undefined ? {} : { controlScope }),
-    });
-    try {
-      const volumeMountPlan = await this.prepareVolumeLaunchMounts(
-        parsed,
-        containerName,
-        controlScope ?? containerName,
-        controlScopeMode,
-      );
-      const mountArgsForIntent = volumeMountPlan?.mountArgsForIntent ?? dockerBindArgsForIntent;
+      const support = this.supports({ blueprint: parsed.blueprint });
+      if (!support.supported) {
+        return yield* adapterFail(createAdapterError(support.reason, support.message));
+      }
+      yield* launchStep(() => this.assertRuntimeConfigured(parsed.blueprint.runtime.ociRuntime));
 
-      const dockerServiceEnabled = parsed.blueprint.tooling.services?.docker?.enabled === true;
+      const containerName = buildContainerName(parsed, this.containerNamePrefix);
+      // The directory of the control root this container mounts at `/run/sealant`: the one the
+      // launch names, where its caller may already serve `capture.sock` and `session.sock`, else
+      // the container's own name. None without a control root.
+      const sockets = parsed.blueprint.runtime.executorSockets;
+      if (
+        this.controlSocketHostDir === undefined &&
+        (parsed.controlScope !== undefined || wantsExecutorSockets(sockets))
+      ) {
+        return yield* adapterFail(
+          createAdapterError(
+            "runtime-requirement-unsupported",
+            "This Docker worker mounts no control scope (WORKSPACE_CONTROL_SOCKET_HOST_DIR is unset), so it cannot take controlScope or runtime.executorSockets.",
+          ),
+        );
+      }
+      const controlScope =
+        this.controlSocketHostDir === undefined
+          ? undefined
+          : (parsed.controlScope ?? containerName);
+      const state: DockerLaunchState = {
+        acquisition: undefined,
+        dockerService: undefined,
+        egressNetworkName: undefined,
+        proxyLaunched: false,
+        executor: undefined,
+      };
+      return yield* this.launchContainer(parsed, hooks, containerName, controlScope, state).pipe(
+        // The one preservation policy decides: a capture executor that exists (created, adopted,
+        // or found ended) is kept with its sidecar — it may hold the only copy of work; anything
+        // else is cleaned up as before.
+        Effect.catch((error) =>
+          failLaunch({
+            blueprint: parsed.blueprint,
+            identity: state.executor?.identity,
+            runtime: state.executor?.ended === true ? "exited" : "running",
+            error,
+            cleanup: this.cleanupFailedLaunch(
+              containerName,
+              state.acquisition,
+              state.dockerService,
+              state.egressNetworkName,
+              state.proxyLaunched,
+            ),
+          }),
+        ),
+      );
+    });
+  };
+
+  /** The networks, the sidecar, the container and its readiness: what `launch` cleans up after. */
+  private launchContainer(
+    parsed: RuntimeAdapterLaunchInput,
+    hooks: RuntimeAdapterLaunchHooks | undefined,
+    containerName: string,
+    controlScope: string | undefined,
+    state: DockerLaunchState,
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const sockets = parsed.blueprint.runtime.executorSockets;
+      const controlScopeMode =
+        sockets?.session === true ? CONTROL_SCOPE_SESSION_MODE : CONTROL_SCOPE_PRIVATE_MODE;
+      const holdsCaptures = launchHoldsCaptures(parsed.blueprint);
+      const identityOf = (containerId: string): RuntimeLaunchIdentity => ({
+        adapter: this.id,
+        resourceId: containerId,
+        reference: containerName,
+        endpoint: this.resolveControlEndpoint(containerId, controlScope ?? containerName),
+        ...(controlScope === undefined ? {} : { controlScope }),
+      });
+      const volumeMountPlan = yield* launchStep(() =>
+        this.prepareVolumeLaunchMounts(
+          parsed,
+          containerName,
+          controlScope ?? containerName,
+          controlScopeMode,
+        ),
+      );
+
       // Every workspace refuses the cloud metadata address unless its blueprint opts in.
       const cloudMetadataReachable = parsed.blueprint.runtime.network.cloudMetadata;
       const imageReference = parsed.publication.image.digestReference;
-      // With per-workspace egress: the workspace's own network instead of any shared one, what its
-      // guard needs measured on it (a DNS server on a metadata address fails the launch here, with
-      // nothing started), and the image's command put behind the network gate, which holds it until
-      // the guard's routes are in.
+      // With per-workspace egress: the workspace's own network instead of any shared one, what
+      // its guard needs measured on it (a DNS server on a metadata address fails the launch here,
+      // with nothing started), and the image's command put behind the network gate, which holds
+      // it until the guard's routes are in.
       let gate: ReturnType<typeof networkGateArgs> | undefined;
       // A workspace behind its own egress proxy: the proxy comes up on the workspace's isolated
       // network and takes its first policy before anything of the workspace exists, so the
@@ -3413,337 +3577,395 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         const egress = this.egress;
         const launch = parsed.egressProxy;
         if (proxies === undefined || egress === undefined) {
-          throw createAdapterError(
-            "adapter-unavailable",
-            "This workspace needs its own egress proxy, and this Docker worker runs none.",
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              "This workspace needs its own egress proxy, and this Docker worker runs none.",
+            ),
           );
         }
         if (launch === undefined) {
-          throw createAdapterError(
-            "adapter-unavailable",
-            "This workspace needs its own egress proxy, and its launch carries no executor CA or policy for it.",
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              "This workspace needs its own egress proxy, and its launch carries no executor CA or policy for it.",
+            ),
           );
         }
-        await this.assertIsolatedGatewaySupport();
-        proxyLaunched = true;
-        const hostPolicy = await this.egressHostPolicy();
-        const proxy = await proxies.launchProxy({
+        yield* launchStep(() => this.assertIsolatedGatewaySupport());
+        state.proxyLaunched = true;
+        const hostPolicy = yield* launchStep(() => this.egressHostPolicy());
+        const proxy = yield* proxies.launchProxy({
           workspaceContainer: containerName,
           launch,
           operatorAllowedPrivateCidrs: hostPolicy.operatorAllowedPrivateCidrs,
           hostPublicIps: hostPolicy.hostPublicIps,
         });
-        egressNetworkName = proxy.networks.isolated.name;
+        const isolated = proxy.networks.isolated.name;
+        state.egressNetworkName = isolated;
         proxied = { proxyIp: proxy.networks.proxyIp, caCertPem: proxy.caCertPem };
-        await this.prepareEgressFacts(egress, egressNetworkName, cloudMetadataReachable);
-        gate = await this.gatedCommand(imageReference, egressProxyGateArgs);
+        yield* launchStep(() => this.prepareEgressFacts(egress, isolated, cloudMetadataReachable));
+        gate = yield* launchStep(() => this.gatedCommand(imageReference, egressProxyGateArgs));
       } else if (this.egress !== undefined) {
-        egressNetworkName = await this.ensureEgressNetwork(this.egress, containerName);
-        await this.prepareEgressFacts(this.egress, egressNetworkName, cloudMetadataReachable);
-        gate = await this.gatedCommand(imageReference);
+        const egress = this.egress;
+        const network = yield* this.ensureEgressNetwork(egress, containerName, launchStep);
+        state.egressNetworkName = network;
+        yield* launchStep(() => this.prepareEgressFacts(egress, network, cloudMetadataReachable));
+        gate = yield* launchStep(() => this.gatedCommand(imageReference));
       }
-      // Behind a proxy the workspace stays on its isolated network alone: its Docker service joins
-      // that network under the `docker` alias instead of the workspace joining the service's
-      // routed bridge, which would give it a way out past the proxy.
-      dockerService = dockerServiceEnabled
-        ? await this.provisionDockerService(
-            containerName,
-            (id, name) => this.guardNetwork(id, name, cloudMetadataReachable),
-            proxied === undefined ? undefined : egressNetworkName,
-          )
-        : undefined;
-      const dockerServiceAlias = dockerService === undefined ? undefined : "docker";
-      const dockerNetworkName = proxied === undefined ? dockerService?.networkName : undefined;
-      // Every route the guard adds is one a packet socket could skip: with the guard on, root has
-      // no NET_RAW (and `sudo` cannot get it back from the bounding set).
-      const guardsRoutes = this.egress !== undefined || !cloudMetadataReachable;
-      // SSH "access" now means the gateway should be able to reach a shell over the daemon control
-      // socket — it no longer publishes/injects an inner sshd (gateway-spec §4.3). The control reach is
-      // always available via `docker exec` (or the §2.2 bind-mount), so no SSH port or `SEALANT_SSH_*`
-      // env is plumbed here.
-      const workspaceCloneAuth = this.resolveWorkspaceCloneAuth(parsed);
-      const workspaceAuthKeyBase64 =
-        workspaceCloneAuth?.type === "file-ref"
-          ? await this.resolveWorkspaceAuthKeyBase64(workspaceCloneAuth)
-          : undefined;
-      const workspaceAuthEnvArgs =
-        workspaceAuthKeyBase64 === undefined
-          ? []
-          : ["-e", `SEALANT_WORKSPACE_AUTH_KEY_BASE64=${workspaceAuthKeyBase64}`];
-      const workspaceHttpAuthEnvArgs =
-        workspaceCloneAuth?.type === "http-token"
-          ? [
-              "-e",
-              `SEALANT_WORKSPACE_HTTP_USERNAME=${workspaceCloneAuth.username}`,
-              "-e",
-              `SEALANT_WORKSPACE_HTTP_TOKEN=${workspaceCloneAuth.token}`,
-            ]
-          : [];
-      // Connected-account env injections (e.g. CLAUDE_CODE_OAUTH_TOKEN, GITHUB_TOKEN) join the `-e`
-      // args with the same exposure profile as the clone tokens above (plaintext-argv hardening is a
-      // tracked pre-existing item, design doc §6).
-      const credentialEnvArgs = Object.entries(parsed.credentialEnv ?? {}).flatMap(
-        ([key, value]) => ["-e", `${key}=${value}`],
+      const args = yield* launchStep(() =>
+        this.runArgs(parsed, {
+          containerName,
+          controlScope,
+          controlScopeMode,
+          volumeMountPlan,
+          gate,
+          proxied,
+          cloudMetadataReachable,
+          imageReference,
+          holdsCaptures,
+          state,
+        }),
       );
-      // §2.2 opt-in fast path: bind-mount the daemon's socket *parent dir* to a per-container host dir
-      // so the gateway can connect directly. We mount the parent (the daemon creates control.sock
-      // inside it) and create the host dir 0700 to the gateway/worker uid before `docker run`.
-      const controlSocketMountArgs =
-        volumeMountPlan?.controlSocketMountArgs ??
-        (await this.buildControlSocketMountArgs(
-          controlScope ?? containerName,
-          // The legacy mount keeps its directory's mode unless the launch names the scope or asks
-          // for the session channel in it.
-          parsed.controlScope !== undefined || sockets?.session === true
-            ? controlScopeMode
-            : undefined,
-        ));
-      // sealant sets this, not the caller (`SEALANT_*` is refused in caller env): captures and
-      // presigned object requests go to the caller's relay in the control scope.
-      const captureDialArgs =
-        sockets?.capture === true
-          ? ["-e", `SEALANT_CAPTURE_DIAL=unix:${EXECUTOR_CONTROL_MOUNT}/${EXECUTOR_CAPTURE_SOCKET}`]
-          : [];
-      // Worker-staged dotfiles archives ride a read-only bind; boot consumes them synchronously
-      // before the control socket binds, so the mount must exist at `docker run` time.
-      const dotfilesArchiveArgs =
-        parsed.dotfilesArchiveDir === undefined
-          ? []
-          : [
-              ...mountArgsForIntent({
-                sourcePath: parsed.dotfilesArchiveDir,
-                mountPath: "/run/sealant/dotfiles",
-                readOnly: true,
-                purpose: "launch-material",
-              }),
-              "-e",
-              "SEALANT_DOTFILES_ARCHIVE_DIR=/run/sealant/dotfiles",
-            ];
-      // Worker-resolved platform launch env (dotfiles clone auth). After every blueprint env so a
-      // stored-spec entry cannot shadow a resolved token; before credentialEnv, which stays last.
-      const platformEnvArgs = Object.entries(parsed.platformEnv ?? {}).flatMap(([key, value]) => [
-        "-e",
-        `${key}=${value}`,
-      ]);
-      // The transient secret channel: a read-only bind of the worker-staged file plus the boot input
-      // naming it. The values never appear in this argv, in container env, or in `docker inspect`.
-      const secretEnvArgs =
-        parsed.secretEnvDir === undefined
-          ? []
-          : [
-              ...mountArgsForIntent({
-                sourcePath: parsed.secretEnvDir,
-                mountPath: "/run/sealant/secrets",
-                readOnly: true,
-                purpose: "launch-material",
-              }),
-              "-e",
-              "SEALANT_SECRET_ENV_FILE=/run/sealant/secrets/env.json",
-            ];
-      const workspaceNetworks = [
-        dockerNetworkName,
-        this.workspaceNetwork,
-        egressNetworkName,
-      ].filter((network): network is string => network !== undefined);
-      const args = [
-        "run",
-        "-d",
-        "--runtime",
-        parsed.blueprint.runtime.ociRuntime,
-        "--name",
-        containerName,
-        // The planned-stop grace rides a label (`plannedStop` reads it). The container's own
-        // StopTimeout is what a stop nobody planned gives sealantd — a plain `docker stop`, and
-        // dockerd's shutdown and restore, which honor it — so it stays bounded: an hour of it
-        // outlasted systemd's stop of docker.service and hung dockerd's restart behind it.
-        "--label",
-        `${STOP_GRACE_LABEL}=${String(plannedStopGrace)}`,
-        "--stop-timeout",
-        String(Math.min(this.containerStopTimeoutSeconds, plannedStopGrace)),
-        // Caller/project env comes FIRST among all `-e` emissions — see `userEnvArgs`.
-        ...userEnvArgs(parsed),
-        // Networks: the per-workspace sidecar network first (it carries the `docker` alias the
-        // DOCKER_HOST below resolves), then the deployment's shared network when configured. Two
-        // `--network` flags on one `run` attach both at creation, so the daemon's boot — which may
-        // fetch its plan over the shared network — never races a later `network connect`.
-        // Behind a proxy the workspace's own network is an isolated bridge, where the host has no
-        // address and never asks for the workspace's: its flags stay plain.
-        ...(proxied === undefined
-          ? await this.reversePathNetworkArgs(workspaceNetworks)
-          : workspaceNetworks.flatMap((network) => ["--network", network])),
-        // The host itself stays reachable by name on every engine: a Linux daemon has no
-        // `host.docker.internal` of its own, and `host-gateway` resolves to the bridge gateway.
-        // Not behind a proxy: the isolated network has no gateway on the host to resolve to.
-        ...(proxied === undefined ? ["--add-host", "host.docker.internal:host-gateway"] : []),
-        ...(proxied === undefined
-          ? []
-          : proxiedWorkspaceArgs({ ...proxied, dockerService: dockerServiceAlias !== undefined })),
-        ...(dockerServiceAlias === undefined
-          ? []
-          : ["-e", "DOCKER_HOST=tcp://docker:2375", "-e", "DOCKER_TLS_CERTDIR="]),
-        "-w",
-        parsed.blueprint.runtime.workingDirectory,
-        ...workspaceAuthEnvArgs,
-        ...workspaceHttpAuthEnvArgs,
-        ...controlSocketMountArgs,
-        ...dotfilesArchiveArgs,
-        ...secretEnvArgs,
-        ...workspaceMountArgs(parsed, mountArgsForIntent),
-        ...extraMountArgs(parsed, mountArgsForIntent),
-        ...envArgsFromBlueprint(parsed, this.mountAllowedStoreRoots, this.captureStopGraceSeconds),
-        // The daemon's trace and Sentry project, after the blueprint's env so a stored spec cannot
-        // point the daemon's telemetry elsewhere.
-        ...daemonTelemetryEnv(parsed.telemetry).flatMap(([key, value]) => [
-          "-e",
-          `${key}=${value}`,
-        ]),
-        ...captureDialArgs,
-        // Only a named scope is labelled: without the label, the scope is the container's name.
-        ...(parsed.controlScope === undefined
-          ? []
-          : ["--label", `${CONTROL_SCOPE_LABEL}=${parsed.controlScope}`]),
-        ...platformEnvArgs,
-        // Injected connected-account credentials come LAST: docker applies last-wins for duplicate
-        // -e flags, so a blueprint `runtime.env` entry must not shadow the securely-resolved token
-        // (e.g. a user-set GITHUB_TOKEN overriding the injected connected-account identity).
-        ...credentialEnvArgs,
-        // The capture owner map after everything, so no lane can override it (`captureOwnerMapEnv`).
-        ...captureOwnerMapEnv(parsed.blueprint.sources.workspace).flatMap(([key, value]) => [
-          "-e",
-          `${key}=${value}`,
-        ]),
-        // A packet socket skips the routing table, so root could reach a refused address with raw
-        // frames past the guard's routes. Dropped from the bounding set, `sudo` cannot get it
-        // back; `ping` keeps working through Docker's `ping_group_range`.
-        ...(guardsRoutes ? ["--cap-drop", "NET_RAW"] : []),
-        ...(this.memoryPolicy === undefined
-          ? []
-          : dockerMemoryArgs((await this.memoryLimits()).workspace)),
-        ...(gate?.entrypoint ?? []),
-        imageReference,
-        ...(gate?.args ?? []),
-      ];
-      // Never `--rm` a capture workspace: Docker would delete its disk the moment it exits, and
-      // an exit (75 after an incomplete final flush) is exactly when that disk is the only copy.
-      if (this.autoRemove && !holdsCaptures) {
-        args.splice(2, 0, "--rm");
-      }
-      try {
-        acquisition = await this.runOrAdoptContainer(args, containerName, {
-          keepEnded: holdsCaptures,
-        });
-      } catch (error) {
-        if (error instanceof DockerEndedContainerFound) {
-          executor = { identity: identityOf(error.containerId), ended: true };
-        }
-        throw error;
-      }
+      const acquisition = yield* launchStep(() =>
+        this.runOrAdoptContainer(args, containerName, { keepEnded: holdsCaptures }),
+      ).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (error.cause instanceof DockerEndedContainerFound) {
+              state.executor = { identity: identityOf(error.cause.containerId), ended: true };
+            }
+          }),
+        ),
+      );
+      state.acquisition = acquisition;
       const { containerId } = acquisition;
-      executor = { identity: identityOf(containerId), ended: false };
+      const executor = { identity: identityOf(containerId), ended: false };
+      state.executor = executor;
       // From the moment the container runs, beside the readiness wait: the route is in before the
       // launch reports ready, so before any session starts. What sealantd runs at boot on its own
-      // (lifecycle steps, the foreground harness) can start up to the guard's run (~0.7 s) earlier.
-      // An adopted container gets it too.
-      const reached = this.executorNetworks
-        ?.launched({ runId: parsed.runId, executor: containerName })
-        .catch((error: unknown) => {
-          console.warn("Resource reach could not attach a launched executor", {
-            container: containerName,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        });
+      // (lifecycle steps, the foreground harness) can start up to the guard's run (~0.7 s)
+      // earlier. An adopted container gets it too.
+      const hooksOfNetworks = this.executorNetworks;
+      const reached = yield* (
+        hooksOfNetworks === undefined
+          ? Effect.void
+          : hooksOfNetworks.launched({ runId: parsed.runId, executor: containerName }).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("Resource reach could not attach a launched executor", {
+                  container: containerName,
+                  error: error.message,
+                }),
+              ),
+            )
+      ).pipe(Effect.forkChild);
       // A gated workspace runs nothing of its own until this releases it. Its guard waits for the
       // reach networks the launch attaches, so their gateways are refused too before it is.
-      const guarded = (gate === undefined ? Promise.resolve() : Promise.resolve(reached))
-        .then(() => this.guardNetwork(containerId, containerName, cloudMetadataReachable))
-        .then(() => (gate === undefined ? undefined : this.releaseNetworkGate(containerId)));
-      void guarded.catch(() => undefined);
-      await reportStartedLaunch(hooks, executor.identity);
+      const guarded = yield* (gate === undefined ? Effect.void : Fiber.join(reached)).pipe(
+        Effect.andThen(
+          launchStep(() => this.guardNetwork(containerId, containerName, cloudMetadataReachable)),
+        ),
+        Effect.andThen(
+          gate === undefined ? Effect.void : launchStep(() => this.releaseNetworkGate(containerId)),
+        ),
+        Effect.forkChild,
+      );
+      // The reach and the guard start their first commands before anything else of the launch.
+      yield* Effect.yieldNow;
+      yield* reportStartedLaunch(hooks, executor.identity);
 
-      const readiness = new AbortController();
-      const ready = (async () => {
-        if (this.verifyRunning) {
-          await this.assertContainerRunning(containerId, containerName);
-          // Don't report a launch as done until the daemon's control socket is actually
-          // accepting — otherwise the control plane reports "ready" before the socket binds (the
-          // readiness TOCTOU that surfaced as intermittent "connection closed" in harness.run()).
-          await this.awaitControlSocketReady(
-            containerId,
-            containerName,
-            controlScope ?? containerName,
-            hooks?.signal === undefined
-              ? readiness.signal
-              : AbortSignal.any([readiness.signal, hooks.signal]),
-          );
-        }
-      })();
+      // Interrupting the wait (the launch given up, or a failed guard below) stops it.
+      const ready = this.verifyRunning
+        ? launchStep(() => this.assertContainerRunning(containerId, containerName)).pipe(
+            // Don't report a launch as done until the daemon's control socket is actually
+            // accepting — otherwise the control plane reports "ready" before the socket binds
+            // (the readiness TOCTOU that surfaced as intermittent "connection closed" in
+            // harness.run()).
+            Effect.andThen(
+              adapterTry((signal) =>
+                this.awaitControlSocketReady(
+                  containerId,
+                  containerName,
+                  controlScope ?? containerName,
+                  signal,
+                ),
+              ),
+            ),
+          )
+        : Effect.void;
       if (gate === undefined) {
-        await readyThenGuarded(ready, guarded);
+        // Both settle; the readiness wait's own failure first, then the guard's.
+        const readiness = yield* Effect.result(ready);
+        const guard = yield* Effect.result(Fiber.join(guarded));
+        if (Result.isFailure(readiness)) return yield* Effect.fail(readiness.failure);
+        if (Result.isFailure(guard)) return yield* Effect.fail(guard.failure);
       } else {
         // Behind the gate nothing answers until the guard has run: a guard that fails ends the
         // launch with its own error at once, rather than after the readiness timeout as a socket
         // that never answered.
-        void ready.catch(() => undefined);
-        try {
-          await guarded;
-        } catch (error) {
-          readiness.abort();
-          throw error;
-        }
-        await ready;
+        const readiness = yield* Effect.forkChild(ready);
+        yield* Fiber.join(guarded).pipe(Effect.onError(() => Fiber.interrupt(readiness)));
+        yield* Fiber.join(readiness);
       }
-      await reached;
+      yield* Fiber.join(reached);
 
-      // The endpoint is the daemon control target used by every control-plane session, independent
-      // of whether the workspace also allows SSH access. Persisting it is what lets API containers
-      // without a Docker CLI connect through the bind-mounted host Unix socket.
+      // The endpoint is the daemon control target used by every control-plane session,
+      // independent of whether the workspace also allows SSH access. Persisting it is what lets
+      // API containers without a Docker CLI connect through the bind-mounted host Unix socket.
       const endpoint = this.resolveControlEndpoint(containerId, controlScope ?? containerName);
 
       // The daemon answers: from here a writer can run in the container. A capture-sourced
       // launch that fails past this point keeps the container (`launch-retention.ts`).
-      return await completeReadyLaunch({
+      return yield* completeReadyLaunch({
         blueprint: parsed.blueprint,
         identity: executor.identity,
         hooks,
-        steps: async () => {
-          // A launch its caller gave up writes nothing more into the executor.
-          hooks?.signal?.throwIfAborted();
+        steps: Effect.gen({ self: this }, function* () {
           // Credential FILE injections happen only after the container is up (and, when
           // verification is enabled, after the readiness wait): a `docker exec` into it.
           const credentialFiles = parsed.credentialFiles ?? [];
           if (credentialFiles.length > 0) {
-            await this.writeCredentialFiles(containerId, containerName, credentialFiles);
+            yield* launchStep(() =>
+              this.writeCredentialFiles(containerId, containerName, credentialFiles),
+            );
           }
-          return parseRuntimeAdapterLaunchResult({
-            adapter: this.id,
-            resourceId: containerId,
-            reference: containerName,
-            // "ready" (not "running"): the readiness probe above proved the control socket accepts.
-            status: "ready",
-            endpoint,
-            ...(controlScope === undefined ? {} : { controlScope }),
-          });
-        },
-        // Not capture-sourced: the catch below removes what this launch created.
+          return yield* adapterSync(() =>
+            parseRuntimeAdapterLaunchResult({
+              adapter: this.id,
+              resourceId: containerId,
+              reference: containerName,
+              // "ready" (not "running"): the readiness probe above proved the control socket
+              // accepts.
+              status: "ready",
+              endpoint,
+              ...(controlScope === undefined ? {} : { controlScope }),
+            }),
+          );
+        }),
+        // Not capture-sourced: the caller's failure path removes what this launch created.
       });
-    } catch (error) {
-      // The one preservation policy decides: a capture executor that exists (created, adopted,
-      // or found ended) is kept with its sidecar — it may hold the only copy of work; anything
-      // else is cleaned up as before.
-      return failLaunch({
-        blueprint: parsed.blueprint,
-        identity: executor?.identity,
-        runtime: executor?.ended === true ? "exited" : "running",
-        error,
-        cleanup: () =>
-          this.cleanupFailedLaunch(
-            containerName,
-            acquisition,
-            dockerService,
-            egressNetworkName,
-            proxyLaunched,
-          ),
-      });
+    });
+  }
+
+  /**
+   * The workspace's Docker service, when it has one, and the `docker run` arguments of its
+   * container: its networks, env, mounts, limits and gate.
+   */
+  private async runArgs(
+    parsed: RuntimeAdapterLaunchInput,
+    launch: {
+      readonly containerName: string;
+      readonly controlScope: string | undefined;
+      readonly controlScopeMode: number;
+      readonly volumeMountPlan: DockerVolumeLaunchMountPlan | undefined;
+      readonly gate: ReturnType<typeof networkGateArgs> | undefined;
+      readonly proxied: { readonly proxyIp: string; readonly caCertPem: string } | undefined;
+      readonly cloudMetadataReachable: boolean;
+      readonly imageReference: string;
+      readonly holdsCaptures: boolean;
+      readonly state: DockerLaunchState;
+    },
+  ): Promise<Array<string>> {
+    const {
+      containerName,
+      controlScope,
+      controlScopeMode,
+      volumeMountPlan,
+      gate,
+      proxied,
+      cloudMetadataReachable,
+      imageReference,
+      holdsCaptures,
+      state,
+    } = launch;
+    const sockets = parsed.blueprint.runtime.executorSockets;
+    const mountArgsForIntent = volumeMountPlan?.mountArgsForIntent ?? dockerBindArgsForIntent;
+    const plannedStopGrace = holdsCaptures ? this.captureStopGraceSeconds : this.stopGraceSeconds;
+    const dockerServiceEnabled = parsed.blueprint.tooling.services?.docker?.enabled === true;
+    const egressNetworkName = state.egressNetworkName;
+    // Behind a proxy the workspace stays on its isolated network alone: its Docker service joins
+    // that network under the `docker` alias instead of the workspace joining the service's
+    // routed bridge, which would give it a way out past the proxy.
+    const dockerService = dockerServiceEnabled
+      ? await this.provisionDockerService(
+          containerName,
+          (id, name) => this.guardNetwork(id, name, cloudMetadataReachable),
+          proxied === undefined ? undefined : egressNetworkName,
+        )
+      : undefined;
+    state.dockerService = dockerService;
+    const dockerServiceAlias = dockerService === undefined ? undefined : "docker";
+    const dockerNetworkName = proxied === undefined ? dockerService?.networkName : undefined;
+    // Every route the guard adds is one a packet socket could skip: with the guard on, root has
+    // no NET_RAW (and `sudo` cannot get it back from the bounding set).
+    const guardsRoutes = this.egress !== undefined || !cloudMetadataReachable;
+    // SSH "access" now means the gateway should be able to reach a shell over the daemon control
+    // socket — it no longer publishes/injects an inner sshd (gateway-spec §4.3). The control reach is
+    // always available via `docker exec` (or the §2.2 bind-mount), so no SSH port or `SEALANT_SSH_*`
+    // env is plumbed here.
+    const workspaceCloneAuth = this.resolveWorkspaceCloneAuth(parsed);
+    const workspaceAuthKeyBase64 =
+      workspaceCloneAuth?.type === "file-ref"
+        ? await this.resolveWorkspaceAuthKeyBase64(workspaceCloneAuth)
+        : undefined;
+    const workspaceAuthEnvArgs =
+      workspaceAuthKeyBase64 === undefined
+        ? []
+        : ["-e", `SEALANT_WORKSPACE_AUTH_KEY_BASE64=${workspaceAuthKeyBase64}`];
+    const workspaceHttpAuthEnvArgs =
+      workspaceCloneAuth?.type === "http-token"
+        ? [
+            "-e",
+            `SEALANT_WORKSPACE_HTTP_USERNAME=${workspaceCloneAuth.username}`,
+            "-e",
+            `SEALANT_WORKSPACE_HTTP_TOKEN=${workspaceCloneAuth.token}`,
+          ]
+        : [];
+    // Connected-account env injections (e.g. CLAUDE_CODE_OAUTH_TOKEN, GITHUB_TOKEN) join the `-e`
+    // args with the same exposure profile as the clone tokens above (plaintext-argv hardening is a
+    // tracked pre-existing item, design doc §6).
+    const credentialEnvArgs = Object.entries(parsed.credentialEnv ?? {}).flatMap(([key, value]) => [
+      "-e",
+      `${key}=${value}`,
+    ]);
+    // §2.2 opt-in fast path: bind-mount the daemon's socket *parent dir* to a per-container host dir
+    // so the gateway can connect directly. We mount the parent (the daemon creates control.sock
+    // inside it) and create the host dir 0700 to the gateway/worker uid before `docker run`.
+    const controlSocketMountArgs =
+      volumeMountPlan?.controlSocketMountArgs ??
+      (await this.buildControlSocketMountArgs(
+        controlScope ?? containerName,
+        // The legacy mount keeps its directory's mode unless the launch names the scope or asks
+        // for the session channel in it.
+        parsed.controlScope !== undefined || sockets?.session === true
+          ? controlScopeMode
+          : undefined,
+      ));
+    // sealant sets this, not the caller (`SEALANT_*` is refused in caller env): captures and
+    // presigned object requests go to the caller's relay in the control scope.
+    const captureDialArgs =
+      sockets?.capture === true
+        ? ["-e", `SEALANT_CAPTURE_DIAL=unix:${EXECUTOR_CONTROL_MOUNT}/${EXECUTOR_CAPTURE_SOCKET}`]
+        : [];
+    // Worker-staged dotfiles archives ride a read-only bind; boot consumes them synchronously
+    // before the control socket binds, so the mount must exist at `docker run` time.
+    const dotfilesArchiveArgs =
+      parsed.dotfilesArchiveDir === undefined
+        ? []
+        : [
+            ...mountArgsForIntent({
+              sourcePath: parsed.dotfilesArchiveDir,
+              mountPath: "/run/sealant/dotfiles",
+              readOnly: true,
+              purpose: "launch-material",
+            }),
+            "-e",
+            "SEALANT_DOTFILES_ARCHIVE_DIR=/run/sealant/dotfiles",
+          ];
+    // Worker-resolved platform launch env (dotfiles clone auth). After every blueprint env so a
+    // stored-spec entry cannot shadow a resolved token; before credentialEnv, which stays last.
+    const platformEnvArgs = Object.entries(parsed.platformEnv ?? {}).flatMap(([key, value]) => [
+      "-e",
+      `${key}=${value}`,
+    ]);
+    // The transient secret channel: a read-only bind of the worker-staged file plus the boot input
+    // naming it. The values never appear in this argv, in container env, or in `docker inspect`.
+    const secretEnvArgs =
+      parsed.secretEnvDir === undefined
+        ? []
+        : [
+            ...mountArgsForIntent({
+              sourcePath: parsed.secretEnvDir,
+              mountPath: "/run/sealant/secrets",
+              readOnly: true,
+              purpose: "launch-material",
+            }),
+            "-e",
+            "SEALANT_SECRET_ENV_FILE=/run/sealant/secrets/env.json",
+          ];
+    const workspaceNetworks = [dockerNetworkName, this.workspaceNetwork, egressNetworkName].filter(
+      (network): network is string => network !== undefined,
+    );
+    const args = [
+      "run",
+      "-d",
+      "--runtime",
+      parsed.blueprint.runtime.ociRuntime,
+      "--name",
+      containerName,
+      // The planned-stop grace rides a label (`plannedStop` reads it). The container's own
+      // StopTimeout is what a stop nobody planned gives sealantd — a plain `docker stop`, and
+      // dockerd's shutdown and restore, which honor it — so it stays bounded: an hour of it
+      // outlasted systemd's stop of docker.service and hung dockerd's restart behind it.
+      "--label",
+      `${STOP_GRACE_LABEL}=${String(plannedStopGrace)}`,
+      "--stop-timeout",
+      String(Math.min(this.containerStopTimeoutSeconds, plannedStopGrace)),
+      // Caller/project env comes FIRST among all `-e` emissions — see `userEnvArgs`.
+      ...userEnvArgs(parsed),
+      // Networks: the per-workspace sidecar network first (it carries the `docker` alias the
+      // DOCKER_HOST below resolves), then the deployment's shared network when configured. Two
+      // `--network` flags on one `run` attach both at creation, so the daemon's boot — which may
+      // fetch its plan over the shared network — never races a later `network connect`.
+      // Behind a proxy the workspace's own network is an isolated bridge, where the host has no
+      // address and never asks for the workspace's: its flags stay plain.
+      ...(proxied === undefined
+        ? await this.reversePathNetworkArgs(workspaceNetworks)
+        : workspaceNetworks.flatMap((network) => ["--network", network])),
+      // The host itself stays reachable by name on every engine: a Linux daemon has no
+      // `host.docker.internal` of its own, and `host-gateway` resolves to the bridge gateway.
+      // Not behind a proxy: the isolated network has no gateway on the host to resolve to.
+      ...(proxied === undefined ? ["--add-host", "host.docker.internal:host-gateway"] : []),
+      ...(proxied === undefined
+        ? []
+        : proxiedWorkspaceArgs({ ...proxied, dockerService: dockerServiceAlias !== undefined })),
+      ...(dockerServiceAlias === undefined
+        ? []
+        : ["-e", "DOCKER_HOST=tcp://docker:2375", "-e", "DOCKER_TLS_CERTDIR="]),
+      "-w",
+      parsed.blueprint.runtime.workingDirectory,
+      ...workspaceAuthEnvArgs,
+      ...workspaceHttpAuthEnvArgs,
+      ...controlSocketMountArgs,
+      ...dotfilesArchiveArgs,
+      ...secretEnvArgs,
+      ...workspaceMountArgs(parsed, mountArgsForIntent),
+      ...extraMountArgs(parsed, mountArgsForIntent),
+      ...envArgsFromBlueprint(parsed, this.mountAllowedStoreRoots, this.captureStopGraceSeconds),
+      // The daemon's trace and Sentry project, after the blueprint's env so a stored spec cannot
+      // point the daemon's telemetry elsewhere.
+      ...daemonTelemetryEnv(parsed.telemetry).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+      ...captureDialArgs,
+      // Only a named scope is labelled: without the label, the scope is the container's name.
+      ...(parsed.controlScope === undefined
+        ? []
+        : ["--label", `${CONTROL_SCOPE_LABEL}=${parsed.controlScope}`]),
+      ...platformEnvArgs,
+      // Injected connected-account credentials come LAST: docker applies last-wins for duplicate
+      // -e flags, so a blueprint `runtime.env` entry must not shadow the securely-resolved token
+      // (e.g. a user-set GITHUB_TOKEN overriding the injected connected-account identity).
+      ...credentialEnvArgs,
+      // The capture owner map after everything, so no lane can override it (`captureOwnerMapEnv`).
+      ...captureOwnerMapEnv(parsed.blueprint.sources.workspace).flatMap(([key, value]) => [
+        "-e",
+        `${key}=${value}`,
+      ]),
+      // A packet socket skips the routing table, so root could reach a refused address with raw
+      // frames past the guard's routes. Dropped from the bounding set, `sudo` cannot get it
+      // back; `ping` keeps working through Docker's `ping_group_range`.
+      ...(guardsRoutes ? ["--cap-drop", "NET_RAW"] : []),
+      ...(this.memoryPolicy === undefined
+        ? []
+        : dockerMemoryArgs((await this.memoryLimits()).workspace)),
+      ...(gate?.entrypoint ?? []),
+      imageReference,
+      ...(gate?.args ?? []),
+    ];
+    // Never `--rm` a capture workspace: Docker would delete its disk the moment it exits, and
+    // an exit (75 after an incomplete final flush) is exactly when that disk is the only copy.
+    if (this.autoRemove && !holdsCaptures) {
+      args.splice(2, 0, "--rm");
     }
+    return args;
   }
 }

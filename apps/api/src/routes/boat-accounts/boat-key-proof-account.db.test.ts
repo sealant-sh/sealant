@@ -163,25 +163,32 @@ describe.skipIf(DATABASE_URL === undefined)(
     ) => run(Effect.flip(effect));
     const proofs = () => run(Effect.flatMap(BoatKeyProofRepo, (repo) => Effect.succeed(repo)));
     /** The worker's sweep, as its Boat tick runs it: the account's own stored key opens the client. */
-    const sweep = async (at?: Date) =>
-      sweepBoatKeyProofs({
-        run: Effect.runPromise,
-        proofs: await proofs(),
-        ...(at === undefined ? {} : { now: () => at }),
-        pollMs: 20,
-        waitMs: 2_000,
-        clientFor: async (account, wallet) => {
-          const key = await openStoredBoatKey({ run, cipher }, account);
-          if (key === undefined) return undefined;
-          const client = HttpBoatApi.create({
-            credential: key.credential,
-            baseUrl: boat.baseUrl,
-            timeoutMs: 5_000,
-            ...(wallet === null || wallet === undefined ? {} : { organization: wallet }),
-          });
-          return client.ok ? client.value : undefined;
-        },
-      });
+    const sweep = async (at?: Date) => {
+      // The account's stored key is read from the test's own repositories.
+      const accounts = await run(Effect.context<BoatAccountRepo>());
+      return run(
+        sweepBoatKeyProofs({
+          proofs: await proofs(),
+          ...(at === undefined ? {} : { now: () => at }),
+          pollMs: 20,
+          waitMs: 2_000,
+          clientFor: (account, wallet) =>
+            openStoredBoatKey(cipher, account).pipe(
+              Effect.provideContext(accounts),
+              Effect.map((key) => {
+                if (key === undefined) return undefined;
+                const client = HttpBoatApi.create({
+                  credential: key.credential,
+                  baseUrl: boat.baseUrl,
+                  timeoutMs: 5_000,
+                  ...(wallet === null || wallet === undefined ? {} : { organization: wallet }),
+                });
+                return client.ok ? client.value : undefined;
+              }),
+            ),
+        }),
+      );
+    };
     /** What the fake Boat holds of any full check, once the deletions it accepted completed. */
     const held = async () => {
       const now = () => ({
@@ -232,7 +239,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       "(B) the API dies mid-check: removal is refused inside the claim and the key is never erased first",
       fresh(async () => {
         const created = await run(routes.createBoatAccount({ label: "B", apiKey: ACCOUNT_KEY }));
-        const key = await openStoredBoatKey({ run, cipher }, created.boatAccountId);
+        const key = await run(openStoredBoatKey(cipher, created.boatAccountId));
         if (key === undefined) throw new Error("no key");
         // As the route opens it: naming the wallet the account was pinned to at connect.
         const wallet = created.organization ?? null;
@@ -245,19 +252,20 @@ describe.skipIf(DATABASE_URL === undefined)(
         if (!client.ok) throw client.error;
         // The process stops for good once the VM has started.
         const stopped = { reached: false };
-        void proveBoatKey({
-          run: Effect.runPromise,
-          proofs: await proofs(),
-          account: created.boatAccountId,
-          client: client.value,
-          wallet,
-          pollMs: 20,
-          waitMs: 5_000,
-          afterStep: async () => {
-            stopped.reached = true;
-            await new Promise<void>(() => undefined);
-          },
-        });
+        void run(
+          proveBoatKey({
+            proofs: await proofs(),
+            account: created.boatAccountId,
+            client: client.value,
+            wallet,
+            pollMs: 20,
+            waitMs: 5_000,
+            afterStep: () =>
+              Effect.sync(() => {
+                stopped.reached = true;
+              }).pipe(Effect.andThen(Effect.never)),
+          }),
+        );
         for (let tries = 0; tries < 200 && !stopped.reached; tries++)
           await new Promise((resolve) => setTimeout(resolve, 25));
         expect(stopped.reached).toBe(true);

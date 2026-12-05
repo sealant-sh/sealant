@@ -1,6 +1,7 @@
 import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
+import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { testControlChannel } from "./control-channel.fixture.js";
@@ -22,6 +23,7 @@ import {
   type HostVmHarness,
 } from "./host-vm.fixture.js";
 import { LaunchRetainedError } from "./launch-retention.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const MiB = 1024 * 1024;
@@ -155,17 +157,18 @@ describe("HostVmRuntimeAdapter.launch", () => {
       "35",
       "sealant-vm-run-golden-1",
     ]);
-    expect(
-      () =>
+    expect(() =>
+      promisedAdapter(
         new HostVmRuntimeAdapter({
           controlChannel: testControlChannel,
           storage: h.storage,
-          diskRecords: { record: async () => undefined, load: async () => undefined },
+          diskRecords: { record: () => Effect.void, load: () => Effect.succeed(undefined) },
           commandRunner: async () => ({ stdout: "", stderr: "" }),
           runnerImage: "vm-runner",
           shutdownGraceSeconds: 20,
           stopTimeoutSeconds: 20,
         }),
+      ),
     ).toThrow(/must be longer than the runner's shutdown grace/);
   });
 

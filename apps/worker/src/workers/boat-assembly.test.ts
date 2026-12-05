@@ -41,15 +41,17 @@ const settings = (makeBuilder: BoatSnapshotBuilderFactory) =>
     defaultProvider: undefined,
     defaultKey: undefined,
     directory: fakeService<BoatAccountDirectory>({
-      provider: async (accountId) =>
-        accountId === null
-          ? undefined
-          : {
-              accountId,
-              deploymentId: "deployment-1",
-              builderOwner: "owner-1",
-              api: fakeService<BoatApi>({}),
-            },
+      provider: (accountId) =>
+        Effect.succeed(
+          accountId === null
+            ? undefined
+            : {
+                accountId,
+                deploymentId: "deployment-1",
+                builderOwner: "owner-1",
+                api: fakeService<BoatApi>({}),
+              },
+        ),
     }),
     walletClient: () => fakeService<BoatApi>({}),
     makeBuilder,

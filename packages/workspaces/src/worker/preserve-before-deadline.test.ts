@@ -39,6 +39,11 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { captureDrainRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { Effect, Layer, Logger } from "effect";
 
+import {
+  type PromiseRecover,
+  effectCalls,
+  effectOptionalCalls,
+} from "../runtime/runtime-adapter.fixture.js";
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import {
   SealantRuntime,
@@ -155,11 +160,13 @@ const sweep = (input: {
     const adapter: RuntimeAdapter = {
       id: "docker",
       supports: () => ({ supported: true }),
-      launch: async () => {
-        throw new Error("unused");
-      },
-      stop,
-      inspect: async () => ({ state: "running" }),
+      ...effectCalls({
+        launch: async () => {
+          throw new Error("unused");
+        },
+        stop,
+        inspect: async () => ({ state: "running" }),
+      }),
     };
     const workspace = workspaceRow({ id: "ws_vm", latestRunId: "run_vm" });
     const serviceLayer = Layer.mergeAll(
@@ -598,16 +605,18 @@ describe("preserveBeforeDeadlineEffect · every due runtime makes progress", () 
       const adapter: RuntimeAdapter = {
         id: "docker",
         supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        inspect: async ({ resourceId }) => {
-          inspected.push(resourceId);
-          return { state: "running" };
-        },
-        stop: async () => {
-          throw new Error("a pending drain never permits a stop");
-        },
+        ...effectCalls({
+          launch: async () => {
+            throw new Error("unused");
+          },
+          inspect: async ({ resourceId }) => {
+            inspected.push(resourceId);
+            return { state: "running" };
+          },
+          stop: async () => {
+            throw new Error("a pending drain never permits a stop");
+          },
+        }),
       };
       const ledger = inMemoryCaptureDrainLedger();
       for (let sweepIndex = 0; sweepIndex < 3; sweepIndex += 1) {
@@ -646,7 +655,7 @@ describe("preserveBeforeDeadlineEffect · runtimes that are not ready (review 3 
     rows: readonly WorkspaceRuntimeInstance[],
     retained: boolean,
     recovery?: {
-      readonly recover: NonNullable<RuntimeAdapter["recover"]>;
+      readonly recover: PromiseRecover;
       readonly ledger: CaptureDrainLedger;
     },
   ) =>
@@ -664,13 +673,16 @@ describe("preserveBeforeDeadlineEffect · runtimes that are not ready (review 3 
       const adapter: RuntimeAdapter = {
         id: "docker",
         supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        stop,
-        inspect: async () =>
-          recovery === undefined ? { state: "running" } : { state: "exited", exitCode: 75 },
-        ...(recovery === undefined ? {} : { recover: recovery.recover }),
+        ...effectCalls({
+          launch: async () => {
+            throw new Error("unused");
+          },
+          stop,
+          inspect: async () =>
+            recovery === undefined ? { state: "running" } : { state: "exited", exitCode: 75 },
+        }),
+
+        ...(recovery === undefined ? {} : effectOptionalCalls({ recover: recovery.recover })),
       };
       const serviceLayer = Layer.mergeAll(
         Layer.mergeAll(
@@ -1003,11 +1015,13 @@ describe("no all-plans barrier before a due FINAL (review 6 #11)", () => {
       const adapter: RuntimeAdapter = {
         id: "docker",
         supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        inspect: async () => ({ state: "running" }),
-        stop: async ({ resourceId }) => ({ adapter: "docker", resourceId, outcome: "stopped" }),
+        ...effectCalls({
+          launch: async () => {
+            throw new Error("unused");
+          },
+          inspect: async () => ({ state: "running" }),
+          stop: async ({ resourceId }) => ({ adapter: "docker", resourceId, outcome: "stopped" }),
+        }),
       };
       yield* Effect.gen(function* () {
         const result = Effect.runPromise(
@@ -1272,28 +1286,30 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
       const adapter: RuntimeAdapter = {
         id: "docker",
         supports: () => ({ supported: true }),
-        launch: async () => {
-          throw new Error("unused");
-        },
-        inspect: async () => {
-          inspections += 1;
-          if (input.silentFollowupInspectMs === undefined || inspections === 1) {
-            return { state: "running" };
-          }
-          if (inspections === 3) {
-            await new Promise((resolve) => setTimeout(resolve, input.silentFollowupInspectMs));
-          }
-          return { state: "exited", exitCode: 75 };
-        },
-        stop: async (request) => {
-          const takesMs = input.stopTakesMs;
-          if (takesMs === undefined) {
-            throw new Error("a pending queue is never stopped");
-          }
-          await new Promise((resolve) => setTimeout(resolve, takesMs));
-          removed.set(request.resourceId, Date.now() - NOW);
-          return { adapter: "docker", resourceId: request.resourceId, outcome: "stopped" };
-        },
+        ...effectCalls({
+          launch: async () => {
+            throw new Error("unused");
+          },
+          inspect: async () => {
+            inspections += 1;
+            if (input.silentFollowupInspectMs === undefined || inspections === 1) {
+              return { state: "running" };
+            }
+            if (inspections === 3) {
+              await new Promise((resolve) => setTimeout(resolve, input.silentFollowupInspectMs));
+            }
+            return { state: "exited", exitCode: 75 };
+          },
+          stop: async (request) => {
+            const takesMs = input.stopTakesMs;
+            if (takesMs === undefined) {
+              throw new Error("a pending queue is never stopped");
+            }
+            await new Promise((resolve) => setTimeout(resolve, takesMs));
+            removed.set(request.resourceId, Date.now() - NOW);
+            return { adapter: "docker", resourceId: request.resourceId, outcome: "stopped" };
+          },
+        }),
       };
       try {
         const result: { doneAtMs: number | undefined; driven: number } = {

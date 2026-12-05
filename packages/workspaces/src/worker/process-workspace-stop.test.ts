@@ -25,6 +25,11 @@ import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, sourceSpec } from "@sealant/db/testing/rows";
 import { Effect, Layer, Logger, Fiber } from "effect";
 
+import {
+  effectCalls,
+  type PromiseInspect,
+  type PromiseStop,
+} from "../runtime/runtime-adapter.fixture.js";
 import { removalPending, removalRefused, type RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { SealantRuntime } from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
@@ -38,9 +43,6 @@ import {
   type CaptureDrainSettings,
 } from "./capture-drain.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
-
-/** What every runtime call is handed: the signal of the fiber that asked for it. */
-const RUNTIME_CALL = { signal: expect.any(AbortSignal) };
 
 /** A recovery ticket that holds no claim: admission answers only what excludes a recovery. */
 const NO_CLAIM = { token: "no-recovery-claim" };
@@ -104,18 +106,17 @@ const workspaceRow = (overrides: Partial<Workspace> = {}): Workspace => ({
 });
 
 /** A Docker-like adapter: it keeps an ended executor's remains, so a stop is made in two phases. */
-const stubAdapter = (
-  stop: RuntimeAdapter["stop"],
-  inspect?: NonNullable<RuntimeAdapter["inspect"]>,
-): RuntimeAdapter => ({
+const stubAdapter = (stop: PromiseStop, inspect?: PromiseInspect): RuntimeAdapter => ({
   id: "docker",
   keepsRemains: true,
   supports: () => ({ supported: true }),
-  launch: async () => {
-    throw new Error("not used in stop tests");
-  },
-  stop,
-  ...(inspect === undefined ? {} : { inspect }),
+  ...effectCalls({
+    launch: async () => {
+      throw new Error("not used in stop tests");
+    },
+    stop,
+    ...(inspect === undefined ? {} : { inspect }),
+  }),
 });
 
 interface Harness {
@@ -260,7 +261,7 @@ describe("processWorkspaceStopEffect", () => {
           workspace: workspaceRow({ latestRunId: "run_old" }),
           instance: runtimeInstance(),
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async () => ({
+        const stop = vi.fn<PromiseStop>(async () => ({
           adapter: "docker" as const,
           resourceId: "container-1",
           outcome: "stopped" as const,
@@ -303,7 +304,7 @@ describe("processWorkspaceStopEffect", () => {
           workspace: workspaceRow({ latestRunId: "run_old" }),
           instance: runtimeInstance(),
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async () => ({
+        const stop = vi.fn<PromiseStop>(async () => ({
           adapter: "docker" as const,
           resourceId: "container-1",
           outcome: "stopped" as const,
@@ -341,7 +342,7 @@ describe("processWorkspaceStopEffect", () => {
           workspace: workspaceRow({ latestRunId: "run_old" }),
           instance: runtimeInstance(),
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async (input) => {
+        const stop = vi.fn<PromiseStop>(async (input) => {
           if (input.phase === "remove") {
             throw new Error("Error response from daemon: device or resource busy");
           }
@@ -374,7 +375,7 @@ describe("processWorkspaceStopEffect", () => {
         workspace: workspaceRow({ latestRunId: "run_old" }),
         instance: runtimeInstance(),
       });
-      const stop = vi.fn<RuntimeAdapter["stop"]>(async () => {
+      const stop = vi.fn<PromiseStop>(async () => {
         throw new Error(
           "Workspace container 'sealant-run-old' is still running after it was asked to end",
         );
@@ -607,7 +608,7 @@ describe("processWorkspaceStopEffect", () => {
           runtimeAdapters: [stubAdapter(stop, inspect)],
         }).pipe(Effect.provide(harness.layer));
 
-        expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" }, RUNTIME_CALL);
+        expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
         // Nothing to read from a runtime that is gone: straight to the (idempotent) teardown.
         expect(order).toEqual(["adapter-stop", "adapter-stop"]);
         expect(harness.markStopped).toHaveBeenCalledTimes(1);
@@ -743,7 +744,7 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
           };
         });
         const inspect = vi.fn(async () => ({ state: "running" as const }));
-        const stopWith = (label: string, stop: RuntimeAdapter["stop"]) =>
+        const stopWith = (label: string, stop: PromiseStop) =>
           processWorkspaceStopEffect({
             workspaceId: "ws_1",
             runId: "run_old",
@@ -873,7 +874,7 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
       const stop = removedStop();
       // Running when the stop starts; gone by the time the silence is judged.
       const inspect = vi
-        .fn<NonNullable<RuntimeAdapter["inspect"]>>()
+        .fn<PromiseInspect>()
         .mockResolvedValueOnce({ state: "running" })
         .mockResolvedValue({ state: "missing" });
 
@@ -1428,7 +1429,7 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
         instance: runtimeInstance({ sourceKind: "capture" }),
         daemon: fakeCaptureDaemon([savedStatus()]).layer,
       });
-      const run = (stop: RuntimeAdapter["stop"]) =>
+      const run = (stop: PromiseStop) =>
         processWorkspaceStopEffect({
           workspaceId: "ws_1",
           runId: "run_old",
@@ -1491,15 +1492,12 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
 
         expect(outcome).toBe("stopped");
         expect(daemon.connect).not.toHaveBeenCalled();
-        expect(stop).toHaveBeenCalledWith(
-          {
-            resourceId: "container-1",
-            reference: "sealant-run-old",
-            fence: true,
-            phase: "end",
-          },
-          RUNTIME_CALL,
-        );
+        expect(stop).toHaveBeenCalledWith({
+          resourceId: "container-1",
+          reference: "sealant-run-old",
+          fence: true,
+          phase: "end",
+        });
         expect(harness.markStopped).toHaveBeenCalledWith({ runId: "run_old", stopReason: "user" });
         expect(ledger.store.rows.get("run_old")?.observation).toMatchObject({
           state: "discarded",
@@ -1697,7 +1695,7 @@ describe("an ended executor's removal is an owned transition (review 7 #5)", () 
   const stopWith = (
     ledger: ReturnType<typeof inMemoryCaptureDrainLedger>,
     harness: ReturnType<typeof makeHarness>,
-    stop: RuntimeAdapter["stop"],
+    stop: PromiseStop,
   ) =>
     processWorkspaceStopEffect({
       workspaceId: "ws_1",
@@ -1833,7 +1831,7 @@ describe("an ended executor's removal is an owned transition (review 7 #5)", () 
           instance: runtimeInstance({ sourceKind: "capture" }),
           daemon: fakeCaptureDaemon(["unreachable"]).layer,
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async (input): Promise<never> => {
+        const stop = vi.fn<PromiseStop>(async (input): Promise<never> => {
           throw removalRefused(
             new Error(`docker ${input.phase ?? "stop"} failed: Error response from daemon`),
           );
@@ -1859,7 +1857,7 @@ describe("an ended executor's removal is an owned transition (review 7 #5)", () 
           instance: runtimeInstance({ sourceKind: "capture" }),
           daemon: fakeCaptureDaemon(["unreachable"]).layer,
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async (input) => {
+        const stop = vi.fn<PromiseStop>(async (input) => {
           if (input.phase === "remove") {
             throw removalRefused(new Error("docker rm failed: Error response from daemon"));
           }
@@ -1894,7 +1892,7 @@ describe("an ended executor's removal is an owned transition (review 7 #5)", () 
           instance: runtimeInstance({ sourceKind: "capture" }),
           daemon: fakeCaptureDaemon(["unreachable"]).layer,
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(async (): Promise<never> => {
+        const stop = vi.fn<PromiseStop>(async (): Promise<never> => {
           throw new Error("docker stop: socket hang up");
         });
         expect(yield* Effect.flip(stopWith(ledger, harness, stop))).toMatchObject({
@@ -1973,17 +1971,19 @@ describe("processWorkspaceStopEffect · an issued removal with no recorded outco
 /** A runtime that keeps no remains (one `stop` call), with whatever it declares. */
 const adapterOf = (
   declared: Pick<RuntimeAdapter, "stopRequestBeforeDrain" | "reportsMissingAsLost">,
-  stop: RuntimeAdapter["stop"],
-  inspect: NonNullable<RuntimeAdapter["inspect"]>,
+  stop: PromiseStop,
+  inspect: PromiseInspect,
 ): RuntimeAdapter => ({
   // Addressed like a Docker executor (the fake daemon answers it), stopped in one call.
   id: "docker",
   supports: () => ({ supported: true }),
-  launch: async () => {
-    throw new Error("not used in stop tests");
-  },
-  stop,
-  inspect,
+  ...effectCalls({
+    launch: async () => {
+      throw new Error("not used in stop tests");
+    },
+    stop,
+    inspect,
+  }),
   ...declared,
 });
 const stoppedInOneCall = async () => ({
@@ -2071,7 +2071,7 @@ describe("processWorkspaceStopEffect · what a runtime declares to the shared st
           // Empty and never confirmed complete: kept.
           daemon: fakeCaptureDaemon([captureStatus({ pending: 0 })]).layer,
         });
-        const stop = vi.fn<RuntimeAdapter["stop"]>(stoppedInOneCall);
+        const stop = vi.fn<PromiseStop>(stoppedInOneCall);
         const adapter = adapterOf({ stopRequestBeforeDrain: true }, stop, async () => ({
           state: "running",
         }));
@@ -2095,7 +2095,7 @@ describe("processWorkspaceStopEffect · what a runtime declares to the shared st
         let clock = 1_000_000;
         const ledger = inMemoryCaptureDrainLedger({ now: () => clock });
         const stop = vi
-          .fn<RuntimeAdapter["stop"]>()
+          .fn<PromiseStop>()
           .mockImplementationOnce(async () => {
             throw removalPending(new Error("the provider is still deleting it"));
           })
@@ -2185,7 +2185,7 @@ describe("processWorkspaceStopEffect · what a runtime declares to the shared st
         if (seeded === undefined) throw new Error("missing drain row");
         seeded.entry = { ...seeded.entry, discardRequested: { atMs: 1, by: "user_1" } };
         const stop = vi
-          .fn<RuntimeAdapter["stop"]>()
+          .fn<PromiseStop>()
           .mockImplementationOnce(async () => {
             throw removalPending(new Error("the provider is still deleting it"));
           })
@@ -2212,7 +2212,7 @@ describe("processWorkspaceStopEffect · what a runtime declares to the shared st
           daemon: fakeCaptureDaemon(["unreachable"]).layer,
         });
         const ledger = inMemoryCaptureDrainLedger();
-        const stop = vi.fn<RuntimeAdapter["stop"]>(stoppedInOneCall);
+        const stop = vi.fn<PromiseStop>(stoppedInOneCall);
         const adapter = adapterOf(declared, stop, async () => ({ state: "missing" }));
         expect(yield* stopOf(harness, adapter, ledger)).toBe("stopped");
         // The runtime is still asked: it only cleans up what the executor held.

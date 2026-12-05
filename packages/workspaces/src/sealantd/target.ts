@@ -21,6 +21,7 @@ import type { RuntimeAdapterId } from "@sealant/validators";
 import { Duration, Effect, Redacted, Schema, Stream } from "effect";
 
 import {
+  type ConnectMaterialError,
   SealantRuntime,
   type SealantError,
   type SealantTarget,
@@ -54,7 +55,7 @@ export interface SealantTargetDerivationOptions {
   readonly boatConnectMaterial?: (
     runId: string,
     sandboxId: string,
-  ) => Promise<WebSocketConnectMaterial>;
+  ) => Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError>;
   /**
    * A Boat run whose row records no control endpoint still yields a target. For the worker's own
    * drains only: a launch that failed, or whose worker was lost, before its control URL was known
@@ -83,7 +84,9 @@ export interface SealantTargetDerivationOptions {
    * for one upgrade (`@sealant/workspaces` `MicrovmEndpointTokens.connectMaterial`). Without it
    * a microvm instance yields no target — the endpoint refuses connections with no token.
    */
-  readonly microvmConnectMaterial?: (microvmId: string) => () => Promise<WebSocketConnectMaterial>;
+  readonly microvmConnectMaterial?: (
+    microvmId: string,
+  ) => Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError>;
 }
 
 const UNIX_ENDPOINT_PREFIX = "unix://";
@@ -147,7 +150,7 @@ export const sealantTargetForRuntimeInstance = (
       return {
         kind: "websocket",
         url: recorded ? endpoint : BOAT_UNRECORDED_ENDPOINT,
-        prepare: () => connect(runId, sandboxId),
+        prepare: connect(runId, sandboxId),
       };
     }
     case "docker": {

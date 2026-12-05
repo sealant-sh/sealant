@@ -115,15 +115,16 @@ const measured = {
 describe("the worker's half of a proxy-backed launch", () => {
   it("mints one CA per run, keeps its key sealed, and gives a redelivered launch the same CA", async () => {
     const { repo, proxies } = memoryRepo(storedPolicy());
-    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher, run });
-    const first = await launch.prepare(measured);
-    const again = await egressProxyLaunch({
-      runId: "run-1",
-      workspaceId: "ws_1",
-      repo,
-      cipher,
-      run,
-    }).prepare(measured);
+    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher });
+    const first = await run(launch.prepare(measured));
+    const again = await run(
+      egressProxyLaunch({
+        runId: "run-1",
+        workspaceId: "ws_1",
+        repo,
+        cipher,
+      }).prepare(measured),
+    );
     expect(again.caCertPem).toBe(first.caCertPem);
     expect(new X509Certificate(first.caCertPem).ca).toBe(true);
     const stored = proxies.get("run-1");
@@ -137,9 +138,15 @@ describe("the worker's half of a proxy-backed launch", () => {
 
   it("records what the proxy confirmed", async () => {
     const { repo, proxies } = memoryRepo(storedPolicy());
-    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher, run });
-    await launch.prepare(measured);
-    await launch.confirmed?.({ policyHash: "sha256:pinned", revocationWatermark: 0, closed: 0 });
+    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher });
+    await run(launch.prepare(measured));
+    await run(
+      (launch.confirmed ?? (() => Effect.void))({
+        policyHash: "sha256:pinned",
+        revocationWatermark: 0,
+        closed: 0,
+      }),
+    );
     expect(proxies.get("run-1")).toMatchObject({
       confirmedPolicyHash: "sha256:pinned",
       confirmedRevocationWatermark: 0,
@@ -148,23 +155,30 @@ describe("the worker's half of a proxy-backed launch", () => {
 
   it("loads a host-vm workspace with no stored policy under the standard policy, with its own CA", async () => {
     const { repo } = memoryRepo(undefined);
-    const prepared = await egressProxyLaunch({
-      runId: "run-1",
-      workspaceId: "ws_1",
-      repo,
-      cipher,
-      run,
-      whenUnstored: "standard",
-    }).prepare(measured);
+    const prepared = await run(
+      egressProxyLaunch({
+        runId: "run-1",
+        workspaceId: "ws_1",
+        repo,
+        cipher,
+        whenUnstored: "standard",
+      }).prepare(measured),
+    );
     expect(prepared.document).toMatchObject({ mode: "standard", brokeredSecrets: [] });
     expect(prepared.document.executorCaCertPem).toBe(prepared.caCertPem);
   });
 
   it("confirms the policy revision the first policy was built from", async () => {
     const { repo, proxies } = memoryRepo(storedPolicy());
-    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher, run });
-    await launch.prepare(measured);
-    await launch.confirmed?.({ policyHash: "sha256:pinned", revocationWatermark: 0, closed: 0 });
+    const launch = egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher });
+    await run(launch.prepare(measured));
+    await run(
+      (launch.confirmed ?? (() => Effect.void))({
+        policyHash: "sha256:pinned",
+        revocationWatermark: 0,
+        closed: 0,
+      }),
+    );
     expect(proxies.get("run-1")?.confirmedPolicyRevision).toBe(3);
   });
 
@@ -178,16 +192,17 @@ describe("the worker's half of a proxy-backed launch", () => {
       },
     };
     const { repo, proxies } = memoryRepo(withMirror);
-    const prepared = await egressProxyLaunch({
-      runId: "run-1",
-      workspaceId: "ws_1",
-      repo,
-      cipher,
-      run,
-    }).prepare({
-      ...measured,
-      host: { ...measured.host, mirrorHosts: ["npm-mirror"], resourceHosts: ["sealres-db"] },
-    });
+    const prepared = await run(
+      egressProxyLaunch({
+        runId: "run-1",
+        workspaceId: "ws_1",
+        repo,
+        cipher,
+      }).prepare({
+        ...measured,
+        host: { ...measured.host, mirrorHosts: ["npm-mirror"], resourceHosts: ["sealres-db"] },
+      }),
+    );
     expect(prepared.document.allowMirrors).toEqual([
       { name: "npm", host: "npm-mirror", port: 4873 },
     ]);
@@ -200,8 +215,8 @@ describe("the worker's half of a proxy-backed launch", () => {
   it("refuses to load a proxy for a workspace with no stored policy", async () => {
     const { repo } = memoryRepo(undefined);
     await expect(
-      egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher, run }).prepare(
-        measured,
+      run(
+        egressProxyLaunch({ runId: "run-1", workspaceId: "ws_1", repo, cipher }).prepare(measured),
       ),
     ).rejects.toThrow(/no stored network policy/);
   });

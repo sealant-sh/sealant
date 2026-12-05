@@ -40,6 +40,7 @@ import {
 } from "./dotfiles-e2e-fixture.js";
 import { hostDirectoryLaunchMaterialStager } from "./launch-material.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+import { promisedAdapter, type PromisedAdapter } from "./runtime-adapter.fixture.js";
 import { parseRuntimeAdapterLaunchInput } from "./runtime-adapter.js";
 
 const E2E_ENABLED = process.env["SEALANT_DOTFILES_E2E"] === "1";
@@ -107,7 +108,7 @@ describe.skipIf(!E2E_ENABLED)(
     let workspaceDir: string | undefined;
     let contextDirectory: string | undefined;
     let imageReference: string | undefined;
-    let adapter: DockerRuntimeAdapter | undefined;
+    let adapter: PromisedAdapter<DockerRuntimeAdapter> | undefined;
     let launched: { readonly resourceId: string; readonly reference: string } | undefined;
 
     beforeAll(async () => {
@@ -133,13 +134,18 @@ describe.skipIf(!E2E_ENABLED)(
       });
 
       const staged = await hostDirectoryLaunchMaterialStager.stage({ spec: blueprint, runId });
-      adapter = new DockerRuntimeAdapter({
-        commandRunner: docker,
-        runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-        mountAllowedStoreRoots: storeRoot,
-        readinessTimeoutMs: 180_000,
-        containerNamePrefix: "sealant-dotfiles-e2e",
-      });
+      adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: docker,
+          runtimeCatalogLoader: async () => ({
+            defaultRuntime: "runc",
+            runtimes: new Set(["runc"]),
+          }),
+          mountAllowedStoreRoots: storeRoot,
+          readinessTimeoutMs: 180_000,
+          containerNamePrefix: "sealant-dotfiles-e2e",
+        }),
+      );
       const launchStarted = Date.now();
       launched = await adapter.launch(
         parseRuntimeAdapterLaunchInput({

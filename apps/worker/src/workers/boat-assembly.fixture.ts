@@ -19,6 +19,16 @@ import type { BoatAssemblyInput } from "./boat/shared.js";
 import { BoatWalletResolver, type BoatWalletResolverService } from "./boat/wallets/service.js";
 
 /** Each piece of the worker's Boat, as a test calls it. */
+/**
+ * An assembled owner's effect, awaited by a test's async body; a call on an owner this worker
+ * lacks (`?.`) gives `undefined`.
+ */
+export function settled<A, E>(effect: Effect.Effect<A, E>): Promise<A>;
+export function settled<A, E>(effect: Effect.Effect<A, E> | undefined): Promise<A | undefined>;
+export function settled<A, E>(effect: Effect.Effect<A, E> | undefined): Promise<A | undefined> {
+  return effect === undefined ? Promise.resolve(undefined) : Effect.runPromise(effect);
+}
+
 export interface AssembledBoatPieces {
   readonly launching: BoatLaunchingService;
   readonly runs: BoatRunSweepsService;

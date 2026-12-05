@@ -16,10 +16,10 @@ import {
 } from "@sealant/validators";
 import { Effect, Redacted, Schema } from "effect";
 
-import type { EffectRunner } from "../effect-runner.js";
 import type { EgressProxyLaunch } from "../runtime/egress-proxy-orchestrator.js";
 import { brokeredPlaceholderEnv } from "../runtime/egress-proxy-policy.js";
 import { EgressProxyStoreError, storedProxyPolicyDocument } from "../runtime/egress-proxy-store.js";
+import { EgressProxyLaunchError } from "../runtime/egress-proxy-types.js";
 import { generateExecutorCa } from "../runtime/executor-ca.js";
 
 /**
@@ -68,6 +68,10 @@ export const withBrokeredPlaceholders = (
 
 export { needsEgressProxy };
 
+/** A store, cipher or policy failure of the worker's half, as the launch's failure. */
+const launchFailure = (cause: { readonly message: string }) =>
+  new EgressProxyLaunchError({ message: cause.message, cause });
+
 export const egressProxyLaunch = (input: {
   readonly runId: string;
   readonly workspaceId: string;
@@ -80,80 +84,76 @@ export const egressProxyLaunch = (input: {
    * (every host-vm workspace) gets the standard policy and its CA.
    */
   readonly whenUnstored?: "refuse" | "standard";
-  /** Runs the store's effects on the launching job's services and observers. */
-  readonly run: EffectRunner;
 }): EgressProxyLaunch => {
-  const { runId, workspaceId, repo, cipher, run } = input;
+  const { runId, workspaceId, repo, cipher } = input;
   const whenUnstored = input.whenUnstored ?? "refuse";
   /** The stored policy revision the first policy was built from, for its confirmation. */
   let preparedRevision: number | undefined;
   return {
     prepare: (measured) =>
-      run(
-        Effect.gen(function* () {
-          let proxy = yield* repo.getProxy(runId);
-          if (proxy === undefined) {
-            const ca = generateExecutorCa({
-              executor: measured.proxyContainer.replace(/-proxy$/, ""),
-            });
-            const sealed = yield* cipher.encrypt(Redacted.value(ca.keyPem));
-            proxy = (yield* repo.ensureProxy({
-              runId,
-              workspaceId,
-              proxyContainer: measured.proxyContainer,
-              adminSocketPath: measured.adminSocketPath,
-              caCertPem: ca.certPem,
-              caKeySealed: sealed.sealed,
-              encryptionKeyId: sealed.keyId,
-              caNotAfter: ca.notAfter,
-            })).proxy;
-          }
-          const network = {
-            proxyIp: measured.proxyIp,
-            operatorAllowedPrivateCidrs: [...measured.host.operatorAllowedPrivateCidrs],
-            hostPublicIps: [...measured.host.hostPublicIps],
-            blockedCidrs: [...measured.host.blockedCidrs],
-            // Kept with the run, so every later push (the sweep's, the API's) grants the same
-            // operator mirrors and authorized resources the first one did.
-            mirrorHosts: [...(measured.host.mirrorHosts ?? [])],
-            resourceHosts: [...(measured.host.resourceHosts ?? [])],
-            ...(measured.host.telemetryHosts === undefined
-              ? {}
-              : { telemetryHosts: [...measured.host.telemetryHosts] }),
-          };
-          yield* repo.recordProxyNetwork(runId, network);
-          // The proxy's policy comes from storage only: without the stored row (its secrets'
-          // sealed values among it) the proxy would load less than the workspace asked for.
-          const policy = yield* repo.getPolicy(workspaceId);
-          if (policy === undefined && whenUnstored === "refuse") {
-            return yield* new EgressProxyStoreError({
-              message: `Workspace ${workspaceId} has no stored network policy for its egress proxy.`,
-            });
-          }
-          preparedRevision = policy?.policyRevision;
-          const document = yield* storedProxyPolicyDocument({
-            cipher,
-            proxy: { ...proxy, network },
-            policy,
-            revocations: yield* repo.listRevocations(workspaceId),
+      Effect.gen(function* () {
+        let proxy = yield* repo.getProxy(runId);
+        if (proxy === undefined) {
+          const ca = generateExecutorCa({
+            executor: measured.proxyContainer.replace(/-proxy$/, ""),
           });
-          if (document === undefined) {
-            return yield* new EgressProxyStoreError({
-              message: "The proxy's policy could not be built from storage.",
-            });
-          }
-          return { caCertPem: proxy.caCertPem, document };
-        }),
-      ),
+          const sealed = yield* cipher.encrypt(Redacted.value(ca.keyPem));
+          proxy = (yield* repo.ensureProxy({
+            runId,
+            workspaceId,
+            proxyContainer: measured.proxyContainer,
+            adminSocketPath: measured.adminSocketPath,
+            caCertPem: ca.certPem,
+            caKeySealed: sealed.sealed,
+            encryptionKeyId: sealed.keyId,
+            caNotAfter: ca.notAfter,
+          })).proxy;
+        }
+        const network = {
+          proxyIp: measured.proxyIp,
+          operatorAllowedPrivateCidrs: [...measured.host.operatorAllowedPrivateCidrs],
+          hostPublicIps: [...measured.host.hostPublicIps],
+          blockedCidrs: [...measured.host.blockedCidrs],
+          // Kept with the run, so every later push (the sweep's, the API's) grants the same
+          // operator mirrors and authorized resources the first one did.
+          mirrorHosts: [...(measured.host.mirrorHosts ?? [])],
+          resourceHosts: [...(measured.host.resourceHosts ?? [])],
+          ...(measured.host.telemetryHosts === undefined
+            ? {}
+            : { telemetryHosts: [...measured.host.telemetryHosts] }),
+        };
+        yield* repo.recordProxyNetwork(runId, network);
+        // The proxy's policy comes from storage only: without the stored row (its secrets'
+        // sealed values among it) the proxy would load less than the workspace asked for.
+        const policy = yield* repo.getPolicy(workspaceId);
+        if (policy === undefined && whenUnstored === "refuse") {
+          return yield* new EgressProxyStoreError({
+            message: `Workspace ${workspaceId} has no stored network policy for its egress proxy.`,
+          });
+        }
+        preparedRevision = policy?.policyRevision;
+        const document = yield* storedProxyPolicyDocument({
+          cipher,
+          proxy: { ...proxy, network },
+          policy,
+          revocations: yield* repo.listRevocations(workspaceId),
+        });
+        if (document === undefined) {
+          return yield* new EgressProxyStoreError({
+            message: "The proxy's policy could not be built from storage.",
+          });
+        }
+        return { caCertPem: proxy.caCertPem, document };
+      }).pipe(Effect.mapError(launchFailure)),
     confirmed: (applied) =>
-      run(
-        repo.confirmProxy({
+      repo
+        .confirmProxy({
           runId,
           policyHash: applied.policyHash,
           revocationWatermark: applied.revocationWatermark,
           // No stored policy (a standard host-vm run) is revision 0, as the sweep reads it.
           policyRevision: preparedRevision ?? 0,
-        }),
-      ),
+        })
+        .pipe(Effect.mapError(launchFailure)),
   };
 };

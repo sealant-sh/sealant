@@ -4,7 +4,7 @@
 # `sync` is the commit the models were last confirmed to describe. A pull request that changes a
 # covered path also changes the models or moves `sync` (CI's drift guard, `pnpm verify formal`).
 # Move it only after reading every covered hunk since it against the models.
-sync d427780b4ea775dacdcaba24187a9ca8fff50463
+sync 1840c7ed0d66cc6fe89f0f21887b293de91e725d
 
 path packages/workspaces/src/runtime/boat/vm/shared.ts
 path packages/workspaces/src/runtime/boat/vm/create/layer.ts

@@ -31,6 +31,7 @@ import { NIX_PROFILE, imagePersonLayoutSupport } from "../buildkit/person-layout
 import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { createLiveKubernetesApi, type KubernetesApi } from "../runtime/kubernetes/api.js";
 import { kubernetesRuntimeConfigSchema } from "../runtime/kubernetes/config.js";
+import { promisedAdapter, type PromisedAdapter } from "../runtime/runtime-adapter.fixture.js";
 import type { PublishedImage, RuntimeAdapterLaunchInput } from "../runtime/runtime-adapter.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import {
@@ -469,7 +470,7 @@ const startChannelContainer = async (): Promise<ChannelContainer> => {
 
 describe.skipIf(!E2E_ENABLED)("Kubernetes per-person layout (runc)", () => {
   let api: KubernetesApi;
-  let adapter: KubernetesRuntimeAdapter;
+  let adapter: PromisedAdapter<KubernetesRuntimeAdapter>;
   let channel: ChannelContainer | undefined;
   let registryForward: RegistryForward | undefined;
   let publishedImage: PublishedImage;
@@ -648,26 +649,28 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes per-person layout (runc)", () => {
     });
     registryForward = await startRegistryForward();
     api = createLiveKubernetesApi({ namespace: NAMESPACE, kubeconfigPath });
-    adapter = new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config: Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
-        namespace: NAMESPACE,
-        volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
-        resources: {
-          requests: { cpu: "250m", memory: "512Mi" },
-          limits: { cpu: "2", memory: "2Gi" },
-        },
-        certManagerIssuer: { name: "sealant-internal" },
-        nodeSelector: { "sealant.sh/e2e-role": "workspace" },
-        topologySpread: false,
-        readinessTimeoutMs: 10 * 60_000,
-        docker: { enabled: true, graphSize: "4Gi" },
-        ...(kubeconfigPath === undefined ? {} : { kubeconfigPath }),
+    adapter = promisedAdapter(
+      new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config: Schema.decodeUnknownSync(kubernetesRuntimeConfigSchema)({
+          namespace: NAMESPACE,
+          volumeMappings: [{ logicalRoot: "/var/lib/mend/store", claimName: "mend-store" }],
+          resources: {
+            requests: { cpu: "250m", memory: "512Mi" },
+            limits: { cpu: "2", memory: "2Gi" },
+          },
+          certManagerIssuer: { name: "sealant-internal" },
+          nodeSelector: { "sealant.sh/e2e-role": "workspace" },
+          topologySpread: false,
+          readinessTimeoutMs: 10 * 60_000,
+          docker: { enabled: true, graphSize: "4Gi" },
+          ...(kubeconfigPath === undefined ? {} : { kubeconfigPath }),
+        }),
+        api,
+        clientTls,
+        controlChannel: forwardedControlChannel,
       }),
-      api,
-      clientTls,
-      controlChannel: forwardedControlChannel,
-    });
+    );
   }, 5 * 60_000);
 
   afterAll(async () => {

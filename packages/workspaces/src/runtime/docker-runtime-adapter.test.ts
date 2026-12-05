@@ -2,7 +2,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { Deferred, Effect, Fiber } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { cidr, cidrContains } from "./cidr.js";
@@ -14,6 +14,12 @@ import {
   type DockerCommandRunner,
 } from "./docker-runtime-adapter.js";
 import { LaunchRetainedError } from "./launch-retention.js";
+import {
+  effectHooks,
+  effectNetworkHooks,
+  effectSubnets,
+  promisedAdapter,
+} from "./runtime-adapter.fixture.js";
 import {
   isRemovalRefusal,
   parseRuntimeAdapterLaunchInput,
@@ -212,12 +218,14 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -270,15 +278,17 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      workspaceNetwork: "mend_default",
-      registryMirrors: ["http://docker-mirror:5000"],
-      registryMirrorContainer: "mend-docker-mirror",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        workspaceNetwork: "mend_default",
+        registryMirrors: ["http://docker-mirror:5000"],
+        registryMirrorContainer: "mend-docker-mirror",
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -329,13 +339,15 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      memory: { workspace: { kind: "auto" }, service: { kind: "auto" } },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        memory: { workspace: { kind: "auto" }, service: { kind: "auto" } },
+      }),
+    );
     const input = createLaunchInput({
       tooling: { packages: [], services: { docker: { enabled: true } } },
     });
@@ -369,12 +381,14 @@ describe("DockerRuntimeAdapter", () => {
     >(async (_command, args) =>
       args[0] === "run" ? { stdout: "workspace-id\n", stderr: "" } : { stdout: "", stderr: "" },
     );
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      memory: { workspace: { kind: "none" }, service: { kind: "none" } },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        memory: { workspace: { kind: "none" }, service: { kind: "none" } },
+      }),
+    );
 
     await adapter.launch(createLaunchInput());
 
@@ -402,12 +416,14 @@ describe("DockerRuntimeAdapter", () => {
         : { stdout: "", stderr: "" };
     });
     const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      memory: { workspace: { kind: "auto" }, service: { kind: "auto" } },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        memory: { workspace: { kind: "auto" }, service: { kind: "auto" } },
+      }),
+    );
 
     await adapter.launch(createLaunchInput());
     await adapter.launch(createLaunchInput());
@@ -421,19 +437,21 @@ describe("DockerRuntimeAdapter", () => {
   });
 
   it("refuses a workspace network name Docker would not accept", () => {
-    expect(
-      () =>
+    expect(() =>
+      promisedAdapter(
         new DockerRuntimeAdapter({
           runtimeCatalogLoader: createRuntimeCatalogLoader(),
           workspaceNetwork: "mend default; rm -rf /",
         }),
+      ),
     ).toThrow(/SEALANT_DOCKER_WORKSPACE_NETWORK/);
-    expect(
-      () =>
+    expect(() =>
+      promisedAdapter(
         new DockerRuntimeAdapter({
           runtimeCatalogLoader: createRuntimeCatalogLoader(),
           workspaceNetwork: "mend_default",
         }),
+      ),
     ).not.toThrow();
   });
 
@@ -457,12 +475,14 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -489,7 +509,7 @@ describe("DockerRuntimeAdapter", () => {
   it("supports SSH-enabled blueprints without any key material configured", () => {
     // The gateway reaches workspaces over the daemon control socket; client keys are authorized
     // against the control plane, so the adapter needs no authorized-keys source.
-    const adapter = new DockerRuntimeAdapter();
+    const adapter = promisedAdapter(new DockerRuntimeAdapter());
     const support = adapter.supports({
       blueprint: createBlueprint({
         access: {
@@ -520,11 +540,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.launch(
       createLaunchInput({
@@ -600,12 +622,14 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      mountAllowedStoreRoots: "/srv/store:/home/me/.mend/store",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        mountAllowedStoreRoots: "/srv/store:/home/me/.mend/store",
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -636,12 +660,14 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      mountAllowedStoreRoots: "/srv/store",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        mountAllowedStoreRoots: "/srv/store",
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -683,12 +709,14 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      mountAllowedStoreRoots: "/srv/store",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        mountAllowedStoreRoots: "/srv/store",
+      }),
+    );
     await adapter.launch({
       ...createLaunchInput({
         sources: {
@@ -752,11 +780,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     await adapter.launch({
       ...createLaunchInput({
         sources: {
@@ -803,11 +833,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     await adapter.launch({
       ...createLaunchInput({
         sources: {
@@ -839,11 +871,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(createLaunchInput({ sources: { workspace: { ref: undefined } } }));
 
@@ -875,11 +909,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      readinessTimeoutMs: 5_000,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 5_000,
+      }),
+    );
 
     const result = await adapter.launch(createLaunchInput());
 
@@ -918,24 +954,16 @@ describe("DockerRuntimeAdapter", () => {
       readinessTimeoutMs: 120_000,
     });
 
-    let launching: Promise<unknown> | undefined;
-    await Effect.runPromise(
+    const exit = await Effect.runPromise(
       Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(
-          Effect.tryPromise({
-            try: (signal) => {
-              launching = adapter.launch(createLaunchInput(), { signal });
-              return launching;
-            },
-            catch: (cause) => cause,
-          }),
-        );
+        const fiber = yield* Effect.forkChild(adapter.launch(createLaunchInput()));
         yield* Deferred.await(probing);
         yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
       }),
     );
 
-    await expect(launching).rejects.toThrow(/readiness wait was abandoned/);
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     const probes = commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec").length;
     // The launch's readiness poll is every 250 ms: the wait ended within a probe or two.
     expect(probes).toBeLessThanOrEqual(2);
@@ -960,24 +988,16 @@ describe("DockerRuntimeAdapter", () => {
       runtimeCatalogLoader: createRuntimeCatalogLoader(),
     });
 
-    let stopping: Promise<unknown> | undefined;
-    await Effect.runPromise(
+    const exit = await Effect.runPromise(
       Effect.gen(function* () {
-        const fiber = yield* Effect.forkChild(
-          Effect.tryPromise({
-            try: (signal) => {
-              stopping = adapter.stop({ resourceId: "container-id-stuck" }, { signal });
-              return stopping;
-            },
-            catch: (cause) => cause,
-          }),
-        );
+        const fiber = yield* Effect.forkChild(adapter.stop({ resourceId: "container-id-stuck" }));
         yield* Deferred.await(asked);
         yield* Fiber.interrupt(fiber);
+        return yield* Fiber.await(fiber);
       }),
     );
 
-    await expect(stopping).rejects.toThrow();
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     // Every command the stop's helpers started was given up with it: none is left running.
     expect(signals.length).toBeGreaterThan(0);
     expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
@@ -1025,11 +1045,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      readinessTimeoutMs: 150,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 150,
+      }),
+    );
 
     await expect(adapter.launch(createLaunchInput())).rejects.toThrow(
       /control socket did not become ready/,
@@ -1055,10 +1077,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1087,10 +1111,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-xyz" }),
@@ -1117,20 +1143,22 @@ describe("DockerRuntimeAdapter", () => {
       };
     });
     const events: Array<string> = [];
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      executorNetworks: {
-        launched: async ({ runId, executor }) => {
-          events.push(`launched ${runId ?? "?"} ${executor}`);
-          throw new Error("the reach network could not be created");
-        },
-        removed: async (executor) => {
-          events.push(`removed ${executor}`);
-          throw new Error("the reach network could not be removed");
-        },
-      },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        executorNetworks: effectNetworkHooks({
+          launched: async ({ runId, executor }) => {
+            events.push(`launched ${runId ?? "?"} ${executor}`);
+            throw new Error("the reach network could not be created");
+          },
+          removed: async (executor) => {
+            events.push(`removed ${executor}`);
+            throw new Error("the reach network could not be removed");
+          },
+        }),
+      }),
+    );
 
     const launched = await adapter.launch(
       parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-xyz" }),
@@ -1173,10 +1201,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.launch(
       parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "abc" }),
@@ -1209,10 +1239,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(["runc", "runsc"]),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(["runc", "runsc"]),
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -1238,10 +1270,12 @@ describe("DockerRuntimeAdapter", () => {
   });
 
   it("fails when runsc is requested but not configured on the Docker host", async () => {
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: vi.fn(async () => ({ stdout: "", stderr: "" })),
-      runtimeCatalogLoader: createRuntimeCatalogLoader(["runc"]),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: vi.fn(async () => ({ stdout: "", stderr: "" })),
+        runtimeCatalogLoader: createRuntimeCatalogLoader(["runc"]),
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -1263,10 +1297,12 @@ describe("DockerRuntimeAdapter", () => {
 
   it("refuses a gVisor workspace that has not opted in to the cloud metadata address", async () => {
     const commandRunner = vi.fn(async () => ({ stdout: "", stderr: "" }));
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(["runc", "runsc"]),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(["runc", "runsc"]),
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -1292,10 +1328,12 @@ describe("DockerRuntimeAdapter", () => {
         ? { stdout: "container-id-open\n", stderr: "" }
         : { stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n', stderr: "" },
     );
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       createLaunchInput({
@@ -1327,10 +1365,12 @@ describe("DockerRuntimeAdapter", () => {
         ? { stdout: "container-id-guarded\n", stderr: "" }
         : { stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n', stderr: "" },
     );
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(createLaunchInput());
 
@@ -1352,10 +1392,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const failure = await adapter.launch(createLaunchInput()).then(
       () => "launched",
@@ -1374,11 +1416,13 @@ describe("DockerRuntimeAdapter", () => {
         if (args[0] === "pull" && pullFails) throw new Error("pull access denied");
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        networkGuardImage: "mirror.local/busybox:1.37",
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          networkGuardImage: "mirror.local/busybox:1.37",
+        }),
+      );
       const outcome = await adapter.prepareNetworkGuard().then(
         (ready) => ready,
         (error: unknown) => (error instanceof Error ? error.message : String(error)),
@@ -1410,10 +1454,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const failure = await adapter.launch(createLaunchInput()).then(
       () => "launched",
@@ -1453,11 +1499,13 @@ describe("DockerRuntimeAdapter", () => {
       };
     });
 
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     try {
       await adapter.launch(
@@ -1497,11 +1545,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1542,11 +1592,13 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(adapter.launch(createLaunchInput())).rejects.toThrow(
       "exited immediately (status: exited, exitCode: 127, error: exec failed)",
@@ -1577,11 +1629,13 @@ describe("DockerRuntimeAdapter", () => {
       };
     });
 
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.launch(
       createLaunchInput({
@@ -1636,15 +1690,17 @@ describe("DockerRuntimeAdapter", () => {
       };
     });
 
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      controlSocketHostDir: socketHostDir,
-      // This test exercises endpoint resolution, not readiness; no real daemon binds the bind-mounted
-      // socket, so skip the control-socket probe (covered by dedicated probe tests).
-      verifyRunning: false,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        controlSocketHostDir: socketHostDir,
+        // This test exercises endpoint resolution, not readiness; no real daemon binds the bind-mounted
+        // socket, so skip the control-socket probe (covered by dedicated probe tests).
+        verifyRunning: false,
+      }),
+    );
 
     try {
       const result = await adapter.launch(
@@ -1689,10 +1745,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1724,10 +1782,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1770,10 +1830,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1816,10 +1878,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1857,10 +1921,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -1912,10 +1978,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -1962,10 +2030,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     const onReady = vi.fn(async () => undefined);
 
     const failure = await adapter
@@ -1988,7 +2058,7 @@ describe("DockerRuntimeAdapter", () => {
             },
           ],
         }),
-        { onReady },
+        effectHooks({ onReady }),
       )
       .then(
         () => undefined,
@@ -2040,10 +2110,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const failure = await adapter.launch(captureLaunchInput()).then(
       () => undefined,
@@ -2074,15 +2146,17 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      readinessTimeoutMs: 50,
-      autoRemove: true,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 50,
+        autoRemove: true,
+      }),
+    );
     const onStarted = vi.fn(async () => undefined);
 
-    const failure = await adapter.launch(captureLaunchInput(), { onStarted }).then(
+    const failure = await adapter.launch(captureLaunchInput(), effectHooks({ onStarted })).then(
       () => undefined,
       (error: unknown) => error,
     );
@@ -2114,11 +2188,13 @@ describe("DockerRuntimeAdapter", () => {
         if (args[0] === "network") throw new Error("Error: No such network");
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        verifyRunning: false,
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          verifyRunning: false,
+        }),
+      );
 
       await expect(
         adapter.recover({ resourceId: "kept-id", reference: "sealant-kept" }),
@@ -2189,10 +2265,12 @@ describe("DockerRuntimeAdapter", () => {
         }
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       const outcome = await adapter
         .recover({ resourceId: "exited-id", reference: "sealant-x" })
         .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
@@ -2255,10 +2333,12 @@ describe("DockerRuntimeAdapter", () => {
         if (args[0] === "network") throw new Error("Error: No such network");
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       return adapter
         .recover({ resourceId: "exited-id", reference: "sealant-x" })
         .catch((error: unknown) => (error instanceof Error ? error.message : String(error)));
@@ -2306,10 +2386,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       throw new Error(`unexpected docker ${args.join(" ")}`);
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     expect(await adapter.recover({ resourceId: "exited-id", reference: "sealant-x" })).toEqual({
       outcome: "restarted",
@@ -2344,10 +2426,12 @@ describe("DockerRuntimeAdapter", () => {
         stderr: "",
       };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(
       adapter.launch(
@@ -2395,11 +2479,13 @@ describe("DockerRuntimeAdapter", () => {
       };
     });
 
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      containerNamePrefix: "sealant-test",
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.launch(
       createLaunchInput({
@@ -2428,19 +2514,22 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.stop({
       resourceId: "container-id-123",
       reference: "sealant-run-abc",
     });
 
-    const removals = commandRunner.mock.calls.filter(
-      ([, args]) => args[0] === "rm" || (args[0] === "network" && args[1] === "rm"),
-    );
+    // Each command runs under the call's signal; the assertion is on what was run.
+    const removals = commandRunner.mock.calls
+      .filter(([, args]) => args[0] === "rm" || (args[0] === "network" && args[1] === "rm"))
+      .map(([command, args]) => [command, args]);
     expect(removals).toEqual([
       ["docker", ["rm", "-f", "-v", "container-id-123"]],
       ["docker", ["rm", "-f", "-v", "docker-service-id"]],
@@ -2471,10 +2560,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     // An exited container keeps its disk, sidecar and network: the worker stops in two phases.
     expect(adapter.keepsRemains).toBe(true);
 
@@ -2514,29 +2605,38 @@ describe("DockerRuntimeAdapter", () => {
   });
 
   it("refuses to report an end over a container still running, and reports not-found for one already gone", async () => {
-    const running = new DockerRuntimeAdapter({
-      commandRunner: async (_command, args) =>
-        args[0] === "inspect"
-          ? {
-              stdout: JSON.stringify({ Status: "running", Running: true, ExitCode: 0, Error: "" }),
-              stderr: "",
-            }
-          : { stdout: "", stderr: "" },
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const running = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: async (_command, args) =>
+          args[0] === "inspect"
+            ? {
+                stdout: JSON.stringify({
+                  Status: "running",
+                  Running: true,
+                  ExitCode: 0,
+                  Error: "",
+                }),
+                stderr: "",
+              }
+            : { stdout: "", stderr: "" },
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     await expect(running.stop({ resourceId: "container-id-123", phase: "end" })).rejects.toThrow(
       /still running/,
     );
 
-    const gone = new DockerRuntimeAdapter({
-      commandRunner: async (_command, args) => {
-        if (args[0] === "inspect" || args[0] === "kill" || args[0] === "stop") {
-          throw new Error("Error response from daemon: No such container: container-id-123");
-        }
-        return { stdout: "", stderr: "" };
-      },
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const gone = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: async (_command, args) => {
+          if (args[0] === "inspect" || args[0] === "kill" || args[0] === "stop") {
+            throw new Error("Error response from daemon: No such container: container-id-123");
+          }
+          return { stdout: "", stderr: "" };
+        },
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
     expect((await gone.stop({ resourceId: "container-id-123", phase: "end" })).outcome).toBe(
       "not-found",
     );
@@ -2545,14 +2645,16 @@ describe("DockerRuntimeAdapter", () => {
   it("marks an end the daemon refused over a running container as the runtime's refusal, and a lost reply as unknown", async () => {
     const running = JSON.stringify({ Status: "running", Running: true, ExitCode: 0, Error: "" });
     const endWith = async (killError: string) => {
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: async (_command, args) => {
-          if (args[0] === "inspect") return { stdout: running, stderr: "" };
-          if (args[0] === "stop" || args[0] === "kill") throw new Error(killError);
-          return { stdout: "", stderr: "" };
-        },
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: async (_command, args) => {
+            if (args[0] === "inspect") return { stdout: running, stderr: "" };
+            if (args[0] === "stop" || args[0] === "kill") throw new Error(killError);
+            return { stdout: "", stderr: "" };
+          },
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       return adapter.stop({ resourceId: "container-id-123", phase: "end" }).then(
         () => undefined,
         (error: unknown) => error,
@@ -2578,10 +2680,12 @@ describe("DockerRuntimeAdapter", () => {
     const removeWith = (
       runner: (args: Array<string>) => Promise<{ stdout: string; stderr: string }>,
     ) =>
-      new DockerRuntimeAdapter({
-        commandRunner: (_command, args) => runner(args),
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      }).stop({ resourceId: "container-id-123", reference: "sealant-run-abc", phase: "remove" });
+      promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: (_command, args) => runner(args),
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      ).stop({ resourceId: "container-id-123", reference: "sealant-run-abc", phase: "remove" });
 
     // The sidecar's `rm` fails and its state still reads: present.
     await expect(
@@ -2621,19 +2725,21 @@ describe("DockerRuntimeAdapter", () => {
 
   it("fails the removal when the network is still there, and passes one Docker no longer knows", async () => {
     const removeWith = (networkRmError: string) =>
-      new DockerRuntimeAdapter({
-        commandRunner: async (_command, args) => {
-          if (args[0] === "inspect" && args.includes("sealant-run-abc-docker")) {
-            return { stdout: "sidecar-id\tfalse\n", stderr: "" };
-          }
-          if (args[0] === "network" && args[1] === "inspect") {
-            return { stdout: "network-id\n", stderr: "" };
-          }
-          if (args[0] === "network" && args[1] === "rm") throw new Error(networkRmError);
-          return { stdout: "", stderr: "" };
-        },
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      }).stop({ resourceId: "container-id-123", reference: "sealant-run-abc", phase: "remove" });
+      promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: async (_command, args) => {
+            if (args[0] === "inspect" && args.includes("sealant-run-abc-docker")) {
+              return { stdout: "sidecar-id\tfalse\n", stderr: "" };
+            }
+            if (args[0] === "network" && args[1] === "inspect") {
+              return { stdout: "network-id\n", stderr: "" };
+            }
+            if (args[0] === "network" && args[1] === "rm") throw new Error(networkRmError);
+            return { stdout: "", stderr: "" };
+          },
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      ).stop({ resourceId: "container-id-123", reference: "sealant-run-abc", phase: "remove" });
 
     await expect(
       removeWith("Error response from daemon: error while removing network: has active endpoints"),
@@ -2656,10 +2762,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.stop({ resourceId: "container-id-123" });
     expect(calls.filter((args) => args[0] === "stop" || args[0] === "rm")).toEqual([
@@ -2668,11 +2776,13 @@ describe("DockerRuntimeAdapter", () => {
     ]);
 
     calls.length = 0;
-    await new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      stopGraceSeconds: 600,
-    }).stop({ resourceId: "container-id-123" });
+    await promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        stopGraceSeconds: 600,
+      }),
+    ).stop({ resourceId: "container-id-123" });
     expect(calls.find((args) => args[0] === "stop")).toEqual([
       "stop",
       "-t",
@@ -2703,11 +2813,13 @@ describe("DockerRuntimeAdapter", () => {
           ? { stdout: "container-id-grace\n", stderr: "" }
           : { stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n', stderr: "" },
       );
-      await new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        ...options,
-      }).launch(createLaunchInput(overrides));
+      await promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          ...options,
+        }),
+      ).launch(createLaunchInput(overrides));
       const run = commandRunner.mock.calls.find((call) => call[1][0] === "run")?.[1] ?? [];
       return {
         stopTimeout: run[run.indexOf("--stop-timeout") + 1],
@@ -2755,10 +2867,12 @@ describe("DockerRuntimeAdapter", () => {
         }
         return { stdout: "", stderr: "" };
       });
-      await new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      }).stop({ resourceId: "container-id-capture" });
+      await promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      ).stop({ resourceId: "container-id-capture" });
       return calls.find((args) => args[0] === "stop");
     };
 
@@ -2779,10 +2893,12 @@ describe("DockerRuntimeAdapter", () => {
         "Command failed: docker rm -f container-id-123\nError response from daemon: No such container: container-id-123",
       );
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.stop({ resourceId: "container-id-123" });
 
@@ -2800,10 +2916,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       throw new Error("Error: No such object: container-id-123");
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.stop({ resourceId: "container-id-123" });
 
@@ -2834,10 +2952,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     const result = await adapter.stop({ resourceId: "container-id-123", fence: true });
 
@@ -2861,10 +2981,12 @@ describe("DockerRuntimeAdapter", () => {
         }
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       return adapter.parkRetained({ resourceId: "container-1", reference: "sealant-run-1" });
     };
     const EXITED = '{"Status":"exited","Running":false,"ExitCode":75,"Error":""}\n';
@@ -2896,10 +3018,12 @@ describe("DockerRuntimeAdapter", () => {
         if (answer === "down") throw new Error("Cannot connect to the Docker daemon");
         return { stdout: "container-id-7\n", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       return adapter.locate({ runId: "run_7" });
     };
     await expect(locateWith("found")).resolves.toMatchObject({
@@ -2926,10 +3050,12 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await adapter.stop({ resourceId: "container-1", reference: "sealant-run-1", fence: true });
 
@@ -2954,12 +3080,14 @@ describe("DockerRuntimeAdapter", () => {
       }
       return { stdout: "", stderr: "" };
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      registryMirrors: ["http://docker-mirror:5000"],
-      registryMirrorContainer: "mend-docker-mirror",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        registryMirrors: ["http://docker-mirror:5000"],
+        registryMirrorContainer: "mend-docker-mirror",
+      }),
+    );
 
     await adapter.stop({ resourceId: "container-1", reference: "sealant-run-1", fence: true });
 
@@ -2971,12 +3099,13 @@ describe("DockerRuntimeAdapter", () => {
   });
 
   it("refuses a registry mirror container name Docker would not accept", () => {
-    expect(
-      () =>
+    expect(() =>
+      promisedAdapter(
         new DockerRuntimeAdapter({
           runtimeCatalogLoader: createRuntimeCatalogLoader(),
           registryMirrorContainer: "mirror; rm -rf /",
         }),
+      ),
     ).toThrow(/SEALANT_DOCKER_REGISTRY_MIRROR_CONTAINER/);
   });
 
@@ -2986,10 +3115,12 @@ describe("DockerRuntimeAdapter", () => {
     >(async () => {
       throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(adapter.stop({ resourceId: "container-id-123" })).rejects.toThrow(
       /Failed to remove workspace container/,
@@ -3014,10 +3145,12 @@ describe("DockerRuntimeAdapter", () => {
         }
         return { stdout: "", stderr: "" };
       });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        }),
+      );
       return adapter.stop({ resourceId: "container-id-123" }).then(
         () => "stopped",
         (error: unknown) => (isRemovalRefusal(error) ? "refused" : "unknown"),
@@ -3038,7 +3171,7 @@ describe("DockerRuntimeAdapter", () => {
 
 describe("cluster env references belt", () => {
   it("docker refuses runtime.envFrom / kubernetes.serviceAccountName", () => {
-    const adapter = new DockerRuntimeAdapter({});
+    const adapter = promisedAdapter(new DockerRuntimeAdapter({}));
     const blueprint = createBlueprint({
       runtime: { kubernetes: { serviceAccountName: "dev-sa" } },
     });
@@ -3096,10 +3229,12 @@ describe("DockerRuntimeAdapter runtime observation", () => {
       if (args[0] === "logs") return { stdout: "last words\n", stderr: "" };
       throw new Error(`unexpected docker ${args.join(" ")}`);
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(adapter.inspect({ resourceId: "c-running" })).resolves.toEqual({
       state: "running",
@@ -3116,19 +3251,23 @@ describe("DockerRuntimeAdapter runtime observation", () => {
     });
     await expect(adapter.inspect({ resourceId: "c-gone" })).resolves.toEqual({ state: "missing" });
     // Logs are read for the exited container only: the post-mortem before removal.
-    expect(commandRunner.mock.calls.filter(([, args]) => args[0] === "logs")).toEqual([
-      ["docker", ["logs", "--tail", "200", "c-exited"]],
-    ]);
+    expect(
+      commandRunner.mock.calls
+        .filter(([, args]) => args[0] === "logs")
+        .map(([command, args]) => [command, args]),
+    ).toEqual([["docker", ["logs", "--tail", "200", "c-exited"]]]);
   });
 
   it("surfaces a daemon failure from inspect instead of guessing a state", async () => {
     const commandRunner = vi.fn(async () => {
       throw new Error("Cannot connect to the Docker daemon at unix:///var/run/docker.sock");
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+      }),
+    );
 
     await expect(adapter.inspect({ resourceId: "c-1" })).rejects.toThrow(/Cannot connect/);
   });
@@ -3143,19 +3282,21 @@ describe("DockerRuntimeAdapter runtime observation", () => {
         killed: boolean;
       }
       const streams: FakeStream[] = [];
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: vi.fn(async () => ({ stdout: "", stderr: "" })),
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        eventStreamOpener: ({ args, onLine, onEnd }) => {
-          const stream: FakeStream = { args, onLine, onEnd, killed: false };
-          streams.push(stream);
-          return {
-            kill: () => {
-              stream.killed = true;
-            },
-          };
-        },
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: vi.fn(async () => ({ stdout: "", stderr: "" })),
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          eventStreamOpener: ({ args, onLine, onEnd }) => {
+            const stream: FakeStream = { args, onLine, onEnd, killed: false };
+            streams.push(stream);
+            return {
+              kill: () => {
+                stream.killed = true;
+              },
+            };
+          },
+        }),
+      );
       const onExit = vi.fn();
       const onError = vi.fn();
 
@@ -3228,7 +3369,7 @@ const subnetTable = () => {
   return {
     held,
     events,
-    subnets: {
+    subnets: effectSubnets({
       allocate: async ({ name, owner }: { name: string; owner: string }) => {
         const subnet = held.get(name) ?? `10.233.0.${String(16 * next++)}/28`;
         held.set(name, subnet);
@@ -3239,7 +3380,7 @@ const subnetTable = () => {
         held.delete(name);
         events.push(`release ${name}`);
       },
-    },
+    }),
   };
 };
 
@@ -3392,16 +3533,18 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
   it("launches each workspace on its own network from the pool, with its mirrors, and guards it", async () => {
     const table = subnetTable();
     const docker = egressDocker({ resolvConf: "# ExtServers: [192.168.1.1]\n" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: {
-        policy: egressPolicy("192.168.50.0/24"),
-        subnets: table.subnets,
-        mirrors: [{ container: "mend-npm-mirror", aliases: ["npm-mirror"] }],
-      },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: {
+          policy: egressPolicy("192.168.50.0/24"),
+          subnets: table.subnets,
+          mirrors: [{ container: "mend-npm-mirror", aliases: ["npm-mirror"] }],
+        },
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -3559,12 +3702,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     "creates the workspace and its Docker service answering their gateways' ARP on Docker $engine",
     async ({ engine, workspace, service }) => {
       const docker = egressDocker({ engine });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: docker.commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        verifyRunning: false,
-        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: docker.commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          verifyRunning: false,
+          egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+        }),
+      );
 
       await adapter.launch(
         parseRuntimeAdapterLaunchInput({
@@ -3595,21 +3740,23 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
 
   it("leaves reverse-path filtering alone without per-workspace egress", async () => {
     const calls: Array<ReadonlyArray<string>> = [];
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: async (_command, args) => {
-        calls.push([...args]);
-        if (args[0] === "run" && args.includes("--privileged")) {
-          return { stdout: "docker-service-id\n", stderr: "" };
-        }
-        if (args[0] === "run") return { stdout: "workspace-id\n", stderr: "" };
-        if (args[0] === "inspect" && args.at(-1)?.startsWith("sealant-run-1")) {
-          throw new Error("Error: No such object");
-        }
-        return { stdout: "", stderr: "" };
-      },
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: async (_command, args) => {
+          calls.push([...args]);
+          if (args[0] === "run" && args.includes("--privileged")) {
+            return { stdout: "docker-service-id\n", stderr: "" };
+          }
+          if (args[0] === "run") return { stdout: "workspace-id\n", stderr: "" };
+          if (args[0] === "inspect" && args.at(-1)?.startsWith("sealant-run-1")) {
+            throw new Error("Error: No such object");
+          }
+          return { stdout: "", stderr: "" };
+        },
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({
@@ -3633,12 +3780,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
       }),
       hostAddresses: "2: eth0    inet 203.0.113.7/24 scope global eth0\n",
     });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(undefined, "auto"), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(undefined, "auto"), subnets: subnetTable().subnets },
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" }),
@@ -3654,12 +3803,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
   it("fails the launch, and removes its network, when the guard cannot read the container's networks", async () => {
     const table = subnetTable();
     const docker = egressDocker({ inspectNetworks: "{}" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await expect(
       adapter.launch(parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" })),
@@ -3672,12 +3823,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
   it("removes the network and releases its subnet when the workspace never ran", async () => {
     const table = subnetTable();
     const docker = egressDocker({ workspaceRun: "fails" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await expect(
       adapter.launch(parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" })),
@@ -3690,11 +3843,13 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     const table = subnetTable();
     table.held.set("sealant-run-1-egress", "10.233.0.0/28");
     const docker = egressDocker({ networks: new Set(["sealant-run-1-egress"]) });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await adapter.stop({ resourceId: "workspace-id", reference: "sealant-run-1", fence: true });
 
@@ -3713,11 +3868,13 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     const table = subnetTable();
     table.held.set("sealant-run-1-egress", "10.233.0.0/28");
     const docker = egressDocker({ networkInspect: "unknown" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await expect(
       adapter.stop({ resourceId: "workspace-id", reference: "sealant-run-1", fence: true }),
@@ -3733,12 +3890,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
       stdout: '{"Status":"exited","Running":false,"ExitCode":75,"Error":""}\n',
       stderr: "",
     }));
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await expect(
       adapter.recover({ resourceId: "kept-id", reference: "sealant-run-1" }),
@@ -3765,12 +3924,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     for (const server of ["168.63.129.16", "169.254.169.254"]) {
       const table = subnetTable();
       const docker = egressDocker({ resolvConf: `# ExtServers: [${server}]\n` });
-      const adapter = new DockerRuntimeAdapter({
-        commandRunner: docker.commandRunner,
-        runtimeCatalogLoader: createRuntimeCatalogLoader(),
-        verifyRunning: false,
-        egress: { policy: egressPolicy(), subnets: table.subnets },
-      });
+      const adapter = promisedAdapter(
+        new DockerRuntimeAdapter({
+          commandRunner: docker.commandRunner,
+          runtimeCatalogLoader: createRuntimeCatalogLoader(),
+          verifyRunning: false,
+          egress: { policy: egressPolicy(), subnets: table.subnets },
+        }),
+      );
 
       await expect(
         adapter.launch(parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" })),
@@ -3783,12 +3944,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
 
   it("fails closed when Docker writes no ExtServers line to tell its DNS servers by", async () => {
     const docker = egressDocker({ resolvConf: "nameserver 127.0.0.11\n" });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      }),
+    );
 
     await expect(
       adapter.launch(parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" })),
@@ -3807,12 +3970,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
         docker.commandRunner.getMockImplementation() ?? (async () => ({ stdout: "", stderr: "" })),
       ),
     );
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      }),
+    );
 
     const failure = await adapter
       .launch(
@@ -3850,12 +4015,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
       stdout: '{"Status":"exited","Running":false,"ExitCode":75,"Error":""}\n',
       stderr: "",
     }));
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await adapter.recover({ resourceId: "kept-id", reference: "sealant-run-1" });
 
@@ -3871,12 +4038,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
 
   it("pulls an image the host does not have before reading its command for the gate", async () => {
     const docker = egressDocker({ imageMissing: true });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      }),
+    );
 
     await adapter.launch(
       parseRuntimeAdapterLaunchInput({ ...createLaunchInput(), runId: "run-1" }),
@@ -3896,24 +4065,26 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
     const extraEndpoints: Record<string, object> = {};
     const docker = egressDocker({ extraEndpoints });
     const order: string[] = [];
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-      executorNetworks: {
-        launched: async () => {
-          await new Promise((resolve) => setTimeout(resolve, 20));
-          extraEndpoints["sealant-run-1-reach"] = {
-            IPAddress: "10.231.0.2",
-            IPPrefixLen: 27,
-            Gateway: "10.231.0.1",
-          };
-          order.push("reach attached");
-        },
-        removed: async () => undefined,
-      },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+        executorNetworks: effectNetworkHooks({
+          launched: async () => {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            extraEndpoints["sealant-run-1-reach"] = {
+              IPAddress: "10.231.0.2",
+              IPPrefixLen: 27,
+              Gateway: "10.231.0.1",
+            };
+            order.push("reach attached");
+          },
+          removed: async () => undefined,
+        }),
+      }),
+    );
     docker.commandRunner.mockImplementation(
       ((original) => async (command: string, args: Array<string>) => {
         if (args.includes("NET_ADMIN")) order.push(`guard ${flag(args, "--network") ?? ""}`);
@@ -3935,12 +4106,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
 
   it("fails a launch at once with the guard's own error, not after the readiness timeout", async () => {
     const docker = egressDocker({ guardFails: true, socketNeverReady: true });
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      readinessTimeoutMs: 60_000,
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 60_000,
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      }),
+    );
 
     const started = Date.now();
     await expect(
@@ -3977,12 +4150,14 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
         docker.commandRunner.getMockImplementation() ?? (async () => ({ stdout: "", stderr: "" })),
       ),
     );
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: docker.commandRunner,
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      verifyRunning: false,
-      egress: { policy: egressPolicy(), subnets: table.subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: docker.commandRunner,
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        verifyRunning: false,
+        egress: { policy: egressPolicy(), subnets: table.subnets },
+      }),
+    );
 
     await expect(
       adapter.recover({ resourceId: "kept-id", reference: "sealant-run-1" }),
@@ -3992,18 +4167,21 @@ describe("DockerRuntimeAdapter with per-workspace egress", () => {
   });
 
   it("refuses a shared workspace network beside it, and gVisor", () => {
-    expect(
-      () =>
+    expect(() =>
+      promisedAdapter(
         new DockerRuntimeAdapter({
           runtimeCatalogLoader: createRuntimeCatalogLoader(),
           workspaceNetwork: "mend_default",
           egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
         }),
+      ),
     ).toThrow(/cannot both be set/);
-    const adapter = new DockerRuntimeAdapter({
-      runtimeCatalogLoader: createRuntimeCatalogLoader(),
-      egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        egress: { policy: egressPolicy(), subnets: subnetTable().subnets },
+      }),
+    );
     expect(
       adapter.supports({
         blueprint: createBlueprint({

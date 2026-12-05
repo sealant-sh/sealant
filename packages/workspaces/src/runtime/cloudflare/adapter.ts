@@ -1,4 +1,4 @@
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 
 /**
  * Cloudflare runtime adapter: `supports` / `launch` / `stop` against the bridge Worker's
@@ -21,6 +21,13 @@ import {
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "../runtime-adapter.js";
+import {
+  adapterFail,
+  adapterSync,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "../runtime-call.js";
 import {
   BRIDGE_CONTRACT_VERSION,
   bridgeErrorResponseSchema,
@@ -140,138 +147,175 @@ export class CloudflareRuntimeAdapter implements RuntimeAdapter {
     return supportForCloudflare(input);
   }
 
-  async launch(input: RuntimeAdapterLaunchInput): Promise<RuntimeAdapterLaunchResult> {
-    const parsed = parseRuntimeAdapterLaunchInput(input);
-    if (parsed.runId === undefined) {
-      throw new Error(
-        "The cloudflare adapter needs launch.runId: the bridge keys sandbox identity on the run so a redelivered launch adopts instead of duplicating.",
-      );
-    }
-    const source = parsed.blueprint.sources.workspace;
-    if (source.kind !== "git" && source.kind !== "capture") {
-      // supports() already rejected mount sources; this guards direct launch calls.
-      throw new Error("The cloudflare adapter can only launch git or capture workspace sources.");
-    }
-    if (source.kind === "capture" && source.transport !== undefined) {
-      // A sandbox reaches the channel across the Internet: there is no private network to state,
-      // and the bridge contract carries no CA bundle.
-      throw new Error(
-        "The cloudflare adapter dials the capture channel over https with the public roots; source.transport is not supported.",
-      );
-    }
-    if (parsed.workspaceCloneAuth?.type === "file-ref") {
-      throw new Error(
-        "file-ref clone auth names a key file on the worker host; the cloudflare bridge only takes http-token auth.",
-      );
-    }
+  readonly launch = (
+    input: RuntimeAdapterLaunchInput,
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    const bridge = this.#bridge;
+    const id = this.id;
+    return Effect.gen(function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterLaunchInput(input));
+      if (parsed.runId === undefined) {
+        return yield* adapterFail(
+          "The cloudflare adapter needs launch.runId: the bridge keys sandbox identity on the run so a redelivered launch adopts instead of duplicating.",
+        );
+      }
+      const source = parsed.blueprint.sources.workspace;
+      if (source.kind !== "git" && source.kind !== "capture") {
+        // supports() already rejected mount sources; this guards direct launch calls.
+        return yield* adapterFail(
+          "The cloudflare adapter can only launch git or capture workspace sources.",
+        );
+      }
+      if (source.kind === "capture" && source.transport !== undefined) {
+        // A sandbox reaches the channel across the Internet: there is no private network to state,
+        // and the bridge contract carries no CA bundle.
+        return yield* adapterFail(
+          "The cloudflare adapter dials the capture channel over https with the public roots; source.transport is not supported.",
+        );
+      }
+      if (parsed.workspaceCloneAuth?.type === "file-ref") {
+        return yield* adapterFail(
+          "file-ref clone auth names a key file on the worker host; the cloudflare bridge only takes http-token auth.",
+        );
+      }
 
-    const request: BridgeLaunchRequestInput = {
-      version: BRIDGE_CONTRACT_VERSION,
-      runId: parsed.runId,
-      ...(parsed.workspaceId === undefined ? {} : { workspaceId: parsed.workspaceId }),
-      ...(parsed.principalId === undefined ? {} : { principalId: parsed.principalId }),
-      source:
-        source.kind === "capture"
-          ? // The token is already in `secretEnv` (sealed by the control plane as
-            // SEALANT_CAPTURE_TOKEN); only the channel facts travel here.
-            {
-              kind: "capture",
-              endpoint: source.endpoint,
-              ...(source.worktreeId === undefined ? {} : { worktreeId: source.worktreeId }),
-              ...(source.harnessHome === undefined ? {} : { harnessHome: source.harnessHome }),
-            }
-          : // No `kind` on the wire for git: the contract defaults it, and a bridge deployed
-            // before the capture source (a strict v1 parser) keeps accepting this payload.
-            {
-              url: source.url,
-              ...(source.ref === undefined ? {} : { ref: source.ref }),
-              ...(parsed.workspaceCloneAuth?.type === "http-token"
-                ? {
-                    auth: {
-                      username: parsed.workspaceCloneAuth.username,
-                      token: parsed.workspaceCloneAuth.token,
-                    },
-                  }
-                : {}),
-            },
-      image: parsed.publication.image,
-      // Later wins, matching the docker adapter's -e ordering: blueprint env, then
-      // worker-resolved platform env (must not be shadowed), then credential env.
-      env: {
-        ...Object.fromEntries(
-          Object.entries(parsed.blueprint.runtime.env).filter(
-            ([key]) => !CAPTURE_SOURCE_ONLY_ENV.has(key),
+      const request: BridgeLaunchRequestInput = {
+        version: BRIDGE_CONTRACT_VERSION,
+        runId: parsed.runId,
+        ...(parsed.workspaceId === undefined ? {} : { workspaceId: parsed.workspaceId }),
+        ...(parsed.principalId === undefined ? {} : { principalId: parsed.principalId }),
+        source:
+          source.kind === "capture"
+            ? // The token is already in `secretEnv` (sealed by the control plane as
+              // SEALANT_CAPTURE_TOKEN); only the channel facts travel here.
+              {
+                kind: "capture",
+                endpoint: source.endpoint,
+                ...(source.worktreeId === undefined ? {} : { worktreeId: source.worktreeId }),
+                ...(source.harnessHome === undefined ? {} : { harnessHome: source.harnessHome }),
+              }
+            : // No `kind` on the wire for git: the contract defaults it, and a bridge deployed
+              // before the capture source (a strict v1 parser) keeps accepting this payload.
+              {
+                url: source.url,
+                ...(source.ref === undefined ? {} : { ref: source.ref }),
+                ...(parsed.workspaceCloneAuth?.type === "http-token"
+                  ? {
+                      auth: {
+                        username: parsed.workspaceCloneAuth.username,
+                        token: parsed.workspaceCloneAuth.token,
+                      },
+                    }
+                  : {}),
+              },
+        image: parsed.publication.image,
+        // Later wins, matching the docker adapter's -e ordering: blueprint env, then
+        // worker-resolved platform env (must not be shadowed), then credential env.
+        env: {
+          ...Object.fromEntries(
+            Object.entries(parsed.blueprint.runtime.env).filter(
+              ([key]) => !CAPTURE_SOURCE_ONLY_ENV.has(key),
+            ),
           ),
-        ),
-        ...parsed.platformEnv,
-        ...parsed.credentialEnv,
-        // Last, so nothing overrides it: always empty here (Cloudflare refuses a map), which
-        // overrides an image `ENV` of the same name.
-        ...Object.fromEntries(captureOwnerMapEnv(parsed.blueprint.sources.workspace)),
-      },
-      ...(parsed.secretEnv === undefined || Object.keys(parsed.secretEnv).length === 0
-        ? {}
-        : { secretEnv: parsed.secretEnv }),
-      ...(parsed.credentialFiles === undefined || parsed.credentialFiles.length === 0
-        ? {}
-        : { credentialFiles: parsed.credentialFiles }),
-      ...(await inlineDotfiles(parsed.dotfilesArchiveDir)),
-    };
+          ...parsed.platformEnv,
+          ...parsed.credentialEnv,
+          // Last, so nothing overrides it: always empty here (Cloudflare refuses a map), which
+          // overrides an image `ENV` of the same name.
+          ...Object.fromEntries(captureOwnerMapEnv(parsed.blueprint.sources.workspace)),
+        },
+        ...(parsed.secretEnv === undefined || Object.keys(parsed.secretEnv).length === 0
+          ? {}
+          : { secretEnv: parsed.secretEnv }),
+        ...(parsed.credentialFiles === undefined || parsed.credentialFiles.length === 0
+          ? {}
+          : { credentialFiles: parsed.credentialFiles }),
+        ...(yield* adapterTry(() => inlineDotfiles(parsed.dotfilesArchiveDir))),
+      };
 
-    const response = await this.#bridge("POST", "/v1/workspaces", request);
-    const body = Schema.decodeUnknownSync(bridgeLaunchResponseSchema)(await response.json());
-    return {
-      adapter: this.id,
-      resourceId: body.resourceId,
-      reference: body.reference ?? body.resourceId,
-      status: body.status,
-      endpoint: body.controlEndpoint,
-    };
-  }
+      const body = yield* bridge("POST", "/v1/workspaces", request, []).pipe(
+        Effect.flatMap(decodeBridge(bridgeLaunchResponseSchema)),
+      );
+      return {
+        adapter: id,
+        resourceId: body.resourceId,
+        reference: body.reference ?? body.resourceId,
+        status: body.status,
+        endpoint: body.controlEndpoint,
+      };
+    });
+  };
 
-  async stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
-    const parsed = parseRuntimeAdapterStopInput(input);
-    // A planned stop is the route's default (SIGTERM, the daemon's flush window); fencing asks
-    // the bridge to destroy the sandbox outright.
-    const mode: BridgeStopMode = parsed.fence === true ? "fence" : "planned";
-    const response = await this.#bridge(
-      "DELETE",
-      `/v1/workspaces/${encodeURIComponent(parsed.resourceId)}${mode === "fence" ? "?mode=fence" : ""}`,
-      undefined,
-      // A sandbox the bridge no longer knows is a successful stop, same as a missing container.
-      [404],
-    );
-    if (response.status === 404) {
-      return { adapter: this.id, resourceId: parsed.resourceId, outcome: "not-found" };
-    }
-    const body = Schema.decodeUnknownSync(bridgeStopResponseSchema)(await response.json());
-    return { adapter: this.id, resourceId: parsed.resourceId, outcome: body.outcome };
-  }
+  readonly stop = (
+    input: RuntimeAdapterStopInput,
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> => {
+    const bridge = this.#bridge;
+    const id = this.id;
+    return Effect.gen(function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterStopInput(input));
+      // A planned stop is the route's default (SIGTERM, the daemon's flush window); fencing asks
+      // the bridge to destroy the sandbox outright.
+      const mode: BridgeStopMode = parsed.fence === true ? "fence" : "planned";
+      const body = yield* bridge(
+        "DELETE",
+        `/v1/workspaces/${encodeURIComponent(parsed.resourceId)}${mode === "fence" ? "?mode=fence" : ""}`,
+        undefined,
+        // A sandbox the bridge no longer knows is a successful stop, same as a missing container.
+        [404],
+      );
+      if (body === undefined) {
+        return {
+          adapter: id,
+          resourceId: parsed.resourceId,
+          outcome: "not-found" as const,
+        };
+      }
+      const stopped = yield* decodeBridge(bridgeStopResponseSchema)(body);
+      return {
+        adapter: id,
+        resourceId: parsed.resourceId,
+        outcome: stopped.outcome,
+      };
+    });
+  };
 
-  async #bridge(
+  /**
+   * One bridge request, answering its JSON body. A status in `allowedStatuses` answers `undefined`
+   * (no body is read); any other non-2xx fails with the bridge's own message. The request is
+   * aborted when the calling fiber is interrupted.
+   */
+  readonly #bridge = (
     method: "POST" | "DELETE",
     route: string,
     body: unknown,
-    allowedStatuses: readonly number[] = [],
-  ): Promise<Response> {
-    const response = await this.#fetch(`${this.#config.bridgeUrl}${route}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${this.#config.bridgeToken}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    allowedStatuses: readonly number[],
+  ): Effect.Effect<unknown, RuntimeAdapterError> =>
+    adapterTry(async (signal): Promise<unknown> => {
+      const response = await this.#fetch(`${this.#config.bridgeUrl}${route}`, {
+        method,
+        headers: {
+          authorization: `Bearer ${this.#config.bridgeToken}`,
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal,
+      });
+      if (allowedStatuses.includes(response.status)) return undefined;
+      if (!response.ok) {
+        const message = await response
+          .json()
+          .then((payload) => Schema.decodeUnknownSync(bridgeErrorResponseSchema)(payload).message)
+          .catch(() => `the bridge answered ${response.status} with no readable message`);
+        throw new Error(`cloudflare bridge ${method} ${route} failed: ${message}`);
+      }
+      return response.json();
     });
-    if (!response.ok && !allowedStatuses.includes(response.status)) {
-      const message = await response
-        .json()
-        .then((payload) => Schema.decodeUnknownSync(bridgeErrorResponseSchema)(payload).message)
-        .catch(() => `the bridge answered ${response.status} with no readable message`);
-      throw new Error(`cloudflare bridge ${method} ${route} failed: ${message}`);
-    }
-    return response;
-  }
 }
+
+/** A bridge answer decoded with its contract's schema; a mismatch is the adapter's failure. */
+const decodeBridge =
+  <A, I>(schema: Schema.Codec<A, I>) =>
+  (payload: unknown): Effect.Effect<A, RuntimeAdapterError> =>
+    Schema.decodeUnknownEffect(schema)(payload).pipe(Effect.mapError(runtimeAdapterError));
 
 /** Read the worker-staged dotfiles material and inline it (no shared filesystem to mount). */
 const inlineDotfiles = async (
@@ -280,5 +324,10 @@ const inlineDotfiles = async (
   const dotfiles = await inlineDotfilesFromDir(dotfilesArchiveDir, "the cloudflare bridge");
   return dotfiles === undefined
     ? {}
-    : { dotfiles: { manifestJson: dotfiles.manifestJson, archives: [...dotfiles.archives] } };
+    : {
+        dotfiles: {
+          manifestJson: dotfiles.manifestJson,
+          archives: [...dotfiles.archives],
+        },
+      };
 };

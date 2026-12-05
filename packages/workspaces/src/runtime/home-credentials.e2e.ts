@@ -37,6 +37,7 @@ import {
 } from "./home-credentials.js";
 import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "./index.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 
 /** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
 const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
@@ -93,12 +94,14 @@ beforeAll(async () => {
   const worktree = join(storeRoot, "worktree");
   await mkdir(worktree);
   await writeFile(join(worktree, "README.md"), "home credentials e2e\n");
-  const adapter = new DockerRuntimeAdapter({
-    autoRemove: false,
-    containerNamePrefix: "sealant-home-credentials-e2e",
-    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-    mountAllowedStoreRoots: storeRoot,
-  });
+  const adapter = promisedAdapter(
+    new DockerRuntimeAdapter({
+      autoRemove: false,
+      containerNamePrefix: "sealant-home-credentials-e2e",
+      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+      mountAllowedStoreRoots: storeRoot,
+    }),
+  );
   const launched = await adapter.launch(
     parseRuntimeAdapterLaunchInput({
       blueprint: {

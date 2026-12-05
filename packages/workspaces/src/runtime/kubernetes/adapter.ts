@@ -29,9 +29,8 @@ import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { StreamKind } from "@sealant/runtime-client";
-import { Effect, Schedule } from "effect";
+import { Effect, Result, Schedule } from "effect";
 
-import type { EffectRunner } from "../../effect-runner.js";
 import {
   SealantRuntime,
   type SealantTarget,
@@ -70,6 +69,13 @@ import {
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "../runtime-adapter.js";
+import {
+  adapterFail,
+  adapterSync,
+  adapterTry,
+  type RuntimeAdapterError,
+  runtimeAdapterError,
+} from "../runtime-call.js";
 import type { KubernetesApi, PodWatch, PodWatchEventType } from "./api.js";
 import { LABEL_RUN_ID, type KubernetesRuntimeConfig } from "./config.js";
 import {
@@ -127,11 +133,11 @@ export interface KubernetesRuntimeAdapterOptions {
 
 /** What the adapter needs from the control channel, behind an interface for tests. */
 export interface ControlChannel {
-  readonly health: (target: SealantTarget) => Promise<void>;
+  readonly health: (target: SealantTarget) => Effect.Effect<void, RuntimeAdapterError>;
   readonly writeCredentialFiles: (
     target: SealantTarget,
     files: readonly CredentialFileInjection[],
-  ) => Promise<void>;
+  ) => Effect.Effect<void, RuntimeAdapterError>;
 }
 
 const createAdapterError = (code: string, message: string): Error & { code: string } =>
@@ -194,12 +200,20 @@ export const writeControlCredentialFiles = (
   );
 
 /**
- * The live control channel for Promise code (the adapters): each call runs on `run`, which its
- * owner captured from a graph holding the worker's `SealantRuntime`.
+ * The live control channel the adapters are built with, over the worker's own control runtime
+ * (`SealantRuntime`), which their owner yields once.
  */
-export const liveControlChannel = (run: EffectRunner<SealantRuntime>): ControlChannel => ({
-  health: (target) => run(controlHealth(target)),
-  writeCredentialFiles: (target, files) => run(writeControlCredentialFiles(target, files)),
+export const liveControlChannel = (runtime: SealantRuntime["Service"]): ControlChannel => ({
+  health: (target) =>
+    controlHealth(target).pipe(
+      Effect.provideService(SealantRuntime, runtime),
+      Effect.mapError(runtimeAdapterError),
+    ),
+  writeCredentialFiles: (target, files) =>
+    writeControlCredentialFiles(target, files).pipe(
+      Effect.provideService(SealantRuntime, runtime),
+      Effect.mapError(runtimeAdapterError),
+    ),
 });
 
 // Keep the StreamKind import meaningful for readers comparing with `execInWorkspace`.
@@ -500,40 +514,47 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
    * Recovering it automatically needs a volume that outlives the Pod (a PVC per capture
    * workspace), which this adapter does not provision today. A running Pod needs no recovery.
    */
-  async recover(input: RuntimeAdapterRecoverInput): Promise<RuntimeAdapterRecoverResult> {
-    const state = await this.inspect({ resourceId: input.resourceId });
-    if (state.state === "running") {
-      return { outcome: "running" };
-    }
-    if (state.state === "missing") {
-      return { outcome: "missing" };
-    }
-    return {
-      outcome: "unsupported",
-      detail: `Pod ${input.resourceId} ended and a Pod cannot be restarted; its emptyDir (the staged captures) stays on its node only while the Pod object is kept. It is kept. Copy the staging off the node by hand, or discard it explicitly; automatic recovery needs a capture volume that outlives the Pod (a PVC), which is not provisioned.`,
-    };
-  }
+  readonly recover = (
+    input: RuntimeAdapterRecoverInput,
+  ): Effect.Effect<RuntimeAdapterRecoverResult, RuntimeAdapterError> =>
+    this.inspect({ resourceId: input.resourceId }).pipe(
+      Effect.map((state): RuntimeAdapterRecoverResult => {
+        if (state.state === "running") {
+          return { outcome: "running" };
+        }
+        if (state.state === "missing") {
+          return { outcome: "missing" };
+        }
+        return {
+          outcome: "unsupported",
+          detail: `Pod ${input.resourceId} ended and a Pod cannot be restarted; its emptyDir (the staged captures) stays on its node only while the Pod object is kept. It is kept. Copy the staging off the node by hand, or discard it explicitly; automatic recovery needs a capture volume that outlives the Pod (a PVC), which is not provisioned.`,
+        };
+      }),
+    );
 
-  async inspect(input: RuntimeAdapterInspectInput): Promise<RuntimeAdapterInspectResult> {
-    const pods = await this.#listManagedPodsCoalesced();
-    const pod = pods.find((candidate) => candidate.metadata?.name === input.resourceId);
-    if (pod === undefined) {
-      return { state: "missing" };
-    }
-    const end = podEnd(pod, this.#now());
-    if (end === undefined) {
-      const phase = podPhase(pod);
-      return phase === undefined
-        ? { state: "running" }
-        : { state: "running", platformState: phase };
-    }
-    const detail = end.stuck ? end.reason : await this.#problemWithLog(pod);
-    return {
-      state: "exited",
-      ...(end.exitCode === undefined ? {} : { exitCode: end.exitCode }),
-      detail,
-    };
-  }
+  readonly inspect = (
+    input: RuntimeAdapterInspectInput,
+  ): Effect.Effect<RuntimeAdapterInspectResult, RuntimeAdapterError> =>
+    adapterTry(async (): Promise<RuntimeAdapterInspectResult> => {
+      const pods = await this.#listManagedPodsCoalesced();
+      const pod = pods.find((candidate) => candidate.metadata?.name === input.resourceId);
+      if (pod === undefined) {
+        return { state: "missing" };
+      }
+      const end = podEnd(pod, this.#now());
+      if (end === undefined) {
+        const phase = podPhase(pod);
+        return phase === undefined
+          ? { state: "running" }
+          : { state: "running", platformState: phase };
+      }
+      const detail = end.stuck ? end.reason : await this.#problemWithLog(pod);
+      return {
+        state: "exited",
+        ...(end.exitCode === undefined ? {} : { exitCode: end.exitCode }),
+        detail,
+      };
+    });
 
   #pendingList: { readonly at: number; readonly pods: Promise<readonly V1Pod[]> } | undefined;
 
@@ -642,11 +663,94 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
     };
   }
 
-  async launch(
+  readonly launch = (
     input: RuntimeAdapterLaunchInput,
     hooks?: RuntimeAdapterLaunchHooks,
-  ): Promise<RuntimeAdapterLaunchResult> {
-    const parsed = parseRuntimeAdapterLaunchInput(input);
+  ): Effect.Effect<RuntimeAdapterLaunchResult, RuntimeAdapterError> => {
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterLaunchInput(input));
+      const planned = yield* adapterTry(() => this.#plan(parsed));
+      const { names, pod, launchSecret, endpoint, runId } = planned;
+      const identity: RuntimeLaunchIdentity = {
+        adapter: this.id,
+        resourceId: names.pod,
+        reference: names.pod,
+        endpoint,
+      };
+      // A capture Pod that ended (a Failed Pod's emptyDir holds its staging) is never replaced.
+      yield* adapterTry(() =>
+        this.#ensurePod(pod, runId, { keepEnded: launchHoldsCaptures(parsed.blueprint) }),
+      ).pipe(
+        Effect.catch((error) =>
+          failLaunch({
+            blueprint: parsed.blueprint,
+            identity: error.cause instanceof KubernetesEndedPodFound ? identity : undefined,
+            runtime: "exited",
+            error,
+          }),
+        ),
+      );
+
+      const target: SealantTarget = {
+        kind: "websocket",
+        url: endpoint,
+        tls: {
+          ...this.#clientTls,
+          servername: workspaceServiceDnsName(names.service, this.#config.namespace),
+        },
+      };
+      const removeAll = adapterTry(() => this.#deleteAll(names));
+
+      // The Pod exists: from here a capture Pod runs writers whether or not this worker's probe
+      // gets through (a control-network partition, a TLS fault). A capture-sourced launch that
+      // fails from now on keeps the Pod (`launch-retention.ts`); anything else is deleted.
+      yield* Effect.gen({ self: this }, function* () {
+        yield* reportStartedLaunch(hooks, identity);
+        yield* this.#awaitRunning(names.pod, runId);
+        yield* this.#awaitHealthy(target, names.pod);
+      }).pipe(
+        Effect.catch((error) =>
+          failLaunch({
+            blueprint: parsed.blueprint,
+            identity,
+            runtime: "running",
+            error,
+            cleanup: removeAll,
+          }),
+        ),
+      );
+
+      return yield* completeReadyLaunch({
+        blueprint: parsed.blueprint,
+        identity,
+        hooks,
+        steps: Effect.gen({ self: this }, function* () {
+          if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
+            yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
+          }
+          // The daemon consumed env.json and the dotfiles at boot; nothing may still need the
+          // Secret.
+          if (launchSecret !== undefined) {
+            yield* adapterTry(() => this.#api.deleteSecret(names.launchSecret));
+          }
+          return {
+            adapter: this.id,
+            resourceId: names.pod,
+            reference: names.pod,
+            status: "ready" as const,
+            endpoint,
+          };
+        }),
+        cleanup: removeAll,
+      });
+    });
+  };
+
+  /**
+   * Everything a launch creates before its Pod, from the launch input: its manifests, its env
+   * sources resolved now, and its Certificate, Secrets and Service created or adopted.
+   */
+  async #plan(parsed: RuntimeAdapterLaunchInput) {
     const support = this.supports({ blueprint: parsed.blueprint });
     if (!support.supported) {
       throw createAdapterError(support.reason, support.message);
@@ -800,113 +904,56 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
     }
     await this.#ensureService(service, runId);
     const endpoint = workspaceControlEndpoint(names.service, config.namespace, config.controlPort);
-    const identity: RuntimeLaunchIdentity = {
-      adapter: this.id,
-      resourceId: names.pod,
-      reference: names.pod,
-      endpoint,
-    };
-    const holdsCaptures = launchHoldsCaptures(parsed.blueprint);
-    try {
-      // A capture Pod that ended (a Failed Pod's emptyDir holds its staging) is never replaced.
-      await this.#ensurePod(pod, runId, { keepEnded: holdsCaptures });
-    } catch (error) {
-      return failLaunch({
-        blueprint: parsed.blueprint,
-        identity: error instanceof KubernetesEndedPodFound ? identity : undefined,
-        runtime: "exited",
-        error,
+    return { names, pod, launchSecret, endpoint, runId };
+  }
+
+  readonly stop = (
+    input: RuntimeAdapterStopInput,
+  ): Effect.Effect<RuntimeAdapterStopResult, RuntimeAdapterError> => {
+    const api = this.#api;
+    return Effect.gen({ self: this }, function* () {
+      const parsed = yield* adapterSync(() => parseRuntimeAdapterStopInput(input));
+      // `resourceId` IS the pod name (derived from the run id); sibling names derive from it.
+      const podName = parsed.resourceId;
+      const base = podName;
+      const existing = yield* adapterTry(() => api.getPod(podName));
+      if (existing !== undefined) {
+        // A fence shortens the grace so the kubelet kills the containers at once; a planned stop
+        // leaves the Pod its own window (sealantd flushes on SIGTERM). Either way the wait below
+        // ends when the apiserver drops the Pod — that, not a timer, is termination confirmed.
+        const graceSeconds =
+          parsed.fence === true
+            ? FENCE_GRACE_SECONDS
+            : (existing.metadata?.deletionGracePeriodSeconds ??
+              existing.spec?.terminationGracePeriodSeconds ??
+              DEFAULT_TERMINATION_GRACE_SECONDS);
+        yield* adapterTry(() =>
+          api.deletePod(
+            podName,
+            parsed.fence === true ? { gracePeriodSeconds: FENCE_GRACE_SECONDS } : undefined,
+          ),
+        );
+        yield* this.#awaitGone(podName, graceSeconds * 1000 + this.#stopTerminationMarginMs);
+      }
+      // The siblings: idempotent cleanup whether or not the Pod was still there.
+      yield* adapterTry(async () => {
+        await api.deleteService(base);
+        await api.deleteCertificate(base);
+        await api.deleteSecret(`${base}-launch`);
+        await api.deleteSecret(`${base}-env`);
+        await api.deleteSecret(`${base}-tls`);
       });
-    }
-
-    const target: SealantTarget = {
-      kind: "websocket",
-      url: endpoint,
-      tls: {
-        ...this.#clientTls,
-        servername: workspaceServiceDnsName(names.service, config.namespace),
-      },
-    };
-
-    // The Pod exists: from here a capture Pod runs writers whether or not this worker's probe
-    // gets through (a control-network partition, a TLS fault). A capture-sourced launch that
-    // fails from now on keeps the Pod (`launch-retention.ts`); anything else is deleted.
-    try {
-      await reportStartedLaunch(hooks, identity);
-      await this.#awaitRunning(names.pod, runId);
-      await this.#awaitHealthy(target, names.pod);
-    } catch (error) {
-      return failLaunch({
-        blueprint: parsed.blueprint,
-        identity,
-        runtime: "running",
-        error,
-        cleanup: () => this.#deleteAll(names),
-      });
-    }
-
-    return completeReadyLaunch({
-      blueprint: parsed.blueprint,
-      identity,
-      hooks,
-      steps: async () => {
-        if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
-          await this.#control.writeCredentialFiles(target, parsed.credentialFiles);
-        }
-        // The daemon consumed env.json and the dotfiles at boot; nothing may still need the Secret.
-        if (launchSecret !== undefined) {
-          await this.#api.deleteSecret(names.launchSecret);
-        }
-        return {
-          adapter: this.id,
-          resourceId: names.pod,
-          reference: names.pod,
-          status: "ready" as const,
-          endpoint,
-        };
-      },
-      cleanup: () => this.#deleteAll(names),
+      // Match the Docker adapter's contract — the stop that INITIATES teardown reports "stopped",
+      // any later one "not-found" — by treating a Pod that was already Terminating as gone.
+      const alreadyStopping =
+        existing === undefined || existing.metadata?.deletionTimestamp !== undefined;
+      return {
+        adapter: this.id,
+        resourceId: parsed.resourceId,
+        outcome: alreadyStopping ? ("not-found" as const) : ("stopped" as const),
+      };
     });
-  }
-
-  async stop(input: RuntimeAdapterStopInput): Promise<RuntimeAdapterStopResult> {
-    const parsed = parseRuntimeAdapterStopInput(input);
-    // `resourceId` IS the pod name (derived from the run id); sibling names derive from it.
-    const podName = parsed.resourceId;
-    const base = podName;
-    const existing = await this.#api.getPod(podName);
-    if (existing !== undefined) {
-      // A fence shortens the grace so the kubelet kills the containers at once; a planned stop
-      // leaves the Pod its own window (sealantd flushes on SIGTERM). Either way the wait below
-      // ends when the apiserver drops the Pod — that, not a timer, is termination confirmed.
-      const graceSeconds =
-        parsed.fence === true
-          ? FENCE_GRACE_SECONDS
-          : (existing.metadata?.deletionGracePeriodSeconds ??
-            existing.spec?.terminationGracePeriodSeconds ??
-            DEFAULT_TERMINATION_GRACE_SECONDS);
-      await this.#api.deletePod(
-        podName,
-        parsed.fence === true ? { gracePeriodSeconds: FENCE_GRACE_SECONDS } : undefined,
-      );
-      await this.#awaitGone(podName, graceSeconds * 1000 + this.#stopTerminationMarginMs);
-    }
-    // The siblings: idempotent cleanup whether or not the Pod was still there.
-    await this.#api.deleteService(base);
-    await this.#api.deleteCertificate(base);
-    await this.#api.deleteSecret(`${base}-launch`);
-    await this.#api.deleteSecret(`${base}-env`);
-    await this.#api.deleteSecret(`${base}-tls`);
-    // Match the Docker adapter's contract — the stop that INITIATES teardown reports "stopped",
-    // any later one "not-found" — by treating a Pod that was already Terminating as gone.
-    const alreadyStopping =
-      existing === undefined || existing.metadata?.deletionTimestamp !== undefined;
-    return {
-      adapter: this.id,
-      resourceId: parsed.resourceId,
-      outcome: alreadyStopping ? "not-found" : "stopped",
-    };
-  }
+  };
 
   async #deleteAll(names: ReturnType<typeof workspaceResourceNames>): Promise<void> {
     await this.#api.deletePod(names.pod);
@@ -1005,7 +1052,7 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
     if (phase === "Failed" || phase === "Succeeded") {
       // A dead Pod from an earlier attempt at this run: replace it (restartPolicy is Never).
       await this.#api.deletePod(name);
-      await this.#awaitGone(name, this.#config.readinessTimeoutMs);
+      await this.#awaitGonePromise(name, this.#config.readinessTimeoutMs);
       const recreated = await this.#api.createPod(pod);
       if (recreated.outcome === "conflict") {
         throw createAdapterError(
@@ -1019,7 +1066,25 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
   }
 
   /** Poll until the apiserver no longer lists the Pod; readable failure once `timeoutMs` passes. */
-  async #awaitGone(name: string, timeoutMs: number): Promise<void> {
+  #awaitGone(name: string, timeoutMs: number): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = this.#now() + timeoutMs;
+      while ((yield* adapterTry(() => this.#api.getPod(name))) !== undefined) {
+        if (this.#now() > deadline) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Pod ${name} was still Terminating ${String(timeoutMs)} ms after its delete; the node may have stopped answering.`,
+            ),
+          );
+        }
+        yield* Effect.sleep(this.#pollIntervalMs);
+      }
+    });
+  }
+
+  /** `#awaitGone` for the Promise half of a launch (`#ensurePod`), which runs inside one call. */
+  async #awaitGonePromise(name: string, timeoutMs: number): Promise<void> {
     const deadline = this.#now() + timeoutMs;
     while ((await this.#api.getPod(name)) !== undefined) {
       if (this.#now() > deadline) {
@@ -1032,35 +1097,44 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
     }
   }
 
-  async #awaitRunning(name: string, runId: string): Promise<void> {
-    const deadline = this.#now() + this.#config.readinessTimeoutMs;
-    let last: V1Pod | undefined;
-    for (;;) {
-      last = await this.#api.getPod(name);
-      const phase = podPhase(last);
-      if (phase === "Running") {
-        return;
+  #awaitRunning(name: string, runId: string): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = this.#now() + this.#config.readinessTimeoutMs;
+      for (;;) {
+        const last = yield* adapterTry(() => this.#api.getPod(name));
+        const phase = podPhase(last);
+        if (phase === "Running") {
+          return;
+        }
+        if (last === undefined) {
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Pod ${name} for run ${runId} disappeared while starting.`,
+            ),
+          );
+        }
+        if (phase === "Failed" || phase === "Succeeded") {
+          const problem = yield* adapterTry(() => this.#problemWithLog(last));
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Pod ${name} for run ${runId} ended before it became ready: ${problem}.`,
+            ),
+          );
+        }
+        if (this.#now() > deadline) {
+          const problem = yield* adapterTry(() => this.#problemWithLog(last));
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Pod ${name} for run ${runId} was not Running within ${String(this.#config.readinessTimeoutMs)} ms: ${problem}.`,
+            ),
+          );
+        }
+        yield* Effect.sleep(this.#pollIntervalMs);
       }
-      if (last === undefined) {
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Pod ${name} for run ${runId} disappeared while starting.`,
-        );
-      }
-      if (phase === "Failed" || phase === "Succeeded") {
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Pod ${name} for run ${runId} ended before it became ready: ${await this.#problemWithLog(last)}.`,
-        );
-      }
-      if (this.#now() > deadline) {
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Pod ${name} for run ${runId} was not Running within ${String(this.#config.readinessTimeoutMs)} ms: ${await this.#problemWithLog(last)}.`,
-        );
-      }
-      await sleep(this.#pollIntervalMs);
-    }
+    });
   }
 
   /**
@@ -1082,31 +1156,35 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
       : `${problem.message}\n--- ${problem.container} log tail ---\n${tail}`;
   }
 
-  async #awaitHealthy(target: SealantTarget, podName: string): Promise<void> {
-    const deadline = this.#now() + this.#config.readinessTimeoutMs;
-    let lastError: unknown;
-    while (this.#now() <= deadline) {
-      try {
-        await this.#control.health(target);
-        return;
-      } catch (error) {
-        lastError = error;
+  #awaitHealthy(target: SealantTarget, podName: string): Effect.Effect<void, RuntimeAdapterError> {
+    return Effect.gen({ self: this }, function* () {
+      const deadline = this.#now() + this.#config.readinessTimeoutMs;
+      let lastError: RuntimeAdapterError | undefined;
+      while (this.#now() <= deadline) {
+        const answered = yield* Effect.result(this.#control.health(target));
+        if (Result.isSuccess(answered)) return;
+        lastError = answered.failure;
         // The Pod may have died while we were connecting; surface that instead of a TLS error.
-        const pod = await this.#api.getPod(podName);
+        const pod = yield* adapterTry(() => this.#api.getPod(podName));
         const phase = podPhase(pod);
         if (pod !== undefined && (phase === "Failed" || phase === "Succeeded")) {
-          throw createAdapterError(
-            "adapter-unavailable",
-            `Pod ${podName} ended before its control channel answered: ${await this.#problemWithLog(pod)}.`,
+          const problem = yield* adapterTry(() => this.#problemWithLog(pod));
+          return yield* adapterFail(
+            createAdapterError(
+              "adapter-unavailable",
+              `Pod ${podName} ended before its control channel answered: ${problem}.`,
+            ),
           );
         }
-        await sleep(this.#pollIntervalMs);
+        yield* Effect.sleep(this.#pollIntervalMs);
       }
-    }
-    throw createAdapterError(
-      "adapter-unavailable",
-      `sealantd in ${podName} did not answer over ${target.kind === "websocket" ? target.url : "the control channel"} within ${String(this.#config.readinessTimeoutMs)} ms: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
-    );
+      return yield* adapterFail(
+        createAdapterError(
+          "adapter-unavailable",
+          `sealantd in ${podName} did not answer over ${target.kind === "websocket" ? target.url : "the control channel"} within ${String(this.#config.readinessTimeoutMs)} ms: ${lastError?.message ?? "no attempt was made"}`,
+        ),
+      );
+    });
   }
 }
 

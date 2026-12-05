@@ -2,6 +2,7 @@ import { type WorkspaceRuntimeInstanceStopReason } from "@sealant/db";
 import { Context, Effect } from "effect";
 
 import type { WorkspaceStopOutcome } from "../../../worker/process-workspace-stop.js";
+import type { RuntimeCallError } from "../../runtime-call.js";
 
 /** The sweep's page could not be read, or its bounds are not a page. */
 export class BoatConvergenceError extends Error {
@@ -48,7 +49,7 @@ export interface BoatConvergenceSweep {
 export type BoatSharedStop = (run: {
   readonly runId: string;
   readonly stopReason: WorkspaceRuntimeInstanceStopReason;
-}) => Promise<WorkspaceStopOutcome>;
+}) => Effect.Effect<WorkspaceStopOutcome, RuntimeCallError>;
 
 /**
  * What stays Boat's own once its stop is the shared path's, swept every 30 s:

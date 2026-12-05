@@ -1,6 +1,6 @@
 export * from "./buildkit/index.js";
 export * from "./child-process-env.js";
-export type { EffectRunner } from "./effect-runner.js";
+export { hostBridge } from "./host-bridge.js";
 export * from "./harness/integrations.js";
 export * from "./images/index.js";
 export * from "./registry/index.js";
@@ -136,8 +136,10 @@ export {
 } from "./runtime/boat/control-material/service.js";
 export * as BoatControlMaterialLayer from "./runtime/boat/control-material/layer.js";
 export {
+  BoatAccountUnavailable,
   BoatRuntimeAdapter,
   BOAT_GATEWAY_UNAVAILABLE_MESSAGE,
+  type BoatAdapterProvider,
   type BoatAdapterServices,
 } from "./runtime/boat/adapter.js";
 export { BoatSnapshotBuilder } from "./images/boat/builder.js";

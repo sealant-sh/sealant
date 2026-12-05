@@ -3,7 +3,6 @@ import dgram from "node:dgram";
 import { Config, Effect, FiberSet, Layer, Redacted, type Scope } from "effect";
 import { WebSocket } from "ws";
 
-import type { EffectRunner } from "../../../effect-runner.js";
 import type { BoatTunnelConnection } from "../execution/shared.js";
 import {
   BoatTunnelCarrier,
@@ -48,8 +47,11 @@ const startCarrier = <E>(
   input: BoatTunnelCarrierInput<E>,
   options: BoatTunnelCarrierOptions & {
     readonly log: (message: string) => void;
-    /** Runs a run's connection read on the carrier service's services, within its scope. */
-    readonly run: EffectRunner;
+    /**
+     * Starts an effect from a socket callback, on the carrier service's services, as a fiber its
+     * scope interrupts when it closes.
+     */
+    readonly fork: (effect: Effect.Effect<void>) => void;
   },
   stopped: () => void,
 ): Carrier => {
@@ -82,21 +84,27 @@ const startCarrier = <E>(
   };
   const schedule = () => {
     if (done) return;
-    timer = setTimeout(() => void connect(), delay);
+    timer = setTimeout(connect, delay);
     delay = Math.min(delay * 2, options.reconnectMaxMs);
   };
-  const connect = async () => {
+  const connect = () => {
     if (done) return;
-    let material: BoatTunnelConnection;
-    try {
-      material = Redacted.value(await options.run(input.connection));
-    } catch {
-      // The run's record no longer offers a carrier (held, gone) or could not be read now.
-      settle();
-      gone += 1;
-      if (gone >= options.goneAttempts) return stop();
-      return schedule();
-    }
+    options.fork(
+      input.connection.pipe(
+        Effect.match({
+          onSuccess: (material) => open(Redacted.value(material)),
+          onFailure: () => {
+            // The run's record no longer offers a carrier (held, gone) or could not be read now.
+            settle();
+            gone += 1;
+            if (gone >= options.goneAttempts) return stop();
+            return schedule();
+          },
+        }),
+      ),
+    );
+  };
+  const open = (material: BoatTunnelConnection) => {
     if (done) return;
     const ws = new WebSocket(material.url, { headers: material.headers, perMessageDeflate: false });
     socket = ws;
@@ -137,7 +145,7 @@ const startCarrier = <E>(
           `Boat tunnel carrier · run ${input.runId}: replaced by another carrier; trying again in ${String(Math.round(options.replacedHoldOffMs / 1000))} s`,
         );
         delay = options.reconnectMinMs;
-        timer = setTimeout(() => void connect(), options.replacedHoldOffMs);
+        timer = setTimeout(connect, options.replacedHoldOffMs);
         return;
       }
       if (gone >= options.goneAttempts) {
@@ -147,7 +155,7 @@ const startCarrier = <E>(
       schedule();
     });
   };
-  udp.connect(input.gateway.port, input.gateway.host, () => void connect());
+  udp.connect(input.gateway.port, input.gateway.host, connect);
   return {
     gateway: input.gateway,
     attached: () => socket?.readyState === WebSocket.OPEN,
@@ -161,15 +169,17 @@ const make: Effect.Effect<BoatTunnelCarrier["Service"], Config.ConfigError, Scop
   Effect.gen(function* () {
     const timings = yield* BoatTunnelCarrierConfig;
     // The carriers' socket callbacks log and read on the context the layer was built in, as
-    // fibers the layer's scope interrupts when it closes.
-    const fork = yield* FiberSet.makeRuntime();
-    const run = yield* FiberSet.makeRuntimePromise();
+    // fibers the layer's scope interrupts when it closes. A read's failure is the carrier's to
+    // answer (`connect`), so each forked effect fails with nothing.
+    const runFork = yield* FiberSet.makeRuntime();
     const resolved = {
       ...timings,
       log: (message: string) => {
-        fork(Effect.logInfo(message));
+        runFork(Effect.logInfo(message));
       },
-      run,
+      fork: (effect: Effect.Effect<void>) => {
+        runFork(effect);
+      },
     };
     const carriers = new Map<string, Carrier>();
     yield* Effect.addFinalizer(() =>

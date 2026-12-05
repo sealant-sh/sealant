@@ -8,7 +8,12 @@ import {
   type BoatAccountStack,
   type BoatAccountStacks,
 } from "./account-router.js";
-import { fakeAdapterServices, readyReceipt, sampleLaunch } from "./adapter.fixture.js";
+import {
+  fakeAdapterProvider,
+  fakeAdapterServices,
+  readyReceipt,
+  sampleLaunch,
+} from "./adapter.fixture.js";
 import { BoatRuntimeAdapter } from "./adapter.js";
 
 const DSN = "https://k3y@sentry.example.com/10";
@@ -19,17 +24,15 @@ const stubStacks = (adapter: BoatRuntimeAdapter): BoatAccountStacks => {
     deploymentId: "dep_1",
     adapter,
     control: undefined,
-    catalog: async () => undefined,
+    catalog: () => Effect.succeed(undefined),
   };
   return {
-    // Resolves asynchronously on a later tick: callingFiberTraceCarrier() is undefined after this await.
-    launching: async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      return stack;
-    },
-    ofRun: async () => stack,
-    ofSandbox: async () => stack,
-    ofDeployment: async () => stack,
+    // Answers on a later tick, as a database read would: the router reads its launching fiber's
+    // span before it asks.
+    launching: () => Effect.sleep(10).pipe(Effect.as(stack)),
+    ofRun: () => Effect.succeed(stack),
+    ofSandbox: () => Effect.succeed(stack),
+    ofDeployment: () => Effect.succeed(stack),
     fallback: stack,
   };
 };
@@ -59,7 +62,7 @@ describe("Boat daemon telemetry propagation", () => {
     const adapter = new BoatRuntimeAdapter({
       control: testControlChannel,
       deploymentId: "dep_1",
-      run: Effect.runPromiseWith(services),
+      provide: fakeAdapterProvider(services),
       resourceGateway: false,
     });
     const router = new BoatAccountRouterAdapter({
@@ -73,7 +76,7 @@ describe("Boat daemon telemetry propagation", () => {
       Effect.flatMap(exporting, (tracer) =>
         Effect.gen(function* () {
           const current = yield* Effect.currentSpan;
-          yield* Effect.promise(() => router.launch(sampleLaunch()));
+          yield* router.launch(sampleLaunch());
           return current;
         }).pipe(Effect.withSpan("sealant.workspace.launch"), Effect.withTracer(tracer)),
       ),
@@ -95,7 +98,7 @@ describe("Boat daemon telemetry propagation", () => {
     const adapter = new BoatRuntimeAdapter({
       control: testControlChannel,
       deploymentId: "dep_1",
-      run: Effect.runPromiseWith(services),
+      provide: fakeAdapterProvider(services),
       resourceGateway: false,
       ...(daemonTelemetry === undefined ? {} : { daemonTelemetry }),
     });
@@ -105,7 +108,7 @@ describe("Boat daemon telemetry propagation", () => {
       Effect.flatMap(exporting, (tracer) =>
         Effect.gen(function* () {
           const current = yield* Effect.currentSpan;
-          yield* Effect.promise(() => adapter.launch(sampleLaunch()));
+          yield* adapter.launch(sampleLaunch());
           return current;
         }).pipe(Effect.withSpan("sealant.workspace.launch"), Effect.withTracer(tracer)),
       ),
@@ -127,7 +130,7 @@ describe("Boat daemon telemetry propagation", () => {
     const adapter = new BoatRuntimeAdapter({
       control: testControlChannel,
       deploymentId: "dep_1",
-      run: Effect.runPromiseWith(services),
+      provide: fakeAdapterProvider(services),
       resourceGateway: false,
     });
     const router = new BoatAccountRouterAdapter({
@@ -135,7 +138,7 @@ describe("Boat daemon telemetry propagation", () => {
       resourceGateway: false,
     });
 
-    await router.launch(sampleLaunch());
+    await Effect.runPromise(router.launch(sampleLaunch()));
 
     expect(pushedBootEnv).toBeDefined();
     expect(pushedBootEnv).not.toHaveProperty("SEALANT_TRACEPARENT");

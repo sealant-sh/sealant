@@ -291,8 +291,8 @@ export class GuestFixture implements BoatGuestTransport {
   health: () => BoatAgentReply | undefined = () => undefined;
   /** Runs before each launch push is answered. */
   beforeLaunch: () => Promise<void> = async () => {};
-  async probe() {
-    return { runtimeId: "rt_fixture", healthy: true };
+  probe() {
+    return Effect.succeed({ runtimeId: "rt_fixture", healthy: true });
   }
   /**
    * What `GET /sealant/network` answers: today's agent, its tunnel carried and up. A test sets

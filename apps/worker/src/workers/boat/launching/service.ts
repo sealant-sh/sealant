@@ -5,6 +5,8 @@ import type {
 } from "@sealant/workspaces";
 import { Context, type Option } from "effect";
 
+import type { StackCall } from "../shared.js";
+
 /** What this worker launches and ends for Boat, and what it tells the API it can do. */
 export interface BoatLaunchingService {
   /** The Boat runtime this worker registers; none where it does not launch Boat workspaces. */
@@ -29,7 +31,7 @@ export interface BoatLaunchingService {
     readonly resourceGateway: boolean;
   };
   /** Writes this worker's launch report (`launchReport`), stamped by the database's clock. */
-  readonly reportLaunch: (worker: string, observedAt?: Date) => Promise<void>;
+  readonly reportLaunch: (worker: string, observedAt?: Date) => StackCall<void>;
 }
 
 /** None where Boat is off for this worker. */

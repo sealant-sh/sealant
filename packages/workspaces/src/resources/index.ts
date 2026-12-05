@@ -31,6 +31,8 @@ export {
 } from "./subnets.js";
 export {
   makeResourceReconciler,
+  ResourceRuntimeError,
+  ResourceTickError,
   type ResourceReconciler,
   type ResourceTickReport,
 } from "./reconciler.js";

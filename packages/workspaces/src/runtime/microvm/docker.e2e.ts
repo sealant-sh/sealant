@@ -27,6 +27,7 @@ import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
 import { SealantRuntime, type SealantTarget } from "../../sealantd/runtime/service.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
 import { testControlChannel } from "../control-channel.fixture.js";
+import { promisedAdapter, type PromisedAdapter } from "../runtime-adapter.fixture.js";
 import { parseMicrovmLaunchInput, type RuntimeAdapterLaunchResult } from "../runtime-adapter.js";
 import { MicrovmRuntimeAdapter } from "./adapter.js";
 import { createLiveMicrovmApi, type MicrovmApi } from "./api.js";
@@ -413,12 +414,12 @@ const waitForInnerHttpReady = async (
 };
 
 const waitForDockerFailure = async (
-  adapter: MicrovmRuntimeAdapter,
+  adapter: PromisedAdapter<MicrovmRuntimeAdapter>,
   resourceId: string,
   evidence: EvidenceRecorder,
 ): Promise<void> => {
   for (let attempt = 0; attempt < 20; attempt += 1) {
-    let status: Awaited<ReturnType<MicrovmRuntimeAdapter["inspect"]>>;
+    let status: Awaited<ReturnType<PromisedAdapter<MicrovmRuntimeAdapter>["inspect"]>>;
     try {
       status = await adapter.inspect({ resourceId });
     } catch {
@@ -526,7 +527,9 @@ describe.skipIf(!E2E_ENABLED)("Lambda MicroVM guest-local Docker (live provider)
       },
       createAuthToken: liveApi.createAuthToken,
     };
-    const adapter = new MicrovmRuntimeAdapter({ controlChannel: testControlChannel, config, api });
+    const adapter = promisedAdapter(
+      new MicrovmRuntimeAdapter({ controlChannel: testControlChannel, config, api }),
+    );
     const image = `${fixtureId}:fixture`;
     const composeProject = `${fixtureId}-compose`;
     const httpContainer = `${fixtureId}-http`;

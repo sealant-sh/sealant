@@ -1,3 +1,4 @@
+import { Effect } from "effect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { MicrovmAuthTokenInput } from "./api.js";
@@ -85,10 +86,12 @@ describe("MicrovmEndpointTokens", () => {
 
   it("carries the token as proxy headers by default, or as the documented subprotocols", async () => {
     const minter = fakeMinter();
-    await expect(build(minter).connectMaterial("microvm-1")()).resolves.toEqual({
+    await expect(Effect.runPromise(build(minter).connectMaterial("microvm-1"))).resolves.toEqual({
       headers: { "X-aws-proxy-auth": "token-1", "X-aws-proxy-port": "8080" },
     });
-    await expect(build(minter, "subprotocol").connectMaterial("microvm-1")()).resolves.toEqual({
+    await expect(
+      Effect.runPromise(build(minter, "subprotocol").connectMaterial("microvm-1")),
+    ).resolves.toEqual({
       protocols: [
         "lambda-microvms",
         "lambda-microvms.authentication.token-2",
@@ -171,7 +174,7 @@ describe("microvmEndpointTokensFromEnv", () => {
       minter.api,
     );
     if (tokens === undefined) throw new Error("expected a token source");
-    await expect(tokens.connectMaterial("microvm-1")()).resolves.toEqual({
+    await expect(Effect.runPromise(tokens.connectMaterial("microvm-1"))).resolves.toEqual({
       headers: { "X-aws-proxy-auth": "token-1", "X-aws-proxy-port": "8080" },
     });
     expect(minter.mints).toEqual([{ microvmId: "microvm-1", expirationInMinutes: 60, port: 8080 }]);
@@ -185,7 +188,7 @@ describe("microvmEndpointTokensFromEnv", () => {
       minter.api,
     );
     if (custom === undefined) throw new Error("expected a token source");
-    await expect(custom.connectMaterial("microvm-2")()).resolves.toEqual({
+    await expect(Effect.runPromise(custom.connectMaterial("microvm-2"))).resolves.toEqual({
       protocols: [
         "lambda-microvms",
         "lambda-microvms.authentication.token-2",

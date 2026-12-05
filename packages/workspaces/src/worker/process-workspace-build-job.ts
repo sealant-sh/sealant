@@ -42,18 +42,7 @@ import {
   type WorkspaceCredentialsHome,
   type WorkspaceImageProbe,
 } from "@sealant/validators";
-import {
-  Cause,
-  Clock,
-  Deferred,
-  Effect,
-  Exit,
-  FiberSet,
-  Option,
-  Result,
-  Schedule,
-  Schema,
-} from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schedule, Schema } from "effect";
 
 import { nativeWorkspaceInstallation } from "../buildkit/buildkit-builder.js";
 import {
@@ -62,7 +51,6 @@ import {
   type PlannedWorkspaceImageBuild,
 } from "../buildkit/index.js";
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
-import type { EffectRunner } from "../effect-runner.js";
 import { NativeCatalogError } from "../images/boat/catalog/service.js";
 import {
   parsePublishedReference,
@@ -71,6 +59,7 @@ import {
 } from "../images/index.js";
 import { RegistryNameError, type RegistryClient } from "../registry/index.js";
 import {
+  LaunchHookError,
   LaunchRetainedError,
   launchHoldsCaptures,
   sealantdHasRecoveryBoot,
@@ -1511,12 +1500,8 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     // workspace, whose VM reaches the network only through it.
     const revokedHosts = yield* storedRevokedHosts(labelWorkspaceId);
     const proxied = needsEgressProxy({ ...spec, revokedHosts }) || prepared.adapterId === "host-vm";
-    // The adapter calls the launch's hooks from its own Promise code: they run on this job's
-    // services, span and observers, captured here once, as fibers the launch's scope ends.
-    const runInJob = yield* FiberSet.makeRuntimePromise();
     const egressProxy = proxied
       ? yield* egressProxyLaunchFor({
-          run: runInJob,
           runId: job.runId,
           workspaceId: labelWorkspaceId,
           cipher: options.credentialCipher,
@@ -1561,11 +1546,11 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       });
     const recordReadyIdentity =
       (runId: string) =>
-      (identity: RuntimeLaunchIdentity): Promise<void> => {
-        startedIdentity = identity;
-        Deferred.doneUnsafe(started, Exit.succeed(identity));
-        return runInJob(
-          runtimeInstances
+      (identity: RuntimeLaunchIdentity): Effect.Effect<void, LaunchHookError> =>
+        Effect.suspend(() => {
+          startedIdentity = identity;
+          Deferred.doneUnsafe(started, Exit.succeed(identity));
+          return runtimeInstances
             .upsertRuntimeInstance({
               runId,
               status: "pending",
@@ -1583,9 +1568,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                 : { runtimeDeadlineAt: new Date(identity.deadline) }),
               sourceKind,
             })
-            .pipe(Effect.flatMap(handOverRequestedStop)),
-        );
-      };
+            .pipe(
+              Effect.flatMap(handOverRequestedStop),
+              Effect.asVoid,
+              Effect.mapError((cause) => new LaunchHookError({ message: cause.message, cause })),
+            );
+        });
 
     yield* authorizeScope(scope);
     if (job.runId !== null) {
@@ -1598,64 +1586,62 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       }
     }
     if (yield* Deferred.isDone(abandon)) return yield* abandonedLaunch;
-    const runtimeLaunchResult = yield* Effect.tryPromise({
-      // The fiber's signal: when the launch is abandoned (the race below) or the worker shuts
-      // down, the adapter stops waiting instead of booting on behind a launch nobody awaits.
-      try: (signal) =>
-        prepared.launch(
-          {
-            blueprint: spec,
-            admissionPins: {
-              credentialVersions: [...resolvedCredentials.credentialVersions],
-              dotfiles: [],
-            },
-            ...(workspaceCloneAuth === undefined ? {} : { workspaceCloneAuth }),
-            // Worker-resolved dotfiles clone auth rides the TRANSIENT platform launch field, never a
-            // blueprint env map: the blueprint is the persisted restart source and must stay free of
-            // resolved tokens. A restart re-resolves fresh tokens through this same path.
-            ...(Object.keys(dotfilesRuntimeEnv).length === 0
-              ? {}
-              : { platformEnv: dotfilesRuntimeEnv }),
-            ...(Object.keys(credentialEnv).length === 0 ? {} : { credentialEnv }),
-            ...(credentialFiles.length === 0 ? {} : { credentialFiles: [...credentialFiles] }),
-            ...(dotfilesArchiveDir === undefined ? {} : { dotfilesArchiveDir }),
-            ...(secretEnvDir === undefined ? {} : { secretEnvDir }),
-            ...(passThroughSecretEnv === undefined ? {} : { secretEnv: passThroughSecretEnv }),
-            ...(job.runId === null ? {} : { runId: job.runId }),
-            ...(attemptIdentity?.launchId === null || attemptIdentity?.launchId === undefined
-              ? {}
-              : { launchId: attemptIdentity.launchId }),
-            ...(controlScope === undefined ? {} : { controlScope }),
-            ...(labelWorkspaceId === undefined ? {} : { workspaceId: labelWorkspaceId }),
-            ...(binds.length === 0 ? {} : { binds: [...binds] }),
-            ...(egressProxy === undefined ? {} : { egressProxy }),
-            ...(attemptIdentity?.ownerUserId === undefined
-              ? {}
-              : { principalId: attemptIdentity.ownerUserId }),
-            // As soon as the executor exists — and again once its daemon answers — its identity is
-            // on the row before any later launch step runs: a worker that dies after this leaves a
-            // runtime it can be found by (a capture executor is retained from its start).
+    // When the launch is abandoned (the race below) or the worker shuts down, the adapter's
+    // effect is interrupted: it stops waiting instead of booting on behind a launch nobody awaits.
+    const runtimeLaunchResult = yield* prepared
+      .launch(
+        {
+          blueprint: spec,
+          admissionPins: {
+            credentialVersions: [...resolvedCredentials.credentialVersions],
+            dotfiles: [],
           },
-          job.runId === null
-            ? { signal }
-            : {
-                onStarted: recordReadyIdentity(job.runId),
-                onReady: recordReadyIdentity(job.runId),
-                signal,
-              },
+          ...(workspaceCloneAuth === undefined ? {} : { workspaceCloneAuth }),
+          // Worker-resolved dotfiles clone auth rides the TRANSIENT platform launch field, never a
+          // blueprint env map: the blueprint is the persisted restart source and must stay free of
+          // resolved tokens. A restart re-resolves fresh tokens through this same path.
+          ...(Object.keys(dotfilesRuntimeEnv).length === 0
+            ? {}
+            : { platformEnv: dotfilesRuntimeEnv }),
+          ...(Object.keys(credentialEnv).length === 0 ? {} : { credentialEnv }),
+          ...(credentialFiles.length === 0 ? {} : { credentialFiles: [...credentialFiles] }),
+          ...(dotfilesArchiveDir === undefined ? {} : { dotfilesArchiveDir }),
+          ...(secretEnvDir === undefined ? {} : { secretEnvDir }),
+          ...(passThroughSecretEnv === undefined ? {} : { secretEnv: passThroughSecretEnv }),
+          ...(job.runId === null ? {} : { runId: job.runId }),
+          ...(attemptIdentity?.launchId === null || attemptIdentity?.launchId === undefined
+            ? {}
+            : { launchId: attemptIdentity.launchId }),
+          ...(controlScope === undefined ? {} : { controlScope }),
+          ...(labelWorkspaceId === undefined ? {} : { workspaceId: labelWorkspaceId }),
+          ...(binds.length === 0 ? {} : { binds: [...binds] }),
+          ...(egressProxy === undefined ? {} : { egressProxy }),
+          ...(attemptIdentity?.ownerUserId === undefined
+            ? {}
+            : { principalId: attemptIdentity.ownerUserId }),
+          // As soon as the executor exists — and again once its daemon answers — its identity is
+          // on the row before any later launch step runs: a worker that dies after this leaves a
+          // runtime it can be found by (a capture executor is retained from its start).
+        },
+        job.runId === null
+          ? {}
+          : {
+              onStarted: recordReadyIdentity(job.runId),
+              onReady: recordReadyIdentity(job.runId),
+            },
+      )
+      .pipe(
+        Effect.mapError((error) => toWorkspaceBuildJobProcessingError(error.cause)),
+        // Ready = the daemon has already read the file at boot; nothing may still need it.
+        Effect.tap((result) =>
+          result.status === "ready" && secretEnvDir !== undefined
+            ? Effect.promise(() => stager.removeSecretEnv(job.runId))
+            : Effect.void,
         ),
-      catch: toWorkspaceBuildJobProcessingError,
-    }).pipe(
-      // Ready = the daemon has already read the file at boot; nothing may still need it.
-      Effect.tap((result) =>
-        result.status === "ready" && secretEnvDir !== undefined
-          ? Effect.promise(() => stager.removeSecretEnv(job.runId))
-          : Effect.void,
-      ),
-      // Abandoned (see `abandon`): the launch stops waiting and fails; a started executor is kept
-      // as a retained launch (never removed here), which the deadline sweep drains.
-      (launching) => Effect.raceFirst(launching, abandonedLaunch),
-    );
+        // Abandoned (see `abandon`): the launch stops waiting and fails; a started executor is kept
+        // as a retained launch (never removed here), which the deadline sweep drains.
+        (launching) => Effect.raceFirst(launching, abandonedLaunch),
+      );
 
     // Before the instance reads `ready`: nobody acts on the home (a put, a release) until then, so
     // the launch's record can never come back after a release (its row already exists, `pending`,
@@ -1827,7 +1813,6 @@ const pinnedEgressPolicy = (runId: string | null) =>
  * without its proxy.
  */
 const egressProxyLaunchFor = (input: {
-  readonly run: EffectRunner;
   readonly runId: string | null;
   readonly workspaceId: string | undefined;
   readonly cipher: CredentialCipherService | undefined;
@@ -1853,7 +1838,6 @@ const egressProxyLaunchFor = (input: {
       repo: egress.value,
       cipher: input.cipher,
       whenUnstored: input.whenUnstored,
-      run: input.run,
     });
   });
 

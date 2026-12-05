@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import net from "node:net";
 import { Duplex } from "node:stream";
 
+import { Effect } from "effect";
 import { createWebSocketStream } from "ws";
 
 import * as SealantRuntimeLayer from "./runtime/layer.js";
-import { type SealantTarget } from "./runtime/service.js";
+import { type SealantTarget, type WebSocketConnectMaterial } from "./runtime/service.js";
 
 /*
 Plain (non-Effect) control transport over a `SealantTarget`.
@@ -98,7 +99,7 @@ const openUnixSocket = (target: { readonly socketPath: string }): ControlTranspo
 
 const connectWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
-  material: Awaited<ReturnType<NonNullable<typeof target.prepare>>> | undefined,
+  material: WebSocketConnectMaterial | undefined,
 ): ControlTransport => {
   const socket = SealantRuntimeLayer.createControlWebSocket(target, material);
   const stream = createWebSocketStream(socket, { allowHalfOpen: false });
@@ -191,8 +192,12 @@ const openWebSocket = (
     return connectWebSocket(target, undefined);
   }
   // The runtime owner may refresh explicit daemon authority. The shared opener validates it
-  // after preparation and still refuses headers alone before any socket is created.
-  return deferredTransport(prepare().then((material) => connectWebSocket(target, material)));
+  // after preparation and still refuses headers alone before any socket is created. This opener
+  // serves callback hosts (the SSH gateway's ssh2 server), so it runs the material's effect itself:
+  // a host bridge, the one place a target's `prepare` runs outside its caller's fiber.
+  return deferredTransport(
+    Effect.runPromise(prepare).then((material) => connectWebSocket(target, material)),
+  );
 };
 
 /** Open the control transport for a resolved target, preferring the bind-mounted fast path. */

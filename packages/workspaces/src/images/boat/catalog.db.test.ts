@@ -39,7 +39,7 @@ import { beforeAll, describe, expect } from "vitest";
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { boatFailureInMessage } from "../../runtime/boat/failure.js";
 import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
-import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
+import { boatKeyRepos } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderFixture } from "./builder.fixture.js";
 import * as BoatNativeCatalogLayer from "./catalog/layer.js";
 import {
@@ -296,26 +296,32 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               expect(f.refusedCreates()).toBe(2);
               // A check that clears another cause (a free snapshot slot) does not reopen it.
               yield* Effect.promise(() =>
-                reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
-                  "native-boat-snapshot-allowance-full",
-                ]),
+                Effect.runPromise(
+                  reopenBoatQuarantine("local-stage2a", new Date(), [
+                    "native-boat-snapshot-allowance-full",
+                  ]).pipe(Effect.provide(boatKeyRepos(db))),
+                ),
               );
               expect((yield* repo.get(pin.publicationId))?.reopenedAt).toBeNull();
               // The wallet is funded, and a check of the account says it can start: reopened.
               expect(
                 yield* Effect.promise(() =>
-                  reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
-                    "native-boat-billing-required",
-                  ]),
+                  Effect.runPromise(
+                    reopenBoatQuarantine("local-stage2a", new Date(), [
+                      "native-boat-billing-required",
+                    ]).pipe(Effect.provide(boatKeyRepos(db))),
+                  ),
                 ),
               ).toBeGreaterThanOrEqual(1);
               expect((yield* repo.get(pin.publicationId))?.reopenedAt).toBeInstanceOf(Date);
               // A second check reopens nothing more: one rebuild per event, never a loop.
               expect(
                 yield* Effect.promise(() =>
-                  reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a", new Date(), [
-                    "native-boat-billing-required",
-                  ]),
+                  Effect.runPromise(
+                    reopenBoatQuarantine("local-stage2a", new Date(), [
+                      "native-boat-billing-required",
+                    ]).pipe(Effect.provide(boatKeyRepos(db))),
+                  ),
                 ),
               ).toBe(0);
               // The sweep finishes the cleanup Boat refused; the reason is the plain kind now.
@@ -362,7 +368,9 @@ describe.skipIf(!enabled)("a quarantine a person fixed is built again (SLNT-783)
               if (pin === undefined) throw new Error("missing pin");
               // Its cleanup is still pending: reopened, but not replaced until the cleanup is done.
               yield* Effect.promise(() =>
-                reopenBoatQuarantine(boatKeyReposRunner(db), "local-stage2a"),
+                Effect.runPromise(
+                  reopenBoatQuarantine("local-stage2a").pipe(Effect.provide(boatKeyRepos(db))),
+                ),
               );
               expect((yield* repo.get(pin.publicationId))?.reopenedAt).toBeInstanceOf(Date);
               const refused = f.refusedCreates();

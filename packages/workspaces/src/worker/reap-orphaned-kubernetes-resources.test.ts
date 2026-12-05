@@ -17,6 +17,8 @@ import { attemptSnapshotRow, runtimeInstanceRow, sourceSpec } from "@sealant/db/
 import { Effect, Layer } from "effect";
 
 import type { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
+import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
+import { adapterFail } from "../runtime/runtime-call.js";
 import { inMemoryCaptureDrainLedger, type CaptureDrainLedger } from "./capture-drain.js";
 import { reapOrphanedKubernetesResourcesEffect } from "./reap-orphaned-kubernetes-resources.js";
 
@@ -55,7 +57,9 @@ const harness = (input: {
       reference: `ws-${runId}`,
       endpoint: `wss://ws-${runId}.sealant.svc:7443`,
     }),
-    stop,
+    stop: effectCalls({ stop }).stop,
+    // This fake cannot say how a Pod is: every inspection fails, as an unreachable apiserver's.
+    inspect: () => adapterFail("the fake cluster cannot be inspected"),
   });
   const instances = fakeService<
     WorkspaceRuntimeInstanceRepoService &

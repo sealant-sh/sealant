@@ -73,10 +73,10 @@ export type SealantTarget =
        * Per-connection material minted at open time, for endpoints fronted by a platform proxy
        * that authenticates every connection with a short-lived credential of its own (AWS Lambda
        * MicroVMs: a ≤ 60-minute endpoint token carried as WebSocket subprotocols). Called once per
-       * `open`; a rejection fails the open. Runtime owners may also return explicit daemon
+       * `open`; its failure fails the open. Runtime owners may also return explicit daemon
        * `auth` and a refreshed URL. Extra headers alone never authorize a connection.
        */
-      readonly prepare?: (() => Promise<WebSocketConnectMaterial>) | undefined;
+      readonly prepare?: Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError> | undefined;
     };
 
 /** Runtime-owned connection material, refreshed for one WebSocket upgrade. */
@@ -150,6 +150,15 @@ export type SealantForwardHost = "127.0.0.1" | "localhost" | "docker";
 export type SealantForwardProtocol = "tcp" | "udp";
 
 /** Failure opening/holding the underlying transport (spawn failure, child exit, stream error). */
+/**
+ * A target's per-connection material (`prepare`) could not be had: the runtime owner refused the
+ * run or could not reach what mints it. `message` never carries the material.
+ */
+export class ConnectMaterialError extends Schema.TaggedError<ConnectMaterialError>()(
+  "ConnectMaterialError",
+  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
+) {}
+
 export class TransportError extends Schema.TaggedError<TransportError>()("TransportError", {
   operation: sealantOperationSchema,
   message: Schema.String,

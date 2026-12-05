@@ -45,6 +45,7 @@ import {
   PROCESS_USER_CHECK_EXIT,
   processUserCheckOutcome,
 } from "./process-user.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 
 /** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
 const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
@@ -183,12 +184,14 @@ const temporaryDirectories = new Set<string>();
 let channel: CaptureChannel | undefined;
 let personContainer = "";
 
-const adapter = new DockerRuntimeAdapter({
-  autoRemove: false,
-  containerNamePrefix: "sealant-process-user-e2e",
-  runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-  workspaceNetwork: "host",
-});
+const adapter = promisedAdapter(
+  new DockerRuntimeAdapter({
+    autoRemove: false,
+    containerNamePrefix: "sealant-process-user-e2e",
+    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+    workspaceNetwork: "host",
+  }),
+);
 
 /** A capture-sourced executor under the owner map, as Mend launches a person layout. */
 const launchWithOwnerMap = async () => {
@@ -250,12 +253,14 @@ const launchPlain = async (image: string) => {
   const worktree = join(storeRoot, "worktree");
   await mkdir(worktree);
   await writeFile(join(worktree, "README.md"), "process user e2e\n");
-  const plain = new DockerRuntimeAdapter({
-    autoRemove: false,
-    containerNamePrefix: "sealant-process-user-e2e-old",
-    runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
-    mountAllowedStoreRoots: storeRoot,
-  });
+  const plain = promisedAdapter(
+    new DockerRuntimeAdapter({
+      autoRemove: false,
+      containerNamePrefix: "sealant-process-user-e2e-old",
+      runtimeCatalogLoader: async () => ({ defaultRuntime: "runc", runtimes: new Set(["runc"]) }),
+      mountAllowedStoreRoots: storeRoot,
+    }),
+  );
   const launched = await plain.launch(
     parseRuntimeAdapterLaunchInput({
       blueprint: {

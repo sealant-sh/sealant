@@ -1,3 +1,5 @@
+import { Effect } from "effect";
+
 import type { WebSocketConnectMaterial } from "../../sealantd/runtime/service.js";
 import { BOAT_AGENT_TUNNEL_ROUTE } from "./agent-contract.js";
 import { BoatApiError, BoatSecret, parseBoatUrl, type BoatResult } from "./config.js";
@@ -50,7 +52,7 @@ export const boatTunnelConnection = (
 export const boatControlConnection = (
   access: BoatHostedControl,
   relayToken: BoatSecret,
-): { readonly url: string; readonly prepare: () => Promise<WebSocketConnectMaterial> } => ({
+): { readonly url: string; readonly prepare: Effect.Effect<WebSocketConnectMaterial> } => ({
   url: `${access.origin.replace(/^https:/, "wss:")}/sealant/control`,
-  prepare: async () => ({ headers: hostedHeaders(access, relayToken) }),
+  prepare: Effect.sync(() => ({ headers: hostedHeaders(access, relayToken) })),
 });

@@ -15,7 +15,7 @@ import { Effect, Layer } from "effect";
 import { FakeBoat } from "../../../boat-harness/fake-boat.js";
 import { BoatAccountDirectory } from "./accounts.js";
 import { HttpBoatApi } from "./api.js";
-import { boatAccountReposRunner } from "./repo-runners.fixture.js";
+import { boatAccountReposContext } from "./repo-runners.fixture.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const KEY = "boat_live_fixture_pinned_key_0003";
@@ -61,7 +61,7 @@ describe.skipIf(databaseUrl === undefined)("a stored account's organization", ()
         ),
       );
       const directory = new BoatAccountDirectory({
-        run: boatAccountReposRunner(db),
+        context: yield* Effect.promise(() => boatAccountReposContext(db)),
         cipher,
         clientFor: (credential, options) =>
           HttpBoatApi.create({
@@ -70,8 +70,8 @@ describe.skipIf(databaseUrl === undefined)("a stored account's organization", ()
             ...(options?.organization === undefined ? {} : { organization: options.organization }),
           }),
       });
-      // The directory and the provider's API are Promise APIs.
-      const provider = yield* Effect.promise(() => directory.provider(id));
+      // The provider's API is a Promise client.
+      const provider = yield* directory.provider(id);
       if (provider === undefined) throw new Error("no provider");
       const created = yield* Effect.promise(() =>
         provider.api.create({

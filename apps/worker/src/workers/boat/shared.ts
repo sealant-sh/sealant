@@ -165,13 +165,34 @@ export const packagedSnapshotBuilder = (): BoatSnapshotBuilderFactory => {
   };
 };
 
+/**
+ * A call on one account's stack failed: its owners could not be built, its repositories or Boat
+ * could not be read, or its sweep failed. `cause` is what failed.
+ */
+export class BoatStackError extends Schema.TaggedError<BoatStackError>()("BoatStackError", {
+  message: Schema.String,
+  cause: Schema.optional(Schema.Defect()),
+}) {}
+
+/** Any failure of a stack's call, as {@link BoatStackError}. */
+export const stackFailure = (cause: unknown): BoatStackError =>
+  cause instanceof BoatStackError
+    ? cause
+    : new BoatStackError({
+        message: cause instanceof Error ? cause.message : String(cause),
+        cause,
+      });
+
+/** One call of an account's stack: an effect that fails with {@link BoatStackError}. */
+export type StackCall<A> = Effect.Effect<A, BoatStackError>;
+
 /** One account's Boat owners on this worker, and the cursors of its sweeps. */
 export interface BoatWorkerStack extends BoatAccountStack {
   /** One page of the VM sweep: the creates its runs left unresolved. */
   readonly reconcileAllocations: (page: {
     readonly limit: number;
     readonly after?: string;
-  }) => Promise<BoatVmSweep>;
+  }) => StackCall<BoatVmSweep>;
   /**
    * One page of Boat's own convergence: the no-VM cases, the cleanup of what a VM Boat no longer
    * has still holds, and the nudge. `stop` is the worker's shared stop, which decides.
@@ -181,7 +202,7 @@ export interface BoatWorkerStack extends BoatAccountStack {
         readonly limit: number;
         readonly after?: string;
         readonly stop: BoatSharedStop;
-      }) => Promise<BoatConvergenceSweep>)
+      }) => StackCall<BoatConvergenceSweep>)
     | undefined;
   /** One tick of the resource sweep; with `live`, a page of live runs is configured first. */
   readonly reconcileResources:
@@ -189,27 +210,27 @@ export interface BoatWorkerStack extends BoatAccountStack {
         readonly limit: number;
         readonly after?: string;
         readonly live?: { readonly limit: number; readonly after?: string };
-      }) => Promise<BoatResourcesSweep>)
+      }) => StackCall<BoatResourcesSweep>)
     | undefined;
   /** One page of the account's build journals; nothing for an account that never built here. */
-  readonly reconcileCatalog: (() => Promise<NativeCatalogSweep | undefined>) | undefined;
+  readonly reconcileCatalog: (() => StackCall<NativeCatalogSweep | undefined>) | undefined;
   /**
    * One retention pass of the account's saved images (`BoatNativeCatalogService.reap`), every
    * page; nothing for an account that never built here.
    */
   readonly reapImages:
-    | ((policy: BoatImageRetention) => Promise<NativeCatalogSweep["entries"] | undefined>)
+    | ((policy: BoatImageRetention) => StackCall<NativeCatalogSweep["entries"] | undefined>)
     | undefined;
   /**
    * The account's catalog whose builder names `wallet` on every request (null: none), whatever the
    * account names now: what builds, verifies and removes the images recorded in that wallet.
    */
-  readonly catalogIn: ((wallet: string | null) => Promise<BoatNativeCatalogService>) | undefined;
+  readonly catalogIn: ((wallet: string | null) => StackCall<BoatNativeCatalogService>) | undefined;
   /**
    * Reconciles one image build made before sealant recorded wallets, with a catalog of its own
    * whose builder finds the wallet the build is in (and records it), or records it unreachable.
    */
-  readonly reconcileBuild: ((publicationId: string) => Promise<void>) | undefined;
+  readonly reconcileBuild: ((publicationId: string) => StackCall<void>) | undefined;
   /** Where each of the sweeps above stopped last; the next tick starts there. */
   readonly cursors: {
     vm?: string | undefined;
@@ -221,12 +242,12 @@ export interface BoatWorkerStack extends BoatAccountStack {
 }
 
 export interface BoatStack extends BoatWorkerStack {
-  readonly reach: (() => Promise<readonly ResourceWorkspaceLink[]>) | undefined;
-  readonly reopenCarriers: (() => Promise<{ readonly runIds: readonly string[] }>) | undefined;
+  readonly reach: (() => StackCall<readonly ResourceWorkspaceLink[]>) | undefined;
+  readonly reopenCarriers: (() => StackCall<{ readonly runIds: readonly string[] }>) | undefined;
   readonly verifyBearers:
-    | (() => Promise<{ readonly checked: number; readonly unopened: readonly string[] }>)
+    | (() => StackCall<{ readonly checked: number; readonly unopened: readonly string[] }>)
     | undefined;
-  readonly applyLink: ((runId: string) => Promise<BoatResourcesOutcome>) | undefined;
+  readonly applyLink: ((runId: string) => StackCall<BoatResourcesOutcome>) | undefined;
 }
 
 /** The worker's Boat settings could not be assembled into what it runs (a refusal, not a blip). */

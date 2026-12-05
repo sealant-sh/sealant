@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { cases } from "./docker-runtime-adapter.golden-fixture.js";
 import { DockerRuntimeAdapter } from "./docker-runtime-adapter.js";
+import { promisedAdapter } from "./runtime-adapter.fixture.js";
 
 const RUNNING_STATE = '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n';
 
@@ -75,10 +76,12 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("hands the daemon its trace and Sentry project after the blueprint's env", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+      }),
+    );
     const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
     await adapter.launch({
@@ -94,10 +97,12 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("git source: every env channel in its documented precedence order", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+      }),
+    );
 
     await adapter.launch(cases.gitSource);
 
@@ -162,12 +167,14 @@ describe("DockerRuntimeAdapter golden argv", () => {
     });
 
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      controlSocketHostDir: socketDir,
-      mountAllowedStoreRoots: "/var/lib/mend/store",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        controlSocketHostDir: socketDir,
+        mountAllowedStoreRoots: "/var/lib/mend/store",
+      }),
+    );
 
     await adapter.launch(cases.mendMount);
 
@@ -229,10 +236,12 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("capture source: no workspace mount, channel facts as env, the token only in the secret file", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+      }),
+    );
 
     await adapter.launch(cases.capture);
 
@@ -295,10 +304,12 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("dind: network + privileged sidecar + workspace joined to it", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+      }),
+    );
 
     await adapter.launch(cases.dind);
 
@@ -366,11 +377,13 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("shared workspace network: --network on the workspace run, nothing created or removed", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      workspaceNetwork: "mend_default",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        workspaceNetwork: "mend_default",
+      }),
+    );
 
     await adapter.launch(cases.capture);
 
@@ -396,11 +409,13 @@ describe("DockerRuntimeAdapter golden argv", () => {
 
   it("shared workspace network + dind: the workspace joins both at creation, the sidecar only its own", async () => {
     const { calls, runner } = recordingRunner();
-    const adapter = new DockerRuntimeAdapter({
-      commandRunner: runner,
-      runtimeCatalogLoader: catalog,
-      workspaceNetwork: "mend_default",
-    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner: runner,
+        runtimeCatalogLoader: catalog,
+        workspaceNetwork: "mend_default",
+      }),
+    );
 
     await adapter.launch(cases.dind);
 

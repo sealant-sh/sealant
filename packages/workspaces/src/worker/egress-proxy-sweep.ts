@@ -24,6 +24,7 @@ import { Effect, Result, Schema } from "effect";
 import type { EgressProxyOrchestrator } from "../runtime/egress-proxy-orchestrator.js";
 import { storedProxyPolicyDocument } from "../runtime/egress-proxy-store.js";
 import { ProxyAdminRefusedError } from "../runtime/proxy-admin-client.js";
+import type { RuntimeAdapterError } from "../runtime/runtime-call.js";
 
 /** A third of the proxy's 120 s lease: two heartbeats can be lost before it fails closed. */
 export const EGRESS_PROXY_HEARTBEAT_MS = 30_000;
@@ -47,6 +48,16 @@ export class EgressProxyCallError extends Schema.TaggedError<EgressProxyCallErro
     cause: Schema.Defect(),
   },
 ) {}
+
+/** An orchestrator call that is already an Effect, its failure as the sweep's. */
+const proxyEffect = <A>(
+  call: string,
+  effect: Effect.Effect<A, RuntimeAdapterError>,
+): Effect.Effect<A, EgressProxyCallError> =>
+  Effect.mapError(
+    effect,
+    (error) => new EgressProxyCallError({ call, message: error.message, cause: error.cause }),
+  );
 
 const proxyCall = <A>(
   call: string,
@@ -94,7 +105,8 @@ export const sweepEgressProxy = (input: {
   const push = Effect.gen(function* () {
     const measured = proxy.network;
     if (measured === null) return;
-    const networks = yield* proxyCall("prepareNetworks", () =>
+    const networks = yield* proxyEffect(
+      "prepareNetworks",
       proxies.prepareNetworks(workspaceContainer),
     );
     const host = yield* proxyCall("hostFacts", () =>
@@ -142,7 +154,8 @@ export const sweepEgressProxy = (input: {
         proxies.containerState(workspaceContainer),
       );
       if (workspace?.running !== true) return "killed" as const;
-      const networks = yield* proxyCall("prepareNetworks", () =>
+      const networks = yield* proxyEffect(
+        "prepareNetworks",
         proxies.prepareNetworks(workspaceContainer),
       );
       yield* proxyCall("startProxy", () => proxies.startProxy({ workspaceContainer, networks }));

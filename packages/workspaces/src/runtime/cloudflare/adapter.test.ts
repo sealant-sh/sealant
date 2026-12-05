@@ -6,6 +6,7 @@ import { Predicate, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { cases, publishedImage } from "../docker-runtime-adapter.golden-fixture.js";
+import { promisedAdapter } from "../runtime-adapter.fixture.js";
 import { CloudflareRuntimeAdapter, supportForCloudflare } from "./adapter.js";
 import { bridgeLaunchRequestSchema } from "./bridge-contract.js";
 import { cloudflareRuntimeConfigSchema } from "./config.js";
@@ -130,7 +131,9 @@ describe("CloudflareRuntimeAdapter.launch", () => {
         controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-abc/control",
       }),
     );
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
 
     const result = await adapter.launch(cases.gitSource);
 
@@ -174,7 +177,9 @@ describe("CloudflareRuntimeAdapter.launch", () => {
         controlEndpoint: "wss://bridge.example.com/v1/workspaces/do-cap/control",
       }),
     );
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
 
     await adapter.launch({ ...cases.capture, secretEnvDir: undefined });
 
@@ -199,13 +204,17 @@ describe("CloudflareRuntimeAdapter.launch", () => {
 
   it("surfaces the bridge's message on failure", async () => {
     const bridge = fakeBridge(() => json(503, { message: "no sandbox capacity" }));
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
     await expect(adapter.launch(cases.gitSource)).rejects.toThrow("no sandbox capacity");
   });
 
   it("refuses a launch without a runId instead of minting a duplicate-prone identity", async () => {
     const bridge = fakeBridge(() => json(200, {}));
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
     const { runId: _runId, ...withoutRunId } = cases.gitSource;
     await expect(adapter.launch(withoutRunId)).rejects.toThrow("runId");
     expect(bridge.requests).toHaveLength(0);
@@ -215,7 +224,9 @@ describe("CloudflareRuntimeAdapter.launch", () => {
 describe("CloudflareRuntimeAdapter.stop", () => {
   it("DELETEs the workspace and reports the bridge outcome", async () => {
     const bridge = fakeBridge(() => json(200, { outcome: "stopped" }));
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
     await expect(adapter.stop({ resourceId: "do-abc" })).resolves.toEqual({
       adapter: "cloudflare",
       resourceId: "do-abc",
@@ -227,7 +238,9 @@ describe("CloudflareRuntimeAdapter.stop", () => {
 
   it("asks the bridge to fence (destroy) only when the stop says so", async () => {
     const bridge = fakeBridge(() => json(200, { outcome: "stopped" }));
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
     await adapter.stop({ resourceId: "do-abc", fence: true });
     expect(bridge.requests[0]?.url).toBe(
       "https://bridge.example.com/v1/workspaces/do-abc?mode=fence",
@@ -238,7 +251,9 @@ describe("CloudflareRuntimeAdapter.stop", () => {
 
   it("treats a 404 as not-found (idempotent stop)", async () => {
     const bridge = fakeBridge(() => json(404, { message: "unknown workspace" }));
-    const adapter = new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl });
+    const adapter = promisedAdapter(
+      new CloudflareRuntimeAdapter({ config, fetchImpl: bridge.fetchImpl }),
+    );
     await expect(adapter.stop({ resourceId: "gone" })).resolves.toEqual({
       adapter: "cloudflare",
       resourceId: "gone",
