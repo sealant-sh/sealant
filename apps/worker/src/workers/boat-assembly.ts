@@ -94,6 +94,7 @@ import { Context, Duration, Effect, Layer, LayerMap, Option, Result, Schema } fr
 
 import { WorkerCredentialCipher, WorkerSettings } from "../settings.js";
 import { ResourceHost } from "./resource-host.js";
+import { fromPromise } from "./sweep.js";
 
 /** The Boat settings of the worker's environment that decide what this worker does for Boat. */
 export type BoatWorkerEnv = Pick<
@@ -1507,7 +1508,9 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
   const control = allocationsOnly
     ? undefined
     : boatAccountControl((runId) =>
-        Effect.tryPromise(() => stacks.ofRun(runId)).pipe(Effect.map((stack) => stack?.control)),
+        fromPromise("boat_account_stack", () => stacks.ofRun(runId)).pipe(
+          Effect.map((stack) => stack?.control),
+        ),
       );
   return {
     registration,

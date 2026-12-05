@@ -19,6 +19,7 @@
 import {
   type DatabaseTransaction,
   RunRepo,
+  type RunRepoError,
   type RunningInteractiveRun,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -113,7 +114,7 @@ const settleRun = (run: RunningInteractiveRun) =>
 /** One pass over every running interactive run. */
 export const settleInteractiveRunsEffect: Effect.Effect<
   SettleInteractiveRunsReport,
-  unknown,
+  RunRepoError,
   Requirements
 > = Effect.gen(function* () {
   const runs = yield* RunRepo;

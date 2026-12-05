@@ -31,6 +31,7 @@ import {
   type ExecutorRuntimeState,
 } from "../runtime/executor-preservation.js";
 import type { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
+import { runtimeCall } from "../runtime/runtime-call.js";
 import {
   blueprintSourceKind,
   describeDeletionBasis,
@@ -102,7 +103,9 @@ export const reapOrphanedKubernetesResourcesEffect = Effect.fn(
       ledger: options.ledger,
       runId,
       ticket,
-      remove: Effect.tryPromise(() => options.adapter.stop({ resourceId })),
+      remove: runtimeCall("the runtime's removal of the orphaned resources", () =>
+        options.adapter.stop({ resourceId }),
+      ),
     }).pipe(
       Effect.map((removal) => removal.removed),
       Effect.catchCause((cause) =>
@@ -157,7 +160,7 @@ const podMayGo = (
     const runtime: ExecutorRuntimeState =
       inspect === undefined
         ? "unknown"
-        : yield* Effect.tryPromise(() => inspect({ resourceId })).pipe(
+        : yield* runtimeCall("inspecting the Pod", () => inspect({ resourceId })).pipe(
             Effect.map((result) => result.state),
             fallingBackTo(
               `Kubernetes reconciler: inspecting run ${instance.runId}'s Pod`,

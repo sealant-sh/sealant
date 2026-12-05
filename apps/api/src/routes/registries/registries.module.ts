@@ -75,7 +75,7 @@ export const pingRegistry = Effect.fn("sealant.registry.ping")(function* (regist
   yield* withRegistryFailure(
     Effect.tryPromise({
       try: () => registryClient.ping(),
-      catch: (error) => error,
+      catch: mapRegistryFailure,
     }),
   );
 
@@ -94,7 +94,7 @@ export const listRegistryExtensions = Effect.fn("sealant.registry.list_extension
   const extensions = yield* withRegistryFailure(
     Effect.tryPromise({
       try: () => registryClient.discoverExtensions(),
-      catch: (error) => error,
+      catch: mapRegistryFailure,
     }),
   );
 
@@ -113,7 +113,7 @@ export const listRegistryTags = Effect.fn("sealant.registry.list_tags")(function
   const tags = yield* withRegistryFailure(
     Effect.tryPromise({
       try: () => registryClient.listTags(input.query.repository),
-      catch: (error) => error,
+      catch: mapRegistryFailure,
     }),
   );
 
@@ -133,7 +133,7 @@ export const getRegistryManifest = Effect.fn("sealant.registry.get_manifest")(fu
   const manifest = yield* withRegistryFailure(
     Effect.tryPromise({
       try: () => registryClient.getManifest(input.query.repository, input.query.reference),
-      catch: (error) => error,
+      catch: mapRegistryFailure,
     }),
   );
 

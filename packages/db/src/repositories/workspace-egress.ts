@@ -28,7 +28,7 @@ export class WorkspaceEgressRepoError extends Schema.TaggedError<WorkspaceEgress
   },
 ) {}
 
-const withRepoError = <A>(operation: string, effect: Effect.Effect<A, unknown>) =>
+const withRepoError = <A, E>(operation: string, effect: Effect.Effect<A, E>) =>
   effect.pipe(
     Effect.mapError(
       (cause) =>

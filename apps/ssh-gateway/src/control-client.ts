@@ -1,8 +1,8 @@
 import type { Duplex } from "node:stream";
 
-import { callingFiberTraceparent } from "@sealant/observability";
 import { SealantClient } from "@sealant/runtime-client";
 import type { Channel } from "@sealant/runtime-client";
+import { effectTraceContext } from "@sealant/runtime-client/effect";
 import {
   AttachMode,
   type CommandResult,
@@ -29,10 +29,10 @@ This wraps the `@sealant/runtime-client` SDK (the request/response + channel dem
 client, which drops the control connection and tears down every daemon channel it owned (§0.3).
 
 The SDK exposes typed openers for the channel commands (attachSession / openForward / openSftp /
-execAttached), each opening its channel with the connection's output window. The PTY *session*
-lifecycle commands (openSession / resizePty / closeSession) have no typed SDK wrapper yet, so we
-drive them through the SDK's low-level `request()` with the generated `Command` oneof — still fully
-typed against the protobuf surface.
+execAttached), each opening its channel with the connection's output window, and typed requests for
+the PTY session's lifecycle (openSession / resizePty / closeSession). `killProcess` has no typed SDK
+wrapper yet, so it goes through the SDK's low-level `request()` with the generated `Command` oneof,
+still typed against the protobuf surface.
 */
 
 /** Login-shell semantics (gateway-spec §3.5): reproduce the inner sshd's `login -l` / `login -lc`. */
@@ -52,7 +52,8 @@ export const OUTPUT_WINDOW_BYTES = 2 * 1024 * 1024;
  * window.
  */
 const clientOptions = {
-  traceContext: callingFiberTraceparent,
+  // The calling fiber's span, unless it turned propagation off (telemetry off does).
+  traceContext: effectTraceContext,
   muteEvents: true,
   outputWindowBytes: OUTPUT_WINDOW_BYTES,
 } as const;
@@ -93,10 +94,6 @@ export interface ExecSession {
 /** Convert an SSH env record into the daemon's repeated `EnvVar`. */
 const toEnvVars = (env: Record<string, string>): Array<{ key: string; value: string }> =>
   Object.entries(env).map(([key, value]) => ({ key, value }));
-
-/** A control command answered with a result other than the one it asked for. */
-const unexpectedResult = (expected: string, result: CommandResult["result"]): Error =>
-  new Error(`expected result ${expected}, got ${String(result.case)}`);
 
 /**
  * One control connection to a single sealantd instance, driven over the §2 transport. Owns the
@@ -192,23 +189,18 @@ export class ControlClient {
     readonly paceOutput?: boolean | undefined;
   }): Promise<ShellSession> {
     const paceOutput = input.paceOutput ?? false;
-    const result = await this.#request({
-      case: "openSession",
-      value: {
-        executionId: input.executionId,
-        user: input.user,
-        shell: LOGIN_SHELL,
-        args: input.command === undefined ? ["-l"] : ["-lc", input.command],
-        cols: input.cols,
-        rows: input.rows,
-        term: input.term,
-        cwd: input.cwd,
-        env: toEnvVars(input.env),
-        paceOutput,
-      },
+    const opened = await this.#client.openSession({
+      ...(input.executionId === undefined ? {} : { executionId: input.executionId }),
+      ...(input.user === undefined ? {} : { user: input.user }),
+      shell: LOGIN_SHELL,
+      args: input.command === undefined ? ["-l"] : ["-lc", input.command],
+      cols: input.cols,
+      rows: input.rows,
+      ...(input.term === undefined ? {} : { term: input.term }),
+      ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
+      env: toEnvVars(input.env),
+      paceOutput,
     });
-    if (result.case !== "sessionOpened") throw unexpectedResult("sessionOpened", result);
-    const opened = result.value;
 
     // The session is open in the workspace: one the gateway cannot attach to would run on, with
     // no SSH channel to stop it, until the whole connection closed.
@@ -334,10 +326,7 @@ export class ControlClient {
 
   /** Resize a session's PTY (§3.3 window-change -> resizePty). */
   async resizePty(sessionId: string, cols: number, rows: number): Promise<void> {
-    await this.#request({
-      case: "resizePty",
-      value: { sessionId, cols, rows },
-    });
+    await this.#client.resizePty(sessionId, cols, rows);
   }
 
   /** Deliver a signal to an interactive session's leader, through its session. */
@@ -355,7 +344,7 @@ export class ControlClient {
    * moments later. Teardown also happens when the control connection drops.
    */
   async closeSession(sessionId: string): Promise<void> {
-    await this.#request({ case: "closeSession", value: { sessionId } });
+    await this.#client.closeSession(sessionId);
   }
 
   /**

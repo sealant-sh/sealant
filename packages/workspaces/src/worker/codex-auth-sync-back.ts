@@ -217,7 +217,7 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
   return outcome;
 });
 
-export interface SyncBackCodexAuthJsonInput<R = never> {
+export interface SyncBackCodexAuthJsonInput<R = never, E = never> {
   /** The launch blueprint (re-derived from the stored attempt snapshot; carries only refs). */
   readonly blueprint: NewWorkspace;
   /** Undefined when SEALANT_CREDENTIALS_KEY is not configured on the worker. */
@@ -226,7 +226,7 @@ export interface SyncBackCodexAuthJsonInput<R = never> {
    * Reads the workspace's current `$HOME/.codex/auth.json` contents (e.g. an exec into the
    * container). May fail — the container can already be gone; that only warns.
    */
-  readonly readAuthJson: () => Effect.Effect<string, unknown, R>;
+  readonly readAuthJson: () => Effect.Effect<string, E, R>;
 }
 
 const warn = (message: string, cause?: unknown): Effect.Effect<void> =>
@@ -238,8 +238,8 @@ const warn = (message: string, cause?: unknown): Effect.Effect<void> =>
  * No-ops (fast) when the blueprint has no codex credentialRef. Never fails: every abnormal
  * condition is reported as a log warning so run completion is unaffected.
  */
-export const syncBackCodexAuthJson = Effect.fnUntraced(function* <R = never>(
-  input: SyncBackCodexAuthJsonInput<R>,
+export const syncBackCodexAuthJson = Effect.fnUntraced(function* <R = never, E = never>(
+  input: SyncBackCodexAuthJsonInput<R, E>,
 ) {
   const codexRefs = input.blueprint.runtime.credentialRefs.filter(
     (credentialRef) => credentialRef.provider === "codex",

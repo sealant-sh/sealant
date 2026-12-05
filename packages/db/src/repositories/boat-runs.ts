@@ -286,7 +286,7 @@ const absent = (basis: NonNullable<BoatRun["absentBasis"]>) => ({
 
 const make: Effect.Effect<BoatRunRepoService, never, SealantDB> = Effect.gen(function* () {
   const db = yield* SealantDB;
-  const boundary = <A>(effect: Effect.Effect<A, unknown>): Failing<A> =>
+  const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
     effect.pipe(
       Effect.mapError((error) =>
         error instanceof BoatRunStoreError ? error : new BoatRunStoreError("unavailable"),

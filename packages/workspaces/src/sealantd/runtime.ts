@@ -27,13 +27,14 @@ import { createConnection } from "node:net";
 import { Duplex } from "node:stream";
 
 import type { ExecutorOrigin } from "@sealant/db";
-import { callingFiberTraceparent } from "@sealant/observability";
 import {
   openForwardConnection,
   SealantClient,
   SealantError as SdkSealantError,
   type Channel,
+  type RequestOptions,
 } from "@sealant/runtime-client";
+import { effectTraceContext } from "@sealant/runtime-client/effect";
 import {
   CaptureClass as WireCaptureClass,
   CaptureFlushKind as WireCaptureFlushKind,
@@ -48,7 +49,7 @@ import {
   type ExecAccepted,
   type HealthReport,
 } from "@sealant/runtime-protocol";
-import { Cause, Context, Effect, Layer, Option, Schema, Stream } from "effect";
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect";
 import type * as Scope from "effect/Scope";
 import { WebSocket, createWebSocketStream } from "ws";
 
@@ -723,14 +724,6 @@ const isSdkSealantError = (
 };
 
 /**
- * Unwraps Effect's wrapper for a rejected `Effect.tryPromise` (`Cause.UnknownError`) so the
- * original SDK rejection is classified, not the wrapper. The wrapper keeps the rejection on its
- * `cause` field.
- */
-const unwrapEffectCause = (cause: unknown): unknown =>
-  Cause.isUnknownError(cause) ? cause.cause : cause;
-
-/**
  * Whether a session's control connection has gone. The client fails every request still waiting on
  * a lost connection with a plain `Error`, so this is what tells that failure apart from a defect.
  */
@@ -754,14 +747,12 @@ const watchConnection = (duplex: Duplex): ControlConnection => {
   return { lost: () => lost || duplex.destroyed, closed };
 };
 
-/** Maps an unknown defect from the SDK boundary onto the typed `SealantError` channel. */
+/** Maps a rejection from the SDK boundary onto the typed `SealantError` channel. */
 const mapSealantError = (
   connection: ControlConnection,
   operation: SealantOperation,
-  rawCause: unknown,
+  cause: unknown,
 ): SealantError => {
-  const cause = unwrapEffectCause(rawCause);
-
   if (
     cause instanceof TransportError ||
     cause instanceof SealantControlError ||
@@ -794,28 +785,38 @@ const mapSealantError = (
   });
 };
 
-/** Wraps an Effect so any defect is remapped onto the typed `SealantError` channel. */
 /** `openSession` -> `open_session`: span names are lower-case (the telemetry contract). */
 const snakeCaseOperation = (operation: string): string =>
   operation.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 
-const withSealantError = <A, R>(
+/**
+ * One request to sealantd, made in its own client span (`sealant.daemon.<method>`) so the daemon's
+ * `sealantd.control.<method>` span continues the trace, and failing on the typed `SealantError`
+ * channel. Interrupting the fiber aborts the request: the client stops waiting, and a channel an
+ * answer opens after that is closed. sealantd may still carry out a request already sent.
+ */
+const daemonRequest = <A>(
   connection: ControlConnection,
   operation: SealantOperation,
-  effect: Effect.Effect<A, unknown, R>,
-): Effect.Effect<A, SealantError, R> => {
-  const mapped = effect.pipe(
-    Effect.mapError((cause) => mapSealantError(connection, operation, cause)),
+  send: (request: RequestOptions) => Promise<A>,
+): Effect.Effect<A, SealantError> =>
+  Effect.withSpan(
+    Effect.tryPromise({
+      // The trace is read here, on the calling fiber: a channel opener awaits before it sends,
+      // when the client's own hook would find no fiber.
+      try: (signal) => {
+        const trace = effectTraceContext();
+        return send(trace === undefined ? { signal } : { signal, trace });
+      },
+      catch: (cause) => mapSealantError(connection, operation, cause),
+    }),
+    `sealant.daemon.${snakeCaseOperation(operation)}`,
+    {
+      kind: "client",
+      attributes: { "sealantd.method": operation },
+      captureStackTrace: false,
+    },
   );
-  // `connect` only wraps the client around an open stream; its span is the connect's own.
-  return operation === "connect"
-    ? mapped
-    : Effect.withSpan(mapped, `sealant.daemon.${snakeCaseOperation(operation)}`, {
-        kind: "client",
-        attributes: { "sealantd.method": operation },
-        captureStackTrace: false,
-      });
-};
 
 // ---------------------------------------------------------------------------------------------
 // Transport seam
@@ -1102,11 +1103,8 @@ const openTarget = (target: SealantTarget) => {
 
 const controlTransport: SealantTransportService = {
   open: (target) =>
-    withTransportError(
-      "open",
-      Effect.acquireRelease(openTarget(target), ({ close }) => Effect.sync(close)).pipe(
-        Effect.map(({ duplex }) => duplex),
-      ),
+    Effect.acquireRelease(openTarget(target), ({ close }) => Effect.sync(close)).pipe(
+      Effect.map(({ duplex }) => duplex),
     ),
 };
 
@@ -1115,24 +1113,6 @@ const controlTransport: SealantTransportService = {
  * secure WebSocket frontend. One layer for every runtime adapter.
  */
 export const ControlTransportLive = Layer.succeed(SealantTransport, controlTransport);
-
-/** Narrower error wrapper for transport-only failures (defect -> typed `TransportError`). */
-function withTransportError<A, R>(
-  operation: SealantOperation,
-  effect: Effect.Effect<A, unknown, R>,
-): Effect.Effect<A, TransportError, R> {
-  return effect.pipe(
-    Effect.mapError((cause) =>
-      cause instanceof TransportError
-        ? cause
-        : new TransportError({
-            operation,
-            message: cause instanceof Error ? cause.message : `${operation} failed.`,
-            cause,
-          }),
-    ),
-  );
-}
 
 // ---------------------------------------------------------------------------------------------
 // Runtime service
@@ -1583,8 +1563,9 @@ const sendCommand = async (
   client: SealantClient,
   operation: SealantOperation,
   command: Parameters<SealantClient["request"]>[0],
+  request: RequestOptions,
 ): Promise<CommandResultOneof> => {
-  const response = await client.request(command);
+  const response = await client.request(command, request);
   const outcome = response.outcome?.outcome;
   if (outcome?.case === "error") {
     const error = outcome.value;
@@ -1610,10 +1591,8 @@ const requestAck = (
   operation: SealantOperation,
   command: Parameters<SealantClient["request"]>[0],
 ): Effect.Effect<void, SealantError> =>
-  withSealantError(
-    connection,
-    operation,
-    Effect.tryPromise(() => sendCommand(client, operation, command)),
+  daemonRequest(connection, operation, (request) =>
+    sendCommand(client, operation, command, request),
   ).pipe(Effect.asVoid);
 
 /** A control command and the value of the result case it answers with. */
@@ -1624,17 +1603,13 @@ const requestResult = <Case extends CommandResultCase>(
   command: Parameters<SealantClient["request"]>[0],
   expect: Case,
 ): Effect.Effect<CommandResultValues[Case], SealantError> =>
-  withSealantError(
-    connection,
-    operation,
-    Effect.tryPromise(async () => {
-      const result = await sendCommand(client, operation, command);
-      if (!isResultCase(result, expect)) {
-        throw new Error(`${operation}: expected result ${expect}, got ${String(result.case)}`);
-      }
-      return result.value;
-    }),
-  );
+  daemonRequest(connection, operation, async (request) => {
+    const result = await sendCommand(client, operation, command, request);
+    if (!isResultCase(result, expect)) {
+      throw new Error(`${operation}: expected result ${expect}, got ${String(result.case)}`);
+    }
+    return result.value;
+  });
 
 const toEnvVars = (env: Readonly<Record<string, string>> | undefined) =>
   Object.entries(env ?? {}).map(([key, value]) => ({ key, value }));
@@ -1697,10 +1672,8 @@ const followSessionOutput = (
   Stream.unwrap(
     Effect.gen(function* () {
       const cut = (reason: string) => new SealantSessionOutputCut({ sessionId, reason });
-      const { result, channel } = yield* withSealantError(
-        connection,
-        "attachSession",
-        Effect.tryPromise(() => client.attachSession(sessionId, { fromSequence })),
+      const { result, channel } = yield* daemonRequest(connection, "attachSession", (request) =>
+        client.attachSession(sessionId, { fromSequence }, request),
       );
       const records = Stream.fromAsyncIterable(channel.frames(), (cause) =>
         mapSealantError(connection, "attachSession", cause),
@@ -1732,97 +1705,54 @@ const makeSession = (
   counted = countedEvents(client),
 ): SealantSession => ({
   // `health`/`capabilities` are round-trip control requests that REJECT when the connection drops
-  // (e.g. a flaky docker-exec bridge). Use `tryPromise` so the rejection lands on the typed
-  // `SealantError` channel (retryable) — `Effect.promise` would turn it into a defect that escapes
-  // `withSealantError` and bypasses `Effect.retry`.
-  health: withSealantError(
-    connection,
-    "health",
-    Effect.tryPromise(() => client.health()),
-  ),
+  // (e.g. a flaky docker-exec bridge); the rejection lands on the typed `SealantError` channel, so a
+  // caller can retry it.
+  health: daemonRequest(connection, "health", (request) => client.health(request)),
 
-  capabilities: withSealantError(
-    connection,
-    "capabilities",
-    Effect.tryPromise(() => client.getCapabilities()),
+  capabilities: daemonRequest(connection, "capabilities", (request) =>
+    client.getCapabilities(request),
   ),
 
   exec: (options) =>
-    options.user === undefined
-      ? withSealantError(
-          connection,
-          "exec",
-          Effect.tryPromise(() =>
-            client.exec({
-              executable: options.executable,
-              ...(options.args === undefined ? {} : { args: [...options.args] }),
-              ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
-              ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-              ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-              ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-              ...(options.timeoutMillis === undefined
-                ? {}
-                : { timeoutMillis: options.timeoutMillis }),
-              ...(options.background === undefined ? {} : { background: options.background }),
-            }),
-          ),
-        )
-      : // The client's typed `exec` has no `user`: the same command, through the raw request.
-        requestResult(
-          client,
-          connection,
-          "exec",
-          {
-            case: "exec",
-            value: {
-              executable: options.executable,
-              args: options.args === undefined ? [] : [...options.args],
-              ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
-              ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
-              ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-              stdin: options.stdin ?? false,
-              ...(options.timeoutMillis === undefined
-                ? {}
-                : { timeoutMillis: BigInt(options.timeoutMillis) }),
-              background: options.background ?? false,
-              user: options.user,
-            },
-          },
-          "execAccepted",
-        ),
+    daemonRequest(connection, "exec", (request) =>
+      client.exec(
+        {
+          executable: options.executable,
+          ...(options.args === undefined ? {} : { args: [...options.args] }),
+          ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
+          ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+          ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+          ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+          ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
+          ...(options.background === undefined ? {} : { background: options.background }),
+          ...(options.user === undefined ? {} : { user: options.user }),
+        },
+        request,
+      ),
+    ),
 
   writeStdin: (processId, data) =>
-    withSealantError(
-      connection,
-      "writeStdin",
-      Effect.tryPromise(() => client.writeStdin(processId, data)),
+    daemonRequest(connection, "writeStdin", (request) =>
+      client.writeStdin(processId, data, request),
     ),
 
   closeStdin: (processId) =>
     requestAck(client, connection, "closeStdin", { case: "closeStdin", value: { processId } }),
 
   signalProcess: (processId, signal) =>
-    withSealantError(
-      connection,
-      "signalProcess",
-      Effect.tryPromise(() => client.signalProcess(processId, signal)),
+    daemonRequest(connection, "signalProcess", (request) =>
+      client.signalProcess(processId, signal, request),
     ),
 
   signalSession: (sessionId, signal) =>
-    withSealantError(
-      connection,
-      "signalSession",
-      Effect.tryPromise(() => client.signalSession(sessionId, signal)),
+    daemonRequest(connection, "signalSession", (request) =>
+      client.signalSession(sessionId, signal, request),
     ),
 
   openSession: (options) =>
-    requestResult(
-      client,
-      connection,
-      "openSession",
-      {
-        case: "openSession",
-        value: {
+    daemonRequest(connection, "openSession", (request) =>
+      client.openSession(
+        {
           ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
           ...(options.shell === undefined ? {} : { shell: options.shell }),
           ...(options.args === undefined ? {} : { args: [...options.args] }),
@@ -1834,12 +1764,14 @@ const makeSession = (
           mode: toWireSessionMode(options.mode),
           ...(options.user === undefined ? {} : { user: options.user }),
         },
-      },
-      "sessionOpened",
+        request,
+      ),
     ).pipe(
-      Effect.map((value) => {
-        return { sessionId: value.sessionId, processId: value.processId, pid: value.pid };
-      }),
+      Effect.map((value) => ({
+        sessionId: value.sessionId,
+        processId: value.processId,
+        pid: value.pid,
+      })),
     ),
 
   closeSession: (sessionId) =>
@@ -1875,10 +1807,8 @@ const makeSession = (
   ),
 
   writeSessionInput: (sessionId, data) =>
-    withSealantError(
-      connection,
-      "writeSessionInput",
-      Effect.tryPromise(() => client.writeSessionInput(sessionId, data)),
+    daemonRequest(connection, "writeSessionInput", (request) =>
+      client.writeSessionInput(sessionId, data, request),
     ),
 
   sessionOutputWindow: (sessionId) => readSessionOutputWindow(client, connection, sessionId),
@@ -1887,18 +1817,17 @@ const makeSession = (
     followSessionOutput(client, connection, sessionId, fromSequence),
 
   execAttached: (options) =>
-    withSealantError(
-      connection,
-      "execAttached",
-      Effect.tryPromise(() =>
-        client.execAttached({
+    daemonRequest(connection, "execAttached", (request) =>
+      client.execAttached(
+        {
           executable: options.executable,
           ...(options.args === undefined ? {} : { args: [...options.args] }),
           ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
           ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
           ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
-        }),
+        },
+        request,
       ),
     ).pipe(
       Effect.map(
@@ -1931,50 +1860,25 @@ const makeSession = (
     ),
 
   openForward: (port, host, protocol) =>
-    withSealantError(
-      connection,
-      "openForward",
-      Effect.tryPromise(() =>
-        client.openForward({ host: host ?? "127.0.0.1", port, protocol: protocol ?? "tcp" }),
-      ),
+    daemonRequest(connection, "openForward", (request) =>
+      client.openForward({ host: host ?? "127.0.0.1", port, protocol: protocol ?? "tcp" }, request),
     ).pipe(Effect.map(({ result, channel }) => ({ channelId: result.channelId, channel }))),
 
   closeForward: (channelId) =>
-    withSealantError(
-      connection,
-      "closeForward",
-      Effect.tryPromise(() => client.closeForward(channelId)),
-    ),
+    daemonRequest(connection, "closeForward", (request) => client.closeForward(channelId, request)),
   bindMount: (mountPath, subpath) =>
-    withSealantError(
-      connection,
-      "bindMount",
-      Effect.tryPromise(() => client.bindMount(mountPath, subpath)),
+    daemonRequest(connection, "bindMount", (request) =>
+      client.bindMount(mountPath, subpath, request),
     ),
-  captureFlush: (request) =>
-    withSealantError(
+  // The typed client has no wrapper for the capture commands; `request` is their generic seam.
+  captureFlush: (flush) =>
+    requestResult(
+      client,
       connection,
       "captureFlush",
-      Effect.tryPromise(async () => {
-        // The typed client has no wrapper for this command yet; `request` is its generic seam.
-        const response = await client.request({
-          case: "captureFlush",
-          value: captureFlushArgs(request),
-        });
-        const outcome = response.outcome?.outcome;
-        if (outcome?.case === "error") {
-          throw new SdkSealantError(outcome.value);
-        }
-        if (outcome?.case !== "ok") {
-          throw new Error("capture.flush response had no outcome");
-        }
-        const result = outcome.value.result;
-        if (result.case !== "captureStatus") {
-          throw new Error(`expected result captureStatus, got ${String(result.case)}`);
-        }
-        return captureFlushReportFromWire(result.value);
-      }),
-    ),
+      { case: "captureFlush", value: captureFlushArgs(flush) },
+      "captureStatus",
+    ).pipe(Effect.map(captureFlushReportFromWire)),
   captureStatus: () =>
     requestResult(
       client,
@@ -1984,26 +1888,13 @@ const makeSession = (
       "captureStatus",
     ).pipe(Effect.map(captureFlushReportFromWire)),
   captureReplan: () =>
-    withSealantError(
+    requestResult(
+      client,
       connection,
       "captureReplan",
-      Effect.tryPromise(async () => {
-        // Same generic seam as captureFlush: the typed client has no wrapper for this command.
-        const response = await client.request({ case: "captureReplan", value: {} });
-        const outcome = response.outcome?.outcome;
-        if (outcome?.case === "error") {
-          throw new SdkSealantError(outcome.value);
-        }
-        if (outcome?.case !== "ok") {
-          throw new Error("capture.replan response had no outcome");
-        }
-        const result = outcome.value.result;
-        if (result.case !== "captureReplanned") {
-          throw new Error(`expected result captureReplanned, got ${String(result.case)}`);
-        }
-        return captureReplanReportFromWire(result.value);
-      }),
-    ),
+      { case: "captureReplan", value: {} },
+      "captureReplanned",
+    ).pipe(Effect.map(captureReplanReportFromWire)),
 
   dotfilesApply: (args) =>
     requestResult(
@@ -2058,11 +1949,7 @@ const makeSession = (
     ),
 
   shutdown: (graceMillis) =>
-    withSealantError(
-      connection,
-      "shutdown",
-      Effect.tryPromise(() => client.shutdown(graceMillis)),
-    ),
+    daemonRequest(connection, "shutdown", (request) => client.shutdown(graceMillis, request)),
 
   // `Stream.fromAsyncIterable` pulls one event per `next()` (the SDK iterator is the backpressure
   // boundary). Iterator exhaustion (after `client.close()`) is normal completion; any throw is
@@ -2071,32 +1958,24 @@ const makeSession = (
     mapSealantError(connection, "events", cause),
   ),
 
-  replaySpooledEvents: withSealantError(
-    connection,
-    "replaySpooledEvents",
-    Effect.tryPromise(() => client.replaySpooledEvents()),
+  replaySpooledEvents: daemonRequest(connection, "replaySpooledEvents", (request) =>
+    client.replaySpooledEvents(request),
   ),
 
   claimSpooledEvents: (options) =>
-    withSealantError(
-      connection,
-      "claimSpooledEvents",
-      Effect.tryPromise(() =>
-        client.claimSpooledEvents(options?.liveAck === true ? { liveAck: true } : {}),
+    daemonRequest(connection, "claimSpooledEvents", (request) =>
+      client.claimSpooledEvents(
+        options?.liveAck === true ? { ...request, liveAck: true } : request,
       ),
     ),
 
-  ackSpooledEvents: withSealantError(
-    connection,
-    "ackSpooledEvents",
-    Effect.tryPromise(() => client.ackSpooledEvents()),
+  ackSpooledEvents: daemonRequest(connection, "ackSpooledEvents", (request) =>
+    client.ackSpooledEvents(request),
   ),
 
   ackLiveEvents: (throughSequence) =>
-    withSealantError(
-      connection,
-      "ackLiveEvents",
-      Effect.tryPromise(() => client.ackLiveEvents(throughSequence)),
+    daemonRequest(connection, "ackLiveEvents", (request) =>
+      client.ackLiveEvents(throughSequence, request),
     ),
 
   eventsReadThrough: counted.readThrough,
@@ -2131,19 +2010,15 @@ const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeS
         // Acquire the SDK client over the transport; release closes it (and lets the transport
         // finalizer kill the child). Resource-safe regardless of how the scope unwinds.
         const client = yield* Effect.acquireRelease(
-          withSealantError(
-            connection,
-            "connect",
-            // Each request carries the span it is made in (`sealant.daemon.<method>`), so the
-            // daemon's `sealantd.control.<method>` span continues this trace; with telemetry off,
-            // none.
-            Effect.sync(() =>
-              SealantClient.fromStream(duplex, {
-                traceContext: callingFiberTraceparent,
-                outputWindowBytes: SEALANTD_OUTPUT_WINDOW_BYTES,
-                muteEvents: options?.muteEvents === true,
-              }),
-            ),
+          // Each request carries the span it is made in (`sealant.daemon.<method>`), so the
+          // daemon's `sealantd.control.<method>` span continues this trace. With telemetry off
+          // (`Tracer.DisablePropagation`), none.
+          Effect.sync(() =>
+            SealantClient.fromStream(duplex, {
+              traceContext: effectTraceContext,
+              outputWindowBytes: SEALANTD_OUTPUT_WINDOW_BYTES,
+              muteEvents: options?.muteEvents === true,
+            }),
           ),
           (c) => Effect.sync(() => c.close()),
         );
@@ -2159,10 +2034,10 @@ const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeS
       const duplex = yield* transport.open(target);
       const { ownerSessionId } = options;
       const { channel, result } = yield* Effect.acquireRelease(
-        withSealantError(
-          watchConnection(duplex),
-          "openForward",
-          Effect.tryPromise(() => openForwardConnection(duplex, { ...options, protocol: "tcp" })),
+        // `openForwardConnection` takes no signal: an interrupted open is ended by closing the
+        // transport it owns, which the scope does.
+        daemonRequest(watchConnection(duplex), "openForward", () =>
+          openForwardConnection(duplex, { ...options, protocol: "tcp" }),
         ).pipe(Effect.flatMap((opened) => refuseUnboundForward(opened, ownerSessionId))),
         (opened) => Effect.sync(() => opened.channel.destroy()),
         { interruptible: true },

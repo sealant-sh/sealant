@@ -29,6 +29,7 @@ import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
 import {
   SealantRuntime,
   SealantRuntimeControlLive,
+  type SealantError,
   type SealantTarget,
 } from "../sealantd/runtime.js";
 
@@ -188,7 +189,10 @@ export const processUserCheckOutcome = (
 
 /** The check over the executor's control connection, in the caller's fiber. */
 export interface ProcessUserChannel {
-  readonly check: (target: SealantTarget, user: string) => Effect.Effect<ProcessUserCheck, unknown>;
+  readonly check: (
+    target: SealantTarget,
+    user: string,
+  ) => Effect.Effect<ProcessUserCheck, SealantError>;
 }
 
 /** The live channel: one connection per call; the capability read and the check share it. */

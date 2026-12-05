@@ -1,4 +1,5 @@
 import { and, asc, eq, sql } from "drizzle-orm";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import { Context, Effect, Layer, Schema } from "effect";
 
 import { SealantDB } from "../client.js";
@@ -150,9 +151,9 @@ const mapProfileRepoError = (operation: ProfileRepoOperation, cause: unknown): P
   });
 };
 
-const withProfileRepoError = <A>(
+const withProfileRepoError = <A, E>(
   operation: ProfileRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, ProfileRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapProfileRepoError(operation, cause)));
 };
@@ -188,7 +189,7 @@ export const ProfileRepoLive = Layer.effect(
 
     const getProfileRevisionGraph = (
       revisionId: string,
-    ): Effect.Effect<ProfileRevisionGraph | null, unknown> => {
+    ): Effect.Effect<ProfileRevisionGraph | null, EffectDrizzleQueryError> => {
       return Effect.gen(function* () {
         const revision = yield* db.query.profileRevisions.findFirst({
           where: { id: revisionId },

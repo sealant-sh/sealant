@@ -57,9 +57,9 @@ const mapSshKeyRepoError = (operation: SshKeyRepoOperation, cause: unknown): Ssh
   });
 };
 
-const withSshKeyRepoError = <A>(
+const withSshKeyRepoError = <A, E>(
   operation: SshKeyRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, SshKeyRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapSshKeyRepoError(operation, cause)));
 };

@@ -1,5 +1,7 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
+import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import { Context, Effect, Layer, Schema } from "effect";
+import type { SqlError } from "effect/sql/SqlError";
 
 import { SealantDB } from "../client.js";
 import {
@@ -140,9 +142,9 @@ const mapWorkspaceAttemptRepoError = (
   });
 };
 
-const withWorkspaceAttemptRepoError = <A>(
+const withWorkspaceAttemptRepoError = <A, E>(
   operation: WorkspaceAttemptRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceAttemptRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapWorkspaceAttemptRepoError(operation, cause)));
 };
@@ -192,7 +194,7 @@ export const WorkspaceAttemptRepoLive = Layer.effect(
       status: WorkspaceAttemptStatus,
       finishedAt: Date,
       extra: Partial<Pick<WorkspaceAttempt, "cancelReason">> = {},
-    ): Effect.Effect<WorkspaceAttempt | null, unknown> => {
+    ): Effect.Effect<WorkspaceAttempt | null, EffectDrizzleQueryError | SqlError> => {
       return db.transaction((tx) =>
         Effect.gen(function* () {
           const [existing] = yield* tx

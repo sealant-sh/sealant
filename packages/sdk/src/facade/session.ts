@@ -24,7 +24,7 @@ import type { SdkServices } from "../effect/runtime.js";
 import { attachSession } from "../effect/sessions/attach.js";
 import type { AttachedSession } from "../effect/sessions/service.js";
 import { traceHeaders, type CallerTrace } from "../effect/trace.js";
-import { SealantBudgetExceededError } from "../errors.js";
+import { SealantApiError, SealantBudgetExceededError } from "../errors.js";
 import { resolveRequestPriority } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
 import { pause } from "../internal/pause.js";
@@ -115,7 +115,7 @@ const openAttachment = async (
   const attached = await opened.promise;
 
   let sending: Promise<unknown> = Promise.resolve();
-  const enqueue = (frame: Effect.Effect<void, unknown, SdkServices>) => {
+  const enqueue = <E>(frame: Effect.Effect<void, E, SdkServices>) => {
     if (detached) return;
     sending = sending.then(() => ctx.runtime.run(frame, NO_TRACE)).catch(() => undefined);
   };
@@ -177,8 +177,50 @@ const parseSseFrame = (
  * body stopped without `end` (a control-plane restart or deploy, a proxy timeout, a dropped
  * connection), so the session may still be running. `unavailable`: the endpoint could not be
  * opened at all (an older server, a proxy or fetch that does not stream, a refused request).
+ * `refused`: the endpoint answered with a status asking again cannot change (401, 403, 404, …),
+ * or the server ended the stream with `error` (the token it was opened with lapsed); `error` says
+ * which.
  */
-type SseOutcome = "ended" | "cut" | "unavailable";
+type SseOutcome =
+  | "ended"
+  | "cut"
+  | "unavailable"
+  | { readonly kind: "refused"; readonly error: SealantApiError };
+
+/** What the stream's route is called in its errors, as the Effect SDK names it. */
+const OUTPUT_STREAM = "GET /v1/sessions/:sessionId/output/stream";
+
+/** Statuses after which asking again could get another answer (as the Effect SDK's SSE client). */
+const mayChange = (status: number): boolean => status === 408 || status === 429 || status >= 500;
+
+/** Records `from`..`to`-1 are gone (`event: skipped`); `undefined` for a frame that says nothing. */
+const skippedTo = (data: string): bigint | undefined => {
+  try {
+    const parsed: unknown = JSON.parse(data);
+    if (typeof parsed !== "object" || parsed === null || !("to" in parsed)) return undefined;
+    return typeof parsed.to === "string" && /^\d+$/.test(parsed.to) ? BigInt(parsed.to) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/** The `message` of an `event: error` frame, or what it says when it has none. */
+const streamErrorMessage = (data: string): string => {
+  try {
+    const parsed: unknown = JSON.parse(data);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "message" in parsed &&
+      typeof parsed.message === "string"
+    ) {
+      return parsed.message;
+    }
+  } catch {
+    // Not JSON: the generic message below.
+  }
+  return "The control plane ended the session's output stream.";
+};
 
 /**
  * How long one SSE connection may send nothing, not even a heartbeat, before it is taken for dead
@@ -217,7 +259,7 @@ async function* streamOverSse(
   priority: RequestPriority,
   trace: CallerTrace | undefined,
   idleTimeoutMs: number,
-): AsyncGenerator<SessionOutputChunk, SseOutcome> {
+): AsyncGenerator<SessionOutputChunk | { readonly skippedTo: bigint }, SseOutcome> {
   const config = ctx.config;
   const fetchImpl = config.fetch ?? fetch;
   const url = new URL(`/v1/sessions/${sessionId}/output/stream`, config.baseUrl);
@@ -242,6 +284,16 @@ async function* streamOverSse(
     const body: unknown = await response.json().catch(() => undefined);
     const error = toSealantError(body);
     if (error instanceof SealantBudgetExceededError) throw error;
+  }
+  if (!response.ok && !mayChange(response.status)) {
+    const body = await response.text().catch(() => "");
+    return {
+      kind: "refused",
+      error: new SealantApiError(
+        `${OUTPUT_STREAM} answered ${response.status}${body.length > 0 ? `: ${body.slice(0, 200)}` : ""}`,
+        { code: "SealantStreamRefusedError", status: response.status },
+      ),
+    };
   }
   if (!response.ok || response.body === null) {
     await response.body?.cancel().catch(() => undefined);
@@ -284,8 +336,23 @@ async function* streamOverSse(
         if (frame.event === "end") {
           return "ended";
         }
+        if (frame.event === "error") {
+          // The token the stream was opened with lapsed: the server ends it with no `end`, and a
+          // reconnect with that token is refused.
+          return {
+            kind: "refused",
+            error: new SealantApiError(streamErrorMessage(frame.data), {
+              code: "SealantStreamRefusedError",
+              reason: "revoked",
+            }),
+          };
+        }
         if (frame.event === "output" && frame.id !== undefined) {
           yield { sequence: BigInt(frame.id), data: decodeBase64(frame.data) };
+        }
+        if (frame.event === "skipped") {
+          const to = skippedTo(frame.data);
+          if (to !== undefined) yield { skippedTo: to };
         }
       }
     }
@@ -374,6 +441,8 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
       const trace = polling.trace;
       async function* iterate(): AsyncGenerator<SessionOutputChunk> {
         let cursor = from;
+        // Where output the server said is gone began, until the next chunk or the end says so.
+        let skippedFrom: bigint | undefined;
         const priority = resolveRequestPriority(ctx.config.requestPriority);
         let connected = false;
         let failures = 0;
@@ -398,8 +467,21 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
                 break;
               }
               delivered = true;
+              if ("skippedTo" in next.value) {
+                // A reconnect asks from after the gap: the server said those records are gone.
+                if (next.value.skippedTo > cursor) {
+                  skippedFrom ??= cursor;
+                  cursor = next.value.skippedTo;
+                }
+                continue;
+              }
+              // Replayed after a reconnect but already delivered: once is enough.
+              if (next.value.sequence < cursor) continue;
+              // Only a `skipped` frame names a gap: the record's sequences are not consecutive.
+              const gapFrom = skippedFrom;
+              skippedFrom = undefined;
               cursor = next.value.sequence + 1n;
-              yield next.value;
+              yield gapFrom === undefined ? next.value : { ...next.value, skippedFrom: gapFrom };
             }
           } finally {
             await frames.return("cut");
@@ -407,10 +489,23 @@ export const makeInteractiveSession = (ctx: SdkContext, wire: SessionWire): Inte
           // Only an `end` frame says the session settled. A body that stops without one was cut,
           // and the session may still be running: reconnect from the cursor, which the sequence
           // keying makes seamless.
-          if (outcome === "ended" || aborted()) return;
+          if (outcome === "ended") {
+            // Output skipped just before the end gets a chunk of its own: no bytes, so a reader
+            // that counts sequences sees the gap.
+            if (skippedFrom !== undefined) {
+              yield { sequence: cursor, data: new Uint8Array(0), skippedFrom };
+            }
+            return;
+          }
+          if (aborted()) return;
+          // The token lapsed, or a reconnect was refused for good: asking again changes nothing.
+          // A first connection refused is an endpoint this server may not serve: poll instead.
+          if (typeof outcome === "object" && (connected || outcome.error.reason === "revoked")) {
+            throw outcome.error;
+          }
           // An endpoint that never opened is a transport that cannot stream SSE (an older
           // server, a proxy, a fetch impl): poll instead.
-          if (outcome === "unavailable" && !connected) break;
+          if ((outcome === "unavailable" || typeof outcome === "object") && !connected) break;
           connected = true;
           failures = delivered ? 0 : failures + 1;
           if (failures >= SSE_RECONNECT_ATTEMPTS) break;

@@ -562,13 +562,22 @@ const purgeResourceInstanceUnlocked = (
  * on another runtime). The worker's sweep applies the link within a few ticks whatever happens
  * here, so a failure is logged and never changes the route's answer.
  */
+/** Telling the worker that a Boat run's resource link changed failed. */
+class BoatLinkAnnouncementError extends Schema.TaggedError<BoatLinkAnnouncementError>()(
+  "BoatLinkAnnouncementError",
+  { runId: Schema.String, cause: Schema.Defect() },
+) {}
+
 const announceBoatLink = (workspaceId: string) =>
   Effect.gen(function* () {
     const repo = yield* ResourceInstanceRepo;
     const publisher = yield* BoatResourceLinkPublisherService;
     const trace = yield* currentTraceCarrier;
     for (const runId of yield* repo.liveBoatRuns(workspaceId)) {
-      yield* Effect.tryPromise(() => publisher.publishLinkChanged({ workspaceId, runId, trace }));
+      yield* Effect.tryPromise({
+        try: () => publisher.publishLinkChanged({ workspaceId, runId, trace }),
+        catch: (cause) => new BoatLinkAnnouncementError({ runId, cause }),
+      });
     }
   }).pipe(
     Effect.catch(() =>

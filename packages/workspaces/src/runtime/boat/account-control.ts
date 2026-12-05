@@ -2,6 +2,7 @@ import { CredentialCipher } from "@sealant/credentials";
 import { BoatAccountRepoLive, BoatRunRepo, BoatRunRepoLive, SealantDB } from "@sealant/db";
 import { Context, Effect, Layer, RcMap } from "effect";
 
+import { runtimeCall } from "../runtime-call.js";
 import { boatAccountControl } from "./account-router.js";
 import {
   BoatAccountDirectory,
@@ -83,7 +84,9 @@ export const boatRunControlLayer = (options: {
 
       /** One account's control, built in the scope the map gives its entry. */
       const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
-        const provider = yield* Effect.tryPromise(() => directory.provider(accountId));
+        const provider = yield* runtimeCall("reading the Boat account", () =>
+          directory.provider(accountId),
+        );
         if (provider === undefined) return undefined;
         const built = yield* Layer.build(
           boatControlMaterialLayer.pipe(

@@ -175,7 +175,7 @@ export interface DatabaseCaptureDrainLedgerOptions {
   readonly deletionHoldMs?: number;
 }
 
-/** The ledger over `workspace_capture_drains`; every failure is logged and fails safe. */
+/** The ledger over `workspace_capture_drains`; every repository failure is logged and fails safe. */
 export const databaseCaptureDrainLedger = (
   options: DatabaseCaptureDrainLedgerOptions,
 ): CaptureDrainLedger => {
@@ -195,6 +195,11 @@ export const databaseCaptureDrainLedger = (
 /**
  * The ledger over any `WorkspaceCaptureDrainRepo` (the database one, or a test double): `run`
  * provides the repo to each call.
+ *
+ * Each call fails safe on the repository's typed error: it is logged, and the call answers what
+ * keeps the executor and its work (not claimed, not authorized, not recorded). A defect is a bug,
+ * not an answer the ledger planned for: it is not caught here, and fails the pass that made the
+ * call, so it is never mistaken for one of those outcomes.
  */
 export const captureDrainLedgerFromRepo = (
   options: {
@@ -202,9 +207,7 @@ export const captureDrainLedgerFromRepo = (
     readonly leaseMs: number;
     readonly deletionHoldMs?: number;
   },
-  run: <A>(
-    effect: Effect.Effect<A, unknown, WorkspaceCaptureDrainRepo>,
-  ) => Effect.Effect<A, unknown>,
+  run: <A, E>(effect: Effect.Effect<A, E, WorkspaceCaptureDrainRepo>) => Effect.Effect<A, E>,
 ): CaptureDrainLedger => ({
   claim: (runId) =>
     run(
@@ -219,10 +222,10 @@ export const captureDrainLedgerFromRepo = (
         return row === undefined ? undefined : { entry: entryFromRow(row), token };
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: claiming run ${runId} failed; treated as held elsewhere (nothing is stopped).`,
-          cause,
+          error,
         ).pipe(Effect.as(undefined)),
       ),
     ),
@@ -254,10 +257,10 @@ export const captureDrainLedgerFromRepo = (
         return row !== undefined;
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: recording progress of run ${runId} failed; giving the drain up for this sweep.`,
-          cause,
+          error,
         ).pipe(Effect.as(false)),
       ),
     ),
@@ -273,10 +276,10 @@ export const captureDrainLedgerFromRepo = (
         };
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: reading run ${runId}'s drain failed; nothing in it is known (no completion, attestation or discard counts).`,
-          cause,
+          error,
         ).pipe(Effect.as({ readable: false as const })),
       ),
     ),
@@ -298,10 +301,10 @@ export const captureDrainLedgerFromRepo = (
         return { token };
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: marking an observation of run ${runId}'s executor in flight failed; nothing is asked of its daemon.`,
-          cause,
+          error,
         ).pipe(Effect.as(undefined)),
       ),
     ),
@@ -313,10 +316,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.closeObservation({ runId, token: fence.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: resolving an observation of run ${runId}'s executor that received nothing failed; it stays in flight until a later observation resolves it.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -328,10 +331,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.endObservation({ runId, token: fence.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: ending an observation of run ${runId}'s executor whose answer could not be recorded failed; it stays in flight until it lapses and a later observation resolves it.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -349,10 +352,10 @@ export const captureDrainLedgerFromRepo = (
         return true;
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logError(
           `Capture drain: recording a status read from run ${runId}'s executor failed; its observation stays unresolved, so nothing sealant holds of the executor counts as current until a later one is recorded.`,
-          cause,
+          error,
         ).pipe(Effect.as(false)),
       ),
     ),
@@ -374,10 +377,10 @@ export const captureDrainLedgerFromRepo = (
           : ({ kind: outcome } satisfies DeletionAuthorization);
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: authorizing the removal of run ${runId}'s executor failed; it is not removed.`,
-          cause,
+          error,
         ).pipe(Effect.as({ kind: "changed" } satisfies DeletionAuthorization)),
       ),
     ),
@@ -393,10 +396,10 @@ export const captureDrainLedgerFromRepo = (
         });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: re-checking the removal of run ${runId}'s executor failed; it is not removed now.`,
-          cause,
+          error,
         ).pipe(Effect.as(false)),
       ),
     ),
@@ -412,10 +415,10 @@ export const captureDrainLedgerFromRepo = (
         });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: re-checking the removal of run ${runId}'s executor failed; the runtime is not asked to remove it now.`,
-          cause,
+          error,
         ).pipe(Effect.as(false)),
       ),
     ),
@@ -438,10 +441,10 @@ export const captureDrainLedgerFromRepo = (
           : ({ kind: outcome } satisfies IssuedDeletionSettlement);
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: settling the issued removal of run ${runId}'s executor failed; it stays issued and the executor is kept.`,
-          cause,
+          error,
         ).pipe(Effect.as({ kind: "unknown" } satisfies IssuedDeletionSettlement)),
       ),
     ),
@@ -458,10 +461,10 @@ export const captureDrainLedgerFromRepo = (
         }
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logError(
           `Capture drain: recording that run ${runId}'s executor was removed failed; its removal stays issued until the runtime is inspected and it is settled.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -473,10 +476,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.releaseDeletion({ runId, token: ticket.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: giving up the removal of run ${runId}'s executor failed; it lapses on its own.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -488,10 +491,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.lapseIssuedDeletion({ runId, token: ticket.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: ending the hold of run ${runId}'s issued removal failed; it stays issued and its hold lapses on its own.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -505,10 +508,10 @@ export const captureDrainLedgerFromRepo = (
         return claimed ? { token } : undefined;
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Executor recovery: claiming the recovery of run ${runId}'s retained executor failed; nothing is started this time.`,
-          cause,
+          error,
         ).pipe(Effect.as(undefined)),
       ),
     ),
@@ -520,10 +523,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.releaseRecovery({ runId, token: ticket.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Executor recovery: releasing the recovery of run ${runId}'s retained executor failed; it lapses on its own.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -535,10 +538,10 @@ export const captureDrainLedgerFromRepo = (
         return yield* repo.admitRecovery({ runId, recoveryToken: recovery.token });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: checking whether run ${runId}'s executor is being removed failed; it is not started.`,
-          cause,
+          error,
         ).pipe(Effect.as("unknown" as const)),
       ),
     ),
@@ -551,10 +554,10 @@ export const captureDrainLedgerFromRepo = (
         return true;
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logError(
           `Capture drain: recording run ${runId}'s executor as retained failed (not recorded); the executor is kept, and nothing that depends on the record is written.`,
-          cause,
+          error,
         ).pipe(Effect.as(false)),
       ),
     ),
@@ -570,10 +573,10 @@ export const captureDrainLedgerFromRepo = (
         });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: recording "${observation.state}" for run ${runId} failed.`,
-          cause,
+          error,
         ),
       ),
     ),
@@ -585,10 +588,10 @@ export const captureDrainLedgerFromRepo = (
         yield* repo.releaseLease({ runId, owner: claimLeaseOwner(options.owner, token) });
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Capture drain: releasing run ${runId} failed; its lease expires on its own.`,
-          cause,
+          error,
         ),
       ),
     ),

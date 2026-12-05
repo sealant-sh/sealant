@@ -17,9 +17,9 @@ export class WorkspaceCreateReservationRepoUnexpectedError extends Schema.Tagged
 
 export type WorkspaceCreateReservationRepoError = WorkspaceCreateReservationRepoUnexpectedError;
 
-const withRepoError = <A>(
+const withRepoError = <A, E>(
   operation: typeof operationSchema.Type,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceCreateReservationRepoError> =>
   effect.pipe(
     Effect.mapError((cause) =>

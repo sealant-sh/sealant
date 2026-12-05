@@ -36,6 +36,7 @@ import {
 import { Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
+import { fromPromise } from "./sweep.js";
 
 /** How often the sweeper scans for stale session credentials. */
 export const CLAUDE_SESSION_REFRESH_INTERVAL_MS = 15 * 60 * 1_000;
@@ -206,7 +207,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         ),
         (provisioned) =>
           Effect.gen(function* () {
-            const pingError = yield* Effect.tryPromise(() =>
+            const pingError = yield* fromPromise("claude_refresh_ping", () =>
               runRefreshPing(provisioned.configDir),
             ).pipe(
               Effect.as(undefined),

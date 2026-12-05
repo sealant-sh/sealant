@@ -38,6 +38,7 @@ import {
   BoatTunnelCredentialsOwner,
   boatTunnelCredentialsLayer,
 } from "../runtime/boat/tunnel-credentials.js";
+import { runtimeCall } from "../runtime/runtime-call.js";
 import { boatTargetIsCurrent } from "./boat-current.js";
 
 /** Safe per-entry failures retain every reservation; they never carry transport or key data. */
@@ -196,8 +197,8 @@ const page = (
   return { entries, ...(ids.length === limit && last !== undefined ? { next: last } : {}) };
 };
 
-const boundary = <A>(
-  effect: Effect.Effect<A, unknown>,
+const boundary = <A, E>(
+  effect: Effect.Effect<A, E>,
   resourceOperation?: BoatLaunchDiagnostic["resourceOperation"],
 ): Effect.Effect<A, BoatResourcesError> =>
   effect.pipe(
@@ -267,15 +268,13 @@ const make: Effect.Effect<
       "prepare-credentials",
     );
     const subnet = yield* boundary(
-      Effect.tryPromise({
-        try: () =>
-          gatewayHost.subnets.allocate({
-            name: reachNetworkName(boatTunnelName(target)),
-            kind: "reach",
-            owner: boatTunnelName(target),
-          }),
-        catch: (error) => error,
-      }),
+      runtimeCall("allocating the run's reach subnet", () =>
+        gatewayHost.subnets.allocate({
+          name: reachNetworkName(boatTunnelName(target)),
+          kind: "reach",
+          owner: boatTunnelName(target),
+        }),
+      ),
       "allocate-subnet",
     );
     const reservation = yield* tunnels.get(target.runtimeInstanceId);

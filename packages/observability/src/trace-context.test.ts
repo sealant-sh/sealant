@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { observedLive } from "./layer.js";
 import {
-  callingFiberTraceparent,
+  callingFiberTraceCarrier,
   currentTraceCarrier,
   UntracedProbesLive,
 } from "./trace-context.js";
@@ -88,7 +88,8 @@ const startUpstream = async () => {
 describe("telemetry off", () => {
   /**
    * A request handled under `observability`: it calls another service over HTTP, and reads the
-   * carriers a queued job and a sealantd control request would carry.
+   * carriers a queued job and Promise code called from the request (a daemon's boot config) would
+   * carry.
    */
   const handle = async (observability: Layer.Layer<never>) => {
     const upstream = await startUpstream();
@@ -101,7 +102,7 @@ describe("telemetry off", () => {
         Effect.gen(function* () {
           const client = yield* HttpClient.HttpClient;
           yield* client.get(upstream.url);
-          carriers.push(yield* currentTraceCarrier, yield* Effect.sync(callingFiberTraceparent));
+          carriers.push(yield* currentTraceCarrier, yield* Effect.sync(callingFiberTraceCarrier));
           return HttpServerResponse.text("ok");
         }).pipe(Effect.withSpan("sealant.run.read"), Effect.provide(FetchHttpClient.layer)),
       ),
@@ -132,7 +133,7 @@ describe("telemetry off", () => {
     expect(started.length).toBeGreaterThan(0);
     expect(carriers).toEqual([
       { traceparent: expect.stringContaining("0af7651916cd43dd8448eb211c80319c") },
-      expect.stringContaining("0af7651916cd43dd8448eb211c80319c"),
+      { traceparent: expect.stringContaining("0af7651916cd43dd8448eb211c80319c") },
     ]);
     expect(sent[0]?.traceparent).toContain("0af7651916cd43dd8448eb211c80319c");
   });

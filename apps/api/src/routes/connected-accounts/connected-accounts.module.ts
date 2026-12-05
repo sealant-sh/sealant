@@ -48,10 +48,16 @@ import {
   type ConnectedAccount,
   type ConnectedAccountWithDefault,
 } from "@sealant/db";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import { env } from "../../runtime-env.js";
 import { internalErrors } from "../internal-error.js";
+
+/** GitHub could not be asked about a token (DNS, a timeout, no outbound network). */
+class GitHubTokenCheckError extends Schema.TaggedError<GitHubTokenCheckError>()(
+  "GitHubTokenCheckError",
+  { cause: Schema.Defect() },
+) {}
 
 /*
 Connected provider accounts. Same trust model as ssh-keys: the internal API trusts the
@@ -232,7 +238,7 @@ const verifyGitHubToken = (token: string): Effect.Effect<GitHubTokenVerification
 
       return { outcome: "verified", ...(login === undefined ? {} : { login }), scopes };
     },
-    catch: (error) => error,
+    catch: (cause) => new GitHubTokenCheckError({ cause }),
   }).pipe(
     // fetch rejected (DNS failure, timeout, no outbound network): accept unverified.
     Effect.catch(() => Effect.succeed<GitHubTokenVerification>({ outcome: "unverified" })),

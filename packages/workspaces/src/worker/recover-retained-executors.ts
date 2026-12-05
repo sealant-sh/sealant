@@ -78,6 +78,7 @@ import {
   type RuntimeAdapterLifecycle,
   type RuntimeAdapterRecoverResult,
 } from "../runtime/runtime-adapter.js";
+import { RuntimeCallError, runtimeCall, runtimeCallError } from "../runtime/runtime-call.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -338,13 +339,16 @@ const boundedCall = <A>(
   call: (signal: AbortSignal) => Promise<A>,
   boundMs: number,
   what: string,
-): Effect.Effect<A, unknown> =>
-  Effect.tryPromise({ try: call, catch: (error) => error }).pipe(
+): Effect.Effect<A, RuntimeCallError> =>
+  runtimeCall(what, call).pipe(
     Effect.timeoutOrElse({
       duration: boundMs,
       orElse: () =>
         Effect.fail(
-          new Error(`${what} did not answer within ${String(Math.round(boundMs / 1000))} s`),
+          runtimeCallError(
+            what,
+            new Error(`${what} did not answer within ${String(Math.round(boundMs / 1000))} s`),
+          ),
         ),
     }),
   );
@@ -681,9 +685,9 @@ const recoverOne = (
           });
           if (claimed.claimed) {
             if (restaged) {
-              yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-                fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
-              );
+              yield* runtimeCall("removing its staged secrets", () =>
+                stager.removeSecretEnv(runId),
+              ).pipe(fallingBackTo(`${prefix}: removing its staged secrets`, undefined));
             }
             const why = `its recovery boot said there is nothing to save, but ${claimed.why}; its disk is kept until a final capture is verified or its owner discards it`;
             yield* Effect.logError(`${prefix}: not saved · retained · ${why}.`);
@@ -695,9 +699,9 @@ const recoverOne = (
         // code, so nothing ran on it and nothing is lost by removing it. Recorded with the
         // daemon's own words; exit 75 (not saved) never comes here.
         if (restaged) {
-          yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-            fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
-          );
+          yield* runtimeCall("removing its staged secrets", () =>
+            stager.removeSecretEnv(runId),
+          ).pipe(fallingBackTo(`${prefix}: removing its staged secrets`, undefined));
         }
         yield* Effect.logWarning(
           `${prefix}: nothing to save · the recovery boot of ${instance.adapter} ${resourceId} found no materialized capture (${recovered.detail}); no user code ran on it. Removing it.`,
@@ -717,9 +721,9 @@ const recoverOne = (
         return yield* retry(recovered.detail);
       case "failed":
         if (restaged) {
-          yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
-            fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
-          );
+          yield* runtimeCall("removing its staged secrets", () =>
+            stager.removeSecretEnv(runId),
+          ).pipe(fallingBackTo(`${prefix}: removing its staged secrets`, undefined));
         }
         yield* Effect.logError(
           `${prefix}: not saved · retained · recovering the executor failed (attempt ${String(row.recoveryAttempts + 1)}): ${recovered.detail}. It is kept; the next attempt follows the backoff.`,
@@ -755,7 +759,7 @@ const recoverOne = (
     });
     if (restaged) {
       // The daemon read its token at boot (its control socket answered before this drain).
-      yield* Effect.tryPromise(() => stager.removeSecretEnv(runId)).pipe(
+      yield* runtimeCall("removing its staged secrets", () => stager.removeSecretEnv(runId)).pipe(
         fallingBackTo(`${prefix}: removing its staged secrets`, undefined),
       );
     }

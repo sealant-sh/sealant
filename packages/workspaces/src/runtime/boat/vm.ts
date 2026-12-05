@@ -233,12 +233,19 @@ const absence = (run: BoatRun) =>
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const attempt = <A>(run: () => A) =>
   Effect.try({ try: run, catch: () => new BoatAllocationError("invalid-input") });
-const provider = <A>(step: BoatLaunchDiagnostic["step"], run: () => Promise<BoatResult<A>>) =>
+/** A call to Boat whose answer, `ok` or Boat's own error, the caller reads itself. */
+const providerReply = <A>(
+  step: BoatLaunchDiagnostic["step"],
+  run: () => Promise<A>,
+): Effect.Effect<A, BoatAllocationError> =>
   Effect.tryPromise({
     try: run,
     catch: (error) =>
       new BoatAllocationError("provider-unavailable", boatLaunchDiagnostic(error, step)),
-  }).pipe(
+  });
+
+const provider = <A>(step: BoatLaunchDiagnostic["step"], run: () => Promise<BoatResult<A>>) =>
+  providerReply(step, run).pipe(
     Effect.flatMap((result) =>
       result.ok
         ? Effect.succeed(result.value)
@@ -376,7 +383,7 @@ const make: Effect.Effect<
     if (!id.success) return { kind: "unknown", reason: "foreign" } as const;
     const read = yield* traced(
       "observe-sandbox",
-      Effect.tryPromise(() => api.get(id.data)),
+      providerReply("observe-sandbox", () => api.get(id.data)),
     ).pipe(Effect.orElseSucceed(() => undefined));
     if (read === undefined) return { kind: "unknown", reason: "unreadable" } as const;
     if (read.ok) {
@@ -456,7 +463,7 @@ const make: Effect.Effect<
         return yield* Effect.fail(new BoatAllocationError("source-mismatch"));
       // Only the winner of this statement may issue create. Redelivery after it only discovers.
       yield* runs.issueCreate(runId);
-      const reply = yield* traced("create", Effect.tryPromise(create)).pipe(
+      const reply = yield* traced("create", providerReply("create", create)).pipe(
         Effect.orElseSucceed(() => undefined),
       );
       if (reply === undefined || !reply.ok) {
@@ -542,7 +549,7 @@ const make: Effect.Effect<
             code: "allocation-held",
           }),
         );
-      const replay = yield* traced("create", Effect.tryPromise(create)).pipe(
+      const replay = yield* traced("create", providerReply("create", create)).pipe(
         Effect.orElseSucceed(() => undefined),
       );
       if (

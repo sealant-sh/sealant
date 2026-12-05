@@ -19,10 +19,13 @@ import { WebSocket } from "ws";
 import type { BoatTunnelConnection } from "./execution.js";
 
 /** What one run's carrier connects: the agent (fresh material per connect) and the gateway. */
-export interface BoatTunnelCarrierInput {
+export interface BoatTunnelCarrierInput<E = never> {
   readonly runId: string;
-  /** Read again for every (re)connect, so each one carries Boat's hosted cookie as it stands. */
-  readonly connection: Effect.Effect<Redacted.Redacted<BoatTunnelConnection>, unknown>;
+  /**
+   * Read again for every (re)connect, so each one carries Boat's hosted cookie as it stands. A
+   * read that fails is a failed attempt: the carrier logs it and tries again.
+   */
+  readonly connection: Effect.Effect<Redacted.Redacted<BoatTunnelConnection>, E>;
   /** The gateway's published WireGuard port, as this worker reaches it. */
   readonly gateway: { readonly host: string; readonly port: number };
 }
@@ -31,7 +34,7 @@ export class BoatTunnelCarrier extends Context.Service<
   BoatTunnelCarrier,
   {
     /** Keep a carrier open for the run; a no-op while one is. Never fails: it reconnects itself. */
-    readonly ensure: (input: BoatTunnelCarrierInput) => Effect.Effect<void>;
+    readonly ensure: <E>(input: BoatTunnelCarrierInput<E>) => Effect.Effect<void>;
     /** Close the run's carrier, if any: the run is held or gone. */
     readonly release: (runId: string) => Effect.Effect<void>;
     /** Whether the run's carrier is connected to the agent now. */
@@ -78,8 +81,8 @@ interface Carrier {
   readonly stop: () => void;
 }
 
-const startCarrier = (
-  input: BoatTunnelCarrierInput,
+const startCarrier = <E>(
+  input: BoatTunnelCarrierInput<E>,
   options: Required<Omit<BoatTunnelCarrierOptions, "log">> & {
     readonly log: (message: string) => void;
   },
@@ -212,7 +215,7 @@ export const makeBoatTunnelCarrierLayer = (
         }),
       );
       // A map lookup each, made on every pass over every run: no span of their own.
-      const ensure = (input: BoatTunnelCarrierInput) =>
+      const ensure = <E>(input: BoatTunnelCarrierInput<E>) =>
         Effect.sync(() => {
           const existing = carriers.get(input.runId);
           if (

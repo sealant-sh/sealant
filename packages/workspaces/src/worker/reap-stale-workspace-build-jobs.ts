@@ -14,7 +14,7 @@ import {
 const DEFAULT_MAX_REAPS_PER_TICK = 5;
 
 /** One reaper pass's options; its repositories come from context. */
-export interface ReapStaleWorkspaceBuildJobsEffectOptions extends Omit<
+export interface ReapStaleWorkspaceBuildJobsEffectOptions<E = never> extends Omit<
   ProcessWorkspaceBuildJobEffectOptions,
   "jobId"
 > {
@@ -25,7 +25,7 @@ export interface ReapStaleWorkspaceBuildJobsEffectOptions extends Omit<
    * once) build it, instead of building it inside the pass beside them. Without it, the pass
    * builds the job itself.
    */
-  readonly redrive?: (jobId: string) => Effect.Effect<void, unknown>;
+  readonly redrive?: (jobId: string) => Effect.Effect<void, E>;
   /**
    * A queued job is the reaper's only once it has waited this long: until then its own delivery
    * is on its way to a consumer. Defaults to {@link QUEUED_REDRIVE_AFTER_MS}.
@@ -49,7 +49,7 @@ export const EXHAUSTED_BUILD_JOB_ERROR_CODE = "build-attempts-exhausted";
  *   that fails (or whose claim another worker took) is logged and the pass goes on.
  */
 export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.reap_stale_builds")(
-  function* (options: ReapStaleWorkspaceBuildJobsEffectOptions) {
+  function* <E = never>(options: ReapStaleWorkspaceBuildJobsEffectOptions<E>) {
     const { maxReapsPerTick, redrive, queuedRedriveAfterMs, ...effectBase } = options;
     const jobs = yield* WorkspaceBuildJobRepo;
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;

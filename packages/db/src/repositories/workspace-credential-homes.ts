@@ -84,7 +84,7 @@ const toRepoError = (operation: string, cause: unknown) =>
     cause,
   });
 
-const withRepoError = <A>(operation: string, effect: Effect.Effect<A, unknown>) =>
+const withRepoError = <A, E>(operation: string, effect: Effect.Effect<A, E>) =>
   effect.pipe(Effect.mapError((cause) => toRepoError(operation, cause)));
 
 const homeKey = (input: { readonly runId: string; readonly home: string }) =>

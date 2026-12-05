@@ -8,7 +8,7 @@ import {
   type RegistryClient,
   type WorkspaceStopReason,
 } from "@sealant/workspaces";
-import { Effect, Layer, Context } from "effect";
+import { Effect, Layer, Context, Schema } from "effect";
 
 import { createApiPackageStandardizer } from "../lib/create-package-standardizer.js";
 import { createRegistryClient } from "../lib/create-registry-client.js";
@@ -48,6 +48,12 @@ export class RunExecPublisherService extends Context.Service<
   RunExecPublisher
 >()("@sealant/api/RunExecPublisherService") {}
 
+/** Publishing a dispatched run's wake-up failed. */
+class RunWakeUpError extends Schema.TaggedError<RunWakeUpError>()("RunWakeUpError", {
+  runId: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
 /**
  * Wakes a worker for a dispatched run, continuing the request's trace, and never fails the
  * request: the run's dispatch is already committed, so a wake-up that does not land is logged and
@@ -57,7 +63,10 @@ export const wakeDispatchedRun = (runId: string) =>
   Effect.gen(function* () {
     const publisher = yield* RunExecPublisherService;
     const trace = yield* currentTraceCarrier;
-    yield* Effect.tryPromise(() => publisher.wake({ runId, trace })).pipe(
+    yield* Effect.tryPromise({
+      try: () => publisher.wake({ runId, trace }),
+      catch: (cause) => new RunWakeUpError({ runId, cause }),
+    }).pipe(
       Effect.catch((error) =>
         Effect.logWarning(
           "A run's wake-up was not published; the worker's reaper wakes its dispatch again",

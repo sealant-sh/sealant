@@ -205,9 +205,9 @@ const mapWorkspaceBuildJobRepoError = (
   });
 };
 
-const withWorkspaceBuildJobRepoError = <A>(
+const withWorkspaceBuildJobRepoError = <A, E>(
   operation: WorkspaceBuildJobRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceBuildJobRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapWorkspaceBuildJobRepoError(operation, cause)));
 };

@@ -18,6 +18,12 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { ResourceRuntimeHost } from "../../services/resource-runtime.js";
 import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
 
+/** The command could not run in the instance, or its input was cut off. */
+class ResourceInstanceExecError extends Schema.TaggedError<ResourceInstanceExecError>()(
+  "ResourceInstanceExecError",
+  { cause: Schema.Defect() },
+) {}
+
 export type ExecBody =
   | { readonly kind: "frame"; readonly frame: string; readonly stdin: AsyncIterable<Uint8Array> }
   | { readonly kind: "refused"; readonly reason: string };
@@ -141,9 +147,10 @@ export const ResourceInstanceExecRoute = HttpRouter.add(
         timeoutMs: frame.success.timeoutMs ?? RESOURCE_INSTANCE_EXEC.defaultTimeoutMs,
       };
       yield* repo.touchReached([instance.id], new Date()).pipe(Effect.orDie);
-      const result = yield* Effect.tryPromise(() =>
-        host.runtime.exec(instance, command, body.stdin),
-      ).pipe(Effect.result);
+      const result = yield* Effect.tryPromise({
+        try: () => host.runtime.exec(instance, command, body.stdin),
+        catch: (cause) => new ResourceInstanceExecError({ cause }),
+      }).pipe(Effect.result);
       yield* repo.touchReached([instance.id], new Date()).pipe(Effect.orDie);
       if (Result.isFailure(result)) {
         return refuse(

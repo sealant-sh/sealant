@@ -30,9 +30,9 @@ export const WORKER_LOST_MESSAGE =
 export const NEVER_CLAIMED_MESSAGE =
   "No worker took this run within 24 hours of its creation; nothing ran.";
 
-export interface ReapStrandedRunsOptions {
+export interface ReapStrandedRunsOptions<E = never> {
   /** Sends a wake-up for a dispatched run (`publishRunExecWakeUp`). */
-  readonly wake: (runId: string, trace: TraceCarrier | undefined) => Effect.Effect<void, unknown>;
+  readonly wake: (runId: string, trace: TraceCarrier | undefined) => Effect.Effect<void, E>;
   /** For tests; defaults to `WAKE_AGAIN_AFTER`. */
   readonly wakeAgainAfter?: Duration.Duration;
   /** For tests; defaults to `UNCLAIMED_DEADLINE`. */
@@ -48,8 +48,8 @@ export interface ReapStrandedRunsReport {
   readonly neverClaimed: number;
 }
 
-export const reapStrandedRunsEffect = Effect.fn("sealant.run.reap_stranded")(function* (
-  options: ReapStrandedRunsOptions,
+export const reapStrandedRunsEffect = Effect.fn("sealant.run.reap_stranded")(function* <E = never>(
+  options: ReapStrandedRunsOptions<E>,
 ) {
   const dispatches = yield* RunExecDispatchRepo;
   const nowMs = yield* Clock.currentTimeMillis;

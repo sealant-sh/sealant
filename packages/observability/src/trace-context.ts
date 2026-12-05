@@ -54,13 +54,6 @@ export const callingFiberTraceCarrier = (): TraceCarrier | undefined => {
   return fiber === undefined ? undefined : exportedCarrierOf(fiber);
 };
 
-/**
- * The calling fiber's exported span as a bare `traceparent`: the sealantd runtime client's
- * `traceContext` hook, read when each control request is sent.
- */
-export const callingFiberTraceparent = (): string | undefined =>
-  callingFiberTraceCarrier()?.traceparent;
-
 /** The remote parent a carrier names, or `undefined` when it names none validly. */
 export const parentOf = (carrier: TraceCarrier): Tracer.ExternalSpan | undefined =>
   Option.getOrUndefined(

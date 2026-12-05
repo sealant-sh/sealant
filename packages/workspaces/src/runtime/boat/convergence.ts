@@ -15,6 +15,7 @@ import { Clock, Context, Effect, Exit, Layer } from "effect";
 
 import { BoatResourcesHost } from "../../worker/boat-resources.js";
 import type { WorkspaceStopOutcome } from "../../worker/process-workspace-stop.js";
+import { runtimeCall } from "../runtime-call.js";
 import type { BoatExecution } from "./execution.js";
 import { boatKeptReports } from "./kept-report.js";
 import type { BoatAllocationProvider } from "./provider.js";
@@ -249,7 +250,7 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
         (instance.stopReason !== null || instance.status === "failed");
       /** The shared stop, for a run it has not ended yet. */
       const nudge = (reason: WorkspaceRuntimeInstanceStopReason) =>
-        Effect.tryPromise(() => stop({ runId, stopReason: reason })).pipe(
+        runtimeCall("the shared stop", () => stop({ runId, stopReason: reason })).pipe(
           Effect.tap((outcome) => (outcome === "kept" ? reportKept(run) : Effect.void)),
         );
 

@@ -149,9 +149,9 @@ const mapWorkspaceRepoError = (
   });
 };
 
-const withWorkspaceRepoError = <A>(
+const withWorkspaceRepoError = <A, E>(
   operation: WorkspaceRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, WorkspaceRepoError> => {
   return effect.pipe(Effect.mapError((cause) => mapWorkspaceRepoError(operation, cause)));
 };

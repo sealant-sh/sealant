@@ -37,7 +37,11 @@ import {
   workspaceRow,
 } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { sweepCredentialPlacements, type HomeCredentialChannel } from "@sealant/workspaces";
+import {
+  sweepCredentialPlacements,
+  type HomeCredentialChannel,
+  TransportError,
+} from "@sealant/workspaces";
 import { Effect, Fiber, Layer, Result } from "effect";
 import { beforeAll, describe, expect, it } from "vitest";
 
@@ -283,7 +287,14 @@ const newWorld = (
     run: (_target, script, stdin) =>
       Effect.suspend(() => {
         const next = exits.shift() ?? 0;
-        if (next === "throw") return Effect.fail(new Error("the daemon did not answer"));
+        if (next === "throw")
+          return Effect.fail(
+            new TransportError({
+              operation: "exec",
+              message: "the daemon did not answer",
+              cause: undefined,
+            }),
+          );
         ran.push({
           script,
           payloads: stdin

@@ -110,9 +110,9 @@ const mapGitHubInstallationRepositoryCacheRepoError = (
   });
 };
 
-const withGitHubInstallationRepositoryCacheRepoError = <A>(
+const withGitHubInstallationRepositoryCacheRepoError = <A, E>(
   operation: GitHubInstallationRepositoryCacheRepoOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, GitHubInstallationRepositoryCacheRepoError> => {
   return effect.pipe(
     Effect.mapError((cause) => mapGitHubInstallationRepositoryCacheRepoError(operation, cause)),

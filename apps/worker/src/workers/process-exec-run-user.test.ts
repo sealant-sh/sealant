@@ -29,6 +29,7 @@ import {
   type SealantExecOptions,
   type SealantSession,
   type SealantTarget,
+  TransportError,
 } from "@sealant/workspaces";
 import { Effect, Layer, Stream } from "effect";
 import { describe, expect, it } from "vitest";
@@ -168,7 +169,9 @@ describe("a run as a user that reaches another executor than the API checked", (
       check: (_target, user) => {
         checked.push(user);
         return answer === "fails"
-          ? Effect.fail(new Error("bridge closed"))
+          ? Effect.fail(
+              new TransportError({ operation: "exec", message: "bridge closed", cause: undefined }),
+            )
           : Effect.succeed({ supported: true, exitCode: answer });
       },
     };

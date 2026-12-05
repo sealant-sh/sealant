@@ -22,6 +22,7 @@ import { parsePublishedReference } from "../images/plan-coordinates.js";
 import type { RegistryClient } from "../registry/client.js";
 import type { DockerCommandRunner } from "../runtime/docker-runtime-adapter.js";
 import { HOST_VM_BASE_IMAGE_LABEL } from "../runtime/host-vm-runtime-adapter.js";
+import { RuntimeCallError, runtimeCall } from "../runtime/runtime-call.js";
 
 export interface ReapWorkspaceImagesOptions {
   readonly registryClient: RegistryClient;
@@ -195,7 +196,7 @@ export const reapWorkspaceImagesEffect = (
       const repository =
         parsePublishedReference(publication.image.reference)?.repository ??
         publication.image.repository;
-      const outcome = yield* Effect.tryPromise(() =>
+      const outcome = yield* runtimeCall("deleting the image from the registry", () =>
         options.registryClient.deleteImage({ repository, digest: identity(image) }),
       ).pipe(
         Effect.catchCause((cause) =>
@@ -237,7 +238,9 @@ export const reapWorkspaceImagesEffect = (
             : [],
         ),
       );
-      const listed = yield* Effect.tryPromise(() => api.listImages(namePrefix)).pipe(
+      const listed = yield* runtimeCall("listing the MicroVM images", () =>
+        api.listImages(namePrefix),
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Image retention: listing MicroVM images failed.", cause).pipe(
             Effect.as([] as Awaited<ReturnType<MicrovmImageApi["listImages"]>>),
@@ -265,7 +268,7 @@ export const reapWorkspaceImagesEffect = (
   }).pipe(Effect.withSpan("sealant.workspace.image_retention"));
 
 const deleteMicrovmImage = (api: Pick<MicrovmImageApi, "deleteImage">, name: string) =>
-  Effect.tryPromise(() => api.deleteImage(name)).pipe(
+  runtimeCall("deleting the MicroVM image", () => api.deleteImage(name)).pipe(
     Effect.catchCause((cause) =>
       Effect.logWarning(`Image retention: deleting the MicroVM image ${name} failed.`, cause).pipe(
         Effect.as("failed" as const),
@@ -294,11 +297,12 @@ export interface HostVmBaseImageReapSummary {
 
 const DEFAULT_HOST_VM_BASE_IMAGE_MIN_AGE_MS = 60 * 60 * 1000;
 
-const isMissing = (error: unknown): boolean =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
+/** The call found nothing at its path (`ENOENT`). */
+const isMissing = (error: RuntimeCallError): boolean =>
+  error.cause instanceof Error && "code" in error.cause && error.cause.code === "ENOENT";
 
-const pathExists = (path: string): Effect.Effect<boolean, unknown> =>
-  Effect.tryPromise({ try: () => stat(path), catch: (error) => error }).pipe(
+const pathExists = (path: string): Effect.Effect<boolean, RuntimeCallError> =>
+  runtimeCall("reading a path", () => stat(path)).pipe(
     Effect.as(true),
     Effect.catchIf(isMissing, () => Effect.succeed(false)),
   );
@@ -325,10 +329,9 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
     const now = options.now ?? Date.now();
     const minAgeMs = options.minAgeMs ?? DEFAULT_HOST_VM_BASE_IMAGE_MIN_AGE_MS;
 
-    const entries = yield* Effect.tryPromise({
-      try: () => readdir(options.imagesDir),
-      catch: (error) => error,
-    }).pipe(Effect.catchIf(isMissing, () => Effect.succeed([] as string[])));
+    const entries = yield* runtimeCall("listing the base disks", () =>
+      readdir(options.imagesDir),
+    ).pipe(Effect.catchIf(isMissing, () => Effect.succeed([] as string[])));
     const files = new Map<string, string[]>();
     for (const entry of entries) {
       const match = /^(sha256-[a-f0-9]{64})\.(img|config\.json)$/.exec(entry);
@@ -340,18 +343,16 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
 
     const keep = new Set<string>();
     // Containers, running or stopped.
-    const listed = yield* Effect.tryPromise({
-      try: () =>
-        options.commandRunner("docker", [
-          "ps",
-          "-a",
-          "--filter",
-          `label=${HOST_VM_BASE_IMAGE_LABEL}`,
-          "--format",
-          `{{.Label "${HOST_VM_BASE_IMAGE_LABEL}"}}`,
-        ]),
-      catch: (error) => error,
-    });
+    const listed = yield* runtimeCall("listing the base disks' containers", () =>
+      options.commandRunner("docker", [
+        "ps",
+        "-a",
+        "--filter",
+        `label=${HOST_VM_BASE_IMAGE_LABEL}`,
+        "--format",
+        `{{.Label "${HOST_VM_BASE_IMAGE_LABEL}"}}`,
+      ]),
+    );
     for (const digest of listed.stdout.split("\n")) {
       if (digest.trim().length > 0) keep.add(digest.trim());
     }
@@ -361,18 +362,16 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
     }
     // Markers beside data disks. A data directory that is not there (an unmounted volume) fails
     // the tick: nothing can be said of the disks it holds.
-    const dataEntries = yield* Effect.tryPromise({
-      try: () => readdir(options.dataDir, { withFileTypes: true }),
-      catch: (error) => error,
-    });
+    const dataEntries = yield* runtimeCall("listing the data directory", () =>
+      readdir(options.dataDir, { withFileTypes: true }),
+    );
     for (const entry of dataEntries) {
       // A stray file beside the runners' directories is no disk.
       if (!entry.isDirectory()) continue;
       const container = entry.name;
-      const marker = yield* Effect.tryPromise({
-        try: () => readFile(joinPath(options.dataDir, container, "base-image-digest"), "utf8"),
-        catch: (error) => error,
-      }).pipe(Effect.catchIf(isMissing, () => Effect.succeed("")));
+      const marker = yield* runtimeCall("reading a data disk's base image marker", () =>
+        readFile(joinPath(options.dataDir, container, "base-image-digest"), "utf8"),
+      ).pipe(Effect.catchIf(isMissing, () => Effect.succeed("")));
       if (marker.trim().length > 0) keep.add(marker.trim());
     }
 
@@ -386,10 +385,9 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
         continue;
       }
       const youngest = yield* Effect.forEach(names, (name) =>
-        Effect.tryPromise({
-          try: () => stat(joinPath(options.imagesDir, name)),
-          catch: (error) => error,
-        }).pipe(
+        runtimeCall("reading a base disk's age", () =>
+          stat(joinPath(options.imagesDir, name)),
+        ).pipe(
           Effect.map((stats) => stats.mtimeMs),
           Effect.catchIf(isMissing, () => Effect.succeed(0)),
         ),
@@ -401,7 +399,10 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
       // The disk first: once it is gone the pair is incomplete, and a launch builds it again.
       const removed = yield* Effect.forEach(
         names.toSorted((a, b) => (a.endsWith(".img") ? -1 : b.endsWith(".img") ? 1 : 0)),
-        (name) => Effect.tryPromise(() => rm(joinPath(options.imagesDir, name), { force: true })),
+        (name) =>
+          runtimeCall("deleting a base disk", () =>
+            rm(joinPath(options.imagesDir, name), { force: true }),
+          ),
       ).pipe(
         Effect.as(true),
         Effect.catchCause((cause) =>

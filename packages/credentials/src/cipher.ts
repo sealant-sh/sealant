@@ -81,9 +81,9 @@ const mapCredentialCipherError = (
   });
 };
 
-const withCredentialCipherError = <A>(
+const withCredentialCipherError = <A, E>(
   operation: CredentialCipherOperation,
-  effect: Effect.Effect<A, unknown>,
+  effect: Effect.Effect<A, E>,
 ): Effect.Effect<A, CredentialCipherError> => {
   return effect.pipe(Effect.mapError((cause) => mapCredentialCipherError(operation, cause)));
 };

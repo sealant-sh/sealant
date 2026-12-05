@@ -25,6 +25,7 @@ import {
 } from "@sealant/db";
 import { Effect, Layer, type Tracer } from "effect";
 
+import { runtimeCall } from "../runtime/runtime-call.js";
 import { asLaunchFollowUp } from "./launch-trace.js";
 import {
   processWorkspaceBuildJobEffect,
@@ -93,7 +94,7 @@ export const reapStaleWorkspaceBuildJobs = (
               .pipe(Effect.orElseSucceed(() => undefined));
       const ok = yield* Effect.currentSpan.pipe(
         Effect.flatMap((span) =>
-          Effect.tryPromise(() =>
+          runtimeCall("reprocessing the build job", () =>
             processWorkspaceBuildJob({
               ...effectBase,
               db,
