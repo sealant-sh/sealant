@@ -1,4 +1,4 @@
-import { Predicate, Schema, SchemaGetter, SchemaIssue } from "effect";
+import { Schema, SchemaGetter, SchemaIssue } from "effect";
 
 /**
  * Small Effect `Schema` building blocks every sealant contract shares.
@@ -86,9 +86,12 @@ export const StrictStruct = <const Fields extends Schema.Struct.Fields>(
   const to = Schema.Struct(fields);
   // The encoded struct, keeping every other key, so the check below sees them. Its declared
   // fields stay visible, so a union of strict structs still picks its member by a literal field.
-  const from = Schema.StructWithRest(Schema.toEncoded(to), [
-    Schema.Record(Schema.String, Schema.Unknown),
-  ]).check(
+  const encoded = Schema.Struct(
+    Object.fromEntries(
+      Object.entries(fields).map(([key, field]) => [key, Schema.toEncoded(field)]),
+    ),
+  );
+  const from = Schema.StructWithRest(encoded, [Schema.Record(Schema.String, Schema.Unknown)]).check(
     Schema.makeFilter((value) =>
       Object.keys(value)
         .filter((key) => !known.has(key))
