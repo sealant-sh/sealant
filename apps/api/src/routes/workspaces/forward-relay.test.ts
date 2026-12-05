@@ -53,10 +53,11 @@ const acceptingChannel = (): SealantForwardChannel => {
 
 const relay = (socket: BackedUpSocket) =>
   Effect.gen(function* () {
-    void Effect.runPromise(
+    // The relay runs beside the test until the test's scope ends.
+    yield* Effect.forkScoped(
       Effect.scoped(relayBoundedForward(socket, { kind: "port" }, acceptingChannel())),
     );
-    yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    yield* Effect.yieldNow;
   });
 
 describe("the forward relay's acknowledgements", () => {
