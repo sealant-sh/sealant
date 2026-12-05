@@ -2,6 +2,7 @@ import { BoatRunStoreError } from "@sealant/db";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { testControlChannel } from "../control-channel.fixture.js";
 import { LaunchRetainedError, type RuntimeLaunchIdentity } from "../launch-retention.js";
 import { fakeAdapterServices, readyReceipt, sampleLaunch } from "./adapter.fixture.js";
 import { BoatRuntimeAdapter } from "./adapter.js";
@@ -29,16 +30,19 @@ describe("a Boat launch its caller gives up", () => {
     let pushed = 0;
     const reported: RuntimeLaunchIdentity[] = [];
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
       resourceGateway: false,
-      services: fakeAdapterServices({
-        prepare: () => prepare.effect,
-        readiness: () =>
-          Effect.sync(() => {
-            pushed += 1;
-            return readyReceipt;
-          }),
-      }),
+      run: Effect.runPromiseWith(
+        fakeAdapterServices({
+          prepare: () => prepare.effect,
+          readiness: () =>
+            Effect.sync(() => {
+              pushed += 1;
+              return readyReceipt;
+            }),
+        }),
+      ),
     });
     const controller = new AbortController();
     const launching = adapter.launch(sampleLaunch(), {
@@ -62,18 +66,21 @@ describe("a Boat launch its caller gives up", () => {
     let controlAsked = 0;
     const reported: RuntimeLaunchIdentity[] = [];
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
       resourceGateway: false,
-      services: fakeAdapterServices({
-        readiness: () => readiness.effect,
-        control: {
-          control: () =>
-            Effect.sync(() => {
-              controlAsked += 1;
-              throw new Error("control must not be asked for a launch given up");
-            }),
-        },
-      }),
+      run: Effect.runPromiseWith(
+        fakeAdapterServices({
+          readiness: () => readiness.effect,
+          control: {
+            control: () =>
+              Effect.sync(() => {
+                controlAsked += 1;
+                throw new Error("control must not be asked for a launch given up");
+              }),
+          },
+        }),
+      ),
     });
     const controller = new AbortController();
     const launching = adapter.launch(sampleLaunch(), {
@@ -103,11 +110,14 @@ describe("Boat inspect", () => {
   it("answers running for a read that failed, and says so", async () => {
     const logged: string[] = [];
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services: fakeAdapterServices({
-        logged,
-        runs: { getBySandbox: () => Effect.fail(new BoatRunStoreError("unavailable")) },
-      }),
+      run: Effect.runPromiseWith(
+        fakeAdapterServices({
+          logged,
+          runs: { getBySandbox: () => Effect.fail(new BoatRunStoreError("unavailable")) },
+        }),
+      ),
     });
 
     expect(await adapter.inspect({ resourceId: SANDBOX })).toEqual({ state: "running" });
@@ -117,11 +127,14 @@ describe("Boat inspect", () => {
   it("throws a defect after logging it, instead of answering running", async () => {
     const logged: string[] = [];
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services: fakeAdapterServices({
-        logged,
-        runs: { getBySandbox: () => Effect.die(new Error("a broken read")) },
-      }),
+      run: Effect.runPromiseWith(
+        fakeAdapterServices({
+          logged,
+          runs: { getBySandbox: () => Effect.die(new Error("a broken read")) },
+        }),
+      ),
     });
 
     await expect(adapter.inspect({ resourceId: SANDBOX })).rejects.toThrow("a broken read");
@@ -131,8 +144,11 @@ describe("Boat inspect", () => {
   it("lets an interruption through unanswered", async () => {
     const logged: string[] = [];
     const adapter = new BoatRuntimeAdapter({
+      control: testControlChannel,
       deploymentId: "dep_1",
-      services: fakeAdapterServices({ logged, runs: { getBySandbox: () => Effect.interrupt } }),
+      run: Effect.runPromiseWith(
+        fakeAdapterServices({ logged, runs: { getBySandbox: () => Effect.interrupt } }),
+      ),
     });
 
     await expect(adapter.inspect({ resourceId: SANDBOX })).rejects.toBeDefined();

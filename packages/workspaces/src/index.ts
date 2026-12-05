@@ -1,4 +1,5 @@
 export * from "./buildkit/index.js";
+export type { EffectRunner } from "./effect-runner.js";
 export * from "./harness/integrations.js";
 export * from "./images/index.js";
 export * from "./registry/index.js";
@@ -108,6 +109,7 @@ export {
   type BoatAccountDirectoryOptions,
   type BoatAccountId,
   type BoatAccountProvider,
+  type BoatAccountRepos,
   type BoatClientFactory,
 } from "./runtime/boat/accounts.js";
 export {

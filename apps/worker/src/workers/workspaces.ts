@@ -180,53 +180,45 @@ type ConsumerRequirements =
   | WorkerServices
   | JobQueue;
 
-/** Runs one effect on the root's services and observers: the bridge for a queue's handler. */
-type RunOnWorker = <A, E>(effect: Effect.Effect<A, E, WorkerServices>) => Promise<A>;
-
 /**
- * One consumer layer. `start` reads what its consumer uses, then starts it. Its handler runs on the
- * root's services and observers, through the context captured here (`Effect.runPromiseWith`), as
- * one root fiber per delivery: pg-boss awaits it, and the release below waits for it. Resolving
- * completes the delivery; rejecting dead-letters it (no retries). Failures are recorded on the
- * domain rows by the handlers themselves.
+ * One consumer layer. `start` reads what its consumer uses, then gives the effect that starts it.
+ * Each delivery is handled on the root's services and observers, the context the consumer captured
+ * as it started, as one root fiber per delivery: pg-boss awaits it, and the release below waits for
+ * it. Succeeding completes the delivery; failing dead-letters it (no retries). Failures are recorded
+ * on the domain rows by the handlers themselves.
  */
 const consumerLayer = <R>(
   queue: string,
-  start: Effect.Effect<(run: RunOnWorker) => Promise<JobQueueConsumer>, never, R>,
+  start: Effect.Effect<
+    Effect.Effect<JobQueueConsumer, JobQueueConsumerStartError, WorkerServices>,
+    never,
+    R
+  >,
 ): Layer.Layer<never, JobQueueConsumerStartError, R | WorkerServices | JobQueue> =>
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const begin = yield* start;
-      const run = Effect.runPromiseWith(yield* Effect.context<WorkerServices>());
-      yield* consumeScoped(queue, () => begin(run));
-    }),
-  );
+  Layer.effectDiscard(Effect.flatMap(start, (consume) => consumeScoped(queue, consume)));
 
 const BuildConsumer = consumerLayer(
   "workspace-build",
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
     const options = yield* buildOptions;
-    return (run: RunOnWorker) =>
-      consumeWorkspaceBuildJobs({
-        databaseUrl: env.DATABASE_URL,
-        concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
-        onMessage: ({ message, span }) =>
-          run(
-            processWorkspaceBuildJobEffect({
-              ...options,
-              jobId: message.jobId,
-            }).pipe(
-              Effect.tapCause((cause) =>
-                Effect.logError("Workspace build job failed", cause).pipe(
-                  Effect.annotateLogs({ jobId: message.jobId }),
-                ),
-              ),
-              Effect.withParentSpan(span),
-              Effect.asVoid,
+    return consumeWorkspaceBuildJobs({
+      databaseUrl: env.DATABASE_URL,
+      concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
+      onMessage: ({ message, span }) =>
+        processWorkspaceBuildJobEffect({
+          ...options,
+          jobId: message.jobId,
+        }).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logError("Workspace build job failed", cause).pipe(
+              Effect.annotateLogs({ jobId: message.jobId }),
             ),
           ),
-      });
+          Effect.withParentSpan(span),
+          Effect.asVoid,
+        ),
+    });
   }),
 );
 
@@ -241,49 +233,44 @@ const RunExecConsumer = consumerLayer(
     const env = yield* WorkerSettings;
     const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
     const { targetOptions } = yield* WorkspaceTargets;
-    return (run: RunOnWorker) =>
-      consumeRunExecJobs({
-        databaseUrl: env.DATABASE_URL,
-        concurrency: env.RUN_EXEC_QUEUE_CONCURRENCY,
-        onWakeUp: ({ message, span }) =>
-          run(
-            processRunExecDispatchEffect({
-              runId: message.runId,
-              workerId: env.WORKER_ID,
-              ...(credentialCipher === undefined ? {} : { credentialCipher }),
-              targetOptions,
-            }).pipe(
-              Effect.tapCause((cause) =>
-                Effect.logError("Run exec dispatch failed", cause).pipe(
-                  Effect.annotateLogs({ runId: message.runId }),
-                ),
-              ),
-              Effect.withParentSpan(span),
+    return consumeRunExecJobs({
+      databaseUrl: env.DATABASE_URL,
+      concurrency: env.RUN_EXEC_QUEUE_CONCURRENCY,
+      onWakeUp: ({ message, span }) =>
+        processRunExecDispatchEffect({
+          runId: message.runId,
+          workerId: env.WORKER_ID,
+          ...(credentialCipher === undefined ? {} : { credentialCipher }),
+          targetOptions,
+        }).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logError("Run exec dispatch failed", cause).pipe(
+              Effect.annotateLogs({ runId: message.runId }),
             ),
           ),
-        onMessage: ({ message, span }) =>
-          run(
-            processRunExecJobEffect({
-              runId: message.runId,
-              ...(message.command === undefined ? {} : { command: message.command }),
-              ...(message.commands === undefined ? {} : { commands: message.commands }),
-              ...(message.dotfiles === undefined ? {} : { dotfiles: message.dotfiles }),
-              ...(message.user === undefined ? {} : { user: message.user }),
-              ...(message.checkedExecutorRunId === undefined
-                ? {}
-                : { checkedExecutorRunId: message.checkedExecutorRunId }),
-              ...(credentialCipher === undefined ? {} : { credentialCipher }),
-              targetOptions,
-            }).pipe(
-              Effect.tapCause((cause) =>
-                Effect.logError("Run exec job failed", cause).pipe(
-                  Effect.annotateLogs({ runId: message.runId }),
-                ),
-              ),
-              Effect.withParentSpan(span),
+          Effect.withParentSpan(span),
+        ),
+      onMessage: ({ message, span }) =>
+        processRunExecJobEffect({
+          runId: message.runId,
+          ...(message.command === undefined ? {} : { command: message.command }),
+          ...(message.commands === undefined ? {} : { commands: message.commands }),
+          ...(message.dotfiles === undefined ? {} : { dotfiles: message.dotfiles }),
+          ...(message.user === undefined ? {} : { user: message.user }),
+          ...(message.checkedExecutorRunId === undefined
+            ? {}
+            : { checkedExecutorRunId: message.checkedExecutorRunId }),
+          ...(credentialCipher === undefined ? {} : { credentialCipher }),
+          targetOptions,
+        }).pipe(
+          Effect.tapCause((cause) =>
+            Effect.logError("Run exec job failed", cause).pipe(
+              Effect.annotateLogs({ runId: message.runId }),
             ),
           ),
-      });
+          Effect.withParentSpan(span),
+        ),
+    });
   }),
 );
 
@@ -295,49 +282,46 @@ const LifecycleConsumer = consumerLayer(
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
     const stops = yield* WorkspaceStops;
-    return (run: RunOnWorker) =>
-      consumeWorkspaceLifecycleJobs({
-        databaseUrl: env.DATABASE_URL,
-        concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
-        onMessage: ({ message, span }) =>
-          run(
-            boundLifecycleStop(
-              stops.stop(
-                {
-                  ...stops.stopBase,
-                  workspaceId: message.workspaceId,
-                  runId: message.runId,
-                  stopReason: message.stopReason,
-                },
-                {
-                  budgetMs: LIFECYCLE_STOP_DRAIN_BUDGET_MS,
-                  label: "lifecycle stop",
-                },
-                span,
-              ),
-            ).pipe(
-              Effect.tap((outcome) =>
-                Option.isSome(outcome) && outcome.value === "stopped"
-                  ? Effect.void
-                  : // The stop intent is durable (a stopped workspace is `stranded` to the reaper, a
-                    // replaced run `superseded`): the reaper finishes the drain and the stop.
-                    Effect.logWarning(
-                      "Workspace stop deferred to the reaper: capture work not yet confirmed saved",
-                    ).pipe(
-                      Effect.annotateLogs({
-                        outcome: Option.getOrElse(outcome, () => "overran" as const),
-                      }),
-                    ),
-              ),
-              Effect.tapCause((cause) => Effect.logError("Workspace stop failed", cause)),
-              Effect.annotateLogs({
-                workspaceId: message.workspaceId,
-                runId: message.runId,
-              }),
-              Effect.asVoid,
-            ),
+    return consumeWorkspaceLifecycleJobs({
+      databaseUrl: env.DATABASE_URL,
+      concurrency: env.WORKSPACE_BUILD_QUEUE_PREFETCH,
+      onMessage: ({ message, span }) =>
+        boundLifecycleStop(
+          stops.stop(
+            {
+              ...stops.stopBase,
+              workspaceId: message.workspaceId,
+              runId: message.runId,
+              stopReason: message.stopReason,
+            },
+            {
+              budgetMs: LIFECYCLE_STOP_DRAIN_BUDGET_MS,
+              label: "lifecycle stop",
+            },
+            span,
           ),
-      });
+        ).pipe(
+          Effect.tap((outcome) =>
+            Option.isSome(outcome) && outcome.value === "stopped"
+              ? Effect.void
+              : // The stop intent is durable (a stopped workspace is `stranded` to the reaper, a
+                // replaced run `superseded`): the reaper finishes the drain and the stop.
+                Effect.logWarning(
+                  "Workspace stop deferred to the reaper: capture work not yet confirmed saved",
+                ).pipe(
+                  Effect.annotateLogs({
+                    outcome: Option.getOrElse(outcome, () => "overran" as const),
+                  }),
+                ),
+          ),
+          Effect.tapCause((cause) => Effect.logError("Workspace stop failed", cause)),
+          Effect.annotateLogs({
+            workspaceId: message.workspaceId,
+            runId: message.runId,
+          }),
+          Effect.asVoid,
+        ),
+    });
   }),
 );
 
@@ -352,36 +336,32 @@ const BoatLinkConsumer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerR
         ? Layer.empty
         : consumerLayer(
             "boat-resource-link",
-            Effect.map(
-              WorkerSettings,
-              (env) => (run: RunOnWorker) =>
-                consumeBoatResourceLinkJobs({
-                  databaseUrl: env.DATABASE_URL,
-                  concurrency: BOAT_RESOURCE_PASS.linkJobs,
-                  onMessage: ({ message }) =>
-                    run(
-                      fromPromise("boat_resource_link", () => applyLink(message.runId)).pipe(
-                        Effect.tap((outcome) =>
-                          outcome === "configured"
-                            ? Effect.void
-                            : Effect.logInfo("Boat resource link left to the sweep").pipe(
-                                Effect.annotateLogs({ outcome }),
-                              ),
-                        ),
-                        Effect.tapError((error) =>
-                          Effect.logError(
-                            "Boat resource link job failed; the sweep applies the link",
-                            error.cause,
+            Effect.map(WorkerSettings, (env) =>
+              consumeBoatResourceLinkJobs({
+                databaseUrl: env.DATABASE_URL,
+                concurrency: BOAT_RESOURCE_PASS.linkJobs,
+                onMessage: ({ message }) =>
+                  fromPromise("boat_resource_link", () => applyLink(message.runId)).pipe(
+                    Effect.tap((outcome) =>
+                      outcome === "configured"
+                        ? Effect.void
+                        : Effect.logInfo("Boat resource link left to the sweep").pipe(
+                            Effect.annotateLogs({ outcome }),
                           ),
-                        ),
-                        Effect.annotateLogs({
-                          workspaceId: message.workspaceId,
-                          runId: message.runId,
-                        }),
-                        Effect.asVoid,
+                    ),
+                    Effect.tapError((error) =>
+                      Effect.logError(
+                        "Boat resource link job failed; the sweep applies the link",
+                        error.cause,
                       ),
                     ),
-                }),
+                    Effect.annotateLogs({
+                      workspaceId: message.workspaceId,
+                      runId: message.runId,
+                    }),
+                    Effect.asVoid,
+                  ),
+              }),
             ),
           );
     }),
@@ -855,8 +835,9 @@ const BoatSweeps = Layer.effectDiscard(
     const { launching, runs, wallets, keys } = pieces.value;
     const accountRemovals = Option.getOrUndefined(yield* BoatAccountRemovals);
     const reaper = Option.getOrUndefined(yield* BoatImageReaper);
-    const services = yield* Effect.context<WorkerServices>();
-    const runWith = Effect.runPromiseWith(services);
+    // The Boat sweeps' Promise code calls back into the shared stop: it runs on the root's
+    // services and observers, as fibers this layer's scope interrupts when it closes.
+    const runWith = yield* FiberSet.makeRuntimePromise<WorkerServices>();
 
     // What this worker does for Boat, written at start (before the first consumer takes a job,
     // since this layer is built beside them) and every minute after: the API answers "can this

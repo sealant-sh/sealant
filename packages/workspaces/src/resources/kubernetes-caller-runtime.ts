@@ -18,9 +18,7 @@ import {
   ResourceInstancePurgeRefusedError,
   type ResourceInstanceState,
 } from "@sealant/api-contracts";
-import type { CredentialCipherService } from "@sealant/credentials";
 import type { ResourceInstanceRecord } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import { Schema } from "effect";
 
 import { callerInstanceName, type ResourceCallerConfig } from "./caller-config.js";
@@ -205,7 +203,11 @@ export class KubernetesCallerRuntime implements ResourceRuntime {
       readonly namespace: string;
       readonly callers: ResourceCallerConfig;
       readonly networkPolicyEnforced: boolean;
-      readonly cipher?: CredentialCipherService;
+      /**
+       * Opens an instance's sealed secret environment (the credential cipher's `decrypt`, run by the
+       * runtime's owner). Absent: an instance with sealed secrets cannot start.
+       */
+      readonly openSecrets?: (sealed: string) => Promise<string>;
       readonly kubeconfigPath?: string;
       readonly readyTimeoutMs?: number;
     },
@@ -411,10 +413,10 @@ export class KubernetesCallerRuntime implements ResourceRuntime {
       await this.apply(objects.policy);
       let secrets: Readonly<Record<string, string>> = {};
       if (instance.secretEnvSealed != null) {
-        if (this.options.cipher === undefined)
+        if (this.options.openSecrets === undefined)
           throw new Error("The credential cipher is unavailable.");
         secrets = Schema.decodeUnknownSync(Schema.fromJsonString(resourceInstanceSecretEnvSchema))(
-          await runObservedPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
+          await this.options.openSecrets(instance.secretEnvSealed),
         );
       }
       const secret: V1Secret = {

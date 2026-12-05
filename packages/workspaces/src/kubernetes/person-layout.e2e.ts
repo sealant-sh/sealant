@@ -50,7 +50,7 @@ import {
   withForwardedTarget,
   type RegistryForward,
   type UserNamespaceSupport,
-} from "./e2e-support.js";
+} from "./e2e-support.fixture.js";
 
 const execFileAsync = promisify(execFile);
 

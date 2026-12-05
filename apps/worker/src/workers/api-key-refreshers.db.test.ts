@@ -10,7 +10,6 @@ import {
   ConnectedAccountRepo,
   CredentialPlacementRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceCredentialHomeRepoLive,
@@ -21,7 +20,13 @@ import {
   WorkspaceRuntimeLaunchRepoLayer,
   WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
-import { persistClaudeCredentialsIfNewer, persistCodexAuthJsonIfNewer } from "@sealant/workspaces";
+import { fakeService } from "@sealant/db/testing/fake-service";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
+import {
+  persistClaudeCredentialsIfNewer,
+  persistCodexAuthJsonIfNewer,
+  SealantRuntime,
+} from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -62,6 +67,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceCredentialHomeRepoLive,
         CredentialPlacementRepoLive,
+        // Nothing here reaches a workspace's daemon: a call to it fails the test by name.
+        Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
     const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>) =>
       Effect.runPromise(effect.pipe(Effect.provide(layer())));

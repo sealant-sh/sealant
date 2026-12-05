@@ -77,11 +77,6 @@ export interface LinkWorkspaceAttemptInput {
   readonly linkedAt?: Date;
 }
 
-/** @deprecated Use WorkspaceRepo + WorkspaceRepoLive instead. */
-export const createWorkspaceRepository = (): never => {
-  throw new Error("createWorkspaceRepository is disabled during the Effect transition.");
-};
-
 /** @deprecated Use WorkspaceRepoService instead. */
 export type WorkspaceRepository = WorkspaceRepoService;
 
@@ -475,19 +470,3 @@ export const WorkspaceRepoLive = Layer.effect(
     } satisfies WorkspaceRepoService;
   }),
 );
-
-/*
-Example usage in an Effect program:
-
-import { Effect, Layer } from "effect";
-import { WorkspaceRepo, WorkspaceRepoLive, SealantDBLive } from "@sealant/db";
-
-const program = Effect.gen(function* () {
-  const workspaceRepo = yield* WorkspaceRepo;
-  return yield* workspaceRepo.listWorkspaces({ ownerUserId: "user_123", limit: 20 });
-});
-
-const appLayer = WorkspaceRepoLive.pipe(Layer.provide(SealantDBLive));
-
-const workspaces = await Effect.runPromise(program.pipe(Effect.provide(appLayer)));
-*/

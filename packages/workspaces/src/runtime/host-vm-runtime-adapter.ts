@@ -79,7 +79,7 @@ import {
   type DockerEventStreamOpener,
 } from "./docker-runtime-adapter.js";
 import type { EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
-import { liveControlChannel, type ControlChannel } from "./kubernetes/adapter.js";
+import type { ControlChannel } from "./kubernetes/adapter.js";
 import {
   completeReadyLaunch,
   failLaunch,
@@ -388,8 +388,8 @@ export interface HostVmRuntimeAdapterOptions {
   readonly macVmd?: HostVmMacVmdOptions;
   readonly containerNamePrefix?: string;
   readonly readinessTimeoutMs?: number;
-  /** Test seam: the control channel (health, credential files). */
-  readonly controlChannel?: ControlChannel;
+  /** The control channel (health, credential files): `liveControlChannel`, a fake in tests. */
+  readonly controlChannel: ControlChannel;
   /** The `docker events` stream for `watchExits`; absent, `watchExits` is not offered. */
   readonly eventStreamOpener?: DockerEventStreamOpener;
 }
@@ -617,7 +617,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     this.#macVmd = options.macVmd;
     this.#prefix = options.containerNamePrefix ?? DEFAULT_CONTAINER_PREFIX;
     this.#readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
-    this.#control = options.controlChannel ?? liveControlChannel;
+    this.#control = options.controlChannel;
     this.#eventStreamOpener = options.eventStreamOpener;
   }
 

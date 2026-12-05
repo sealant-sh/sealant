@@ -10,7 +10,6 @@ import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
   type DB,
-  makeSealantDBs,
   SealantDB,
   BoatAccountRepoLayer,
   BoatInstallRepoLayer,
@@ -22,6 +21,7 @@ import {
   BoatWalletRepoLayer,
   BoatObjectWalletRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -31,6 +31,7 @@ import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
 import { BOAT_KEY_REFRESH_MS, refreshBoatKeyReports } from "./key-refresh.js";
+import { boatKeyReposRunner } from "./repo-runners.fixture.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -110,7 +111,7 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
         if (!installKey.ok) throw installKey.error;
         let clock = new Date("2026-11-13T08:00:00.000Z");
         const options = {
-          db,
+          run: boatKeyReposRunner(db),
           cipher,
           defaultKey: { credential: installKey.value, organization: "team_acme" },
           clientFor: (credential: BoatSecret, opened?: { readonly organization?: string }) =>

@@ -156,13 +156,11 @@ That is the full stack, from Drizzle repository implementation to served HTTP ha
   `PgClient.layer(...)` provided underneath it for the actual connection.
 - `makeSealantDBLayer(databaseUrl)` — convenience wrapper that provides
   `PgClient.layer({ url: ... })` for you.
-- `openSealantDB(databaseUrl)` — the escape hatch for non-Effect call sites (scripts, tests, a
-  framework's server context) that need a plain `DB`. It answers `{ db, close }`, and is
-  `AsyncDisposable`: the handle owns its connection pool, and `close()` (or the end of an
-  `await using` block) closes it.
-- `openSealantDBFromEnv(env)` — the same, for the database `DATABASE_URL` names.
-- `makeSealantDBs()` — for a test file that opens several handles: `open(url)` answers a `DB` and
-  keeps its handle, and one `close()` in `afterAll` closes them all.
+- `@sealant/db/testing/handles` — for tests and the scripts beside them, which are not Effect:
+  `openSealantDB(databaseUrl)` answers `{ db, close }` and is `AsyncDisposable` (the handle owns its
+  connection pool until `close()` or the end of an `await using` block), and `makeSealantDBs()`
+  opens several handles for one test file and closes them all in `afterAll`. Production code
+  provides `makeSealantDBLayer` instead; no library builds a runtime of its own.
 
 Repository services (`packages/db/src/repositories/*.ts`) depend only on `SealantDB`, never on
 `PgClient` directly — that keeps the Postgres/pooling concern isolated to one place while repository

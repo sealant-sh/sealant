@@ -6,7 +6,6 @@ import type {
   ResourceLinkRepo,
   ResourceNetworkRepo,
 } from "@sealant/db";
-import { SealantDB } from "@sealant/db";
 import {
   databaseCaptureDrainLedger,
   notifyingRetention,
@@ -38,14 +37,12 @@ export const make: Effect.Effect<
   never,
   | WorkerSettings
   | WorkerCredentialCipher
-  | SealantDB
   | WorkspaceRuntimes
   | WorkspaceTargets
   | WorkerServices
   | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
-  const db = yield* SealantDB;
   const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
   const { runtimeAdapters, launchMaterialStager } = yield* WorkspaceRuntimes;
   const { drainTargetOptions } = yield* WorkspaceTargets;
@@ -60,8 +57,7 @@ export const make: Effect.Effect<
   const retained = yield* Queue.unbounded<string>();
   const captureDrain = {
     ledger: notifyingRetention(
-      databaseCaptureDrainLedger({
-        db,
+      yield* databaseCaptureDrainLedger({
         owner: `${env.WORKER_ID}:${String(process.pid)}:${randomUUID()}`,
         leaseMs: env.WORKSPACE_CAPTURE_DRAIN_LEASE_MS,
       }),
@@ -155,12 +151,7 @@ export const make: Effect.Effect<
 export const layerNoDeps: Layer.Layer<
   WorkspaceStops,
   never,
-  | WorkerSettings
-  | WorkerCredentialCipher
-  | SealantDB
-  | WorkspaceRuntimes
-  | WorkspaceTargets
-  | WorkerServices
+  WorkerSettings | WorkerCredentialCipher | WorkspaceRuntimes | WorkspaceTargets | WorkerServices
 > = Layer.effect(WorkspaceStops, make);
 
 /** Owns the runtimes and targets it stops with; the root supplies settings, repositories and Boat. */
@@ -169,7 +160,6 @@ export const layer: Layer.Layer<
   WorkspaceAssemblyError,
   | WorkerSettings
   | WorkerCredentialCipher
-  | SealantDB
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | ResourceNetworkRepo

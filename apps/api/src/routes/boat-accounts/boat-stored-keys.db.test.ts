@@ -12,7 +12,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   BoatAccountRepoLayer,
   BoatInstallRepoLayer,
@@ -24,6 +23,7 @@ import {
   BoatWalletRepoLayer,
   BoatObjectWalletRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";

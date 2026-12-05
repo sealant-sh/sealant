@@ -78,11 +78,6 @@ export interface RepositoryProfileRevisionBundle {
   readonly profileLinks: readonly RepositoryProfileProfileLink[];
 }
 
-/** @deprecated Use RepositoryProfileRepo + RepositoryProfileRepoLive instead. */
-export const createRepositoryProfileRepository = (): never => {
-  throw new Error("createRepositoryProfileRepository is disabled during the Effect transition.");
-};
-
 /** @deprecated Use RepositoryProfileRepoService instead. */
 export type RepositoryProfileRepository = RepositoryProfileRepoService;
 

@@ -14,7 +14,6 @@ import {
   CredentialPlacementRepo,
   CredentialPlacementRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -29,6 +28,7 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

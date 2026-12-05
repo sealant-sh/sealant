@@ -17,7 +17,6 @@ import { promisify } from "node:util";
 import { ResourceInstanceKey, ResourceWorktreeKey } from "@sealant/api-contracts";
 import {
   type DB,
-  makeSealantDBs,
   parseSubnetPool,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
@@ -36,6 +35,7 @@ import {
   type ResourceNetworkRepoService,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -172,13 +172,23 @@ describe.skipIf(DATABASE_URL === undefined)("the resource reconciler", () => {
     networkRepo = await run(ResourceNetworkRepo);
     const third = 16 * Math.floor(Math.random() * 15);
     const runtime = new DockerResourceRuntime({
-      subnets: repositorySubnets(networkRepo, {
-        reach: parseSubnetPool(`10.246.${String(third)}.0/20`, 27),
-        egress: parseSubnetPool(`10.245.${String(third)}.0/20`, 28),
-      }),
+      subnets: repositorySubnets(
+        networkRepo,
+        {
+          reach: parseSubnetPool(`10.246.${String(third)}.0/20`, 27),
+          egress: parseSubnetPool(`10.245.${String(third)}.0/20`, 28),
+        },
+        Effect.runPromise,
+      ),
       readyTimeoutMs: 90_000,
     });
-    reconciler = makeResourceReconciler({ repo, links, network: networkRepo, runtime });
+    reconciler = makeResourceReconciler({
+      run: Effect.runPromise,
+      repo,
+      links,
+      network: networkRepo,
+      runtime,
+    });
     await Effect.runPromise(
       db.insert(user).values({ id: person, name: "tick", email: `${person}@example.test` }),
     );

@@ -20,7 +20,8 @@ import { createLiveKubernetesBuildApi } from "../images/kubernetes/api.js";
 import { KubernetesWorkspaceImageBuilder } from "../images/kubernetes/builder.js";
 import { kubernetesBuildConfigSchema } from "../images/kubernetes/config.js";
 import { createZotRegistryClient } from "../registry/client.js";
-import { liveControlChannel, type ControlChannel } from "../runtime/kubernetes/adapter.js";
+import { testControlChannel } from "../runtime/control-channel.fixture.js";
+import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
 import { SealantRuntimeControlLive, type SealantTarget } from "../sealantd/runtime.js";
 import { execInWorkspace } from "../sealantd/target.js";
 
@@ -100,10 +101,10 @@ export const withForwardedTarget = async <T>(
 /** The adapter's readiness + credential-file channel, routed through the port-forward. */
 export const forwardedControlChannel: ControlChannel = {
   health: (target) =>
-    withForwardedTarget(target, (forwarded) => liveControlChannel.health(forwarded)),
+    withForwardedTarget(target, (forwarded) => testControlChannel.health(forwarded)),
   writeCredentialFiles: (target, files) =>
     withForwardedTarget(target, (forwarded) =>
-      liveControlChannel.writeCredentialFiles(forwarded, files),
+      testControlChannel.writeCredentialFiles(forwarded, files),
     ),
 };
 

@@ -12,10 +12,10 @@
  */
 import dgram from "node:dgram";
 
-import { runObservedPromise } from "@sealant/observability";
-import { Config, Context, Effect, Layer, Redacted, type Scope } from "effect";
+import { Config, Context, Effect, FiberSet, Layer, Redacted, type Scope } from "effect";
 import { WebSocket } from "ws";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import type { BoatTunnelConnection } from "./execution/shared.js";
 
 /** What one run's carrier connects: the agent (fresh material per connect) and the gateway. */
@@ -97,7 +97,11 @@ interface Carrier {
 
 const startCarrier = <E>(
   input: BoatTunnelCarrierInput<E>,
-  options: BoatTunnelCarrierOptions & { readonly log: (message: string) => void },
+  options: BoatTunnelCarrierOptions & {
+    readonly log: (message: string) => void;
+    /** Runs a run's connection read on the carrier service's services, within its scope. */
+    readonly run: EffectRunner;
+  },
   stopped: () => void,
 ): Carrier => {
   let done = false;
@@ -136,7 +140,7 @@ const startCarrier = <E>(
     if (done) return;
     let material: BoatTunnelConnection;
     try {
-      material = Redacted.value(await runObservedPromise(input.connection));
+      material = Redacted.value(await options.run(input.connection));
     } catch {
       // The run's record no longer offers a carrier (held, gone) or could not be read now.
       settle();
@@ -207,13 +211,16 @@ const startCarrier = <E>(
 const make: Effect.Effect<BoatTunnelCarrier["Service"], Config.ConfigError, Scope.Scope> =
   Effect.gen(function* () {
     const timings = yield* BoatTunnelCarrierConfig;
-    // The carriers' socket callbacks log on the context the layer was built in.
-    const context = yield* Effect.context();
+    // The carriers' socket callbacks log and read on the context the layer was built in, as
+    // fibers the layer's scope interrupts when it closes.
+    const fork = yield* FiberSet.makeRuntime();
+    const run = yield* FiberSet.makeRuntimePromise();
     const resolved = {
       ...timings,
       log: (message: string) => {
-        Effect.runForkWith(context)(Effect.logInfo(message));
+        fork(Effect.logInfo(message));
       },
+      run,
     };
     const carriers = new Map<string, Carrier>();
     yield* Effect.addFinalizer(() =>

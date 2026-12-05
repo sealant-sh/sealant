@@ -1,6 +1,11 @@
-import { BoatRunRepo, BoatWalletRepo, SealantDB, createBoatWalletOf } from "@sealant/db";
-import type { BoatAccountId, BoatAccountStacks } from "@sealant/workspaces";
-import { Effect, Layer } from "effect";
+import { BoatRunRepo, BoatWalletRepo, createBoatWalletOf } from "@sealant/db";
+import {
+  liveControlChannel,
+  type BoatAccountId,
+  type BoatAccountStacks,
+  type SealantRuntime,
+} from "@sealant/workspaces";
+import { Effect, FiberSet, Layer, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
@@ -15,20 +20,20 @@ import { BoatStacks } from "./service.js";
 export const make: Effect.Effect<
   BoatStacks["Service"],
   never,
-  BoatAccounts | BoatAssemblyInputs | AssemblyContext
+  BoatAccounts | BoatAssemblyInputs | AssemblyContext | SealantRuntime | Scope.Scope
 > = Effect.gen(function* () {
   const accounts = yield* BoatAccounts;
   const input = yield* BoatAssemblyInputs;
   const { directory, defaultProvider } = accounts;
-  const db = yield* SealantDB;
   /**
    * The worker's own services (its pool, its cipher, its observers), the repositories the assembly
    * reads and the maps of each account's owners and catalogs: every Boat read, sweep and adapter
-   * call runs on them.
+   * call runs on them, as fibers this layer's scope interrupts when it closes.
    */
   const context = yield* Effect.context<AssemblyContext>();
-  const runAssembly = Effect.runPromiseWith(context);
-  const Assembly = Layer.succeedContext(context);
+  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
+  // The adapters write credential files over the worker's own control runtime.
+  const control = liveControlChannel(yield* FiberSet.makeRuntimePromise<SealantRuntime>());
 
   const createWallet = async (accountId: BoatAccountId) => {
     if (accountId === null) {
@@ -42,7 +47,7 @@ export const make: Effect.Effect<
       ? ({ kind: "unresolved" } as const)
       : createBoatWalletOf(account.organization, account.keyKind);
   };
-  const deps = { accounts, input, db, runAssembly, Assembly, createWallet };
+  const deps = { accounts, input, runAssembly, context, control, createWallet };
 
   // The install's own account, where the worker has its key.
   const fallback =
@@ -127,5 +132,5 @@ export const make: Effect.Effect<
 export const layer: Layer.Layer<
   BoatStacks,
   never,
-  BoatAccounts | BoatAssemblyInputs | AssemblyContext
+  BoatAccounts | BoatAssemblyInputs | AssemblyContext | SealantRuntime
 > = Layer.effect(BoatStacks, make);

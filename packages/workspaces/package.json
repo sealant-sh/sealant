@@ -9,7 +9,9 @@
     "./cloudflare/bridge-contract": "./src/runtime/cloudflare/bridge-contract.ts",
     "./git/working-tree-changes": "./src/git/working-tree-changes.ts",
     "./testing/recorded-boat": "./src/runtime/boat/recorded-boat.fixture.ts",
-    "./testing/fake-boat": "./boat-harness/fake-boat.ts"
+    "./testing/fake-boat": "./boat-harness/fake-boat.ts",
+    "./testing/repo-runners": "./src/runtime/boat/repo-runners.fixture.ts",
+    "./testing/capture-drain-ledger": "./src/worker/capture-drain-ledger.fixture.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware .",

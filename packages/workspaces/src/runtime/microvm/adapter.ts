@@ -34,7 +34,7 @@ import type { MicrovmPublication } from "@sealant/validators";
 
 import type { SealantTarget } from "../../sealantd/runtime.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
-import { liveControlChannel, type ControlChannel } from "../kubernetes/adapter.js";
+import type { ControlChannel } from "../kubernetes/adapter.js";
 import {
   completeReadyLaunch,
   failLaunch,
@@ -100,8 +100,11 @@ export interface MicrovmRuntimeAdapterOptions {
   readonly tokens?: MicrovmEndpointTokens;
   /** Test seam; defaults to global fetch. */
   readonly fetchImpl?: typeof fetch;
-  /** Test seam: override the control-channel probe (health + credential files). */
-  readonly controlChannel?: ControlChannel;
+  /**
+   * The control-channel probe (health + credential files): `liveControlChannel` on the worker's
+   * runtime, a fake in tests.
+   */
+  readonly controlChannel: ControlChannel;
   /** Test seam: readiness polling cadence. */
   readonly pollIntervalMs?: number;
   readonly now?: () => number;
@@ -481,7 +484,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
         ...(options.now === undefined ? {} : { now: options.now }),
       });
     this.#fetch = options.fetchImpl ?? fetch;
-    this.#control = options.controlChannel ?? liveControlChannel;
+    this.#control = options.controlChannel;
     this.#pollIntervalMs = options.pollIntervalMs ?? POLL_INTERVAL_MS;
     this.#now = options.now ?? Date.now;
   }

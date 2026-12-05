@@ -14,7 +14,6 @@ import { randomUUID } from "node:crypto";
 import { afterAll, describe, expect, it } from "@effect/vitest";
 import {
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -24,11 +23,12 @@ import {
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { beforeAll } from "vitest";
 
 import { captureStatus, savedStatus } from "./capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import {
   EMPTY_CAPTURE_DRAIN_ENTRY,
   InMemoryCaptureDrainStore,
@@ -390,8 +390,8 @@ describe.skipIf(DATABASE_URL === undefined)("capture removal ledger (Postgres)",
         yield* dbA.insert(workspaceAttempts).values({ id: runId, ownerUserId: userId });
         return runId;
       }).pipe(Effect.orDie),
-    a: databaseCaptureDrainLedger({ db: dbA, owner: "worker-a", leaseMs: 60_000 }),
-    b: databaseCaptureDrainLedger({ db: dbB, owner: "worker-b", leaseMs: 60_000 }),
+    a: captureDrainLedgerOn(dbA, { owner: "worker-a", leaseMs: 60_000 }),
+    b: captureDrainLedgerOn(dbB, { owner: "worker-b", leaseMs: 60_000 }),
     label: (runId) =>
       Effect.gen(function* () {
         const row = yield* (yield* WorkspaceCaptureDrainRepo).getByRunId(runId);

@@ -9,7 +9,7 @@ import { createServer } from "node:net";
 import { hostname } from "node:os";
 import { promisify } from "node:util";
 
-import { Effect } from "effect";
+import { Effect, ManagedRuntime } from "effect";
 import { z } from "zod";
 
 import {
@@ -140,6 +140,9 @@ const baseBlueprint = (
   },
 });
 
+/** This program's one control runtime: every call to a workspace daemon runs on it. */
+const control = ManagedRuntime.make(SealantRuntimeControlLive);
+
 const targetFor = (result: RuntimeAdapterLaunchResult): SealantTarget => {
   const endpoint = result.endpoint;
   if (endpoint === undefined || !endpoint.startsWith("unix://")) {
@@ -149,10 +152,8 @@ const targetFor = (result: RuntimeAdapterLaunchResult): SealantTarget => {
 };
 
 const execShell = async (target: SealantTarget, script: string): Promise<string> => {
-  const result = await Effect.runPromise(
-    execInWorkspace(target, { executable: "/bin/bash", args: ["-lc", script] }).pipe(
-      Effect.provide(SealantRuntimeControlLive),
-    ),
+  const result = await control.runPromise(
+    execInWorkspace(target, { executable: "/bin/bash", args: ["-lc", script] }),
   );
   if (result.exitCode !== 0) {
     throw new Error(`Workspace command exited ${result.exitCode}: ${script}`);
@@ -340,7 +341,7 @@ const seedNamedVolumes = async (): Promise<void> => {
 };
 
 const openPersistentSession = async (target: SealantTarget): Promise<string> =>
-  Effect.runPromise(
+  control.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
@@ -353,11 +354,11 @@ const openPersistentSession = async (target: SealantTarget): Promise<string> =>
         });
         return opened.sessionId;
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
   );
 
 const listSessions = async (target: SealantTarget): Promise<readonly string[]> =>
-  Effect.runPromise(
+  control.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
@@ -365,18 +366,18 @@ const listSessions = async (target: SealantTarget): Promise<readonly string[]> =
         const sessions = yield* session.listSessions;
         return sessions.map((item) => item.sessionId);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
   );
 
 const closeSession = async (target: SealantTarget, sessionId: string): Promise<void> =>
-  Effect.runPromise(
+  control.runPromise(
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
         const session = yield* runtime.connect(target);
         yield* session.closeSession(sessionId);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
   );
 
 const closeSessionServer = async (server: ReturnType<typeof createServer>): Promise<void> => {
@@ -750,9 +751,11 @@ const main = async (): Promise<void> => {
   }
 };
 
-void main().catch((error: unknown) => {
-  process.stderr.write(
-    `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
-  );
-  process.exitCode = 1;
-});
+void main()
+  .catch((error: unknown) => {
+    process.stderr.write(
+      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+    );
+    process.exitCode = 1;
+  })
+  .then(() => control.dispose());

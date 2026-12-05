@@ -11,9 +11,9 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type BoatKeyProofRepoService,
-  makeSealantDBs,
   SealantDB,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -105,6 +105,7 @@ const withProof = (
         account: randomUUID(),
         sweep: (at) =>
           sweepBoatKeyProofs({
+            run: Effect.runPromise,
             proofs,
             clientFor: async () => client,
             ...(at === undefined ? {} : { now: () => at }),
@@ -130,6 +131,7 @@ describe.skipIf(databaseUrl === undefined)(
     it("passes every step with one start, and leaves nothing", () =>
       withProof(async (c) => {
         const proven = await proveBoatKey({
+          run: Effect.runPromise,
           proofs: c.proofs,
           account: c.account,
           wallet: null,
@@ -169,6 +171,7 @@ describe.skipIf(databaseUrl === undefined)(
             refuse: (seen) => (refused(seen) ? BOAT_REFUSALS["permission-missing"] : undefined),
           };
           const proven = await proveBoatKey({
+            run: Effect.runPromise,
             proofs: c.proofs,
             account: c.account,
             wallet: null,
@@ -214,6 +217,7 @@ describe.skipIf(databaseUrl === undefined)(
             refuse: (seen) => (refused(seen) ? BOAT_REFUSALS["permission-missing"] : undefined),
           };
           const proven = await proveBoatKey({
+            run: Effect.runPromise,
             proofs: c.proofs,
             account: c.account,
             wallet: null,
@@ -233,6 +237,7 @@ describe.skipIf(databaseUrl === undefined)(
           // While it is left, a second check of the account is refused.
           expect(
             await proveBoatKey({
+              run: Effect.runPromise,
               proofs: c.proofs,
               account: c.account,
               wallet: null,
@@ -253,6 +258,7 @@ describe.skipIf(databaseUrl === undefined)(
           const stopped = new Promise<void>(() => undefined);
           let reachedStep = false;
           void proveBoatKey({
+            run: Effect.runPromise,
             proofs: c.proofs,
             account: c.account,
             wallet: null,
@@ -277,6 +283,7 @@ describe.skipIf(databaseUrl === undefined)(
           // A second check of the same account is refused while the first holds it.
           expect(
             await proveBoatKey({
+              run: Effect.runPromise,
               proofs: c.proofs,
               account: c.account,
               wallet: null,
@@ -302,6 +309,7 @@ describe.skipIf(databaseUrl === undefined)(
       withProof(async (c) => {
         c.boat.faults = { create: () => "lose-reply" };
         const proven = await proveBoatKey({
+          run: Effect.runPromise,
           proofs: c.proofs,
           account: c.account,
           wallet: null,
@@ -325,6 +333,7 @@ describe.skipIf(databaseUrl === undefined)(
             listing(seen) ? { status: 503, code: "service_unavailable" } : undefined,
         };
         const proven = await proveBoatKey({
+          run: Effect.runPromise,
           proofs: c.proofs,
           account: c.account,
           wallet: null,
@@ -348,6 +357,7 @@ describe.skipIf(databaseUrl === undefined)(
       withProof(async (c) => {
         c.boat.faults = { saveReply: () => "lose" };
         const proven = await proveBoatKey({
+          run: Effect.runPromise,
           proofs: c.proofs,
           account: c.account,
           wallet: null,

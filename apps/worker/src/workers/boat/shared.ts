@@ -9,6 +9,7 @@ import {
   type SealantDB,
   type ResourceWorkspaceLink,
   BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
   BoatWalletRepoLayer,
   BoatObjectWalletRepoLayer,
   BoatInstallRepoLayer,
@@ -61,6 +62,7 @@ import {
   type ResourceRuntime,
   type ResourceSubnets,
   type BoatAccountId,
+  type SealantRuntime,
 } from "@sealant/workspaces";
 import { Duration, Effect, Layer, Schema } from "effect";
 
@@ -240,6 +242,8 @@ export class BoatAssemblyError extends Schema.TaggedError<BoatAssemblyError>()(
  */
 export const AssemblyRepos = Layer.mergeAll(
   BoatAccountRepoLayer.layer,
+  // The account directory reads removals too (`BoatAccountRepos`).
+  BoatAccountRemovalRepoLayer.layer,
   BoatWalletRepoLayer.layer,
   BoatObjectWalletRepoLayer.layer,
   BoatInstallRepoLayer.layer,
@@ -262,8 +266,12 @@ export const AssemblyRepos = Layer.mergeAll(
 /** What the assembly runs its own reads on. */
 export type AssemblyServices = SealantDB | CredentialCipher | Layer.Success<typeof AssemblyRepos>;
 
-/** What the assembly needs of the worker's graph: its database and its cipher. */
-export type BoatAssemblyRequirements = SealantDB | CredentialCipher | WorkerCredentialCipher;
+/** What the assembly needs of the worker's graph: its database, its cipher and its control runtime. */
+export type BoatAssemblyRequirements =
+  | SealantDB
+  | CredentialCipher
+  | WorkerCredentialCipher
+  | SealantRuntime;
 
 /**
  * One account's Boat owners. Its adapter runs on them and on the assembly's repositories

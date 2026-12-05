@@ -12,7 +12,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -37,11 +36,11 @@ import {
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
   DaemonConnections,
-  databaseCaptureDrainLedger,
   decideExecutorDeletion,
   recordedDeletionEvidence,
   SealantRuntime,
@@ -51,6 +50,7 @@ import {
   type SealantRuntimeService,
   type SealantSession,
 } from "@sealant/workspaces";
+import { captureDrainLedgerOn } from "@sealant/workspaces/testing/capture-drain-ledger";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -265,7 +265,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       );
 
     const deletionAfterExit = async (runId: string) => {
-      const ledger = databaseCaptureDrainLedger({ db, owner: "evidence-test", leaseMs: 60_000 });
+      const ledger = captureDrainLedgerOn(db, { owner: "evidence-test", leaseMs: 60_000 });
       const record = await Effect.runPromise(ledger.read(runId));
       return decideExecutorDeletion({
         captureSourced: true,
@@ -326,7 +326,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       it(`asks nothing through the ${route} route while the executor's removal is held`, async () => {
         const { runId, workspaceId, run, drains, calls } = await setup();
         expect(await seedSaved(drains, runId, Date.now() - 60_000)).toBe(true);
-        const ledger = databaseCaptureDrainLedger({ db, owner: "evidence-test", leaseMs: 60_000 });
+        const ledger = captureDrainLedgerOn(db, { owner: "evidence-test", leaseMs: 60_000 });
         const record = await Effect.runPromise(ledger.read(runId));
         const authorization = await Effect.runPromise(
           ledger.authorizeDeletion(
@@ -524,7 +524,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       expect(Object.keys(row?.observationFences ?? {})).toHaveLength(1);
       // The fault is gone; the old complete still does not let the ended executor go.
       expect(await deletionAfterExit(runId)).toMatchObject({ delete: false });
-      const ledger = databaseCaptureDrainLedger({ db, owner: "evidence-test", leaseMs: 60_000 });
+      const ledger = captureDrainLedgerOn(db, { owner: "evidence-test", leaseMs: 60_000 });
       const record = await Effect.runPromise(ledger.read(runId));
       expect(
         await Effect.runPromise(

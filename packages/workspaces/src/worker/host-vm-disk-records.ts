@@ -3,44 +3,34 @@
  * (`host_vm_data_disk_path`, `host_vm_base_image_digest`), which outlives the runner container a
  * `docker container prune` can take.
  */
-import {
-  SealantDB,
-  WorkspaceRuntimeInstanceRepo,
-  type DB,
-  WorkspaceRuntimeInstanceRepoLayer,
-  WorkspaceRuntimeRemainsRepo,
-  WorkspaceRuntimeRemainsRepoLayer,
-} from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
-import { Effect, Layer } from "effect";
+import { WorkspaceRuntimeInstanceRepo, WorkspaceRuntimeRemainsRepo } from "@sealant/db";
+import { Effect } from "effect";
 
+import type { EffectRunner } from "../effect-runner.js";
 import type { HostVmDiskRecords } from "../runtime/host-vm-runtime-adapter.js";
 
-export const databaseHostVmDiskRecords = (db: DB): HostVmDiskRecords => {
-  const layer = Layer.mergeAll(
-    WorkspaceRuntimeInstanceRepoLayer.layer,
-    WorkspaceRuntimeRemainsRepoLayer.layer,
-  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
-  return {
-    record: (input) =>
-      runObservedPromise(
-        WorkspaceRuntimeRemainsRepo.use((repo) => repo.recordHostVmDisk(input)).pipe(
-          Effect.provide(layer),
+/**
+ * The records over the runtime rows. `run` runs each read and write on the adapter's owner's
+ * repositories and observers.
+ */
+export const databaseHostVmDiskRecords = (
+  run: EffectRunner<WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo>,
+): HostVmDiskRecords => ({
+  record: (input) =>
+    run(Effect.flatMap(WorkspaceRuntimeRemainsRepo, (repo) => repo.recordHostVmDisk(input))),
+  load: (runId) =>
+    run(
+      Effect.flatMap(WorkspaceRuntimeInstanceRepo, (repo) =>
+        repo.getRuntimeInstanceByRunId(runId),
+      ).pipe(
+        Effect.map((row) =>
+          row?.hostVmDataDiskPath == null || row.hostVmBaseImageDigest == null
+            ? undefined
+            : {
+                dataDiskPath: row.hostVmDataDiskPath,
+                baseImageDigest: row.hostVmBaseImageDigest,
+              },
         ),
       ),
-    load: (runId) =>
-      runObservedPromise(
-        WorkspaceRuntimeInstanceRepo.use((repo) => repo.getRuntimeInstanceByRunId(runId)).pipe(
-          Effect.map((row) =>
-            row?.hostVmDataDiskPath == null || row.hostVmBaseImageDigest == null
-              ? undefined
-              : {
-                  dataDiskPath: row.hostVmDataDiskPath,
-                  baseImageDigest: row.hostVmBaseImageDigest,
-                },
-          ),
-          Effect.provide(layer),
-        ),
-      ),
-  };
-};
+    ),
+});

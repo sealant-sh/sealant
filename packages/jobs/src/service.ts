@@ -4,6 +4,7 @@ import {
   consumeJobQueueJson,
   type ConsumeJobQueueJsonOptions,
   type JobQueueConsumer,
+  type JobQueueConsumerStartError,
 } from "./consumer.js";
 import { publishJobQueueJson, type PublishJobQueueJsonInput } from "./publisher.js";
 import {
@@ -32,9 +33,9 @@ export class JobQueueServiceTag extends Context.Service<
   {
     readonly getSingleton: () => Promise<JobQueueSingleton>;
     readonly publishJson: (input: Omit<PublishJobQueueJsonInput, "databaseUrl">) => Promise<void>;
-    readonly consumeJson: <TMessage>(
-      options: Omit<ConsumeJobQueueJsonOptions<TMessage>, "databaseUrl">,
-    ) => Promise<JobQueueConsumer>;
+    readonly consumeJson: <TMessage, R>(
+      options: Omit<ConsumeJobQueueJsonOptions<TMessage, R>, "databaseUrl">,
+    ) => Effect.Effect<JobQueueConsumer, JobQueueConsumerStartError, R>;
     readonly ensureQueue: (queue: JobQueueDefinition) => Promise<void>;
     readonly close: () => Promise<void>;
   }

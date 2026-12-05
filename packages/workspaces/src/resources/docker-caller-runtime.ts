@@ -7,9 +7,7 @@ import {
   ResourceInstancePurgeRefusedError,
   type ResourceInstanceState,
 } from "@sealant/api-contracts";
-import type { CredentialCipherService } from "@sealant/credentials";
 import type { ResourceInstanceRecord } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import { Schema } from "effect";
 
 import {
@@ -148,7 +146,11 @@ export class DockerCallerRuntime {
     private readonly options: {
       readonly subnets: ResourceSubnets;
       readonly callers: ResourceCallerConfig;
-      readonly cipher?: CredentialCipherService;
+      /**
+       * Opens an instance's sealed secret environment (the credential cipher's `decrypt`, run by the
+       * runtime's owner). Absent: an instance with sealed secrets cannot start.
+       */
+      readonly openSecrets?: (sealed: string) => Promise<string>;
       readonly dockerSocketPath?: string;
       readonly guardImage?: string;
       readonly readyTimeoutMs?: number;
@@ -443,11 +445,9 @@ export class DockerCallerRuntime {
         ).stdout.trim();
         let secretEnv: Readonly<Record<string, string>> = {};
         if (instance.secretEnvSealed != null) {
-          if (this.options.cipher === undefined)
+          if (this.options.openSecrets === undefined)
             throw new Error("The credential cipher is required to start this instance.");
-          secretEnv = decodeSecrets(
-            await runObservedPromise(this.options.cipher.decrypt(instance.secretEnvSealed)),
-          );
+          secretEnv = decodeSecrets(await this.options.openSecrets(instance.secretEnvSealed));
         }
         await engineCreate(this.socket, workload, {
           Image: instance.spec.image,

@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 import { RESOURCE_DOMAIN_ID_PREFIX } from "@sealant/api-contracts";
 import {
   type DB,
-  makeSealantDBs,
   ResourceDomainRepo,
   ResourceDomainRepoLive,
   schema,
@@ -23,6 +22,7 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

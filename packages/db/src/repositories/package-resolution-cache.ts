@@ -14,13 +14,6 @@ export interface UpsertPackageResolutionCacheEntryInput {
   readonly expiresAt: Date;
 }
 
-/** @deprecated Use PackageResolutionCacheRepo + PackageResolutionCacheRepoLive instead. */
-export const createPackageResolutionCacheRepository = (): never => {
-  throw new Error(
-    "createPackageResolutionCacheRepository is disabled during the Effect transition.",
-  );
-};
-
 /** @deprecated Use PackageResolutionCacheRepoService instead. */
 export type PackageResolutionCacheRepository = PackageResolutionCacheRepoService;
 

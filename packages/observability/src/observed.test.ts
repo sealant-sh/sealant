@@ -14,7 +14,7 @@ import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { observabilitySettingFromEnv } from "./config.js";
-import { observedLive, processObservedLive, withProcessObservers } from "./layer.js";
+import { observedLive, processObservedLive } from "./layer.js";
 import { withSentryTraceFallback } from "./trace-context.js";
 
 const CANARY = "canary-5c1e-ddb3-4f0a-secret";
@@ -212,7 +212,7 @@ describe("a server with telemetry on", () => {
 });
 
 describe("an Effect-launched process with telemetry on", () => {
-  it("observes the Effect roots its libraries start from Promise code", async () => {
+  it("observes every fiber of the graph it is provided to", async () => {
     const collector = await startCollector();
     const setting = observabilitySettingFromEnv(
       {
@@ -221,19 +221,15 @@ describe("an Effect-launched process with telemetry on", () => {
       },
       { serviceName: "sealant-worker" },
     );
-    const scope = Effect.runSync(Scope.make());
-    await Effect.runPromise(Layer.buildWithScope(processObservedLive(setting), scope));
-    /** A library's Effect root, started from a Promise callback with an empty context. */
-    const root = (name: string) =>
-      Effect.runPromise(
-        withProcessObservers(
-          Effect.logInfo(`library root ${name}: Authorization: Bearer ${CANARY}`).pipe(
-            Effect.withSpan(`sealant.test.${name}`),
-          ),
-        ),
-      );
-    await root("observed");
-    await Effect.runPromise(Scope.close(scope, Exit.void));
+    /** Work the graph does as it starts, as a worker's startup task does. */
+    const startup = Layer.effectDiscard(
+      Effect.logInfo(`graph work observed: Authorization: Bearer ${CANARY}`).pipe(
+        Effect.withSpan("sealant.test.observed"),
+      ),
+    );
+    await Effect.runPromise(
+      Effect.scoped(Layer.build(startup.pipe(Layer.provide(processObservedLive(setting))))),
+    );
 
     const at = (path: string) => collector.received.filter((item) => item.path.startsWith(path));
     const spans = at("/api/2/integration/otlp/v1/traces").flatMap((item) =>
@@ -243,7 +239,7 @@ describe("an Effect-launched process with telemetry on", () => {
     const logs = at("/api/2/integration/otlp/v1/logs")
       .map((item) => item.body)
       .join("");
-    expect(logs).toContain("library root observed");
+    expect(logs).toContain("graph work observed");
     for (const item of collector.received) expect(item.body).not.toContain(CANARY);
   });
 });

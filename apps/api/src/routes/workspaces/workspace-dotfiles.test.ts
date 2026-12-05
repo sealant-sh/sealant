@@ -40,6 +40,7 @@ import {
   DOTFILES_STAGE_EXIT,
   dotfilesStagePath,
   parseRunExecDispatchPayload,
+  SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
 import { Effect, Layer, Result, Tracer } from "effect";
@@ -132,6 +133,8 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
   const homes = makeInMemoryCredentialHomes(() => [instance]);
   const layer = Layer.mergeAll(
     Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
+    // The tests' own stage channel stands in for the live one: no daemon is reached.
+    Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
     Layer.succeed(
       WorkspaceRepo,
       fakeService({

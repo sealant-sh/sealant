@@ -31,8 +31,9 @@ import {
   type HomeCredentialChannel,
   type HomeCredentialProvider,
 } from "../runtime/home-credentials.js";
-import { liveControlChannel, type ControlChannel } from "../runtime/kubernetes/adapter.js";
+import { type ControlChannel, writeControlCredentialFiles } from "../runtime/kubernetes/adapter.js";
 import { runtimeCall } from "../runtime/runtime-call.js";
+import type { SealantRuntime } from "../sealantd/runtime.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -103,7 +104,7 @@ export interface PushCredentialCopyInput {
   /** The copy to write: never a file that can refresh. */
   readonly copyJson: string;
   readonly targetOptions?: SealantTargetDerivationOptions;
-  /** For tests; defaults to the live control channel. */
+  /** For tests; absent, files go over the run's live control connection (`SealantRuntime`). */
   readonly controlChannel?: ControlChannel;
   /** For tests; defaults to the live home channel. */
   readonly homeChannel?: HomeCredentialChannel;
@@ -148,7 +149,7 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
   input: PushCredentialCopyInput,
 ) {
   const describe = `Credential push (${input.provider}): account ${input.connectedAccountId}`;
-  const channel = input.controlChannel ?? liveControlChannel;
+  const channel = input.controlChannel;
   const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
   const holding = instancesHoldingAccount(
     yield* runtimeInstances.listRunningInstances(),
@@ -193,9 +194,13 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
             contentBase64: Buffer.from(launchCopy.copyJson, "utf8").toString("base64"),
             mode: "600",
           };
-          return runtimeCall("writing the credential file", () =>
-            channel.writeCredentialFiles(target, [file]),
-          ).pipe(
+          const write: Effect.Effect<void, unknown, SealantRuntime> =
+            channel === undefined
+              ? writeControlCredentialFiles(target, [file])
+              : runtimeCall("writing the credential file", () =>
+                  channel.writeCredentialFiles(target, [file]),
+                );
+          return write.pipe(
             Effect.timeout(PUSH_TIMEOUT),
             Effect.tapError((error) =>
               Effect.logInfo(

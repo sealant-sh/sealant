@@ -1,4 +1,4 @@
-import { BoatKeyProofRepo, SealantDB } from "@sealant/db";
+import { BoatKeyProofRepo } from "@sealant/db";
 import {
   BoatApiError,
   HttpBoatApi,
@@ -6,10 +6,11 @@ import {
   refreshBoatKeyReports,
   sweepBoatKeyProofs,
   type BoatKeyProofClient,
+  type BoatKeyRepos,
   type BoatKeyRefreshOutcome,
   type BoatSecret,
 } from "@sealant/workspaces";
-import { Effect, Layer, Option } from "effect";
+import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
 import { BoatAccounts } from "../accounts/service.js";
 import { BoatAssemblyInputs } from "../inputs.js";
@@ -19,12 +20,14 @@ import { BoatKeyChecks, type BoatKeyChecksService } from "./service.js";
 export const make: Effect.Effect<
   BoatKeyChecksService,
   never,
-  BoatAccounts | BoatAssemblyInputs | BoatKeyProofRepo | SealantDB
+  BoatAccounts | BoatAssemblyInputs | BoatKeyProofRepo | BoatKeyRepos | Scope.Scope
 > = Effect.gen(function* () {
   const { credentialCipher, defaultKey, defaultProvider, directory } = yield* BoatAccounts;
   const input = yield* BoatAssemblyInputs;
   const keyProofs = yield* BoatKeyProofRepo;
-  const db = yield* SealantDB;
+  // The checks are Promise code: their reads and writes run on this layer's services and
+  // observers, as fibers its scope interrupts when it closes.
+  const run = yield* FiberSet.makeRuntimePromise<BoatKeyRepos>();
   const checkClient = boatCheckClient(input);
 
   /**
@@ -46,6 +49,7 @@ export const make: Effect.Effect<
             }));
     return sweepBoatKeyProofs({
       proofs: keyProofs,
+      run,
       ...(now === undefined ? {} : { now: () => now }),
       // The wallet each check was recorded in, never the account's current one; for one made
       // before sealant recorded wallets, the account's own client, which finds it.
@@ -53,7 +57,7 @@ export const make: Effect.Effect<
         const key =
           account === "default"
             ? defaultKey
-            : await openStoredBoatKey({ db, cipher: credentialCipher }, account);
+            : await openStoredBoatKey({ run, cipher: credentialCipher }, account);
         if (key === undefined) return undefined;
         const client = open(
           key.credential,
@@ -118,7 +122,7 @@ export const make: Effect.Effect<
   }): Promise<readonly BoatKeyRefreshOutcome[]> =>
     refreshBoatKeyReports(
       {
-        db,
+        run,
         cipher: credentialCipher,
         ...(defaultKey === undefined ? {} : { defaultKey }),
         ...(input.keyClientFor !== undefined
@@ -138,5 +142,5 @@ export const make: Effect.Effect<
 export const layer: Layer.Layer<
   BoatKeyChecks,
   never,
-  BoatAccounts | BoatAssemblyInputs | BoatKeyProofRepo | SealantDB
+  BoatAccounts | BoatAssemblyInputs | BoatKeyProofRepo | BoatKeyRepos
 > = Layer.effect(BoatKeyChecks, Effect.map(make, Option.some));

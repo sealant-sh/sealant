@@ -26,12 +26,7 @@ import type { EventEnvelope } from "@sealant/runtime-protocol";
 import { Effect, Option, Stream } from "effect";
 
 import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
-import {
-  SealantRuntime,
-  SealantRuntimeControlLive,
-  type SealantError,
-  type SealantTarget,
-} from "../sealantd/runtime.js";
+import { SealantRuntime, type SealantError, type SealantTarget } from "../sealantd/runtime.js";
 
 /** The capability a daemon names when it starts executions and sessions as a user. */
 export const PROCESS_USER_CAPABILITY = "exec.user";
@@ -192,10 +187,13 @@ export interface ProcessUserChannel {
   readonly check: (
     target: SealantTarget,
     user: string,
-  ) => Effect.Effect<ProcessUserCheck, SealantError>;
+  ) => Effect.Effect<ProcessUserCheck, SealantError, SealantRuntime>;
 }
 
-/** The live channel: one connection per call; the capability read and the check share it. */
+/**
+ * The live channel, over the caller's `SealantRuntime`: one connection per call; the capability
+ * read and the check share it.
+ */
 export const liveProcessUserChannel: ProcessUserChannel = {
   check: (target, user) =>
     Effect.scoped(
@@ -220,5 +218,5 @@ export const liveProcessUserChannel: ProcessUserChannel = {
             : undefined;
         return { supported: true, exitCode } satisfies ProcessUserCheck;
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
 };

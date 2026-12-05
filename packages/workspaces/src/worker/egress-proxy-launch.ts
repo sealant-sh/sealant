@@ -9,7 +9,6 @@ import type { BrokeredSecret } from "@sealant/api-contracts";
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { WorkspaceEgressPolicy, WorkspaceEgressRepoService } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import {
   workspaceBrokeredSecretsSchema,
   workspaceNetworkPolicySchema,
@@ -17,6 +16,7 @@ import {
 } from "@sealant/validators";
 import { Effect, Redacted } from "effect";
 
+import type { EffectRunner } from "../effect-runner.js";
 import type { EgressProxyLaunch } from "../runtime/egress-proxy-orchestrator.js";
 import { brokeredPlaceholderEnv } from "../runtime/egress-proxy-policy.js";
 import { EgressProxyStoreError, storedProxyPolicyDocument } from "../runtime/egress-proxy-store.js";
@@ -72,14 +72,16 @@ export const egressProxyLaunch = (input: {
    * (every host-vm workspace) gets the standard policy and its CA.
    */
   readonly whenUnstored?: "refuse" | "standard";
+  /** Runs the store's effects on the launching job's services and observers. */
+  readonly run: EffectRunner;
 }): EgressProxyLaunch => {
-  const { runId, workspaceId, repo, cipher } = input;
+  const { runId, workspaceId, repo, cipher, run } = input;
   const whenUnstored = input.whenUnstored ?? "refuse";
   /** The stored policy revision the first policy was built from, for its confirmation. */
   let preparedRevision: number | undefined;
   return {
     prepare: (measured) =>
-      runObservedPromise(
+      run(
         Effect.gen(function* () {
           let proxy = yield* repo.getProxy(runId);
           if (proxy === undefined) {
@@ -136,7 +138,7 @@ export const egressProxyLaunch = (input: {
         }),
       ),
     confirmed: (applied) =>
-      runObservedPromise(
+      run(
         repo.confirmProxy({
           runId,
           policyHash: applied.policyHash,

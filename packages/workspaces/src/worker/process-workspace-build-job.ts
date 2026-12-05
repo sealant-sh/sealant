@@ -42,7 +42,7 @@ import {
   type WorkspaceCredentialsHome,
   type WorkspaceImageProbe,
 } from "@sealant/validators";
-import { Cause, Clock, Deferred, Effect, Exit, Option, Result, Schedule } from "effect";
+import { Cause, Clock, Deferred, Effect, Exit, FiberSet, Option, Result, Schedule } from "effect";
 import { z } from "zod";
 
 import { nativeWorkspaceInstallation } from "../buildkit/buildkit-builder.js";
@@ -52,6 +52,7 @@ import {
   type PlannedWorkspaceImageBuild,
 } from "../buildkit/index.js";
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
+import type { EffectRunner } from "../effect-runner.js";
 import { NativeCatalogError } from "../images/boat/catalog.js";
 import {
   parsePublishedReference,
@@ -1490,8 +1491,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     // workspace, whose VM reaches the network only through it.
     const revokedHosts = yield* storedRevokedHosts(labelWorkspaceId);
     const proxied = needsEgressProxy({ ...spec, revokedHosts }) || prepared.adapterId === "host-vm";
+    // The adapter calls the launch's hooks from its own Promise code: they run on this job's
+    // services, span and observers, captured here once, as fibers the launch's scope ends.
+    const runInJob = yield* FiberSet.makeRuntimePromise();
     const egressProxy = proxied
       ? yield* egressProxyLaunchFor({
+          run: runInJob,
           runId: job.runId,
           workspaceId: labelWorkspaceId,
           cipher: options.credentialCipher,
@@ -1503,8 +1508,6 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         })
       : undefined;
 
-    // The adapter calls the hook from its own Promise code: it records on this job's services.
-    const runInJob = Effect.runPromiseWith(yield* Effect.context());
     // A stop that arrived before this launch recorded its executor left the executor to it: the
     // request is on the row (`process-workspace-stop.ts`). Each write of the executor reads the row
     // back, so the first one that lands after the request finds it, and the executor goes to a stop
@@ -1804,6 +1807,7 @@ const pinnedEgressPolicy = (runId: string | null) =>
  * without its proxy.
  */
 const egressProxyLaunchFor = (input: {
+  readonly run: EffectRunner;
   readonly runId: string | null;
   readonly workspaceId: string | undefined;
   readonly cipher: CredentialCipherService | undefined;
@@ -1829,6 +1833,7 @@ const egressProxyLaunchFor = (input: {
       repo: egress.value,
       cipher: input.cipher,
       whenUnstored: input.whenUnstored,
+      run: input.run,
     });
   });
 

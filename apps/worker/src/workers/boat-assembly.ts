@@ -10,6 +10,7 @@ import {
   daemonSentryConfigFromEnv,
   BoatTunnelCarrierLayer,
   type BoatTunnelCarrier,
+  type SealantRuntime,
 } from "@sealant/workspaces";
 import { type Config, Context, Effect, Layer, Option } from "effect";
 
@@ -99,7 +100,7 @@ const BoatOn = Layer.mergeAll(
 );
 
 /** What the pieces run on, once their settings are given. */
-type BoatOnServices = AssemblyServices | BoatTunnelCarrier | BoatAssemblyInputs;
+type BoatOnServices = AssemblyServices | BoatTunnelCarrier | BoatAssemblyInputs | SealantRuntime;
 
 /**
  * The repositories the assembly reads itself and the tunnel carrier every account's owners share

@@ -5,14 +5,8 @@
  */
 import { randomUUID } from "node:crypto";
 
-import {
-  type DB,
-  makeSealantDBs,
-  ResourceDomainRepoLive,
-  schema,
-  SealantDB,
-  user,
-} from "@sealant/db";
+import { type DB, ResourceDomainRepoLive, schema, SealantDB, user } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, SealantApiError } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

@@ -13,7 +13,7 @@ import {
   resourceSubnetPools,
   type ResourceRuntime,
 } from "@sealant/workspaces";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, FiberSet, Layer } from "effect";
 
 import { env } from "../runtime-env.js";
 
@@ -43,6 +43,10 @@ export const ResourceRuntimeHostLive: Layer.Layer<
   ResourceRuntimeHost,
   Effect.gen(function* () {
     const cipher = yield* CredentialCipher;
+    // The resource runtime is Promise code: its database and cipher calls run on this graph's
+    // services and observers, as fibers this layer's scope interrupts when it closes.
+    const run = yield* FiberSet.makeRuntimePromise();
+    const openSecrets = (sealed: string) => run(cipher.decrypt(sealed));
     const callers = parseResourceCallers(env.SEALANT_RESOURCE_CALLERS);
     if (env.DEFAULT_RUNTIME_ADAPTER === "k8s" || env.DEFAULT_RUNTIME_ADAPTER === "k3s")
       return {
@@ -51,7 +55,7 @@ export const ResourceRuntimeHostLive: Layer.Layer<
         runtime: new KubernetesCallerRuntime({
           namespace: env.SEALANT_RESOURCE_K8S_NAMESPACE,
           callers,
-          cipher,
+          openSecrets,
           networkPolicyEnforced: env.SEALANT_RESOURCE_K8S_NETWORK_POLICY,
           ...(env.SEALANT_RESOURCE_K8S_KUBECONFIG === undefined
             ? {}
@@ -71,11 +75,11 @@ export const ResourceRuntimeHostLive: Layer.Layer<
       secretEnvAvailable: env.SEALANT_CREDENTIALS_KEY !== undefined,
       runtime: new DockerResourceRuntime({
         callers,
-        cipher,
+        openSecrets,
         ...(env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE === undefined
           ? {}
           : { callerGuardImage: env.SEALANT_RESOURCE_CALLER_GUARD_IMAGE }),
-        subnets: repositorySubnets(network, pools),
+        subnets: repositorySubnets(network, pools, run),
         dockerSocketPath: env.DOCKER_SOCKET_PATH,
         ...(env.SEALANT_DOCKER_NETWORK_GUARD_IMAGE === undefined
           ? {}

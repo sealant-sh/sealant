@@ -19,7 +19,6 @@ import {
   ControlPlaneDataAccessLive,
   CredentialPlacementRepo,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -30,12 +29,15 @@ import {
   ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { fakeService } from "@sealant/db/testing/fake-service";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
   HOME_SCRIPT_EXIT,
   pushCredentialCopy,
   sweepCredentialPlacements,
   type HomeCredentialChannel,
+  SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
 import { Deferred, Effect, Fiber, Layer, Result, Schema } from "effect";
@@ -152,6 +154,8 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, using)),
       Layer.provideMerge(Layer.succeed(CurrentPrincipal, { kind: "service" })),
+      // The tests' own home channel stands in for the live one: no daemon is reached.
+      Layer.provideMerge(Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({}))),
     );
   const run = <A, E>(
     effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof layer>>>,

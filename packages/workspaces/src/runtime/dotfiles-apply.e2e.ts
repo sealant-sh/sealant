@@ -47,6 +47,10 @@ import {
 import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "./index.js";
 import { inspectLocalPublishedImage } from "./local-image.e2e-support.js";
 
+/** Runs a live channel's call on its own control runtime, as the worker's graph supplies one. */
+const runLive = <A, E>(effect: Effect.Effect<A, E, SealantRuntime>) =>
+  Effect.runPromise(Effect.provide(effect, SealantRuntimeControlLive));
+
 const IMAGE_REF =
   process.env["SEALANT_DOTFILES_APPLY_E2E_IMAGE"] ?? "sealant-workspace-fedora:latest";
 const PERSON = { name: "m4lice000", uid: 40001, home: "/home/m4lice000" };
@@ -196,7 +200,7 @@ describe.skipIf(!appliesAsUser)(
       ];
       const stageId = `run_${randomUUID().replaceAll("-", "")}`;
       const target = sealantTargetForDockerContainer(containerId);
-      const staged = await Effect.runPromise(
+      const staged = await runLive(
         liveDotfilesStageChannel.stage(
           target,
           buildDotfilesStageScript({
@@ -271,9 +275,7 @@ describe.skipIf(!appliesAsUser)(
       ).toBe("0\nroot-clean");
 
       // The cleanup removes the staged archives.
-      await Effect.runPromise(
-        liveDotfilesStageChannel.run(target, buildDotfilesCleanupScript(stageId)),
-      );
+      await runLive(liveDotfilesStageChannel.run(target, buildDotfilesCleanupScript(stageId)));
       expect(
         await sh(containerId, `[ -e ${dotfilesStagePath(stageId)} ] && echo kept || echo gone`),
       ).toBe("gone");
@@ -296,7 +298,7 @@ describe.skipIf(!appliesAsUser)(
       ];
       const stageId = `run_${randomUUID().replaceAll("-", "")}`;
       const target = sealantTargetForDockerContainer(containerId);
-      const staged = await Effect.runPromise(
+      const staged = await runLive(
         liveDotfilesStageChannel.stage(
           target,
           buildDotfilesStageScript({
@@ -318,9 +320,7 @@ describe.skipIf(!appliesAsUser)(
           })
           .pipe(Effect.result),
       );
-      await Effect.runPromise(
-        liveDotfilesStageChannel.run(target, buildDotfilesCleanupScript(stageId)),
-      );
+      await runLive(liveDotfilesStageChannel.run(target, buildDotfilesCleanupScript(stageId)));
       expect(Result.isFailure(applied)).toBe(true);
       expect(
         await sh(
@@ -333,7 +333,7 @@ describe.skipIf(!appliesAsUser)(
     it("refuses an unknown user, another person's home, and root", async () => {
       const target = sealantTargetForDockerContainer(containerId);
       const stage = (user: string, home: string) =>
-        Effect.runPromise(
+        runLive(
           liveDotfilesStageChannel.stage(
             target,
             buildDotfilesStageScript({ user, home, archiveCount: 0 }),
@@ -349,7 +349,7 @@ describe.skipIf(!appliesAsUser)(
         exitCode: DOTFILES_STAGE_EXIT.homeMismatch,
       });
       // A refusal exits before it reads the archives on stdin: the exit code is still the answer.
-      const withArchives = await Effect.runPromise(
+      const withArchives = await runLive(
         liveDotfilesStageChannel.stage(
           target,
           buildDotfilesStageScript({

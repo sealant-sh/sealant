@@ -18,7 +18,6 @@ import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
 import {
   SealantControlError,
   SealantRuntime,
-  SealantRuntimeControlLive,
   type SealantError,
   type SealantSession,
   type SealantTarget,
@@ -729,7 +728,7 @@ export interface HomeCredentialChannel {
     target: SealantTarget,
     script: string,
     stdin: string,
-  ) => Effect.Effect<HomeScriptExit, SealantError>;
+  ) => Effect.Effect<HomeScriptExit, SealantError, SealantRuntime>;
 }
 
 /** What running a home script needs of a control session. */
@@ -781,7 +780,10 @@ export const runHomeScriptInSession = (
     } satisfies HomeScriptExit;
   });
 
-/** The live channel: one exec over the executor's control connection, payloads on stdin. */
+/**
+ * The live channel, over the caller's `SealantRuntime`: one exec over the executor's control
+ * connection, payloads on stdin.
+ */
 export const liveHomeCredentialChannel: HomeCredentialChannel = {
   run: (target, script, stdin) =>
     Effect.scoped(
@@ -790,7 +792,7 @@ export const liveHomeCredentialChannel: HomeCredentialChannel = {
         const session = yield* runtime.connect(target);
         return yield* runHomeScriptInSession(session, script, stdin);
       }),
-    ).pipe(Effect.provide(SealantRuntimeControlLive)),
+    ),
 };
 
 /**

@@ -50,6 +50,7 @@ import { newWorkspaceSchema } from "@sealant/validators";
 import {
   sweepCredentialPlacements,
   type HomeCredentialChannel,
+  SealantRuntime,
   TransportError,
 } from "@sealant/workspaces";
 import { Effect, Fiber, Layer, Result } from "effect";
@@ -332,6 +333,8 @@ const newWorld = (
   };
   const layer = Layer.mergeAll(
     Layer.succeed(CredentialCipher, fakeCipher),
+    // The tests' own home channel stands in for the live one: no daemon is reached.
+    Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
     Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
     Layer.succeed(CredentialPlacementRepo, placements),
     Layer.succeed(

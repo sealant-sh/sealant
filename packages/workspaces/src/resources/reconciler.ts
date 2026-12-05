@@ -13,9 +13,9 @@ import type {
   ResourceInstanceRecord,
   ResourceWorkspaceLink,
 } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import { Effect } from "effect";
 
+import type { EffectRunner } from "../effect-runner.js";
 import type { DockerExecutorNetworkHooks } from "../runtime/docker-runtime-adapter.js";
 import { makeResourceAccounting } from "./accounting.js";
 import type { ResourceRuntime } from "./docker-resource-runtime.js";
@@ -38,8 +38,6 @@ export interface ResourceReconciler {
   readonly tick: (now?: Date) => Promise<ResourceTickReport>;
 }
 
-const run = <A, E>(effect: Effect.Effect<A, E>) => runObservedPromise(effect);
-
 const message = (error: unknown) =>
   error instanceof Error ? (error.message.split("\n")[0] ?? "") : String(error);
 
@@ -51,8 +49,10 @@ export const makeResourceReconciler = (input: {
   readonly runtime: ResourceRuntime;
   /** External executors count as reached, but keep ownership of their network convergence. */
   readonly externalReach?: () => Promise<readonly ResourceWorkspaceLink[]>;
+  /** Runs the repositories' effects on the services and observers of the reconciler's owner. */
+  readonly run: EffectRunner;
 }): ResourceReconciler => {
-  const { repo, links, network, runtime } = input;
+  const { repo, links, network, runtime, run } = input;
   const accounting =
     input.budgets === undefined ? undefined : makeResourceAccounting(repo, input.budgets);
 

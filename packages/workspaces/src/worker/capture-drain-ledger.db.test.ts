@@ -10,7 +10,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
   workspaceAttempts,
@@ -35,6 +34,7 @@ import {
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import * as ledgerWrites from "@sealant/db/testing/capture-ledger-writes";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import * as review9 from "@sealant/db/testing/review9-capture-drains";
 import * as review11 from "@sealant/db/testing/review11-capture-drains";
 import { Deferred, Effect, Exit, Layer } from "effect";
@@ -43,7 +43,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { removalRefused } from "../runtime/runtime-adapter.js";
 import type { SealantTarget } from "../sealantd/runtime.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger, storedCaptureStatus } from "./capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
+import { storedCaptureStatus } from "./capture-drain-ledger.js";
 import {
   attestedCompleteFor,
   drainCaptureBeforeStop,
@@ -87,7 +88,7 @@ const NO_CLAIM = { token: "no-recovery-claim" };
 const TARGET: SealantTarget = { kind: "unix-socket", socketPath: "/run/sealant/control.sock" };
 
 const worker = (db: DB, owner: string, leaseMs = 60_000): CaptureDrainLedger =>
-  databaseCaptureDrainLedger({ db, owner, leaseMs });
+  captureDrainLedgerOn(db, { owner, leaseMs });
 
 describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two workers)", () => {
   let dbA: DB;
@@ -846,8 +847,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
   it("keeps an issued removal exclusionary past its hold while the runtime call runs (review 8 #7)", async () => {
     const runId = await newRun();
     // A 200 ms hold: renewals (every 30 s) never land before it lapses.
-    const a = databaseCaptureDrainLedger({
-      db: dbA,
+    const a = captureDrainLedgerOn(dbA, {
       owner: "worker-a",
       leaseMs: 60_000,
       deletionHoldMs: 200,

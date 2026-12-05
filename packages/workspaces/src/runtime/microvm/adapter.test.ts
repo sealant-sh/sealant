@@ -16,6 +16,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SealantTarget } from "../../sealantd/runtime.js";
 import { savedStatus } from "../../worker/capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger, removeUnderDeletion } from "../../worker/capture-drain.js";
+import { testControlChannel } from "../control-channel.fixture.js";
 import { cases as goldenCases } from "../docker-runtime-adapter.golden-fixture.js";
 import type { ControlChannel } from "../kubernetes/adapter.js";
 import { LaunchRetainedError } from "../launch-retention.js";
@@ -1132,6 +1133,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
     const api = new FakeMicrovmApi();
     const reading = Deferred.makeUnsafe<AbortSignal | undefined>();
     const adapter = new MicrovmRuntimeAdapter({
+      controlChannel: testControlChannel,
       config,
       api: {
         ...api,
@@ -1167,6 +1169,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
       const api = new FakeMicrovmApi();
       const signals: (AbortSignal | undefined)[] = [];
       const adapter = new MicrovmRuntimeAdapter({
+        controlChannel: testControlChannel,
         config,
         api: {
           ...api,
@@ -1432,7 +1435,12 @@ describe("MicrovmRuntimeAdapter.watchExits", () => {
           return api.getMicrovm(id);
         },
       };
-      const adapter = new MicrovmRuntimeAdapter({ config, api: flaky, pollIntervalMs: 1 });
+      const adapter = new MicrovmRuntimeAdapter({
+        controlChannel: testControlChannel,
+        config,
+        api: flaky,
+        pollIntervalMs: 1,
+      });
       const exits: unknown[] = [];
       const errors: unknown[] = [];
       adapter.watchExits({
@@ -1646,6 +1654,7 @@ describe("TerminateMicrovm through the live SDK client (review 10 #3)", () => {
       maxAttempts: 3,
     });
     const adapter = new MicrovmRuntimeAdapter({
+      controlChannel: testControlChannel,
       config,
       api: createLiveMicrovmApi({ region: "eu-central-1", client }),
       pollIntervalMs: 1,

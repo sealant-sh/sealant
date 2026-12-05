@@ -18,7 +18,6 @@ import {
   type DB,
   LAUNCH_LOST_ERROR_CODE,
   LAUNCH_RETAINED_ERROR_CODE,
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -39,6 +38,7 @@ import {
   WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -48,7 +48,7 @@ import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
 import { SealantRuntime } from "../sealantd/runtime.js";
 import { adoptStrandedLaunchesEffect } from "./adopt-stranded-launches.js";
 import { fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger } from "./capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "./capture-drain-ledger.fixture.js";
 import { processWorkspaceStopEffect } from "./process-workspace-stop.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
@@ -227,7 +227,7 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
         stopReason: "failed",
         runtimeAdapters: [adapter],
         captureDrain: {
-          ledger: databaseCaptureDrainLedger({ db, owner: "db-test", leaseMs: 60_000 }),
+          ledger: captureDrainLedgerOn(db, { owner: "db-test", leaseMs: 60_000 }),
           settings: SETTINGS,
           budgetMs: 1_000,
           label: "retained launch",

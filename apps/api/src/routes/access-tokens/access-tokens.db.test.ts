@@ -11,10 +11,10 @@ import {
   AccessTokenRepoLive,
   accessTokens,
   type DB,
-  makeSealantDBs,
   SealantDB,
   user,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

@@ -43,13 +43,6 @@ export interface ListGitHubRepositoriesForUserInput {
   readonly search?: string;
 }
 
-/** @deprecated Use GitHubInstallationRepositoryCacheRepo + GitHubInstallationRepositoryCacheRepoLive instead. */
-export const createGitHubInstallationRepositoryCacheRepository = (): never => {
-  throw new Error(
-    "createGitHubInstallationRepositoryCacheRepository is disabled during the Effect transition.",
-  );
-};
-
 /** @deprecated Use GitHubInstallationRepositoryCacheRepoService instead. */
 export type GitHubInstallationRepositoryCacheRepository =
   GitHubInstallationRepositoryCacheRepoService;

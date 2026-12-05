@@ -95,11 +95,6 @@ export interface ProfileRevisionGraph {
   readonly sshKeyBindings: readonly ProfileSshKeyBinding[];
 }
 
-/** @deprecated Use ProfileRepo + ProfileRepoLive instead. */
-export const createProfileRepository = (): never => {
-  throw new Error("createProfileRepository is disabled during the Effect transition.");
-};
-
 /** @deprecated Use ProfileRepoService instead. */
 export type ProfileRepository = ProfileRepoService;
 

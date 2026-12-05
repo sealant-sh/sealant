@@ -21,9 +21,9 @@ import { randomUUID } from "node:crypto";
 
 import type { BoatKeyProof, BoatKeyProofStep, BoatKeyProofStepName } from "@sealant/api-contracts";
 import type { BoatKeyProofRecord, BoatKeyProofRepoService } from "@sealant/db";
-import { runObservedPromise } from "@sealant/observability";
 import { Effect } from "effect";
 
+import type { EffectRunner } from "../../effect-runner.js";
 import type { HttpBoatApi } from "./api.js";
 import {
   boatSandboxIdSchema,
@@ -60,6 +60,8 @@ export const BOAT_KEY_PROOF_LISTING_LAG_MS = 10 * 60_000;
 export interface BoatKeyProofOptions {
   /** The ledger (`BoatKeyProofRepo`). */
   readonly proofs: BoatKeyProofRepoService;
+  /** Runs the ledger's effects on the check's owner's services and observers. */
+  readonly run: EffectRunner;
   /** A stored account's id, or `default` for the install's own key. */
   readonly account: string;
   readonly client: BoatKeyProofClient;
@@ -80,9 +82,8 @@ export interface BoatKeyProofOptions {
   readonly afterStep?: (step: BoatKeyProofStepName) => Promise<void>;
 }
 
-const ledger = (proofs: BoatKeyProofRepoService) => ({
-  do: <A, E>(f: (repo: BoatKeyProofRepoService) => Effect.Effect<A, E>) =>
-    runObservedPromise(f(proofs)),
+const ledger = (proofs: BoatKeyProofRepoService, run: EffectRunner) => ({
+  do: <A, E>(f: (repo: BoatKeyProofRepoService) => Effect.Effect<A, E>) => run(f(proofs)),
 });
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -162,7 +163,7 @@ export const proveBoatKey = async (
   const pollMs = options.pollMs ?? 2_000;
   const waitMs = options.waitMs ?? 180_000;
   const { client } = options;
-  const store = ledger(options.proofs);
+  const store = ledger(options.proofs, options.run);
   const id = randomUUID();
   const createKey = randomUUID();
   const snapshot = boatSnapshotNameSchema.parse(`sealant-key-proof-${id}`);
@@ -396,6 +397,8 @@ export interface BoatKeyProofSweepOutcome {
  */
 export const sweepBoatKeyProofs = async (options: {
   readonly proofs: BoatKeyProofRepoService;
+  /** Runs the ledger's effects on the sweep's owner's services and observers. */
+  readonly run: EffectRunner;
   /**
    * A client for the account's key that names `wallet` on every request (null: none): the wallet
    * the check was recorded in, never the account's current one. Undefined: the check was made
@@ -411,7 +414,7 @@ export const sweepBoatKeyProofs = async (options: {
   readonly waitMs?: number;
 }): Promise<readonly BoatKeyProofSweepOutcome[]> => {
   const now = options.now ?? (() => new Date());
-  const store = ledger(options.proofs);
+  const store = ledger(options.proofs, options.run);
   const outcomes: BoatKeyProofSweepOutcome[] = [];
   for (const record of await store.do((repo) => repo.toSweep(now()))) {
     const settled = await (async () => {

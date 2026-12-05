@@ -7,7 +7,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   RunRepo,
   RunRepoLive,
   SealantDB,
@@ -15,6 +14,7 @@ import {
   WorkspaceRepo,
   WorkspaceRepoLive,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

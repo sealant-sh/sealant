@@ -16,7 +16,7 @@ const RunningQueue = Layer.succeed(JobQueue, {} as JobQueueSingleton);
 const releasing = (cancel: () => Promise<void>) =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();
-    yield* consumeScoped("test-queue", async () => ({ cancel })).pipe(Scope.provide(scope));
+    yield* consumeScoped("test-queue", Effect.succeed({ cancel })).pipe(Scope.provide(scope));
     return yield* Effect.forkChild(Scope.close(scope, Exit.void));
   });
 

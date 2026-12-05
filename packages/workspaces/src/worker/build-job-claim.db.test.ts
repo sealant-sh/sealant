@@ -12,7 +12,6 @@ import { randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
-  makeSealantDBs,
   SealantDB,
   user,
   WorkspaceAttemptRepo,
@@ -29,6 +28,7 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";

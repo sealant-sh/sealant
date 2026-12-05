@@ -4,7 +4,7 @@ import {
   boatAccountCatalog,
   boatAccountControl,
 } from "@sealant/workspaces";
-import { Effect, Layer, Option } from "effect";
+import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
 
 import { fromPromise } from "../../sweep.js";
 import { BoatAccounts } from "../accounts/service.js";
@@ -16,13 +16,14 @@ import { BoatLaunching, type BoatLaunchingService } from "./service.js";
 export const make: Effect.Effect<
   BoatLaunchingService,
   never,
-  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext
+  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext | Scope.Scope
 > = Effect.gen(function* () {
   const { launches, gateway, allocationsOnly } = yield* BoatAccounts;
   const input = yield* BoatAssemblyInputs;
   const stacks = yield* BoatStacks;
-  const context = yield* Effect.context<AssemblyContext>();
-  const runAssembly = Effect.runPromiseWith(context);
+  // Promise code (the sweeps' passes, the adapters) runs on the assembly's services, as fibers
+  // this layer's scope interrupts when it closes.
+  const runAssembly = yield* FiberSet.makeRuntimePromise<AssemblyContext>();
 
   const router = new BoatAccountRouterAdapter({
     stacks: stacks.routing,

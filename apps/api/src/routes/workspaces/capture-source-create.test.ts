@@ -12,7 +12,6 @@ import {
   DatabaseTransaction,
   GitHubInstallationRepo,
   GitHubInstallationRepositoryCacheRepo,
-  makeSealantDBs,
   type PersonBinding,
   ProfileRepo,
   ResourceDomainRepo,
@@ -53,6 +52,7 @@ import {
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
   seedImageScope,

@@ -17,6 +17,7 @@
     "./testing/boat-runs": "./src/testing/boat-runs.ts",
     "./testing/boat-tunnels": "./src/testing/boat-tunnels.ts",
     "./testing/fake-service": "./src/testing/fake-service.ts",
+    "./testing/handles": "./src/testing/handles.fixture.ts",
     "./testing/rows": "./src/testing/rows.ts"
   },
   "scripts": {

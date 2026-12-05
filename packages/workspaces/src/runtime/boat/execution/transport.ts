@@ -6,11 +6,11 @@
 import { createPublicKey } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { runObservedPromise } from "@sealant/observability";
 import { RuntimeState } from "@sealant/runtime-protocol";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Cause, Context, Effect, Redacted } from "effect";
 
+import type { EffectRunner } from "../../../effect-runner.js";
 import { safeCommandTail } from "../../../images/boat/command-diagnostics.js";
 import {
   SealantControlError,
@@ -156,6 +156,8 @@ export const boatGuestPublicCommand = (request: BoatAgentBindRequest) => {
 export const createBoatGuestTransport = (
   api: Pick<BoatApi, "get" | "execute" | "hostControl">,
   runtime: SealantRuntimeService,
+  /** Runs the transport's control effects on its owner's services and observers. */
+  run: EffectRunner,
 ): BoatGuestTransport => {
   const verify = async (target: BoatExecutionTarget) => {
     const id = boatSandboxIdSchema.parse(target.sandboxId);
@@ -183,7 +185,7 @@ export const createBoatGuestTransport = (
   };
   return {
     probe: (access, bearer) =>
-      runObservedPromise(
+      run(
         Effect.scoped(
           Effect.gen(function* () {
             const connection = boatControlConnection(access, bearer);

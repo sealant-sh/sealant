@@ -14,7 +14,6 @@ import {
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
-  makeSealantDBs,
   SealantDB,
   BoatAccountRepoLayer,
   BoatAccountRemovalRepoLayer,
@@ -26,6 +25,7 @@ import {
   BoatObjectWalletRepoLayer,
   BoatInstallRepoLayer,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import {
   BOAT_KEY_PROOF_CLAIM_MS,
@@ -159,12 +159,13 @@ describe.skipIf(DATABASE_URL === undefined)(
     /** The worker's sweep, as its Boat tick runs it: the account's own stored key opens the client. */
     const sweep = async (at?: Date) =>
       sweepBoatKeyProofs({
+        run: Effect.runPromise,
         proofs: await proofs(),
         ...(at === undefined ? {} : { now: () => at }),
         pollMs: 20,
         waitMs: 2_000,
         clientFor: async (account, wallet) => {
-          const key = await openStoredBoatKey({ db, cipher }, account);
+          const key = await openStoredBoatKey({ run, cipher }, account);
           if (key === undefined) return undefined;
           const client = HttpBoatApi.create({
             credential: key.credential,
@@ -225,7 +226,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       "(B) the API dies mid-check: removal is refused inside the claim and the key is never erased first",
       fresh(async () => {
         const created = await run(routes.createBoatAccount({ label: "B", apiKey: ACCOUNT_KEY }));
-        const key = await openStoredBoatKey({ db, cipher }, created.boatAccountId);
+        const key = await openStoredBoatKey({ run, cipher }, created.boatAccountId);
         if (key === undefined) throw new Error("no key");
         // As the route opens it: naming the wallet the account was pinned to at connect.
         const wallet = created.organization ?? null;
@@ -239,6 +240,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         // The process stops for good once the VM has started.
         const stopped = { reached: false };
         void proveBoatKey({
+          run: Effect.runPromise,
           proofs: await proofs(),
           account: created.boatAccountId,
           client: client.value,

@@ -9,7 +9,6 @@ import { randomUUID } from "node:crypto";
 
 import {
   type DB,
-  makeSealantDBs,
   RESOURCE_DOMAIN_ADMISSION_ISOLATION,
   type ResourceDomainAdmissionRequest,
   type ResourceDomainAllocationEvent,
@@ -19,6 +18,7 @@ import {
   SealantDB,
   user,
 } from "@sealant/db";
+import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Cause, Deferred, Effect, Exit, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 

@@ -115,7 +115,7 @@ import { z } from "zod";
 
 import { BOAT_REFUSALS } from "../../../boat-harness/refusals.js";
 import { boatProofConfigSchema } from "../../operator/boat-live-check.js";
-import { makeBoatProofCore } from "../../operator/boat-proof-core.js";
+import { testBoatProofCore } from "../../operator/boat-proof-core.fixture.js";
 import {
   boatResourceLinkQueue,
   consumeBoatResourceLinkJobs,
@@ -145,7 +145,7 @@ import {
   captureStatus,
   type CaptureDaemonScriptEntry,
 } from "../../worker/capture-daemon.fixture.js";
-import { databaseCaptureDrainLedger } from "../../worker/capture-drain-ledger.js";
+import { captureDrainLedgerOn } from "../../worker/capture-drain-ledger.fixture.js";
 import { DEFAULT_CAPTURE_DRAIN_SETTINGS, notifyingRetention } from "../../worker/capture-drain.js";
 import {
   processWorkspaceStopEffect,
@@ -153,6 +153,7 @@ import {
 } from "../../worker/process-workspace-stop.js";
 import { reconcileRuntimeExitsEffect } from "../../worker/reconcile-runtime-exits.js";
 import { recoverRetainedExecutorsEffect } from "../../worker/recover-retained-executors.js";
+import { testControlChannel } from "../control-channel.fixture.js";
 import { cases as launchCases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
 import {
@@ -480,7 +481,7 @@ const sharedPaths = (input: {
     });
     const retained: string[] = [];
     const recorded = notifyingRetention(
-      databaseCaptureDrainLedger({ db, owner: `paths-${randomUUID()}`, leaseMs: 60_000 }),
+      captureDrainLedgerOn(db, { owner: `paths-${randomUUID()}`, leaseMs: 60_000 }),
       (runId) => retained.push(runId),
     );
     const ledger: typeof recorded = {
@@ -1014,8 +1015,9 @@ const test = async (
                 );
                 yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));
                 const adapter = new BoatRuntimeAdapter({
+                  control: testControlChannel,
                   deploymentId: "test",
-                  services: yield* Effect.promise(() => runtime.context()),
+                  run: Effect.runPromiseWith(yield* Effect.promise(() => runtime.context())),
                   now: () => clock.now,
                   ...(resourceGateway === undefined ? {} : { resourceGateway }),
                 });
@@ -2219,16 +2221,16 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         ).toEqual(expected);
         expect(s.provider.hostCalls).toBe(1);
         // The target derivation's hook resolves the same material.
-        expect(await boatConnectMaterial(f.control)(f.target.runId, f.target.sandboxId)).toEqual(
-          expected,
-        );
+        expect(
+          await boatConnectMaterial(f.control, execute)(f.target.runId, f.target.sandboxId),
+        ).toEqual(expected);
         await execute(s.runtimes.markStopRequested({ runId: f.target.runId, stopReason: "user" }));
         expect(await f.failure(f.target.runId, f.target.sandboxId)).toMatchObject({
           _tag: "BoatControlError",
           reason: "refused",
         });
         await expect(
-          boatConnectMaterial(f.control)(f.target.runId, f.target.sandboxId),
+          boatConnectMaterial(f.control, execute)(f.target.runId, f.target.sandboxId),
         ).rejects.toThrow("Boat interactive control refused");
         // Still one: the target derivation's hook reused the cookie, and the stopped run is
         // refused on its own checks before Boat is asked.
@@ -2380,7 +2382,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material", () => {
         expect(error).toBeInstanceOf(BoatControlError);
         expect(error).toMatchObject({ reason: "unavailable" });
         namesNoSecret(error);
-        const rejected = await boatConnectMaterial(f.control)(
+        const rejected = await boatConnectMaterial(f.control, execute)(
           f.target.runId,
           f.target.sandboxId,
         ).then(
@@ -3036,7 +3038,7 @@ describe.runIf(databaseUrl !== undefined)(
               }),
             );
           if (s.input.scope.kind !== "owner") throw new Error("expected owner scope");
-          const core = makeBoatProofCore({
+          const core = testBoatProofCore({
             config: boatProofConfigSchema.parse({
               origin: "https://mend.example.invalid",
               projectId: "proof",
@@ -3345,6 +3347,7 @@ describe.runIf(databaseUrl !== undefined)(
         );
         const stopped: string[] = [];
         const tick = makeResourceReconciler({
+          run: Effect.runPromise,
           repo: s.resources,
           links: s.resources,
           network: s.resources,
@@ -6272,13 +6275,16 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
         s.releasedCarriers.length = 0;
         // The worker's consumer, as the worker's `BoatLinkConsumer` registers it. No tick runs here.
         const outcomes: string[] = [];
-        const consumer = await consumeBoatResourceLinkJobs({
-          databaseUrl: s.databaseUrl,
-          concurrency: BOAT_RESOURCE_PASS.linkJobs,
-          onMessage: async (delivery) => {
-            outcomes.push(await execute(s.resourceOwner.apply(delivery.message.runId)));
-          },
-        });
+        const consumer = await Effect.runPromise(
+          consumeBoatResourceLinkJobs({
+            databaseUrl: s.databaseUrl,
+            concurrency: BOAT_RESOURCE_PASS.linkJobs,
+            onMessage: (delivery) =>
+              Effect.promise(async () => {
+                outcomes.push(await execute(s.resourceOwner.apply(delivery.message.runId)));
+              }),
+          }),
+        );
         await vi.waitFor(() => expect(outcomes).toHaveLength(1), { timeout: 15_000 });
         await consumer.cancel();
         expect(outcomes).toEqual(["configured"]);
@@ -7098,7 +7104,11 @@ describe.runIf(databaseUrl !== undefined).each([
         expect(unknown).toMatchObject({ code: "target-mismatch" });
         expect(isRemovalRefusal(unknown)).toBe(true);
         const foreign = await failure(
-          new BoatRuntimeAdapter({ deploymentId: "other", services: await f.runtime.context() }),
+          new BoatRuntimeAdapter({
+            control: testControlChannel,
+            deploymentId: "other",
+            run: Effect.runPromiseWith(await f.runtime.context()),
+          }),
           target.sandboxId,
         );
         expect(foreign).toMatchObject({ code: "target-mismatch" });
@@ -7267,8 +7277,9 @@ describe.runIf(databaseUrl !== undefined).each([
         await discardedBy(s, target.runId);
         s.provider.beforeDeletion = () => release.promise;
         const bounded = new BoatRuntimeAdapter({
+          control: testControlChannel,
           deploymentId: "test",
-          services: await f.runtime.context(),
+          run: Effect.runPromiseWith(await f.runtime.context()),
           stopBoundMs: 300,
         });
         const started = Date.now();
@@ -7434,8 +7445,9 @@ const inspectFixture = async (s: AllocationFixture, inspectBoundMs?: number) => 
   const f = await adapterFixture(s);
   const clock = { now: Date.parse("2026-11-10T00:00:00.000Z") };
   const adapter = new BoatRuntimeAdapter({
+    control: testControlChannel,
     deploymentId: "test",
-    services: await f.runtime.context(),
+    run: Effect.runPromiseWith(await f.runtime.context()),
     now: () => clock.now,
     ...(inspectBoundMs === undefined ? {} : { inspectBoundMs }),
   });
@@ -7805,8 +7817,9 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter inspect", () => {
       const f = await inspectFixture(s);
       try {
         const other = new BoatRuntimeAdapter({
+          control: testControlChannel,
           deploymentId: "other",
-          services: await f.runtime.context(),
+          run: Effect.runPromiseWith(await f.runtime.context()),
         });
         const read = f.reads();
         expect(await other.inspect({ resourceId: f.target.sandboxId })).toEqual({
@@ -7855,7 +7868,9 @@ describe.runIf(databaseUrl !== undefined)("Boat control material for the worker'
         expect(s.provider.hostCalls).toBe(1);
         // FINAL's daemon is reached after the close held the execution too.
         await execute(s.executor.launch.hold(f.target));
-        expect(await boatDrainConnectMaterial(f.control)(runId, sandboxId)).toEqual(opened);
+        expect(await boatDrainConnectMaterial(f.control, execute)(runId, sandboxId)).toEqual(
+          opened,
+        );
         // The hosted cookie Boat gave a minute ago is reused, as the strict method does.
         expect(s.provider.hostCalls).toBe(1);
         expect(await f.failure(runId, sandboxId)).toMatchObject({ reason: "refused" });
@@ -7894,7 +7909,7 @@ describe.runIf(databaseUrl !== undefined)("Boat control material for the worker'
           await drainFailure(other.control, runId, sandboxId),
           await drainFailure(f.control, runId, "bx_3456789a"),
           await drainFailure(f.control, randomUUID(), sandboxId),
-          await boatDrainConnectMaterial(other.control)(runId, sandboxId).then(
+          await boatDrainConnectMaterial(other.control, execute)(runId, sandboxId).then(
             () => undefined,
             (error: unknown) => error,
           ),
@@ -9187,8 +9202,9 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         // Another deployment's adapter knows nothing of it.
         expect(
           await new BoatRuntimeAdapter({
+            control: testControlChannel,
             deploymentId: "other",
-            services: await f.runtime.context(),
+            run: Effect.runPromiseWith(await f.runtime.context()),
           }).locate({
             runId,
           }),
@@ -9546,7 +9562,7 @@ describe.runIf(databaseUrl !== undefined)("Boat stop across a worker restart", (
     test(async (s) => {
       const { runId } = await begun(s, []);
       // The dead worker took the run's drain and recorded the stop, and no more.
-      const died = databaseCaptureDrainLedger({ db: s.db, owner: "dead-worker", leaseMs: 400 });
+      const died = captureDrainLedgerOn(s.db, { owner: "dead-worker", leaseMs: 400 });
       expect(await execute(died.claim(runId))).toBeDefined();
       await execute(s.runtimes.markStopRequested({ runId, stopReason: "user" }));
       const restarted = await execute(s.final([savedStatus()]));

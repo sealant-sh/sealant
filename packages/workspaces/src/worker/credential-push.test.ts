@@ -30,8 +30,14 @@ import { TestClock } from "effect/testing";
 
 import { HOME_SCRIPT_EXIT, type HomeCredentialChannel } from "../runtime/home-credentials.js";
 import type { ControlChannel } from "../runtime/kubernetes/adapter.js";
-import { TransportError } from "../sealantd/runtime.js";
-import { instancesHoldingAccount, pushCredentialCopy } from "./credential-push.js";
+import { SealantRuntime, TransportError } from "../sealantd/runtime.js";
+import { instancesHoldingAccount, pushCredentialCopy as pushOver } from "./credential-push.js";
+
+/** The push over the tests' own channels: the live control runtime is never reached. */
+const pushCredentialCopy = (input: Parameters<typeof pushOver>[0]) =>
+  pushOver(input).pipe(
+    Effect.provideService(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
+  );
 
 /** An account as `getById` answers it: none of these is the owner's default. */
 const byId = (row: ConnectedAccount | undefined) =>
