@@ -7,7 +7,6 @@ import type { ResourceSubnets } from "../../resources/docker-resource-runtime.js
 import { type BoatGuestNetworkReceipt } from "../../runtime/boat/execution/shared.js";
 import {
   boatLaunchSummary,
-  type BoatLaunchDiagnostic,
   BoatLaunchDiagnosticField,
 } from "../../runtime/boat/launch-diagnostics.js";
 

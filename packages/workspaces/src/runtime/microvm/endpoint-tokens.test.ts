@@ -3,7 +3,11 @@ import { Duration, Effect, Exit, Scope } from "effect";
 import { TestClock } from "effect/testing";
 
 import type { MicrovmAuthTokenInput } from "./api.js";
-import { makeMicrovmEndpointTokens, microvmEndpointTokensFromEnv } from "./endpoint-tokens.js";
+import {
+  makeMicrovmEndpointTokens,
+  microvmEndpointTokensFromEnv,
+  MicrovmTokenMintError,
+} from "./endpoint-tokens.js";
 
 const fakeMinter = () => {
   const mints: MicrovmAuthTokenInput[] = [];
@@ -104,7 +108,7 @@ describe("MicrovmEndpointTokens", () => {
       const tokens = yield* build(minter);
       minter.failNextMint();
       const failed = yield* Effect.flip(tokens.token("microvm-1"));
-      expect(failed._tag).toBe("MicrovmTokenMintError");
+      expect(failed).toBeInstanceOf(MicrovmTokenMintError);
       expect(yield* tokens.token("microvm-1")).toBe("token-2");
     }),
   );

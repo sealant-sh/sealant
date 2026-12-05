@@ -6,7 +6,7 @@ import {
   type SealantDB,
 } from "@sealant/db";
 import { boatRunVmPhase, type BoatRunInput } from "@sealant/validators";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 
 import { BoatOwnership, boatSnapshotNameSchema } from "../../config.js";
 import { boatLaunchDiagnostic } from "../../launch-diagnostics.js";

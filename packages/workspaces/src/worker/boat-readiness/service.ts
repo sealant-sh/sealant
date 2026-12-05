@@ -7,7 +7,6 @@ import {
 } from "../../runtime/boat/execution/shared.js";
 import {
   boatLaunchSummary,
-  type BoatLaunchDiagnostic,
   BoatLaunchDiagnosticField,
 } from "../../runtime/boat/launch-diagnostics.js";
 

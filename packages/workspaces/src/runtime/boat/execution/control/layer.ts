@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, BoatRunRepoLayer, type SealantDB } from "@sealant/db";
 import { boatRunLaunchPhase, type BoatExecutionTarget } from "@sealant/validators";
-import { Effect, Layer, Redacted, Schema } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { safeCommandTail } from "../../../../images/boat/command-diagnostics.js";
 import type { SealantTarget } from "../../../../sealantd/runtime/service.js";
@@ -16,7 +16,7 @@ import { boatControlConnection } from "../../connection.js";
 import { boatGuestOutput } from "../../launch-diagnostics.js";
 import * as BoatGuestAccessLayer from "../access/layer.js";
 import { BoatGuestAccess } from "../access/service.js";
-import { BoatExecutionError, attempt, bound, decode, healthReply, refusal } from "../shared.js";
+import { BoatExecutionError, bound, decode, healthReply, refusal } from "../shared.js";
 import type { BoatGuestTransportService } from "../transport.js";
 import { BoatGuestControl } from "./service.js";
 

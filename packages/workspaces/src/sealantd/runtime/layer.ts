@@ -14,6 +14,7 @@ import {
   effectTraceContext,
   fromClient,
   SealantRuntimeClient,
+  SealantDaemonError,
   SealantRuntimeEvents,
   type RuntimeClientError,
   type SealantEventsLaggedError,
@@ -102,7 +103,7 @@ const fromClientError =
   (
     error: RuntimeClientError | SealantEventsLaggedError,
   ): TransportError | SealantControlError | SealantUnexpectedError => {
-    if (error._tag === "SealantDaemonError") {
+    if (error instanceof SealantDaemonError) {
       return new SealantControlError({
         operation,
         code: error.code,

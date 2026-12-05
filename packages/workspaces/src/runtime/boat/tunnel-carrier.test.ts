@@ -109,6 +109,7 @@ const ensure = (runId: string, url: string, port: number) =>
     }),
   );
 const attached = (runId: string) => Effect.flatMap(BoatTunnelCarrier, (c) => c.attached(runId));
+const settled = (runId: string) => Effect.flatMap(BoatTunnelCarrier, (c) => c.settled(runId));
 
 describe("Boat tunnel carrier", () => {
   it.live(
@@ -203,8 +204,6 @@ describe("Boat tunnel carrier", () => {
       Effect.gen(function* () {
         const agent = yield* Effect.promise(() => startAgent());
         const gateway = yield* Effect.promise(() => startGateway());
-        const settled = (runId: string) =>
-          Effect.flatMap(BoatTunnelCarrier, (c) => c.settled(runId));
         // No carrier: nothing to wait for.
         yield* settled("run-0");
         // Attached: settled once the upgrade is answered.

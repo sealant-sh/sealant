@@ -183,9 +183,9 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
     const db = await databases.open(url);
     const journals: string[] = [];
     // Every layer a case builds lives in this one scope, closed when the case is done.
-    const scope = Effect.runSync(Scope.make());
+    const layers = Effect.runSync(Scope.make());
     const build = <R, E>(layer: Layer.Layer<R, E>) =>
-      Effect.runPromise(Layer.buildWithScope(layer, scope));
+      Effect.runPromise(Layer.buildWithScope(layer, layers));
     try {
       const credential = BoatSecret.parse(KEY);
       if (!credential.ok) throw credential.error;
@@ -393,7 +393,7 @@ const withRetention = (body: (c: Context) => Promise<void>) =>
         },
       });
     } finally {
-      await Effect.runPromise(Scope.close(scope, Exit.void));
+      await Effect.runPromise(Scope.close(layers, Exit.void));
       await boat.stop();
       for (const directory of journals) {
         await readdir(directory);

@@ -20,7 +20,19 @@
  *
  * Build one store per process and share it: a store per request would mint per request.
  */
-import { Cache, Cause, Clock, Duration, Effect, Exit, Ref, Result, Schema, Scope } from "effect";
+import {
+  Cache,
+  Cause,
+  Clock,
+  Duration,
+  Effect,
+  Exit,
+  Option,
+  Ref,
+  Result,
+  Schema,
+  Scope,
+} from "effect";
 
 import {
   ConnectMaterialError,
@@ -209,7 +221,7 @@ export const makeMicrovmEndpointTokens = (
 
     const expiresAt = (microvmId: string) =>
       Effect.map(Cache.getOption(cache, microvmId), (minted) =>
-        minted._tag === "Some" ? minted.value.expiresAt : undefined,
+        Option.isSome(minted) ? minted.value.expiresAt : undefined,
       ).pipe(Effect.catch(() => Effect.succeed(undefined)));
 
     return { token, headers, connectMaterial, hold, forget, expiresAt };

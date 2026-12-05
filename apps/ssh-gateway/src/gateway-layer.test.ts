@@ -42,11 +42,11 @@ const freePort = () =>
     probe.once("error", reject);
     probe.listen(0, "127.0.0.1", () => {
       const address = probe.address();
-      probe.close(() =>
-        address === null || typeof address === "string"
-          ? reject(new Error("no port"))
-          : resolve(address.port),
-      );
+      const port = address === null || typeof address === "string" ? undefined : address.port;
+      probe.close(() => {
+        if (port === undefined) reject(new Error("no port"));
+        else resolve(port);
+      });
     });
   });
 

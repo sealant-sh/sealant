@@ -44,12 +44,7 @@ import {
   type RuntimeAdapterStopInput,
   type RuntimeAdapterStopResult,
 } from "../runtime-adapter.js";
-import {
-  adapterSync,
-  adapterTry,
-  RuntimeAdapterError,
-  runtimeAdapterError,
-} from "../runtime-call.js";
+import { adapterTry, RuntimeAdapterError, runtimeAdapterError } from "../runtime-call.js";
 import { BOAT_AGENT_CLOSE_UNVERIFIED } from "./agent-contract.js";
 import { BoatGuestControl } from "./execution/control/service.js";
 import { BoatExecutionError } from "./execution/shared.js";

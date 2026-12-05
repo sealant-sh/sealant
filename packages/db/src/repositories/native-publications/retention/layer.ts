@@ -36,6 +36,10 @@ import {
 } from "../shared.js";
 import { NativePublicationRetentionRepo } from "./service.js";
 
+/** A retirement asked with a policy this store cannot read. */
+const invalidRetirement = () =>
+  new NativeCatalogStoreError({ operation: "retire", code: "invalid-input" });
+
 export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], never, SealantDB> =
   Effect.gen(function* () {
     const db = yield* SealantDB;
@@ -83,8 +87,6 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
     });
 
     const retire = Effect.fnUntraced(function* (id: string, policy?: NativeRetentionPolicy) {
-      const invalid = () =>
-        new NativeCatalogStoreError({ operation: "retire", code: "invalid-input" });
       const parsed =
         policy === undefined
           ? undefined
@@ -92,11 +94,11 @@ export const make: Effect.Effect<NativePublicationRetentionRepo["Service"], neve
               wanted: new Set(
                 (yield* Effect.forEach(policy.wanted, (key) =>
                   Schema.decodeUnknownEffect(nativePublicationKeySchema)(key),
-                ).pipe(Effect.mapError(invalid))).map(digest),
+                ).pipe(Effect.mapError(invalidRetirement))).map(digest),
               ),
               unusedSince: yield* Effect.try({
                 try: () => instant(policy.unusedSince),
-                catch: invalid,
+                catch: invalidRetirement,
               }),
             };
       return yield* db.transaction(() =>
