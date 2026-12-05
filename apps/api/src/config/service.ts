@@ -15,10 +15,10 @@ export type ApiSecretSetting =
 
 /** {@link AppEnv} with each {@link ApiSecretSetting} redacted; read one with `Redacted.value`. */
 export type ApiSettings = Omit<AppEnv, ApiSecretSetting> & {
-  readonly DATABASE_URL: Redacted.Redacted<string>;
-  readonly SEALANT_CREDENTIALS_KEY?: Redacted.Redacted<string>;
-  readonly SEALANT_SERVICE_KEYS?: Redacted.Redacted<string>;
-  readonly WORKSPACE_SSH_GATEWAY_TOKEN?: Redacted.Redacted<string>;
+  readonly DATABASE_URL: Redacted.Redacted;
+  readonly SEALANT_CREDENTIALS_KEY?: Redacted.Redacted;
+  readonly SEALANT_SERVICE_KEYS?: Redacted.Redacted;
+  readonly WORKSPACE_SSH_GATEWAY_TOKEN?: Redacted.Redacted;
 };
 
 export class ApiEnv extends Context.Service<ApiEnv, ApiSettings>()("@sealant/api/config/ApiEnv") {}

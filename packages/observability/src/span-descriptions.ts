@@ -65,7 +65,10 @@ export const SPAN_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "sealant.inference.respond": "answer inference request",
   // Sentry shows a delivery's queue (`workspace-run-exec`) instead, as its queue views expect; this
   // is for one that carries no `messaging.system`.
+  "sealant.job.ensure_queue": "create job queue",
+  "sealant.job.execute_sql": "query job queue tables",
   "sealant.job.process": "process queued job",
+  "sealant.job.publish": "publish queued job",
   "sealant.native_image.plan_wanted_keys": "plan wanted image keys",
   "sealant.native_image.reap": "reap unwanted native images",
   "sealant.native_image.reconcile": "reconcile native publications",

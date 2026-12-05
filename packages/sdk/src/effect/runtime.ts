@@ -149,7 +149,9 @@ export const makeSdkRuntime = (config: SealantInternalConfig): SdkRuntime => {
     disposing ??= (async () => {
       const ending = [...iterators];
       iterators.clear();
-      await Promise.allSettled(ending.map((iterator) => iterator.return?.(undefined)));
+      await Promise.allSettled(
+        ending.map((iterator) => iterator.return?.(undefined) ?? Promise.resolve()),
+      );
       await runtime.dispose();
     })();
     return disposing;

@@ -18,7 +18,6 @@ export const layer: Layer.Layer<SealantDB, never, PgClient.PgClient> = Layer.eff
 );
 
 /** `layer` over its own Postgres client, for a process that holds one database URL. */
-export const layerFromUrl: (
-  databaseUrl: Redacted.Redacted<string>,
-) => Layer.Layer<SealantDB, SqlError> = (databaseUrl) =>
-  layer.pipe(Layer.provide(PgClient.layer({ url: databaseUrl })));
+export const layerFromUrl: (databaseUrl: Redacted.Redacted) => Layer.Layer<SealantDB, SqlError> = (
+  databaseUrl,
+) => layer.pipe(Layer.provide(PgClient.layer({ url: databaseUrl })));

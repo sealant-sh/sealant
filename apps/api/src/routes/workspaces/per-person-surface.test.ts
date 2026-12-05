@@ -6,7 +6,7 @@
  * features; and an image's per-person capability is readable before create. The API's settings
  * name a service key, through a test `ConfigProvider` (`testApiServices`).
  */
-import { beforeAll, beforeEach, describe, expect, it } from "@effect/vitest";
+import { beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   ControlPlaneEventBusLayer,
   DatabaseTransaction,
@@ -78,14 +78,12 @@ import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 let workspacesModule: typeof import("./workspaces.module.js");
 let sessionsModule: typeof import("../sessions/sessions.module.js");
 let capabilities: typeof import("../../services/control-plane-capabilities/service.js");
-let processUser: typeof import("../process-user.js");
 let systemModule: typeof import("../system/system.module.js");
 
 beforeAll(async () => {
   workspacesModule = await import("./workspaces.module.js");
   sessionsModule = await import("../sessions/sessions.module.js");
   capabilities = await import("../../services/control-plane-capabilities/service.js");
-  processUser = await import("../process-user.js");
   systemModule = await import("../system/system.module.js");
 });
 

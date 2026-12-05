@@ -16,7 +16,7 @@ const decodeIdMessage = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Stri
 describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
   const suffix = Date.now().toString(36);
   const scope = Effect.runSync(Scope.make());
-  const queue = Effect.runPromise(
+  const jobQueue = Effect.runPromise(
     Layer.buildWithScope(
       JobQueueLayer.layer({ databaseUrl: Redacted.make(databaseUrl ?? "") }),
       scope,
@@ -24,17 +24,18 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
   );
   /** The suite's queue, in the shapes the tests below call it with. */
   const jobs = {
-    publishJson: async (input: PublishJobInput) => Effect.runPromise((await queue).publish(input)),
+    publishJson: async (input: PublishJobInput) =>
+      Effect.runPromise((await jobQueue).publish(input)),
     /** A consumer held in a scope of its own, which `cancel` closes. */
     consumeJson: <TMessage>(options: ConsumeJobsOptions<TMessage, never>) =>
       Effect.gen(function* () {
         const consumer = yield* Scope.make();
-        const jobQueue = yield* Effect.promise(() => queue);
-        yield* jobQueue.consume(options).pipe(Scope.provide(consumer));
+        const opened = yield* Effect.promise(() => jobQueue);
+        yield* opened.consume(options).pipe(Scope.provide(consumer));
         return { cancel: () => Effect.runPromise(Scope.close(consumer, Exit.void)) };
       }),
   };
-  const bossOf = async () => Effect.runPromise((await queue).boss);
+  const bossOf = async () => Effect.runPromise((await jobQueue).boss);
 
   afterAll(async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));

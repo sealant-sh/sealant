@@ -104,7 +104,7 @@ export const make = (
 ): Effect.Effect<JobQueue["Service"], never, Scope.Scope> =>
   Effect.gen(function* () {
     // pg-boss's event emitter is a host callback: its logs run on this layer's services.
-    const services = yield* Effect.context<never>();
+    const services = yield* Effect.context();
     const report = (log: Effect.Effect<void>) => {
       Effect.runForkWith(services)(log);
     };
@@ -168,10 +168,10 @@ export const make = (
       boss.pipe(
         Effect.flatMap((handle) => ensureOn(handle, queue)),
         Effect.mapError((cause) => publishError(queue.name, cause)),
-        Effect.withSpan("JobQueue.ensureQueue"),
+        Effect.withSpan("sealant.job.ensure_queue"),
       );
 
-    const publish = Effect.fn("JobQueue.publish")(function* (input: PublishJobInput) {
+    const publish = Effect.fn("sealant.job.publish")(function* (input: PublishJobInput) {
       const queue = input.queue.name;
       const failed = (cause: unknown) => publishError(queue, cause);
       const handle = yield* boss.pipe(Effect.mapError(failed));
@@ -207,7 +207,7 @@ export const make = (
         );
       });
 
-    const executeSql = Effect.fn("JobQueue.executeSql")(function* (
+    const executeSql = Effect.fn("sealant.job.execute_sql")(function* (
       text: string,
       values: ReadonlyArray<unknown>,
     ) {

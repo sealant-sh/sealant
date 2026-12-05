@@ -110,7 +110,7 @@ export class JobQueue extends Context.Service<JobQueue, JobQueueShape>()(
 ) {}
 
 export interface JobQueueOptions {
-  readonly databaseUrl: Redacted.Redacted<string>;
+  readonly databaseUrl: Redacted.Redacted;
 }
 
 /** The Postgres schema pg-boss installs its tables into (inside the control-plane database). */

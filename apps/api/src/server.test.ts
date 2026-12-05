@@ -67,13 +67,13 @@ describe("the API root", () => {
   it.effect("exits 78 on a refused start through the entrypoint's observedMain", () =>
     Effect.gen(function* () {
       // What `index.ts` runs: the launch wrapped in observedMain, then runMain's default teardown.
-      const exit = yield* Effect.exit(
+      const ended = yield* Effect.exit(
         Layer.launch(
           StartupChecksLayer.pipe(Layer.provide(configWith({ NODE_ENV: "production" }))),
         ).pipe(observedMain),
       );
       const codes: Array<number> = [];
-      Runtime.defaultTeardown(exit, (code) => codes.push(code));
+      Runtime.defaultTeardown(ended, (code) => codes.push(code));
       expect(codes).toEqual([78]);
     }),
   );
