@@ -135,7 +135,7 @@ export const TracingOffLayer: Layer.Layer<never> = Layer.mergeAll(
  */
 export const ObservedLayer: (
   setting: ObservabilitySetting,
-  sentry?: SentryErrors | undefined,
+  sentry?: SentryErrors,
 ) => Layer.Layer<never> = (
   setting,
   sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined,

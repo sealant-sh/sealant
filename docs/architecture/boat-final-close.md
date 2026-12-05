@@ -5,10 +5,9 @@ A Boat session is stopped by the same path that stops every runtime's executor
 (`worker/recover-retained-executors.ts`) and watched by the same exit reconciler
 (`worker/reconcile-runtime-exits.ts`). Boat has no close owner of its own. What stays Boat's is the
 adapter (`runtime/boat/adapter.ts`), the one deletion of a VM and the release of what it held once
-Boat no longer has it (`runtime/boat/removal.ts`), and a small convergence sweep
-(`runtime/boat/convergence.ts`). Every fact sealant holds about a Boat run is a column of its one
-row in `boat_runs`, each written by one guarded statement
-(`packages/db/src/repositories/boat-runs/`).
+Boat no longer has it (`runtime/boat/removal/`), and a small convergence sweep
+(`runtime/boat/convergence/`). Every fact sealant holds about a Boat run is a column of its one row
+in `boat_runs`, each written by one guarded statement (`packages/db/src/repositories/boat-runs/`).
 
 A stop is the FINAL drain, then the VM's deletion, then a poll of Boat's deletion operation. A VM
 whose FINAL is incomplete stays until FINAL completes or the owner discards it, without bound.

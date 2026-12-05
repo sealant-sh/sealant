@@ -12,7 +12,6 @@ import { createServer, type Server } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import {
   SealantConfigLayer,
-  SealantConfig,
   Sessions,
   SessionsLayer,
   WebSocketConstructorLayer,

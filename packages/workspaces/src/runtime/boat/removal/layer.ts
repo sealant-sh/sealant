@@ -431,14 +431,12 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           // reading the exact owned VM from Boat. A claim that could not be given up lapses.
           // On any end without an answer, a defect or an interruption too.
           Effect.onError(() =>
-            deletions
-              .lapseDeletionClaim(claimed)
-              .pipe(
-                Effect.ignore({
-                  log: "Warn",
-                  message: "A deletion claim was not given up; it lapses on its own",
-                }),
-              ),
+            deletions.lapseDeletionClaim(claimed).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "A deletion claim was not given up; it lapses on its own",
+              }),
+            ),
           ),
           Effect.flatMap((operation) => follow(claimed, operation, progress)),
           orAbsent(claimed),

@@ -30,7 +30,6 @@ import { TestClock } from "effect/testing";
 import { WebSocketServer, type RawData, type WebSocket as ServerSocket } from "ws";
 
 import * as SealantConfigLayer from "../config/layer.js";
-import { SealantConfig } from "../config/service.js";
 import { SessionAttachError, SessionEndedError } from "../errors.js";
 import { WebSocketConstructorLayer } from "../websocket.js";
 import { MAX_QUEUED_BYTES, MAX_QUEUED_RECORDS } from "./attach.js";

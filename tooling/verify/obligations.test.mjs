@@ -46,7 +46,7 @@ test("every path-filtered pull-request workflow is an obligation that reads its 
 });
 
 test("a change to a Boat image file owes the catalog suite, the harness and nothing for the web", () => {
-  const ids = owedFor(obligations, ["packages/workspaces/src/images/boat/catalog.ts"]).map(
+  const ids = owedFor(obligations, ["packages/workspaces/src/images/boat/catalog/layer.ts"]).map(
     (item) => item.id,
   );
   assert.ok(ids.includes("boat-catalog:tests:boat-catalog"));
@@ -121,7 +121,7 @@ test("the plan lists the Kubernetes e2e jobs only when the pull request touches 
     assert.ok(!named(files).includes("Kubernetes cross-node e2e (kind, generic RWX)"), files[0]);
     assert.ok(named(files).includes("e2e checks"), "the roll-up reports on every pull request");
   }
-  const runtime = named(["packages/workspaces/src/sealantd/runtime.ts"]);
+  const runtime = named(["packages/workspaces/src/sealantd/runtime/layer.ts"]);
   assert.ok(runtime.includes("Docker runtime e2e"));
   assert.ok(runtime.includes("Kubernetes cross-node e2e (kind, generic RWX)"));
 });

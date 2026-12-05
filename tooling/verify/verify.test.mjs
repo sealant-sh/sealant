@@ -13,7 +13,11 @@ const verify = (...args) => spawnSync(process.execPath, [CLI, ...args], { encodi
 // their results are built by the same makeResult, which validates, and their own tests cover them.
 test("every verb prints one result on stdout with --json, valid against the schema, with its exit code", () => {
   const cases = [
-    [["plan", "--files", "packages/workspaces/src/images/boat/catalog.ts", "--json"], 0, "passed"],
+    [
+      ["plan", "--files", "packages/workspaces/src/images/boat/catalog/layer.ts", "--json"],
+      0,
+      "passed",
+    ],
     // Its status depends on this checkout's tree; its exit code must follow it.
     [["status", "--base", "HEAD", "--json"], undefined, undefined],
   ];

@@ -51,9 +51,10 @@ tradeoff is preferable to reusing a port while an old peer might still exist.
 ## Composition and validation
 
 The repository owns SQL arbitration. The credential owner owns generation, sealing, validation and
-redaction; neither concern belongs in the Docker gateway adapter. `boatTunnelCredentialsLayer`
-provides its repository and leaves PostgreSQL and `CredentialCipher` to the worker composition root.
-Its open assembly permits focused failure controls without replacing PostgreSQL.
+redaction; neither concern belongs in the Docker gateway adapter.
+`BoatTunnelCredentialsOwnerLayer.layer` provides its repository and leaves PostgreSQL and
+`CredentialCipher` to the worker composition root. Its open assembly permits focused failure
+controls without replacing PostgreSQL.
 
 Migrated PostgreSQL tests rebuild the production assembly, race same-run preparations and host ports
 across deployments, fill the range to exercise exhaustion and separate hosts, retain partial custody

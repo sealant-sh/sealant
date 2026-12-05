@@ -19,10 +19,11 @@ const toRecord = ({ boatWallet, boatWalletState, ...row }: ProofRow): BoatKeyPro
   wallet: boatWalletState === "known" ? boatWallet : undefined,
 });
 
+const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
+  effect.pipe(Effect.mapError(() => new BoatKeyProofStoreError("unavailable")));
+
 const make: Effect.Effect<BoatKeyProofRepoService, never, SealantDB> = Effect.gen(function* () {
   const db = yield* SealantDB;
-  const boundary = <A, E>(effect: Effect.Effect<A, E>): Failing<A> =>
-    effect.pipe(Effect.mapError(() => new BoatKeyProofStoreError("unavailable")));
   const set = (id: string, values: Partial<typeof boatKeyProofs.$inferInsert>) =>
     boundary(
       db.update(boatKeyProofs).set(values).where(eq(boatKeyProofs.id, id)).pipe(Effect.asVoid),

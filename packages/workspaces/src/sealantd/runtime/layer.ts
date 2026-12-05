@@ -457,7 +457,7 @@ const controlTransport: SealantTransportService = {
  * Live control transport: persisted host Unix sockets, docker-exec fallback, and sealantd's
  * secure WebSocket frontend. One layer for every runtime adapter.
  */
-export const layerControlTransport: Layer.Layer<SealantTransport, never, never> = Layer.succeed(
+export const layerControlTransport: Layer.Layer<SealantTransport> = Layer.succeed(
   SealantTransport,
   controlTransport,
 );
