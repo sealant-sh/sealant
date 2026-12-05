@@ -90,7 +90,13 @@ repositories' runner, `adapter.ts` runs each step through the stack's runner on 
 from the keyed map, and `process-workspace-build-job.ts` runs the launch's hooks on the launch's own
 scope. The same statements and calls run in the same order under the same guards; a step still
 running when its owner's scope closes is interrupted, which the model already takes as the worker's
-crash at that step (`LCrash`, and for a removal its claim lapsing, `RLapse`). No model change.
+crash at that step (`LCrash`, and for a removal its claim lapsing, `RLapse`). No model change. Read
+again at `d039cc6e` (SLNT-1532, 2026-12-05): the API's settings moved from a module-level `env` to
+the `ApiEnv` service, so `boat-accounts.module.ts` yields it where it read the credential key and
+the deployment label (`installDeployment` reads the stored label through the same
+`installDeployment` statement first, then takes the setting over it, as before), and
+`process-workspace-build-job.ts` takes the operator's recovery-boot images as an option instead of
+reading them from the process. No statement, call, guard or order changed; no model change.
 
 ## The two promises
 
