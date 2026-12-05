@@ -121,7 +121,6 @@ const fixture = async (
         chunks.length === 0 ? null : JSON.parse(Buffer.concat(chunks).toString());
       let result: unknown = {};
       if (path === "/api/projects/project_test/sessions") {
-        const { Schema } = await import("effect");
         const payload = Schema.decodeUnknownSync(
           Schema.Struct({ name: Schema.String, harness: Schema.Literal("codex") }),
         )(body);

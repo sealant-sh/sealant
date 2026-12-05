@@ -52,9 +52,9 @@ export const bridgeCaptureSourceSchema = StrictStruct({
   harnessHome: Schema.optional(workspaceCaptureHarnessHomeSchema),
 });
 
-// Git first: a payload without `kind` resolves as git; a capture payload fails the git shape (no
-// `url`, wrong literal) and falls through.
-export const bridgeSourceSchema = Schema.Union([bridgeGitSourceSchema, bridgeCaptureSourceSchema]);
+// Chosen by `kind`. Git comes last: a payload without `kind` resolves as git, so git is a candidate
+// for every source, and a capture payload that is refused should be refused for its own reason.
+export const bridgeSourceSchema = Schema.Union([bridgeCaptureSourceSchema, bridgeGitSourceSchema]);
 
 export const bridgeDotfilesSchema = StrictStruct({
   /** The staged manifest.json, verbatim. */

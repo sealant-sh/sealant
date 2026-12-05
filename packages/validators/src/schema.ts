@@ -68,7 +68,7 @@ export const Ipv4 = Schema.String.check(
  * A struct that refuses keys it does not declare.
  *
  * Effect 4.0 has no per-schema `onExcessProperty`, so the refusal is a check on the encoded value,
- * before the struct decodes it. The result keeps `fields`, so a related contract spreads them
+ * read with every key it has, before the struct decodes it. The result keeps `fields`, so a related contract spreads them
  * (`StrictStruct({ ...Base.fields, extra })`) the way it would with a plain struct.
  */
 export interface StrictStruct<Fields extends Schema.Struct.Fields> extends Schema.decodeTo<
@@ -83,18 +83,18 @@ export const StrictStruct = <const Fields extends Schema.Struct.Fields>(
   fields: Fields,
 ): StrictStruct<Fields> => {
   const known = new Set(Object.keys(fields));
-  const from = Schema.declare<Schema.Struct<Fields>["Encoded"]>(
-    (value): value is Schema.Struct<Fields>["Encoded"] =>
-      Predicate.isObject(value) && !Array.isArray(value),
-    { expected: "object" },
-  ).check(
+  const to = Schema.Struct(fields);
+  // The encoded struct, keeping every other key, so the check below sees them. Its declared
+  // fields stay visible, so a union of strict structs still picks its member by a literal field.
+  const from = Schema.StructWithRest(Schema.toEncoded(to), [
+    Schema.Record(Schema.String, Schema.Unknown),
+  ]).check(
     Schema.makeFilter((value) =>
       Object.keys(value)
         .filter((key) => !known.has(key))
         .map((key) => ({ path: [key], issue: "Unexpected key" })),
     ),
   );
-  const to = Schema.Struct(fields);
   // Built with `fields` among its rebuild options, so `.check` and `.annotate` keep them.
   return Schema.make<StrictStruct<Fields>>(from.pipe(Schema.decodeTo(to)).ast, {
     from,

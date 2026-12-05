@@ -19,7 +19,7 @@ import {
   StrictStruct,
   TrimmedNonEmpty,
 } from "@sealant/validators/schema";
-import { Effect, Schema } from "effect";
+import { Schema } from "effect";
 
 import { daemonTelemetrySchema } from "./daemon-telemetry.js";
 import type { EgressProxyLaunch } from "./egress-proxy-types.js";

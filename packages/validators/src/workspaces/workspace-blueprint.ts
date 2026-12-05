@@ -220,13 +220,14 @@ export const workspaceCaptureSourceSchema = StrictStruct({
   ownerMap: Schema.optional(workspaceCaptureOwnerMapSchema),
 });
 
-// Order matters: git first, so legacy payloads that omit `kind` (relying on the default) still
-// resolve as git; a mount payload fails the git shape (no `url`) and falls through to mount.
+// A source is chosen by its `kind`. Git comes last: its `kind` may be omitted (legacy payloads rely
+// on the default), so it is a candidate for every source, and a source of another kind that is
+// refused should be refused for its own reason, not for not being git.
 export const workspaceSourceSchema = Schema.Union([
-  workspaceGitSourceSchema,
   workspaceMountSourceSchema,
   workspaceStandbySourceSchema,
   workspaceCaptureSourceSchema,
+  workspaceGitSourceSchema,
 ]);
 
 /**
