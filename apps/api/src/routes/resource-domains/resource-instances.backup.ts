@@ -63,9 +63,10 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
                 runtime.backup === undefined
               )
                 return yield* Effect.die(new Error("The instance is no longer stopped."));
-              yield* Effect.promise(async () => {
+              // Interruptible: a client that goes away stops the copy, and the lock is released.
+              yield* Effect.promise(async (signal) => {
                 const backup = await runtime.backup?.(current, volume);
-                await backup?.pipeTo(channel.writable);
+                await backup?.pipeTo(channel.writable, { signal });
               });
             }),
           );

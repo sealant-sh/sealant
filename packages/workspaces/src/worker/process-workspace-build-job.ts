@@ -1130,6 +1130,8 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     const heartbeat = Effect.gen(function* () {
       let written: ImageBuildProgress | undefined;
       let writtenAtMs = yield* Clock.currentTimeMillis;
+      // The lease this worker last renewed runs until then; the claim was just taken.
+      let heldUntilMs = writtenAtMs + options.leaseDurationMs;
       for (;;) {
         yield* Effect.sleep(progressIntervalMs);
         const nowMs = yield* Clock.currentTimeMillis;
@@ -1146,11 +1148,21 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
             leaseDurationMs: options.leaseDurationMs,
           })
           .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                "Workspace build job record-build-progress update failed; continuing.",
-                cause,
-              ).pipe(Effect.as(true)),
+            Effect.tap((renewed) =>
+              renewed ? Effect.sync(() => (heldUntilMs = nowMs + options.leaseDurationMs)) : Effect.void,
+            ),
+            // A failed write leaves the last lease standing: the build goes on while it holds,
+            // and stops once it may have run out, since another worker may then take the job.
+            Effect.catch((error) =>
+              nowMs < heldUntilMs
+                ? Effect.logWarning(
+                    "Workspace build job record-build-progress update failed; continuing while the lease holds.",
+                    error,
+                  ).pipe(Effect.as(true))
+                : Effect.logError(
+                    "Workspace build job lease could not be renewed before it ran out; stopping the build.",
+                    error,
+                  ).pipe(Effect.as(false)),
             ),
           );
         if (!held) {

@@ -25,7 +25,7 @@ import {
   parseResourceCallers,
   callerInstanceName,
 } from "@sealant/workspaces";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Fiber, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -266,6 +266,23 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         release.resolve();
         await lock;
       }
+      // A body that is interrupted while it holds the lock (a backup whose client went away)
+      // stops, and the lock is free again.
+      const holding = Promise.withResolvers<void>();
+      const held = Effect.runFork(
+        repo.withLock(
+          `${scope.id}:executor`,
+          Effect.promise(async () => {
+            holding.resolve();
+            await new Promise<never>(() => {});
+          }),
+        ),
+      );
+      await holding.promise;
+      await Effect.runPromise(Fiber.interrupt(held));
+      expect(
+        await Effect.runPromise(repo.withLock(`${scope.id}:executor`, Effect.succeed("free"))),
+      ).toBe("free");
       expect((await services.get("executor")).desired).toBe("running");
       await expect(
         services.up("executor", { ...spec, env: { ORG_SECRET: "plaintext" } }, { cause: "person" }),

@@ -150,7 +150,9 @@ export const makeResourceReconciler = (input: {
             `caller ${instance.key}`,
             repo.withLock(
               `${instance.resourceDomainId}:${instance.key}`,
-              Effect.gen(function* () {
+              // A provider call is not stopped half-way, by shutdown either.
+              Effect.uninterruptible(
+                Effect.gen(function* () {
                 const current = yield* repo.get(instance.resourceDomainId, instance.key);
                 if (current === undefined) return;
                 if (current.desired === "running") {
@@ -174,6 +176,7 @@ export const makeResourceReconciler = (input: {
                   });
                 }
               }),
+              ),
             ),
           );
           continue;

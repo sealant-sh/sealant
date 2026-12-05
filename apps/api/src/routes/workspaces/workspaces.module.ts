@@ -2096,29 +2096,30 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
     .pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          yield* Effect.all(
-            [
-              jobStates.markJobFailed({
-                id: jobId,
-                errorCode: "queue_publish_failed",
-                errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-              }),
-              workspaceAttempts.markAttemptFailed({
-                id: runId,
-              }),
-              // Only the queued workspace this attempt made: a stop or a restart since keeps its
-              // status.
-              workspaces.setWorkspaceStatus({
-                id: workspaceId,
-                status: "failed",
-                ifLatestRunId: runId,
-                ifStatusIn: ["queued"],
-              }),
-            ],
-            {
-              concurrency: "unbounded",
-            },
-          ).pipe(
+          // The job, its attempt and the workspace fail together or not at all: one
+          // transaction, its writes in order on its one connection.
+          yield* transaction
+            .run(
+              Effect.all([
+                jobStates.markJobFailed({
+                  id: jobId,
+                  errorCode: "queue_publish_failed",
+                  errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+                }),
+                workspaceAttempts.markAttemptFailed({
+                  id: runId,
+                }),
+                // Only the queued workspace this attempt made: a stop or a restart since keeps
+                // its status.
+                workspaces.setWorkspaceStatus({
+                  id: workspaceId,
+                  status: "failed",
+                  ifLatestRunId: runId,
+                  ifStatusIn: ["queued"],
+                }),
+              ]),
+            )
+            .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning(
                 `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
@@ -4196,23 +4197,27 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
     .pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
-          yield* Effect.all(
-            [
-              workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
-                id: jobId,
-                errorCode: "queue_publish_failed",
-                errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-              }),
-              workspaceAttempts.markAttemptFailed({ id: runId }),
-              workspaces.setWorkspaceStatus({
-                id: workspace.id,
-                status: "failed",
-                ifLatestRunId: runId,
-                ifStatusIn: ["queued"],
-              }),
-            ],
-            { concurrency: "unbounded" },
-          ).pipe(
+          // The job, its attempt and the workspace fail together or not at all: one
+          // transaction, its writes in order on its one connection.
+          const transaction = yield* DatabaseTransaction;
+          yield* transaction
+            .run(
+              Effect.all([
+                workspaceBuildJobsWorkspaceBuildJobState.markJobFailed({
+                  id: jobId,
+                  errorCode: "queue_publish_failed",
+                  errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
+                }),
+                workspaceAttempts.markAttemptFailed({ id: runId }),
+                workspaces.setWorkspaceStatus({
+                  id: workspace.id,
+                  status: "failed",
+                  ifLatestRunId: runId,
+                  ifStatusIn: ["queued"],
+                }),
+              ]),
+            )
+            .pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning(
                 `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
