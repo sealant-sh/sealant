@@ -2,9 +2,9 @@
  * A queue consumer's release waits for the delivery in hand, but not forever: a handler stuck past
  * the drain bound no longer holds the worker's shutdown until it is killed.
  */
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { TestClock } from "effect/testing";
-import { describe, expect, it } from "vitest";
 
 import { CONSUMER_DRAIN_BOUND, consumeScoped } from "./layer.js";
 import { JobQueue } from "./service.js";
@@ -21,12 +21,11 @@ const releasing = (cancel: () => Promise<void>) =>
     return yield* Effect.forkChild(Scope.close(scope, Exit.void));
   });
 
-/** Runs a test on the test clock, with the queue running. */
-const run = <E>(test: Effect.Effect<void, E, JobQueue>) =>
-  Effect.runPromise(test.pipe(Effect.provide(Layer.merge(RunningQueue, TestClock.layer()))));
+/** Runs a test with the queue running (`it.effect` puts it on the test clock). */
+const run = <E>(test: Effect.Effect<void, E, JobQueue>) => test.pipe(Effect.provide(RunningQueue));
 
 describe("a queue consumer's release", () => {
-  it("waits for the delivery in hand to finish", () =>
+  it.effect("waits for the delivery in hand to finish", () =>
     run(
       Effect.gen(function* () {
         const { promise: finished, resolve: finish } = Promise.withResolvers<void>();
@@ -36,14 +35,16 @@ describe("a queue consumer's release", () => {
         finish();
         yield* Fiber.join(release);
       }),
-    ));
+    ),
+  );
 
-  it("stops waiting once the drain bound passes with the handler still stuck", () =>
+  it.effect("stops waiting once the drain bound passes with the handler still stuck", () =>
     run(
       Effect.gen(function* () {
         const release = yield* releasing(() => new Promise<void>(() => {}));
         yield* TestClock.adjust(CONSUMER_DRAIN_BOUND);
         yield* Fiber.join(release);
       }),
-    ));
+    ),
+  );
 });

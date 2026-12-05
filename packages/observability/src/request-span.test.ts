@@ -1,7 +1,7 @@
 import { NodeHttpServer } from "@effect/platform-node";
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer, Option, Stream, Tracer } from "effect";
 import { HttpClient, HttpRouter, HttpServerResponse } from "effect/http";
-import { describe, expect, it } from "vitest";
 
 import { linkedToRequest, requestOpened } from "./request-span.js";
 import { sentryShapedTracer } from "./sentry-span.js";
@@ -68,52 +68,56 @@ const streamRoute = HttpRouter.use((router) =>
 );
 
 describe("a request that stays open as a stream", () => {
-  it("ends its span once, when the stream is set up, and links the stream's own trace to it", async () => {
-    const { exported, tracer } = exportingTracer();
-    // A real Node server: Effect's request tracer ends a request's span only once its body has
-    // been written to the socket, so without `requestOpened` the span outlives the stream.
-    const server = HttpRouter.serve(streamRoute, { disableLogger: true }).pipe(
-      Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
-      Layer.provideMerge(NodeHttpServer.layerTest),
-    );
-    const text = await Effect.runPromise(
+  it.live(
+    "ends its span once, when the stream is set up, and links the stream's own trace to it",
+    () =>
       Effect.gen(function* () {
-        const client = yield* HttpClient.HttpClient;
-        const response = yield* client.get("/v1/streams/str_1?token=secret");
-        return yield* response.text;
-      }).pipe(Effect.provide(server)),
-    );
-    expect(text).toBe("data: one\n\ndata: two\n\ndata: three\n\n");
+        const { exported, tracer } = exportingTracer();
+        // A real Node server: Effect's request tracer ends a request's span only once its body has
+        // been written to the socket, so without `requestOpened` the span outlives the stream.
+        const server = HttpRouter.serve(streamRoute, { disableLogger: true }).pipe(
+          Layer.provide(Layer.succeed(Tracer.Tracer, tracer)),
+          Layer.provideMerge(NodeHttpServer.layerTest),
+        );
+        const text = yield* Effect.gen(function* () {
+          const client = yield* HttpClient.HttpClient;
+          const response = yield* client.get("/v1/streams/str_1?token=secret");
+          return yield* response.text;
+        }).pipe(Effect.provide(server));
+        expect(text).toBe("data: one\n\ndata: two\n\ndata: three\n\n");
 
-    // The request's span went out before anything the stream did, and only once: Effect's tracer
-    // ending it again when the body finished exported nothing.
-    expect(exported.map((span) => span.name)).toEqual([
-      "GET /v1/streams/:streamId",
-      "sealant.test.flush_stream",
-      "sealant.test.end_stream",
-    ]);
-    const [request, flush, end] = exported;
-    if (request === undefined || flush === undefined || end === undefined) {
-      throw new Error("expected three spans");
-    }
-    expect(request.kind).toBe("server");
-    expect(Object.fromEntries(request.attributes)).toMatchObject({
-      "http.response.status_code": 200,
-      "url.path": "/v1/streams/str_1",
-      "sealant.stream_id": "str_1",
-    });
-    // The bearer a browser stream carries in its query is never recorded.
-    expect([...request.attributes.values()].some((value) => String(value).includes("secret"))).toBe(
-      false,
-    );
+        // The request's span went out before anything the stream did, and only once: Effect's tracer
+        // ending it again when the body finished exported nothing.
+        expect(exported.map((span) => span.name)).toEqual([
+          "GET /v1/streams/:streamId",
+          "sealant.test.flush_stream",
+          "sealant.test.end_stream",
+        ]);
+        const [request, flush, end] = exported;
+        if (request === undefined || flush === undefined || end === undefined) {
+          throw new Error("expected three spans");
+        }
+        expect(request.kind).toBe("server");
+        expect(Object.fromEntries(request.attributes)).toMatchObject({
+          "http.response.status_code": 200,
+          "url.path": "/v1/streams/str_1",
+          "sealant.stream_id": "str_1",
+        });
+        // The bearer a browser stream carries in its query is never recorded.
+        expect(
+          [...request.attributes.values()].some((value) => String(value).includes("secret")),
+        ).toBe(false);
 
-    // The stream's end is a trace of its own, linked to the request; what it holds is not linked.
-    expect(Option.isNone(end.parent)).toBe(true);
-    expect(end.traceId).not.toBe(request.traceId);
-    expect(end.links.map((link) => [link.span.spanId, link.attributes])).toEqual([
-      [request.spanId, { "sealant.link": "request" }],
-    ]);
-    expect(Option.map(flush.parent, (parent) => parent.spanId)).toEqual(Option.some(end.spanId));
-    expect(flush.links).toEqual([]);
-  });
+        // The stream's end is a trace of its own, linked to the request; what it holds is not linked.
+        expect(Option.isNone(end.parent)).toBe(true);
+        expect(end.traceId).not.toBe(request.traceId);
+        expect(end.links.map((link) => [link.span.spanId, link.attributes])).toEqual([
+          [request.spanId, { "sealant.link": "request" }],
+        ]);
+        expect(Option.map(flush.parent, (parent) => parent.spanId)).toEqual(
+          Option.some(end.spanId),
+        );
+        expect(flush.links).toEqual([]);
+      }),
+  );
 });

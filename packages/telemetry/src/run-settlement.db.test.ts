@@ -4,6 +4,7 @@
  * and its run settle together or not at all. Against a real Postgres, gated on
  * SEALANT_TEST_DATABASE_URL (or DATABASE_URL) like the other db suites.
  */
+import { afterAll, beforeAll, describe, expect, it } from "@effect/vitest";
 import {
   RunRepo,
   RunRepoUnexpectedError,
@@ -19,7 +20,6 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { Effect, Layer, Result } from "effect";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { settleSessionRecord } from "./session-settlement.js";
 
@@ -78,9 +78,9 @@ describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgre
     await Effect.runPromise(cleanup.pipe(Effect.provide(db)));
   });
 
-  it("leaves a completed run completed, and fails a running one", async () => {
-    const outcome = await Effect.runPromise(
-      Effect.gen(function* () {
+  it.live("leaves a completed run completed, and fails a running one", () =>
+    Effect.gen(function* () {
+      const outcome = yield* Effect.gen(function* () {
         const repo = yield* RunRepo;
         yield* repo.claimRunForExec({ id: completedRunId });
         yield* repo.markRunCompleted({ id: completedRunId, exitCode: 0 });
@@ -98,19 +98,19 @@ describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgre
           completed: yield* repo.getRunById(completedRunId),
           failed,
         };
-      }).pipe(Effect.provide(layer)),
-    );
-    expect(outcome.overwritten).toBeNull();
-    expect(outcome.completed).toMatchObject({
-      status: "completed",
-      exitCode: 0,
-      errorMessage: null,
-    });
-    expect(outcome.failed).toMatchObject({
-      status: "failed",
-      errorMessage: "Run execution failed before completion.",
-    });
-  });
+      }).pipe(Effect.provide(layer));
+      expect(outcome.overwritten).toBeNull();
+      expect(outcome.completed).toMatchObject({
+        status: "completed",
+        exitCode: 0,
+        errorMessage: null,
+      });
+      expect(outcome.failed).toMatchObject({
+        status: "failed",
+        errorMessage: "Run execution failed before completion.",
+      });
+    }),
+  );
 });
 
 describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgres)", () => {
@@ -192,43 +192,43 @@ describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgr
     );
   });
 
-  it("writes neither the session's end nor its run's when the run's write fails, then both", async () => {
-    const settle = settleSessionRecord(
-      { id: sessionId, runId: sessionRunId },
-      { status: "exited", exit: { exitCode: 3 } },
-    );
-    const rows = Effect.gen(function* () {
-      return {
-        session: yield* (yield* WorkspaceSessionRepo).getSessionById(sessionId),
-        run: yield* (yield* RunRepo).getRunById(sessionRunId),
-      };
-    });
-
-    const interrupted = await Effect.runPromise(
+  it.live(
+    "writes neither the session's end nor its run's when the run's write fails, then both",
+    () =>
       Effect.gen(function* () {
-        yield* (yield* RunRepo).markRunRunning({ id: sessionRunId });
-        const result = yield* Effect.result(settle);
-        return { result, ...(yield* rows) };
-      }).pipe(Effect.provide(completionFails)),
-    );
-    expect(Result.isFailure(interrupted.result)).toBe(true);
-    expect(interrupted.session).toMatchObject({ status: "running", exitCode: null });
-    expect(interrupted.run).toMatchObject({ status: "running" });
-
-    const settled = await Effect.runPromise(
-      Effect.gen(function* () {
-        const first = yield* settle;
-        // A second settler finds the session ended and writes nothing over it.
-        const second = yield* settleSessionRecord(
+        const settle = settleSessionRecord(
           { id: sessionId, runId: sessionRunId },
-          { status: "failed", sessionError: "late", runError: "late" },
+          { status: "exited", exit: { exitCode: 3 } },
         );
-        return { first, second, ...(yield* rows) };
-      }).pipe(Effect.provide(repos)),
-    );
-    expect(settled.first).toMatchObject({ status: "exited", exitCode: 3 });
-    expect(settled.second).toMatchObject({ status: "exited", exitCode: 3 });
-    expect(settled.session).toMatchObject({ status: "exited", exitCode: 3 });
-    expect(settled.run).toMatchObject({ status: "completed", exitCode: 3, errorMessage: null });
-  });
+        const rows = Effect.gen(function* () {
+          return {
+            session: yield* (yield* WorkspaceSessionRepo).getSessionById(sessionId),
+            run: yield* (yield* RunRepo).getRunById(sessionRunId),
+          };
+        });
+
+        const interrupted = yield* Effect.gen(function* () {
+          yield* (yield* RunRepo).markRunRunning({ id: sessionRunId });
+          const result = yield* Effect.result(settle);
+          return { result, ...(yield* rows) };
+        }).pipe(Effect.provide(completionFails));
+        expect(Result.isFailure(interrupted.result)).toBe(true);
+        expect(interrupted.session).toMatchObject({ status: "running", exitCode: null });
+        expect(interrupted.run).toMatchObject({ status: "running" });
+
+        const settled = yield* Effect.gen(function* () {
+          const first = yield* settle;
+          // A second settler finds the session ended and writes nothing over it.
+          const second = yield* settleSessionRecord(
+            { id: sessionId, runId: sessionRunId },
+            { status: "failed", sessionError: "late", runError: "late" },
+          );
+          return { first, second, ...(yield* rows) };
+        }).pipe(Effect.provide(repos));
+        expect(settled.first).toMatchObject({ status: "exited", exitCode: 3 });
+        expect(settled.second).toMatchObject({ status: "exited", exitCode: 3 });
+        expect(settled.session).toMatchObject({ status: "exited", exitCode: 3 });
+        expect(settled.run).toMatchObject({ status: "completed", exitCode: 3, errorMessage: null });
+      }),
+  );
 });

@@ -18,6 +18,7 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
+import { describe, expect, layer } from "@effect/vitest";
 import {
   runs,
   SealantDB,
@@ -31,8 +32,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { eq, sql } from "drizzle-orm";
-import { Effect } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
+import { Effect, Layer } from "effect";
 
 import { deriveTimelineRow, eventRowToNormalized, withholdProcessArgs } from "./normalize.js";
 
@@ -86,14 +86,18 @@ describe.skipIf(DATABASE_URL === undefined)("the process-arguments purge (Postgr
   const runId = `run_purge_${suffix}`;
   const runtimeId = `rt_purge_${suffix}`;
   const sessionRunId = `run_purge_session_${suffix}`;
-  const run = <A, E>(effect: Effect.Effect<A, E, SealantDB>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(db)));
+  const run = <A, E>(effect: Effect.Effect<A, E, SealantDB>) => effect.pipe(Effect.provide(db));
 
-  const migrationStatements = async (): Promise<readonly string[]> =>
-    (await readFile(MIGRATION, "utf8"))
-      .split("--> statement-breakpoint")
-      .map((statement) => statement.trim())
-      .filter((statement) => statement.length > 0);
+  const migrationStatements: Effect.Effect<readonly string[]> = Effect.promise(() =>
+    readFile(MIGRATION, "utf8"),
+  ).pipe(
+    Effect.map((file) =>
+      file
+        .split("--> statement-breakpoint")
+        .map((statement) => statement.trim())
+        .filter((statement) => statement.length > 0),
+    ),
+  );
 
   const event = (sequence: bigint, payloadCase: string, payload: Record<string, unknown>) =>
     ({
@@ -175,224 +179,240 @@ describe.skipIf(DATABASE_URL === undefined)("the process-arguments purge (Postgr
         rows: 24,
       });
     });
-
-  afterAll(async () => {
-    // Whatever happened above, the database leaves with the migration applied.
-    await run(runMigration(await migrationStatements()));
-    await run(
+  const Fixture = Layer.effectDiscard(
+    Effect.acquireRelease(Effect.void, () =>
       Effect.gen(function* () {
-        const handle = yield* SealantDB;
-        yield* handle.delete(workspaces).where(eq(workspaces.id, workspaceId)); // cascades runs -> telemetry_*
-        yield* handle.delete(user).where(eq(user.id, userId));
-      }),
+        // Whatever happened above, the database leaves with the migration applied.
+        yield* run(runMigration(yield* migrationStatements));
+        yield* run(
+          Effect.gen(function* () {
+            const handle = yield* SealantDB;
+            yield* handle.delete(workspaces).where(eq(workspaces.id, workspaceId)); // cascades runs -> telemetry_*
+            yield* handle.delete(user).where(eq(user.id, userId));
+          }),
+        );
+      }).pipe(Effect.orDie),
+    ),
+  );
+
+  layer(Fixture, { excludeTestServices: true })((it) => {
+    it.effect(
+      "withholds the arguments already stored, the same way ingest does, and only once",
+      () =>
+        Effect.gen(function* () {
+          const statements = yield* migrationStatements;
+          const legacyStarted = {
+            $typeName: "sealant.v1.ProcessStarted",
+            pid: 7,
+            pgid: 7,
+            pidfd: true,
+            executable: "sh",
+            args: ["-c", SCRIPT, "ünï"],
+            cwd: "/home/alice",
+            startedAt: "1751846400000000",
+          };
+          const legacySummary = `exec sh -c ${SCRIPT} ünï`;
+
+          yield* run(
+            Effect.gen(function* () {
+              const handle = yield* SealantDB;
+              const now = new Date();
+              yield* handle.insert(user).values({
+                id: userId,
+                name: "purge-it",
+                email: `${userId}@example.test`,
+                createdAt: now,
+                updatedAt: now,
+              });
+              yield* handle
+                .insert(workspaces)
+                .values({ id: workspaceId, ownerUserId: userId, createdAt: now, updatedAt: now });
+              // The database as it was before the migration: no triggers. One statement per query: the
+              // driver prepares every query, and Postgres prepares a single command.
+              yield* runMigration([
+                `DROP TRIGGER IF EXISTS "telemetry_events_withhold_process_args" ON "telemetry_events"`,
+                `DROP TRIGGER IF EXISTS "telemetry_timeline_withhold_process_args" ON "telemetry_timeline"`,
+                `DROP TRIGGER IF EXISTS "runs_withhold_command_args" ON "runs"`,
+                `DROP TRIGGER IF EXISTS "workspace_sessions_withhold_args" ON "workspace_sessions"`,
+              ]);
+              yield* handle.insert(runs).values([
+                {
+                  id: runId,
+                  workspaceId,
+                  ownerUserId: userId,
+                  harnessId: "exec",
+                  createdAt: now,
+                  updatedAt: now,
+                },
+                {
+                  // A session's run kept the session's whole argv as its command.
+                  id: sessionRunId,
+                  workspaceId,
+                  ownerUserId: userId,
+                  harnessId: "session",
+                  mode: "interactive",
+                  command: { executable: "sh", args: ["-c", SCRIPT], cwd: "/workspace/repo" },
+                  createdAt: now,
+                  updatedAt: now,
+                },
+              ]);
+              yield* storeLegacySession("prompt", ["sh", "-c", SCRIPT]);
+              yield* storeLegacySession("shell", ["bash"]);
+              yield* storeLegacy(1n, "processStarted", legacyStarted, legacySummary);
+              yield* storeLegacy(
+                2n,
+                "processStarted",
+                { executable: "bash", args: [], cwd: "/" },
+                "exec bash",
+              );
+              yield* storeLegacy(
+                3n,
+                "processStarted",
+                { executable: "true", args: ["x"], cwd: "/" },
+                "exec true x",
+              );
+              yield* storeLegacy(
+                4n,
+                "processExited",
+                { exitCode: 0, reason: 1 },
+                "exit code=0 reason=1",
+              );
+            }),
+          );
+          expect(yield* run(tablesHolding(SECRET_B64))).toEqual(
+            expect.arrayContaining([
+              "public.runs",
+              "public.telemetry_events",
+              "public.telemetry_timeline",
+              "public.workspace_sessions",
+            ]),
+          );
+
+          yield* run(runMigration(statements));
+          const purged = yield* run(readRun);
+
+          // No trace of the secret anywhere in the database.
+          expect(yield* run(tablesHolding(SECRET_B64))).toEqual([]);
+          expect(yield* run(tablesHolding("mend-secret-part-"))).toEqual([]);
+
+          // Each rewritten row is what ingest stores today: the purge and TypeScript agree.
+          const [started, bare, single, exited] = purged.events;
+          expect(started?.payload).toEqual(withholdProcessArgs(legacyStarted));
+          expect(started?.payload).toMatchObject({
+            args: [],
+            argCount: 3,
+            argLengths: [2, Buffer.byteLength(SCRIPT), Buffer.byteLength("ünï")],
+            executable: "sh",
+            cwd: "/home/alice",
+            pid: 7,
+          });
+          expect(bare?.payload).toEqual({ executable: "bash", args: [], cwd: "/" });
+          expect(single?.payload).toMatchObject({ args: [], argCount: 1, argLengths: [1] });
+          expect(exited?.payload).toEqual({ exitCode: 0, reason: 1 });
+          expect(purged.timeline.map((row) => row.summary)).toEqual([
+            "exec sh (3 arguments not recorded)",
+            "exec bash",
+            "exec true (1 argument not recorded)",
+            "exit code=0 reason=1",
+          ]);
+          for (const [index, row] of purged.events.entries()) {
+            const rebuilt = deriveTimelineRow(eventRowToNormalized(row), runId);
+            expect(purged.timeline[index]?.summary).toBe(rebuilt.summary);
+            expect(purged.timeline[index]?.refJson).toEqual(rebuilt.refJson);
+          }
+
+          // A session keeps its program; its run's command keeps its executable and cwd.
+          const lengths = describeArguments(["-c", SCRIPT]);
+          expect(purged.sessions).toEqual([
+            { id: `sess_prompt_${suffix}`, argv: ["sh"], ...lengths },
+            { id: `sess_shell_${suffix}`, argv: ["bash"], argCount: null, argLengths: null },
+          ]);
+          expect(purged.commands).toEqual([
+            { id: runId, command: null },
+            {
+              id: sessionRunId,
+              command: { executable: "sh", args: [], ...lengths, cwd: "/workspace/repo" },
+            },
+          ]);
+
+          // Idempotent: the file runs again and changes nothing, and so does the purge on its own (what
+          // an operator runs after restoring an old dump).
+          yield* run(runMigration(statements));
+          expect(yield* run(readRun)).toEqual(purged);
+          const counts = yield* run(
+            Effect.gen(function* () {
+              const handle = yield* SealantDB;
+              return yield* handle.execute<{ target: string; rows: string }>(
+                sql`SELECT * FROM sealant_purge_stored_arguments()`,
+                "objects",
+              );
+            }),
+          );
+          expect(
+            counts
+              .filter((row) => row.target !== "pgboss.job")
+              .map((row) => [row.target, Number(row.rows)]),
+          ).toEqual([
+            ["telemetry_events", 0],
+            ["telemetry_timeline", 0],
+            ["runs", 0],
+            ["workspace_sessions", 0],
+          ]);
+          yield* run(runMigration(statements));
+          expect(yield* run(readRun)).toEqual(purged);
+        }),
     );
-  });
 
-  it("withholds the arguments already stored, the same way ingest does, and only once", async () => {
-    const statements = await migrationStatements();
-    const legacyStarted = {
-      $typeName: "sealant.v1.ProcessStarted",
-      pid: 7,
-      pgid: 7,
-      pidfd: true,
-      executable: "sh",
-      args: ["-c", SCRIPT, "ünï"],
-      cwd: "/home/alice",
-      startedAt: "1751846400000000",
-    };
-    const legacySummary = `exec sh -c ${SCRIPT} ünï`;
-
-    await run(
+    it.effect("withholds the arguments a writer still sends, on the way in", () =>
       Effect.gen(function* () {
-        const handle = yield* SealantDB;
-        const now = new Date();
-        yield* handle.insert(user).values({
-          id: userId,
-          name: "purge-it",
-          email: `${userId}@example.test`,
-          createdAt: now,
-          updatedAt: now,
+        yield* run(
+          Effect.gen(function* () {
+            yield* storeLegacy(
+              10n,
+              "processStarted",
+              { executable: "sh", args: ["-c", SCRIPT], cwd: "/" },
+              `exec sh -c ${SCRIPT}`,
+            );
+          }),
+        );
+        const { events, timeline } = yield* run(readRun);
+        const stored = events.find((row) => row.sequence === 10n);
+        const entry = timeline.find((row) => row.sequence === 10n);
+
+        expect(stored?.payload).toEqual({
+          executable: "sh",
+          args: [],
+          argCount: 2,
+          argLengths: [2, Buffer.byteLength(SCRIPT)],
+          cwd: "/",
         });
-        yield* handle
-          .insert(workspaces)
-          .values({ id: workspaceId, ownerUserId: userId, createdAt: now, updatedAt: now });
-        // The database as it was before the migration: no triggers. One statement per query: the
-        // driver prepares every query, and Postgres prepares a single command.
-        yield* runMigration([
-          `DROP TRIGGER IF EXISTS "telemetry_events_withhold_process_args" ON "telemetry_events"`,
-          `DROP TRIGGER IF EXISTS "telemetry_timeline_withhold_process_args" ON "telemetry_timeline"`,
-          `DROP TRIGGER IF EXISTS "runs_withhold_command_args" ON "runs"`,
-          `DROP TRIGGER IF EXISTS "workspace_sessions_withhold_args" ON "workspace_sessions"`,
-        ]);
-        yield* handle.insert(runs).values([
-          {
-            id: runId,
-            workspaceId,
-            ownerUserId: userId,
-            harnessId: "exec",
-            createdAt: now,
-            updatedAt: now,
-          },
-          {
-            // A session's run kept the session's whole argv as its command.
-            id: sessionRunId,
-            workspaceId,
-            ownerUserId: userId,
-            harnessId: "session",
-            mode: "interactive",
-            command: { executable: "sh", args: ["-c", SCRIPT], cwd: "/workspace/repo" },
-            createdAt: now,
-            updatedAt: now,
-          },
-        ]);
-        yield* storeLegacySession("prompt", ["sh", "-c", SCRIPT]);
-        yield* storeLegacySession("shell", ["bash"]);
-        yield* storeLegacy(1n, "processStarted", legacyStarted, legacySummary);
-        yield* storeLegacy(
-          2n,
-          "processStarted",
-          { executable: "bash", args: [], cwd: "/" },
-          "exec bash",
+        expect(entry?.refJson).toEqual(stored?.payload);
+        expect(entry?.summary).toBe("exec sh (2 arguments not recorded)");
+
+        // A run's command and a session's argv, written with their arguments, keep none of them.
+        yield* run(
+          Effect.gen(function* () {
+            const handle = yield* SealantDB;
+            yield* handle
+              .update(runs)
+              .set({ command: { executable: "env", args: [`TOKEN=${SECRET_B64}`, "tool"] } })
+              .where(eq(runs.id, runId));
+            yield* storeLegacySession("late", ["env", `TOKEN=${SECRET_B64}`, "tool"]);
+          }),
         );
-        yield* storeLegacy(
-          3n,
-          "processStarted",
-          { executable: "true", args: ["x"], cwd: "/" },
-          "exec true x",
-        );
-        yield* storeLegacy(4n, "processExited", { exitCode: 0, reason: 1 }, "exit code=0 reason=1");
+        const after = yield* run(readRun);
+        expect(after.commands.find((row) => row.id === runId)?.command).toEqual({
+          executable: "env",
+          args: [],
+          ...describeArguments([`TOKEN=${SECRET_B64}`, "tool"]),
+        });
+        expect(after.sessions.find((row) => row.id === `sess_late_${suffix}`)).toEqual({
+          id: `sess_late_${suffix}`,
+          argv: ["env"],
+          ...describeArguments([`TOKEN=${SECRET_B64}`, "tool"]),
+        });
+        expect(yield* run(tablesHolding(SECRET_B64))).toEqual([]);
       }),
     );
-    expect(await run(tablesHolding(SECRET_B64))).toEqual(
-      expect.arrayContaining([
-        "public.runs",
-        "public.telemetry_events",
-        "public.telemetry_timeline",
-        "public.workspace_sessions",
-      ]),
-    );
-
-    await run(runMigration(statements));
-    const purged = await run(readRun);
-
-    // No trace of the secret anywhere in the database.
-    expect(await run(tablesHolding(SECRET_B64))).toEqual([]);
-    expect(await run(tablesHolding("mend-secret-part-"))).toEqual([]);
-
-    // Each rewritten row is what ingest stores today: the purge and TypeScript agree.
-    const [started, bare, single, exited] = purged.events;
-    expect(started?.payload).toEqual(withholdProcessArgs(legacyStarted));
-    expect(started?.payload).toMatchObject({
-      args: [],
-      argCount: 3,
-      argLengths: [2, Buffer.byteLength(SCRIPT), Buffer.byteLength("ünï")],
-      executable: "sh",
-      cwd: "/home/alice",
-      pid: 7,
-    });
-    expect(bare?.payload).toEqual({ executable: "bash", args: [], cwd: "/" });
-    expect(single?.payload).toMatchObject({ args: [], argCount: 1, argLengths: [1] });
-    expect(exited?.payload).toEqual({ exitCode: 0, reason: 1 });
-    expect(purged.timeline.map((row) => row.summary)).toEqual([
-      "exec sh (3 arguments not recorded)",
-      "exec bash",
-      "exec true (1 argument not recorded)",
-      "exit code=0 reason=1",
-    ]);
-    for (const [index, row] of purged.events.entries()) {
-      const rebuilt = deriveTimelineRow(eventRowToNormalized(row), runId);
-      expect(purged.timeline[index]?.summary).toBe(rebuilt.summary);
-      expect(purged.timeline[index]?.refJson).toEqual(rebuilt.refJson);
-    }
-
-    // A session keeps its program; its run's command keeps its executable and cwd.
-    const lengths = describeArguments(["-c", SCRIPT]);
-    expect(purged.sessions).toEqual([
-      { id: `sess_prompt_${suffix}`, argv: ["sh"], ...lengths },
-      { id: `sess_shell_${suffix}`, argv: ["bash"], argCount: null, argLengths: null },
-    ]);
-    expect(purged.commands).toEqual([
-      { id: runId, command: null },
-      {
-        id: sessionRunId,
-        command: { executable: "sh", args: [], ...lengths, cwd: "/workspace/repo" },
-      },
-    ]);
-
-    // Idempotent: the file runs again and changes nothing, and so does the purge on its own (what
-    // an operator runs after restoring an old dump).
-    await run(runMigration(statements));
-    expect(await run(readRun)).toEqual(purged);
-    const counts = await run(
-      Effect.gen(function* () {
-        const handle = yield* SealantDB;
-        return yield* handle.execute<{ target: string; rows: string }>(
-          sql`SELECT * FROM sealant_purge_stored_arguments()`,
-          "objects",
-        );
-      }),
-    );
-    expect(
-      counts
-        .filter((row) => row.target !== "pgboss.job")
-        .map((row) => [row.target, Number(row.rows)]),
-    ).toEqual([
-      ["telemetry_events", 0],
-      ["telemetry_timeline", 0],
-      ["runs", 0],
-      ["workspace_sessions", 0],
-    ]);
-    await run(runMigration(statements));
-    expect(await run(readRun)).toEqual(purged);
-  });
-
-  it("withholds the arguments a writer still sends, on the way in", async () => {
-    await run(
-      Effect.gen(function* () {
-        yield* storeLegacy(
-          10n,
-          "processStarted",
-          { executable: "sh", args: ["-c", SCRIPT], cwd: "/" },
-          `exec sh -c ${SCRIPT}`,
-        );
-      }),
-    );
-    const { events, timeline } = await run(readRun);
-    const stored = events.find((row) => row.sequence === 10n);
-    const entry = timeline.find((row) => row.sequence === 10n);
-
-    expect(stored?.payload).toEqual({
-      executable: "sh",
-      args: [],
-      argCount: 2,
-      argLengths: [2, Buffer.byteLength(SCRIPT)],
-      cwd: "/",
-    });
-    expect(entry?.refJson).toEqual(stored?.payload);
-    expect(entry?.summary).toBe("exec sh (2 arguments not recorded)");
-
-    // A run's command and a session's argv, written with their arguments, keep none of them.
-    await run(
-      Effect.gen(function* () {
-        const handle = yield* SealantDB;
-        yield* handle
-          .update(runs)
-          .set({ command: { executable: "env", args: [`TOKEN=${SECRET_B64}`, "tool"] } })
-          .where(eq(runs.id, runId));
-        yield* storeLegacySession("late", ["env", `TOKEN=${SECRET_B64}`, "tool"]);
-      }),
-    );
-    const after = await run(readRun);
-    expect(after.commands.find((row) => row.id === runId)?.command).toEqual({
-      executable: "env",
-      args: [],
-      ...describeArguments([`TOKEN=${SECRET_B64}`, "tool"]),
-    });
-    expect(after.sessions.find((row) => row.id === `sess_late_${suffix}`)).toEqual({
-      id: `sess_late_${suffix}`,
-      argv: ["env"],
-      ...describeArguments([`TOKEN=${SECRET_B64}`, "tool"]),
-    });
-    expect(await run(tablesHolding(SECRET_B64))).toEqual([]);
   });
 });

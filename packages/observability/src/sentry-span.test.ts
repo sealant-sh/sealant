@@ -1,5 +1,5 @@
+import { describe, expect, it } from "@effect/vitest";
 import { Effect, Option, Tracer } from "effect";
-import { describe, expect, it } from "vitest";
 
 import {
   describeSpanName,
@@ -226,32 +226,28 @@ describe("shapeSpan", () => {
 });
 
 /** Runs `effect` under the shaped native tracer and returns every span that ended. */
-const ended = async (
-  effect: Effect.Effect<unknown>,
-  shaping?: SpanShapingOptions,
-): Promise<Tracer.Span[]> => {
-  const spans: Tracer.Span[] = [];
-  const recording = Effect.map(Effect.tracer, (tracer) =>
-    Tracer.make({
-      ...tracer,
-      span: (options) => {
-        const span = tracer.span(options);
-        const end = span.end.bind(span);
-        span.end = (endTime, exit) => {
-          end(endTime, exit);
-          spans.push(span);
-        };
-        return span;
-      },
-    }),
-  );
-  await Effect.runPromise(
-    Effect.flatMap(recording, (tracer) =>
+const ended = (effect: Effect.Effect<unknown>, shaping?: SpanShapingOptions) =>
+  Effect.gen(function* () {
+    const spans: Tracer.Span[] = [];
+    const recording = Effect.map(Effect.tracer, (tracer) =>
+      Tracer.make({
+        ...tracer,
+        span: (options) => {
+          const span = tracer.span(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            end(endTime, exit);
+            spans.push(span);
+          };
+          return span;
+        },
+      }),
+    );
+    yield* Effect.flatMap(recording, (tracer) =>
       Effect.withTracer(effect, sentryShapedTracer(tracer, shaping)),
-    ),
-  );
-  return spans;
-};
+    );
+    return spans;
+  });
 
 describe("describeSpanName", () => {
   it.each([
@@ -304,68 +300,80 @@ describe("describeSpanName", () => {
 });
 
 describe("sentryShapedTracer", () => {
-  it("hangs a statement off the code that ran it, past Drizzle's wrapper, named by its table", async () => {
-    const spans = await ended(
-      Effect.void.pipe(
-        Effect.withSpan("postgres", {
-          kind: "client",
-          attributes: {
-            "db.system.name": "postgresql",
-            "db.query.text": `select "id" from "runs" where "id" = $1`,
-          },
-        }),
-        Effect.withSpan("drizzle.operation"),
-        Effect.withSpan("sealant.run.get"),
-      ),
-    );
-    expect(spans.map((span) => span.name)).toEqual(["SELECT runs", "sealant.run.get"]);
-    const [statement, handler] = spans;
-    expect(statement && Option.getOrUndefined(statement.parent)?.spanId).toBe(handler?.spanId);
-    expect(statement?.attributes.get("sentry.description")).toBe("SELECT runs");
-    expect(handler?.attributes.get("sentry.op")).toBe("sealant.run");
-  });
-
-  it("names a handled request by the route matched after its span started", async () => {
-    const spans = await ended(
+  it.effect(
+    "hangs a statement off the code that ran it, past Drizzle's wrapper, named by its table",
+    () =>
       Effect.gen(function* () {
-        yield* Effect.annotateCurrentSpan("http.route", "/v1/runs/:runId");
-        yield* Effect.annotateCurrentSpan("url.path", "/v1/runs/run_01JDCE5Q2Z");
-      }).pipe(
-        Effect.withSpan("GET", { kind: "server", attributes: { "http.request.method": "GET" } }),
-      ),
-    );
-    expect(spans.map((span) => span.name)).toEqual(["GET /v1/runs/:runId"]);
-    expect(spans[0]?.attributes.get("sealant.run_id")).toBe("run_01JDCE5Q2Z");
-  });
+        const spans = yield* ended(
+          Effect.void.pipe(
+            Effect.withSpan("postgres", {
+              kind: "client",
+              attributes: {
+                "db.system.name": "postgresql",
+                "db.query.text": `select "id" from "runs" where "id" = $1`,
+              },
+            }),
+            Effect.withSpan("drizzle.operation"),
+            Effect.withSpan("sealant.run.get"),
+          ),
+        );
+        expect(spans.map((span) => span.name)).toEqual(["SELECT runs", "sealant.run.get"]);
+        const [statement, handler] = spans;
+        expect(statement && Option.getOrUndefined(statement.parent)?.spanId).toBe(handler?.spanId);
+        expect(statement?.attributes.get("sentry.description")).toBe("SELECT runs");
+        expect(handler?.attributes.get("sentry.op")).toBe("sealant.run");
+      }),
+  );
 
-  it("exports a transaction and a parentless Drizzle wrapper under sealant's names", async () => {
-    const spans = await ended(
-      Effect.all([
-        Effect.void.pipe(
-          Effect.withSpan("sql.transaction", { attributes: { "db.system.name": "postgresql" } }),
+  it.effect("names a handled request by the route matched after its span started", () =>
+    Effect.gen(function* () {
+      const spans = yield* ended(
+        Effect.gen(function* () {
+          yield* Effect.annotateCurrentSpan("http.route", "/v1/runs/:runId");
+          yield* Effect.annotateCurrentSpan("url.path", "/v1/runs/run_01JDCE5Q2Z");
+        }).pipe(
+          Effect.withSpan("GET", { kind: "server", attributes: { "http.request.method": "GET" } }),
         ),
-        Effect.void.pipe(Effect.withSpan("drizzle.operation")),
-      ]),
-    );
-    expect(spans.map((span) => [span.name, span.attributes.get("sentry.description")])).toEqual([
-      ["sealant.db.transaction", "database transaction"],
-      ["sealant.db.query", "run database query"],
-    ]);
-  });
+      );
+      expect(spans.map((span) => span.name)).toEqual(["GET /v1/runs/:runId"]);
+      expect(spans[0]?.attributes.get("sealant.run_id")).toBe("run_01JDCE5Q2Z");
+    }),
+  );
 
-  it("starts no trace for Drizzle's client being made", async () => {
-    const spans = await ended(Effect.void.pipe(Effect.withSpan("PgDrizzle.make")));
-    expect(spans.map((span) => [span.name, span.sampled])).toEqual([["PgDrizzle.make", false]]);
-  });
+  it.effect("exports a transaction and a parentless Drizzle wrapper under sealant's names", () =>
+    Effect.gen(function* () {
+      const spans = yield* ended(
+        Effect.all([
+          Effect.void.pipe(
+            Effect.withSpan("sql.transaction", { attributes: { "db.system.name": "postgresql" } }),
+          ),
+          Effect.void.pipe(Effect.withSpan("drizzle.operation")),
+        ]),
+      );
+      expect(spans.map((span) => [span.name, span.attributes.get("sentry.description")])).toEqual([
+        ["sealant.db.transaction", "database transaction"],
+        ["sealant.db.query", "run database query"],
+      ]);
+    }),
+  );
 
-  it("puts the release and environment on every span", async () => {
-    const spans = await ended(
-      Effect.void.pipe(Effect.withSpan("sealant.run.get"), Effect.withSpan("GET")),
-      { release: "sealant-server@1.2.3", environment: "test" },
-    );
-    for (const span of spans) {
-      expect(span.attributes.get("sentry.release")).toBe("sealant-server@1.2.3");
-      expect(span.attributes.get("sentry.environment")).toBe("test");
-    }
-  });
+  it.effect("starts no trace for Drizzle's client being made", () =>
+    Effect.gen(function* () {
+      const spans = yield* ended(Effect.void.pipe(Effect.withSpan("PgDrizzle.make")));
+      expect(spans.map((span) => [span.name, span.sampled])).toEqual([["PgDrizzle.make", false]]);
+    }),
+  );
+
+  it.effect("puts the release and environment on every span", () =>
+    Effect.gen(function* () {
+      const spans = yield* ended(
+        Effect.void.pipe(Effect.withSpan("sealant.run.get"), Effect.withSpan("GET")),
+        { release: "sealant-server@1.2.3", environment: "test" },
+      );
+      for (const span of spans) {
+        expect(span.attributes.get("sentry.release")).toBe("sealant-server@1.2.3");
+        expect(span.attributes.get("sentry.environment")).toBe("test");
+      }
+    }),
+  );
 });

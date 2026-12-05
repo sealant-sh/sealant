@@ -10,6 +10,7 @@
  */
 import { randomUUID } from "node:crypto";
 
+import { describe, expect, it } from "@effect/vitest";
 import {
   runs,
   SealantDB,
@@ -21,7 +22,6 @@ import {
 } from "@sealant/db";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option } from "effect";
-import { describe, expect, it } from "vitest";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import * as TelemetryQueryLayer from "./query/layer.js";
@@ -123,28 +123,28 @@ const seedJournaled = Effect.gen(function* () {
 });
 
 describe.skipIf(DATABASE_URL === undefined)("a session's recorded output (Postgres)", () => {
-  it("numbers the session's non-empty output chunks the way its journal does", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const query = yield* TelemetryQuery;
-        const runId = yield* seed;
+  it.live("numbers the session's non-empty output chunks the way its journal does", () =>
+    Effect.gen(function* () {
+      const query = yield* TelemetryQuery;
+      const runId = yield* seed;
 
-        const all = yield* query.sessionOutput(runId, SESSION, {});
-        expect(all.map((chunk) => chunk.sequence)).toEqual([1n, 5n, 6n]);
-        expect(
-          (yield* query.sessionOutput(runId, SESSION, { fromSequence: 2n, limit: 1 })).map(
-            (chunk) => chunk.sequence,
-          ),
-        ).toEqual([5n]);
-        expect(yield* query.sessionOutputOrdinal(runId, SESSION, 5n)).toBe(1n);
-        expect(yield* query.sessionOutputOrdinal(runId, SESSION, 7n)).toBe(3n);
-        expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 2n)).toEqual(Option.some(6n));
-        expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 3n)).toEqual(Option.none());
-      }).pipe(Effect.scoped, Effect.provide(TestLayer())),
-    ));
+      const all = yield* query.sessionOutput(runId, SESSION, {});
+      expect(all.map((chunk) => chunk.sequence)).toEqual([1n, 5n, 6n]);
+      expect(
+        (yield* query.sessionOutput(runId, SESSION, { fromSequence: 2n, limit: 1 })).map(
+          (chunk) => chunk.sequence,
+        ),
+      ).toEqual([5n]);
+      expect(yield* query.sessionOutputOrdinal(runId, SESSION, 5n)).toBe(1n);
+      expect(yield* query.sessionOutputOrdinal(runId, SESSION, 7n)).toBe(3n);
+      expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 2n)).toEqual(Option.some(6n));
+      expect(yield* query.sessionOutputSequenceAt(runId, SESSION, 3n)).toEqual(Option.none());
+    }).pipe(Effect.scoped, Effect.provide(TestLayer())),
+  );
 
-  it("finds a journal record by the journal sequence it was recorded with, across a lost one", () =>
-    Effect.runPromise(
+  it.live(
+    "finds a journal record by the journal sequence it was recorded with, across a lost one",
+    () =>
       Effect.gen(function* () {
         const query = yield* TelemetryQuery;
         const runId = yield* seedJournaled;
@@ -160,32 +160,31 @@ describe.skipIf(DATABASE_URL === undefined)("a session's recorded output (Postgr
         expect(yield* query.sessionOutputOrdinal(runId, SESSION, 11n)).toBe(2n);
         expect(yield* query.sessionOutputOrdinal(runId, SESSION, 14n)).toBe(4n);
       }).pipe(Effect.scoped, Effect.provide(TestLayer())),
-    ));
+  );
 
-  it("says events are missing for a gap or a drop, not for withheld output", () =>
-    Effect.runPromise(
-      Effect.gen(function* () {
-        const db = yield* SealantDB;
-        const query = yield* TelemetryQuery;
-        const runId = yield* seed;
-        const lossSpan = (id: string, fields: Partial<typeof telemetryLossSpans.$inferInsert>) =>
-          db.insert(telemetryLossSpans).values({
-            id: `${runId}_${id}`,
-            runId,
-            runtimeId: "rt_1",
-            kind: "dropped_event",
-            detectedVia: "marker",
-            ...fields,
-          });
+  it.live("says events are missing for a gap or a drop, not for withheld output", () =>
+    Effect.gen(function* () {
+      const db = yield* SealantDB;
+      const query = yield* TelemetryQuery;
+      const runId = yield* seed;
+      const lossSpan = (id: string, fields: Partial<typeof telemetryLossSpans.$inferInsert>) =>
+        db.insert(telemetryLossSpans).values({
+          id: `${runId}_${id}`,
+          runId,
+          runtimeId: "rt_1",
+          kind: "dropped_event",
+          detectedVia: "marker",
+          ...fields,
+        });
 
-        expect(yield* query.hasMissingEvents(runId)).toBe(false);
-        // The output budget withheld content: every chunk keeps its row.
-        yield* lossSpan("budget", { reason: "run output budget reached", fromSequence: 6n });
-        yield* lossSpan("early_close", { kind: "early_close" });
-        expect(yield* query.hasMissingEvents(runId)).toBe(false);
+      expect(yield* query.hasMissingEvents(runId)).toBe(false);
+      // The output budget withheld content: every chunk keeps its row.
+      yield* lossSpan("budget", { reason: "run output budget reached", fromSequence: 6n });
+      yield* lossSpan("early_close", { kind: "early_close" });
+      expect(yield* query.hasMissingEvents(runId)).toBe(false);
 
-        yield* lossSpan("drop", { droppedCount: 3n });
-        expect(yield* query.hasMissingEvents(runId)).toBe(true);
-      }).pipe(Effect.scoped, Effect.provide(TestLayer())),
-    ));
+      yield* lossSpan("drop", { droppedCount: 3n });
+      expect(yield* query.hasMissingEvents(runId)).toBe(true);
+    }).pipe(Effect.scoped, Effect.provide(TestLayer())),
+  );
 });

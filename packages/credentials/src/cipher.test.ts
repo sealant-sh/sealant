@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 
+import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { sha256Hex } from "./cipher/digest.js";
 import * as CredentialCipherLayer from "./cipher/layer.js";
@@ -139,25 +139,25 @@ describe("CredentialCipher", () => {
 });
 
 describe("CredentialCipherLayer.layerUnconfigured", () => {
-  it("refuses to seal or open anything, as a configuration failure", async () => {
-    const [encrypted, decrypted] = await Effect.runPromise(
-      Effect.gen(function* () {
+  it.effect("refuses to seal or open anything, as a configuration failure", () =>
+    Effect.gen(function* () {
+      const [encrypted, decrypted] = yield* Effect.gen(function* () {
         const cipher = yield* CredentialCipher;
         return yield* Effect.all([
           Effect.flip(cipher.encrypt("payload")),
           Effect.flip(cipher.decrypt("v1.k1.a.b.c")),
         ]);
-      }).pipe(Effect.provide(CredentialCipherLayer.layerUnconfigured)),
-    );
+      }).pipe(Effect.provide(CredentialCipherLayer.layerUnconfigured));
 
-    for (const error of [encrypted, decrypted]) {
-      expect(error).toBeInstanceOf(CredentialCipherError);
-      expect(error).toMatchObject({
-        operation: "configure",
-        message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
-      });
-    }
-  });
+      for (const error of [encrypted, decrypted]) {
+        expect(error).toBeInstanceOf(CredentialCipherError);
+        expect(error).toMatchObject({
+          operation: "configure",
+          message: expect.stringContaining("SEALANT_CREDENTIALS_KEY"),
+        });
+      }
+    }),
+  );
 });
 
 describe("sha256Hex", () => {

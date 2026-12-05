@@ -2,9 +2,9 @@
  * Unit tests for the workspace-SSH surface — the setup-state → gateway-info mapping, the ssh-key
  * mapping, and the ops' call shapes — driven against a stub contract client (no live API).
  */
+import { describe, expect, it } from "@effect/vitest";
 import type { SetupStateResponse, SshKeySummary } from "@sealant/api-contracts";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
 
 import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client/service.js";
 import {
@@ -70,40 +70,44 @@ const makeStub = (): { client: ControlPlaneClient; calls: StubCalls } => {
 };
 
 const run = <A, E>(client: ControlPlaneClient, effect: Effect.Effect<A, E, SealantApiClient>) =>
-  Effect.runPromise(Effect.provideService(effect, SealantApiClient, client));
+  Effect.provideService(effect, SealantApiClient, client);
 
 describe("workspace-ssh ops", () => {
-  it("reads setup state and maps the gateway coordinates", async () => {
-    const { client, calls } = makeStub();
-    const wire = await run(client, getSetupStateOp());
-    expect(calls.getSetupState).toBe(1);
-    expect(mapWorkspaceSshInfo(wire)).toEqual({
-      host: "10.0.0.214",
-      port: 2222,
-      usernamePrefix: "ws",
-    });
-  });
+  it.effect("reads setup state and maps the gateway coordinates", () =>
+    Effect.gen(function* () {
+      const { client, calls } = makeStub();
+      const wire = yield* run(client, getSetupStateOp());
+      expect(calls.getSetupState).toBe(1);
+      expect(mapWorkspaceSshInfo(wire)).toEqual({
+        host: "10.0.0.214",
+        port: 2222,
+        usernamePrefix: "ws",
+      });
+    }),
+  );
 
   it("maps a missing gateway to null", () => {
     expect(mapWorkspaceSshInfo({ needsSetup: true, sshGateway: null })).toBeNull();
   });
 
-  it("sends ssh-key requests with the owner threaded where each endpoint expects it", async () => {
-    const { client, calls } = makeStub();
-    await run(
-      client,
-      createSshKeyOp({ ownerUserId: "usr_local", publicKey: "ssh-ed25519 AAAA mac" }),
-    );
-    await run(client, listSshKeysOp("usr_local"));
-    await run(client, archiveSshKeyOp("sshk_1", "usr_local"));
-    expect(calls.createSshKey).toEqual([
-      { payload: { ownerUserId: "usr_local", publicKey: "ssh-ed25519 AAAA mac" } },
-    ]);
-    expect(calls.listSshKeys).toEqual([{ query: { ownerUserId: "usr_local" } }]);
-    expect(calls.archiveSshKey).toEqual([
-      { params: { sshKeyId: "sshk_1" }, query: { ownerUserId: "usr_local" } },
-    ]);
-  });
+  it.effect("sends ssh-key requests with the owner threaded where each endpoint expects it", () =>
+    Effect.gen(function* () {
+      const { client, calls } = makeStub();
+      yield* run(
+        client,
+        createSshKeyOp({ ownerUserId: "usr_local", publicKey: "ssh-ed25519 AAAA mac" }),
+      );
+      yield* run(client, listSshKeysOp("usr_local"));
+      yield* run(client, archiveSshKeyOp("sshk_1", "usr_local"));
+      expect(calls.createSshKey).toEqual([
+        { payload: { ownerUserId: "usr_local", publicKey: "ssh-ed25519 AAAA mac" } },
+      ]);
+      expect(calls.listSshKeys).toEqual([{ query: { ownerUserId: "usr_local" } }]);
+      expect(calls.archiveSshKey).toEqual([
+        { params: { sshKeyId: "sshk_1" }, query: { ownerUserId: "usr_local" } },
+      ]);
+    }),
+  );
 
   it("maps the wire key without inventing fields", () => {
     expect(mapSshKey(KEY)).toEqual({
