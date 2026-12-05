@@ -1,8 +1,8 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Config, ConfigProvider, Effect, Exit, Layer } from "effect";
+import { ConfigProvider, Effect, Exit, Layer, Runtime } from "effect";
 
 import * as ApiEnvLayer from "./layer.js";
-import { ApiEnv } from "./service.js";
+import { ApiConfigError, ApiEnv } from "./service.js";
 
 const readWith = (env: Record<string, string>) =>
   Effect.exit(
@@ -47,24 +47,27 @@ describe("the API's settings", () => {
     }),
   );
 
-  it.effect("fail the build with a typed ConfigError naming a refused setting", () =>
-    Effect.gen(function* () {
-      for (const env of [
-        { PORT: "not-a-port" },
-        { SEALANT_CREDENTIALS_KEY: "too-short" },
-        { REGISTRY_BASE_URL: "http://registry.example:5000" },
-      ]) {
-        const read = yield* readWith(env);
-        expect(Exit.isFailure(read)).toBe(true);
-        const reason = Exit.isFailure(read) ? read.cause.reasons[0] : undefined;
-        const failure = reason !== undefined && "error" in reason ? reason.error : undefined;
-        expect(failure).toBeInstanceOf(Config.ConfigError);
-        expect(String(failure)).toContain(
-          Object.keys(env)[0] === "REGISTRY_BASE_URL"
-            ? "REGISTRY_PUSH_REGISTRY"
-            : Object.keys(env)[0],
-        );
-      }
-    }),
+  it.effect(
+    "fail the build with a typed ApiConfigError naming a refused setting, which exits 78",
+    () =>
+      Effect.gen(function* () {
+        for (const env of [
+          { PORT: "not-a-port" },
+          { SEALANT_CREDENTIALS_KEY: "too-short" },
+          { REGISTRY_BASE_URL: "http://registry.example:5000" },
+        ]) {
+          const read = yield* readWith(env);
+          expect(Exit.isFailure(read)).toBe(true);
+          const reason = Exit.isFailure(read) ? read.cause.reasons[0] : undefined;
+          const failure = reason !== undefined && "error" in reason ? reason.error : undefined;
+          expect(failure).toBeInstanceOf(ApiConfigError);
+          expect(Runtime.getErrorExitCode(failure)).toBe(78);
+          expect(String(failure)).toContain(
+            Object.keys(env)[0] === "REGISTRY_BASE_URL"
+              ? "REGISTRY_PUSH_REGISTRY"
+              : Object.keys(env)[0],
+          );
+        }
+      }),
   );
 });

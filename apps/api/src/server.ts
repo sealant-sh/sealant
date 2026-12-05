@@ -61,7 +61,7 @@ import {
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as ApiEnvLayer from "./config/layer.js";
-import { ApiEnv } from "./config/service.js";
+import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
 import { InferenceEngineLive } from "./routes/inference/claude-engine.js";
@@ -450,7 +450,7 @@ export class ApiStartupError extends Schema.TaggedError<ApiStartupError>()("ApiS
  * outside the development exception, `resolveAuthPosture`). Read from the API's settings, so a
  * test gives its own `ConfigProvider`.
  */
-export const StartupChecksLayer: Layer.Layer<never, ApiStartupError | Config.ConfigError> =
+export const StartupChecksLayer: Layer.Layer<never, ApiStartupError | ApiConfigError> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const env = yield* ApiEnv;
@@ -532,6 +532,7 @@ const StartupLogLayer = Layer.effectDiscard(
 // the startup layers (which read sealed credentials) are beneath it.
 /** Why the API did not start; each is reported once and exits the process non-zero. */
 export type ServerStartupError =
+  | ApiConfigError
   | ApiStartupError
   | Config.ConfigError
   | CredentialCipherError
@@ -547,7 +548,7 @@ export type ServerStartupError =
  */
 export const ServedAppLayer: Layer.Layer<
   never,
-  Config.ConfigError | CredentialCipherError | SqlError,
+  ApiConfigError | Config.ConfigError | CredentialCipherError | SqlError,
   | HttpServer.HttpServer
   | HttpPlatform.HttpPlatform
   | Etag.Generator

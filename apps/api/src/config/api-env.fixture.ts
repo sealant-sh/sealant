@@ -1,14 +1,14 @@
-import { type Config, ConfigProvider, Layer } from "effect";
+import { ConfigProvider, Layer } from "effect";
 
 import * as ServiceAuthLayer from "../services/service-auth/layer.js";
 import type { ServiceAuth } from "../services/service-auth/service.js";
 import * as ApiEnvLayer from "./layer.js";
-import type { ApiEnv } from "./service.js";
+import type { ApiConfigError, ApiEnv } from "./service.js";
 
 /** The API's settings read from `env` alone, as a test gives them: `process.env` is never read. */
 export const apiEnvFrom = (
   env: Readonly<Record<string, string>> = {},
-): Layer.Layer<ApiEnv, Config.ConfigError> =>
+): Layer.Layer<ApiEnv, ApiConfigError> =>
   ApiEnvLayer.layer.pipe(
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { ...env } }))),
   );
