@@ -4,7 +4,7 @@
  * Other providers refuse these operations by runtime name.
  */
 import { CredentialCipher } from "@sealant/credentials";
-import { ResourceInstanceRepo, ResourceNetworkRepo } from "@sealant/db";
+import { ResourceNetworkRepo } from "@sealant/db";
 import {
   DockerResourceRuntime,
   KubernetesCallerRuntime,
