@@ -75,7 +75,16 @@ import {
   type ObservedCapture,
 } from "../runtime/executor-preservation.js";
 import { isRemovalPending, isRemovalRefusal } from "../runtime/runtime-adapter.js";
-import { SealantControlError, SealantRuntime, TransportError, type CaptureFlushReport, type CaptureFlushRequest, type SealantError, type SealantSession, type SealantTarget } from "../sealantd/runtime/service.js";
+import {
+  SealantControlError,
+  SealantRuntime,
+  TransportError,
+  type CaptureFlushReport,
+  type CaptureFlushRequest,
+  type SealantError,
+  type SealantSession,
+  type SealantTarget,
+} from "../sealantd/runtime/service.js";
 
 export interface CaptureDrainSettings {
   /** How often `capture.status` is polled while the queue drains. */

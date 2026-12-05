@@ -22,7 +22,11 @@ import {
   type CreateWorkspaceRequest,
   type NetworkPolicy,
 } from "@sealant/api-contracts";
-import { CredentialCipher, type CredentialCipherService, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  CredentialCipher,
+  type CredentialCipherService,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
 import {
   BoatAccountRepo,
   ConnectedAccountRepo,
@@ -94,7 +98,11 @@ const SECRET_VALUE = "Bearer vercel-real-secret";
 const cipher: CredentialCipherService = Effect.runSync(
   Effect.gen(function* () {
     return yield* CredentialCipher;
-  }).pipe(Effect.provide(CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 9).toString("base64") }))),
+  }).pipe(
+    Effect.provide(
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 9).toString("base64") }),
+    ),
+  ),
 );
 
 const vercelSecret = (secretId = "sec_vercel"): BrokeredSecret => ({

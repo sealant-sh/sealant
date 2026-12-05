@@ -1,7 +1,12 @@
 import { runs, SealantDB, type TSealantDB } from "@sealant/db";
 import { eq, inArray } from "drizzle-orm";
 import { Effect, Layer } from "effect";
-import { ExecutionRunLookupError, ExecutionRunResolver, type ExecutionRunResolverService } from "./service.js";
+
+import {
+  ExecutionRunLookupError,
+  ExecutionRunResolver,
+  type ExecutionRunResolverService,
+} from "./service.js";
 
 export const makeExecutionRunResolver = (db: TSealantDB): ExecutionRunResolverService => ({
   resolve: (input) =>
@@ -38,9 +43,14 @@ export const makeExecutionRunResolver = (db: TSealantDB): ExecutionRunResolverSe
     ),
 });
 
-export const make: Effect.Effect<ExecutionRunResolver["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<ExecutionRunResolver["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
     return makeExecutionRunResolver(db);
-  });
+  },
+);
 
-export const layer: Layer.Layer<ExecutionRunResolver, never, SealantDB> = Layer.effect(ExecutionRunResolver, make);
+export const layer: Layer.Layer<ExecutionRunResolver, never, SealantDB> = Layer.effect(
+  ExecutionRunResolver,
+  make,
+);

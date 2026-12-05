@@ -1,15 +1,39 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { BoatRunRepo, BoatTunnelRepo, BoatTunnelStoreError, WorkspaceRuntimeInstanceRepo, type SealantDB, BoatRunRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, BoatRunLaunchRepo, BoatRunDeletionRepo, NativePublicationConsumerRepoLayer, NativePublicationConsumerRepo, WorkspaceRuntimeInstanceRepoLayer, BoatTunnelRepoLayer } from "@sealant/db";
+
+import {
+  BoatRunRepo,
+  BoatTunnelRepo,
+  BoatTunnelStoreError,
+  WorkspaceRuntimeInstanceRepo,
+  type SealantDB,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
+  BoatTunnelRepoLayer,
+} from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
 import { Clock, Effect, Exit, Layer, Ref, Result } from "effect";
+
 import { BoatResourcesHost } from "../../../worker/boat-resources/service.js";
 import type { BoatDeletion } from "../api.js";
 import { boatDeletionIdSchema, boatSandboxIdSchema, type BoatResult } from "../config.js";
 import type { BoatAllocationProvider } from "../provider.js";
 import * as BoatVmPresenceLayer from "../vm/presence/layer.js";
 import { BoatVmPresence } from "../vm/presence/service.js";
-import { BOAT_REMOVAL_CLAIM_MS, BOAT_REMOVAL_FREEZE, BoatRemoval, BoatRemovalError, type BoatRemovalOptions, BoatRemovalProvider } from "./service.js";
+import {
+  BOAT_REMOVAL_CLAIM_MS,
+  BOAT_REMOVAL_FREEZE,
+  BoatRemoval,
+  BoatRemovalError,
+  type BoatRemovalOptions,
+  BoatRemovalProvider,
+} from "./service.js";
 
 /**
  * How far Boat's deletion is. `absent`: Boat no longer has the VM, by a committed absence (its own
@@ -406,7 +430,16 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
           // The request ended without Boat's answer: the next call may ask again at once, after
           // reading the exact owned VM from Boat. A claim that could not be given up lapses.
           // On any end without an answer, a defect or an interruption too.
-          Effect.onError(() => deletions.lapseDeletionClaim(claimed).pipe(Effect.ignore)),
+          Effect.onError(() =>
+            deletions
+              .lapseDeletionClaim(claimed)
+              .pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "A deletion claim was not given up; it lapses on its own",
+                }),
+              ),
+          ),
           Effect.flatMap((operation) => follow(claimed, operation, progress)),
           orAbsent(claimed),
         );

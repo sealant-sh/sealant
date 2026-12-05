@@ -1,5 +1,14 @@
 import { Context, Effect, Schema } from "effect";
-import { type Profile, type ProfileEnvVar, type ProfileRevision, type ProfileSecretBinding, type ProfileSshKeyBinding, type ProfileSshSetting, type ProfileStatus } from "../../schema.js";
+
+import {
+  type Profile,
+  type ProfileEnvVar,
+  type ProfileRevision,
+  type ProfileSecretBinding,
+  type ProfileSshKeyBinding,
+  type ProfileSshSetting,
+  type ProfileStatus,
+} from "../../schema.js";
 
 export interface CreateProfileInput {
   readonly id: string;

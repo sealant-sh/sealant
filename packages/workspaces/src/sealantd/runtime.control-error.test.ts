@@ -4,8 +4,8 @@ import { create, encodeFrame, encodeServer, ServerMessageSchema } from "@sealant
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantControlError, SealantRuntime, SealantTransport } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantControlError, SealantRuntime, SealantTransport } from "./runtime/service.js";
 
 /** A daemon that answers the client's first request with a control error. */
 const daemonRefusing = (error: { readonly code: number; readonly message: string }) =>

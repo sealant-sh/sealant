@@ -10,14 +10,22 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { runs, SealantDB, telemetryLossSpans, telemetryScrollback, user, workspaces, SealantDBLayer } from "@sealant/db";
+import {
+  runs,
+  SealantDB,
+  telemetryLossSpans,
+  telemetryScrollback,
+  user,
+  workspaces,
+  SealantDBLayer,
+} from "@sealant/db";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
-import { TelemetryQuery } from "./query/service.js";
 import * as TelemetryQueryLayer from "./query/layer.js";
+import { TelemetryQuery } from "./query/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

@@ -9,9 +9,9 @@
 import { Effect, Option, Schema, type Tracer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { createJobQueueService } from "./layer.js";
 import { closeJobQueueSingleton, getJobQueueSingleton } from "../singleton.js";
 import { defineJobQueue } from "../topology.js";
+import { createJobQueueService } from "./layer.js";
 
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
 const decodeIdMessage = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.String }));

@@ -19,8 +19,8 @@ import {
   isImagePresent,
   type BootedSealantd,
 } from "./boot.js";
-import { SealantRuntime, type SealantTarget } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantRuntime, type SealantTarget } from "./runtime/service.js";
 
 const imageAvailable = await isImagePresent();
 assertImageRequirement(imageAvailable, process.env["SEALANT_E2E_REQUIRE_IMAGE"] === "1");

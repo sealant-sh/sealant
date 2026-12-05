@@ -3,7 +3,36 @@
  * root's one `SealantDB`. The handlers and sweeps yield what they use; the root provides this
  * layer once, so the worker holds one instance of each and one Postgres pool.
  */
-import { type SealantDB, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, WorkspaceBuildJobRepoLayer, WorkspaceBuildJobStateRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, CredentialPlacementRepoLayer, DatabaseTransactionLayer, GitHubInstallationRepoLayer, GitHubInstallationRepositoryCacheRepoLayer, ResourceDomainRepoLayer, RunExecDispatchRepoLayer, RunRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceCredentialHomeRepoLayer, WorkspaceEgressRepoLayer, WorkspaceRepoLayer, WorkspaceSessionRepoLayer } from "@sealant/db";
+import {
+  type SealantDB,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  CredentialPlacementRepoLayer,
+  DatabaseTransactionLayer,
+  GitHubInstallationRepoLayer,
+  GitHubInstallationRepositoryCacheRepoLayer,
+  ResourceDomainRepoLayer,
+  RunExecDispatchRepoLayer,
+  RunRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  WorkspaceCredentialHomeRepoLayer,
+  WorkspaceEgressRepoLayer,
+  WorkspaceRepoLayer,
+  WorkspaceSessionRepoLayer,
+} from "@sealant/db";
 import { ArtifactStoreLayer, TelemetrySinkLayer } from "@sealant/telemetry";
 import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { type Config, Layer } from "effect";

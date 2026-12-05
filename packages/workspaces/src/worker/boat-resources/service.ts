@@ -1,10 +1,14 @@
 import { type ResourceWorkspaceLink } from "@sealant/db";
 import { type BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect } from "effect";
+
 import { type BoatTunnel, type BoatTunnelEndpoint } from "../../resources/boat-tunnel.js";
 import type { ResourceSubnets } from "../../resources/docker-resource-runtime.js";
 import { type BoatGuestNetworkReceipt } from "../../runtime/boat/execution/shared.js";
-import { boatLaunchSummary, type BoatLaunchDiagnostic } from "../../runtime/boat/launch-diagnostics.js";
+import {
+  boatLaunchSummary,
+  type BoatLaunchDiagnostic,
+} from "../../runtime/boat/launch-diagnostics.js";
 
 /** Safe per-entry failures retain every reservation; they never carry transport or key data. */
 export class BoatResourcesError extends Error {

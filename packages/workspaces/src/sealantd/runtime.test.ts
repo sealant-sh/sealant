@@ -36,8 +36,18 @@ import { Cause, Effect, Exit, Layer, Option, Stream } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { captureFlushReportFromWire, snapFailureSummary, captureReplanReportFromWire, SealantControlError, SealantRuntime, SealantTransport, TransportError, type SealantSessionOutput, type SealantTransportService } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import {
+  captureFlushReportFromWire,
+  snapFailureSummary,
+  captureReplanReportFromWire,
+  SealantControlError,
+  SealantRuntime,
+  SealantTransport,
+  TransportError,
+  type SealantSessionOutput,
+  type SealantTransportService,
+} from "./runtime/service.js";
 import { DaemonSessionId, DaemonSignals, daemonSignalFromPosix } from "./signals.js";
 
 /**
@@ -615,7 +625,9 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
         }),
       ).pipe(
         Effect.provide(
-          SealantRuntimeLayer.layerNoDeps.pipe(Layer.provide(Layer.succeed(SealantTransport, sharedDaemon))),
+          SealantRuntimeLayer.layerNoDeps.pipe(
+            Layer.provide(Layer.succeed(SealantTransport, sharedDaemon)),
+          ),
         ),
       ),
     );

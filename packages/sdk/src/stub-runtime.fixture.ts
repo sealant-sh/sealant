@@ -7,15 +7,17 @@
  */
 import { Cause, Clock, Effect, Exit, Layer, type Stream } from "effect";
 
-import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client/service.js";
 import * as SealantApiClientLayer from "./effect/api-client/layer.js";
+import { type ControlPlaneClient, SealantApiClient } from "./effect/api-client/service.js";
 import { layerPolling } from "./effect/events/layer.js";
 import { iterateOn, type SdkRuntime, type SdkServices } from "./effect/runtime.js";
 import { WebSocketConstructorLayer } from "./effect/websocket.js";
 import { resolveInternalConfig } from "./internal/config.js";
 import { toSealantError } from "./internal/map-error.js";
 
-const config = SealantApiClientLayer.sealantConfigFrom(resolveInternalConfig({ baseUrl: "http://stub.invalid" }));
+const config = SealantApiClientLayer.sealantConfigFrom(
+  resolveInternalConfig({ baseUrl: "http://stub.invalid" }),
+);
 
 /** Effect's default clock reads `process.hrtime` captured at import, which fake timers never move. */
 const monotonicTimeNanosUnsafe = () => BigInt(Math.round(performance.now() * 1_000_000));

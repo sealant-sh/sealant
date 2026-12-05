@@ -3,14 +3,53 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { Duplex } from "node:stream";
-import { openForwardConnection, SealantClient, SealantError as SdkSealantError, type Channel, type RequestOptions } from "@sealant/runtime-client";
+
+import {
+  openForwardConnection,
+  SealantClient,
+  SealantError as SdkSealantError,
+  type Channel,
+  type RequestOptions,
+} from "@sealant/runtime-client";
 import { effectTraceContext } from "@sealant/runtime-client/effect";
-import { CaptureFlushKind as WireCaptureFlushKind, ControlErrorCode as WireControlErrorCode, SessionMode as WireSessionMode, SessionState as WireSessionState, type CommandResult } from "@sealant/runtime-protocol";
+import {
+  CaptureFlushKind as WireCaptureFlushKind,
+  ControlErrorCode as WireControlErrorCode,
+  SessionMode as WireSessionMode,
+  SessionState as WireSessionState,
+  type CommandResult,
+} from "@sealant/runtime-protocol";
 import { Effect, Layer, Option, Schema, Stream } from "effect";
 import { WebSocket, createWebSocketStream } from "ws";
+
 import { countedEvents } from "../counted-events.js";
 import { journalRecords } from "../journal-records.js";
-import { captureFlushReportFromWire, type CaptureFlushRequest, captureReplanReportFromWire, type SealantAttachedProcess, SealantControlError, SEALANTD_OUTPUT_WINDOW_BYTES, type SealantDotfilesApplied, type SealantError, SealantForwardBindingUnsupported, type SealantForwardBound, type SealantOperation, SealantRuntime, type SealantRuntimeService, type SealantSession, type SealantSessionMode, type SealantSessionOutput, SealantSessionOutputCut, type SealantSessionOutputWindow, type SealantTarget, SealantTransport, type SealantTransportService, SealantUnexpectedError, TransportError, type WebSocketConnectMaterial } from "./service.js";
+import {
+  captureFlushReportFromWire,
+  type CaptureFlushRequest,
+  captureReplanReportFromWire,
+  type SealantAttachedProcess,
+  SealantControlError,
+  SEALANTD_OUTPUT_WINDOW_BYTES,
+  type SealantDotfilesApplied,
+  type SealantError,
+  SealantForwardBindingUnsupported,
+  type SealantForwardBound,
+  type SealantOperation,
+  SealantRuntime,
+  type SealantRuntimeService,
+  type SealantSession,
+  type SealantSessionMode,
+  type SealantSessionOutput,
+  SealantSessionOutputCut,
+  type SealantSessionOutputWindow,
+  type SealantTarget,
+  SealantTransport,
+  type SealantTransportService,
+  SealantUnexpectedError,
+  TransportError,
+  type WebSocketConnectMaterial,
+} from "./service.js";
 
 /** The request as the wire's `CaptureFlushArgs`: kind, and deadline and grace when given. */
 const captureFlushArgs = (request: CaptureFlushRequest | undefined) => ({
@@ -418,7 +457,10 @@ const controlTransport: SealantTransportService = {
  * Live control transport: persisted host Unix sockets, docker-exec fallback, and sealantd's
  * secure WebSocket frontend. One layer for every runtime adapter.
  */
-export const layerControlTransport: Layer.Layer<SealantTransport, never, never> = Layer.succeed(SealantTransport, controlTransport);
+export const layerControlTransport: Layer.Layer<SealantTransport, never, never> = Layer.succeed(
+  SealantTransport,
+  controlTransport,
+);
 
 const toWireSessionMode = (mode: SealantSessionMode | undefined): WireSessionMode =>
   mode === "pipe" ? WireSessionMode.PIPE : WireSessionMode.PTY;
@@ -946,13 +988,18 @@ const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeS
  * Live `SealantRuntime` layer. Requires a `SealantTransport` in context (e.g.
  * `layerControlTransport`); the transport is resolved once here, so tests can bring their own.
  */
-export const make: Effect.Effect<SealantRuntime["Service"], never, SealantTransport> = Effect.gen(function* () {
+export const make: Effect.Effect<SealantRuntime["Service"], never, SealantTransport> = Effect.gen(
+  function* () {
     const transport = yield* SealantTransport;
 
     return makeSealantRuntime(transport);
-  });
+  },
+);
 
-export const layerNoDeps: Layer.Layer<SealantRuntime, never, SealantTransport> = Layer.effect(SealantRuntime, make);
+export const layerNoDeps: Layer.Layer<SealantRuntime, never, SealantTransport> = Layer.effect(
+  SealantRuntime,
+  make,
+);
 
 /** The runtime service wired to the live control transport, which stays hidden behind it. */
 export const layer: Layer.Layer<SealantRuntime> = layerNoDeps.pipe(

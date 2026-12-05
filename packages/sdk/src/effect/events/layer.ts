@@ -16,9 +16,9 @@ import type { HttpClient } from "effect/http";
 import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import type { SealantStreamRefusedError } from "../errors.js";
+import * as SseClientLayer from "../http/layer.js";
 import { SseClient } from "../http/service.js";
 import { SealantEvents, type EventFilter, type WakeOptions, type Wakeups } from "./service.js";
-import * as SseClientLayer from "../http/layer.js";
 
 /** The first reconnect waits this long; each cut in a row doubles it, up to the cap. */
 const RECONNECT_FIRST = Duration.millis(250);

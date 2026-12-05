@@ -1,7 +1,29 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipherLayer } from "@sealant/credentials";
-import { BoatRunRepo, SealantDB, schema, user, workspaceAttempts, type DB, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, NativePublicationRepoLayer, NativePublicationConsumerRepoLayer, NativePublicationRetentionRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  BoatRunRepo,
+  SealantDB,
+  schema,
+  user,
+  workspaceAttempts,
+  type DB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer, Logger } from "effect";
@@ -11,8 +33,12 @@ import { describe, expect, it } from "vitest";
 import { BoatResourcesHost } from "../../worker/boat-resources/service.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
-import { BOAT_KEPT_REPORT_MS, BoatConvergence, boatConvergenceObligations } from "./convergence/service.js";
 import * as BoatConvergenceLayer from "./convergence/layer.js";
+import {
+  BOAT_KEPT_REPORT_MS,
+  BoatConvergence,
+  boatConvergenceObligations,
+} from "./convergence/service.js";
 import { boatKeptReports } from "./kept-report.js";
 import { BoatAllocationProvider } from "./provider.js";
 import { BoatRemoval } from "./removal/service.js";

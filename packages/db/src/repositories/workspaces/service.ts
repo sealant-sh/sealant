@@ -1,5 +1,11 @@
 import { Context, Effect, Schema } from "effect";
-import { type Workspace, type WorkspaceRunLink, type WorkspaceRunLinkRelation, type WorkspaceStatus } from "../../schema.js";
+
+import {
+  type Workspace,
+  type WorkspaceRunLink,
+  type WorkspaceRunLinkRelation,
+  type WorkspaceStatus,
+} from "../../schema.js";
 
 export interface CreateWorkspaceInput {
   readonly id: string;

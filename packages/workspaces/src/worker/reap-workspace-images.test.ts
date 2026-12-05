@@ -1,4 +1,15 @@
-import { type DB, type PublishedWorkspaceImage, SealantDB, type WorkspaceBuildJobRepo, type WorkspaceRepo, type WorkspaceRuntimeInstanceRepo, type WorkspaceBuildJob, WorkspaceBuildJobRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  type PublishedWorkspaceImage,
+  SealantDB,
+  type WorkspaceBuildJobRepo,
+  type WorkspaceRepo,
+  type WorkspaceRuntimeInstanceRepo,
+  type WorkspaceBuildJob,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRepoLayer,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";

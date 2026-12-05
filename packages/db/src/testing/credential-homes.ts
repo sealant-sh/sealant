@@ -10,7 +10,10 @@ import {
   type PlacementAccount,
 } from "../credential-placements.js";
 import type { WorkspaceCredentialHomeRepoService } from "../repositories/workspace-credential-homes/service.js";
-import type { CredentialPlacementHome, CredentialPlacementRepoService } from "../repositories/workspace-credential-placements/service.js";
+import type {
+  CredentialPlacementHome,
+  CredentialPlacementRepoService,
+} from "../repositories/workspace-credential-placements/service.js";
 import type { ConnectedAccount } from "../schema/control-plane.js";
 import type {
   WorkspaceCredentialHome,

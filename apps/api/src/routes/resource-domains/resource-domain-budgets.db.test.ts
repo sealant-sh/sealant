@@ -5,7 +5,14 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { type DB, type ResourceDomainBudget, ResourceDomainRepo, schema, SealantDB, ResourceDomainRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  type ResourceDomainBudget,
+  ResourceDomainRepo,
+  schema,
+  SealantDB,
+  ResourceDomainRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Deferred, Effect, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -31,7 +38,10 @@ describe.skipIf(DATABASE_URL === undefined)("resource domain budgets (Postgres)"
 
   const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(ResourceDomainRepoLayer.layer), Effect.provideService(SealantDB, db)),
+      effect.pipe(
+        Effect.provide(ResourceDomainRepoLayer.layer),
+        Effect.provideService(SealantDB, db),
+      ),
     );
   const domain = async (budget?: ResourceDomainBudget) =>
     (

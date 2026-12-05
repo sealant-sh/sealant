@@ -1,8 +1,16 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { workspaceCreateReservations } from "../../schema.js";
-import { operationSchema, type WorkspaceCreateReservationKey, WorkspaceCreateReservationRepo, type WorkspaceCreateReservationRepoError, type WorkspaceCreateReservationRepoService, WorkspaceCreateReservationRepoUnexpectedError } from "./service.js";
+import {
+  operationSchema,
+  type WorkspaceCreateReservationKey,
+  WorkspaceCreateReservationRepo,
+  type WorkspaceCreateReservationRepoError,
+  type WorkspaceCreateReservationRepoService,
+  WorkspaceCreateReservationRepoUnexpectedError,
+} from "./service.js";
 
 const withRepoError = <A, E>(
   operation: typeof operationSchema.Type,
@@ -26,7 +34,8 @@ const keyMatches = (input: WorkspaceCreateReservationKey) =>
     eq(workspaceCreateReservations.idempotencyKey, input.idempotencyKey),
   );
 
-export const make: Effect.Effect<WorkspaceCreateReservationRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<WorkspaceCreateReservationRepo["Service"], never, SealantDB> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
 
     const read = (input: WorkspaceCreateReservationKey) =>
@@ -109,4 +118,7 @@ export const make: Effect.Effect<WorkspaceCreateReservationRepo["Service"], neve
     } satisfies WorkspaceCreateReservationRepoService;
   });
 
-export const layer: Layer.Layer<WorkspaceCreateReservationRepo, never, SealantDB> = Layer.effect(WorkspaceCreateReservationRepo, make);
+export const layer: Layer.Layer<WorkspaceCreateReservationRepo, never, SealantDB> = Layer.effect(
+  WorkspaceCreateReservationRepo,
+  make,
+);

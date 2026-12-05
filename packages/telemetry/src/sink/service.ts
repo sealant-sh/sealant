@@ -1,5 +1,6 @@
 import { type TelemetryEvent } from "@sealant/db";
 import { Context, Effect, Stream } from "effect";
+
 import { type TelemetrySinkError } from "../errors.js";
 import type { LossSpanInput, NormalizedEvent } from "../types.js";
 

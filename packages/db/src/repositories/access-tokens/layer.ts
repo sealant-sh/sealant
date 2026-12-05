@@ -1,8 +1,16 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { accessTokens, type NewAccessToken } from "../../schema.js";
-import { AccessTokenRepo, type AccessTokenRepoError, AccessTokenRepoInvariantError, accessTokenRepoOperationSchema, type AccessTokenRepoService, AccessTokenRepoUnexpectedError } from "./service.js";
+import {
+  AccessTokenRepo,
+  type AccessTokenRepoError,
+  AccessTokenRepoInvariantError,
+  accessTokenRepoOperationSchema,
+  type AccessTokenRepoService,
+  AccessTokenRepoUnexpectedError,
+} from "./service.js";
 
 type AccessTokenRepoOperation = typeof accessTokenRepoOperationSchema.Type;
 
@@ -27,7 +35,8 @@ const withRepoError = <A, E>(
   );
 };
 
-export const make: Effect.Effect<AccessTokenRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<AccessTokenRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     return {
@@ -112,6 +121,10 @@ export const make: Effect.Effect<AccessTokenRepo["Service"], never, SealantDB> =
           }),
         ),
     } satisfies AccessTokenRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<AccessTokenRepo, never, SealantDB> = Layer.effect(AccessTokenRepo, make);
+export const layer: Layer.Layer<AccessTokenRepo, never, SealantDB> = Layer.effect(
+  AccessTokenRepo,
+  make,
+);

@@ -1,4 +1,5 @@
 import { Effect, Layer } from "effect";
+
 import { consumeJobQueueJson } from "../consumer.js";
 import { publishJobQueueJson } from "../publisher.js";
 import { closeJobQueueSingleton, getJobQueueSingleton } from "../singleton.js";
@@ -27,8 +28,7 @@ export const layer: Layer.Layer<JobQueueServiceTag, never, JobQueueConnectionCon
 /** `layer` over one database URL the caller already holds. */
 export const layerFromUrl: (databaseUrl: string) => Layer.Layer<JobQueueServiceTag> = (
   databaseUrl,
-) =>
-  layer.pipe(Layer.provide(Layer.succeed(JobQueueConnectionConfig, { databaseUrl })));
+) => layer.pipe(Layer.provide(Layer.succeed(JobQueueConnectionConfig, { databaseUrl })));
 
 /**
  * Materializes a synchronous service handle for imperative call sites.

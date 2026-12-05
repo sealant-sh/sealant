@@ -11,7 +11,12 @@ import { Effect, Exit, Fiber, Layer, Logger } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { removalPending, removalRefused } from "../runtime/runtime-adapter.js";
-import { SealantRuntime, type CaptureFlushReport, type SealantSession, type SealantTarget } from "../sealantd/runtime/service.js";
+import {
+  SealantRuntime,
+  type CaptureFlushReport,
+  type SealantSession,
+  type SealantTarget,
+} from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { captureStatusFromStored } from "./capture-drain-ledger.js";
 import {

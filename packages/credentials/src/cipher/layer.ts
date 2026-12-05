@@ -1,7 +1,16 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { Effect, Layer } from "effect";
-import { CredentialCipher, CredentialCipherConfig, CredentialCipherError, type CredentialCipherOperation, type CredentialCipherOptions, type CredentialCipherService, SEALED_CREDENTIAL_VERSION } from "./service.js";
 
+import { Effect, Layer } from "effect";
+
+import {
+  CredentialCipher,
+  CredentialCipherConfig,
+  CredentialCipherError,
+  type CredentialCipherOperation,
+  type CredentialCipherOptions,
+  type CredentialCipherService,
+  SEALED_CREDENTIAL_VERSION,
+} from "./service.js";
 
 // ---------------------------------------------------------------------------
 // Live implementation
@@ -142,29 +151,34 @@ const makeCredentialCipher = (key: Buffer, keyId: string): CredentialCipherServi
   };
 };
 
-export const make: Effect.Effect<CredentialCipher["Service"], CredentialCipherError, CredentialCipherConfig> = Effect.gen(function* () {
-    const options = yield* CredentialCipherConfig;
-    const key = Buffer.from(options.key, "base64");
+export const make: Effect.Effect<
+  CredentialCipher["Service"],
+  CredentialCipherError,
+  CredentialCipherConfig
+> = Effect.gen(function* () {
+  const options = yield* CredentialCipherConfig;
+  const key = Buffer.from(options.key, "base64");
 
-    if (key.byteLength !== 32) {
-      return yield* new CredentialCipherError({
-        operation: "configure",
-        message: "Credential cipher key must be base64 that decodes to exactly 32 bytes.",
-      });
-    }
+  if (key.byteLength !== 32) {
+    return yield* new CredentialCipherError({
+      operation: "configure",
+      message: "Credential cipher key must be base64 that decodes to exactly 32 bytes.",
+    });
+  }
 
-    // Thirty-two zero bytes is a key anyone can write down, not a random one.
-    if (key.every((byte) => byte === 0)) {
-      return yield* new CredentialCipherError({
-        operation: "configure",
-        message: "Credential cipher key must be random bytes, not all zero.",
-      });
-    }
+  // Thirty-two zero bytes is a key anyone can write down, not a random one.
+  if (key.every((byte) => byte === 0)) {
+    return yield* new CredentialCipherError({
+      operation: "configure",
+      message: "Credential cipher key must be random bytes, not all zero.",
+    });
+  }
 
-    return makeCredentialCipher(key, options.keyId ?? defaultKeyId);
-  });
+  return makeCredentialCipher(key, options.keyId ?? defaultKeyId);
+});
 
-export const layer: Layer.Layer<CredentialCipher, CredentialCipherError, CredentialCipherConfig> = Layer.effect(CredentialCipher, make);
+export const layer: Layer.Layer<CredentialCipher, CredentialCipherError, CredentialCipherConfig> =
+  Layer.effect(CredentialCipher, make);
 
 const credentialsKeyMissing = new CredentialCipherError({
   operation: "configure",

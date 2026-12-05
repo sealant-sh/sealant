@@ -11,8 +11,8 @@ import {
 import { Effect, Layer, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantRuntime, SealantTransport } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantRuntime, SealantTransport } from "./runtime/service.js";
 
 const TRACEPARENT = /00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]/;
 

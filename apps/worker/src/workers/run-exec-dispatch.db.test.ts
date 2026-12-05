@@ -13,7 +13,13 @@ import { randomUUID } from "node:crypto";
 
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
-import { RunExecDispatchRepo, RunRepo, RunExecDispatchRepoLayer, RunRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  RunExecDispatchRepo,
+  RunRepo,
+  RunExecDispatchRepoLayer,
+  RunRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import { runExecDispatchOf } from "@sealant/workspaces";
 import { Deferred, Duration, Effect, Fiber, Layer, Redacted, Ref } from "effect";
 import { TestClock } from "effect/testing";

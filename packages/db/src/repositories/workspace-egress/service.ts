@@ -1,6 +1,12 @@
 import { type BrokeredSecret, type NetworkPolicy } from "@sealant/api-contracts";
 import { Context, Effect, Schema } from "effect";
-import { type WorkspaceEgressPolicy, type WorkspaceEgressProxy, type WorkspaceEgressProxyNetwork, type WorkspaceEgressRevocation } from "../../schema/workspace-egress.js";
+
+import {
+  type WorkspaceEgressPolicy,
+  type WorkspaceEgressProxy,
+  type WorkspaceEgressProxyNetwork,
+  type WorkspaceEgressRevocation,
+} from "../../schema/workspace-egress.js";
 
 /** Store errors never carry SQL, sealed values or key material. */
 export class WorkspaceEgressRepoError extends Schema.TaggedError<WorkspaceEgressRepoError>()(

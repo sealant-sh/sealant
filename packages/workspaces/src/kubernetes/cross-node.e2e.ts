@@ -33,8 +33,8 @@ import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { createLiveKubernetesApi } from "../runtime/kubernetes/api.js";
 import { kubernetesRuntimeConfigSchema } from "../runtime/kubernetes/config.js";
 import type { PublishedImage, RuntimeAdapterLaunchInput } from "../runtime/runtime-adapter.js";
-import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
 import {
   buildWorkspaceImage,
   clientTls,

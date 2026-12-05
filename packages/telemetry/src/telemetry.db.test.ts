@@ -32,12 +32,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import * as ExecutionRunResolverLayer from "./attribution/layer.js";
-import { TelemetryIngester } from "./ingester/service.js";
 import * as TelemetryIngesterLayer from "./ingester/layer.js";
-import { TelemetryProjector } from "./projector/service.js";
+import { TelemetryIngester } from "./ingester/service.js";
 import * as TelemetryProjectorLayer from "./projector/layer.js";
-import { TelemetryQuery } from "./query/service.js";
+import { TelemetryProjector } from "./projector/service.js";
 import * as TelemetryQueryLayer from "./query/layer.js";
+import { TelemetryQuery } from "./query/service.js";
 import * as TelemetrySinkLayer from "./sink/layer.js";
 
 // CI sets SEALANT_TEST_DATABASE_URL (a migrated, disposable database); DATABASE_URL is the dev one.
@@ -211,9 +211,7 @@ const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFro
 const buildTestLayer = (db: NonNullable<typeof dbLayer>, runtime: SealantRuntimeService) => {
   const runtimeLayer = Layer.succeed(SealantRuntime, runtime);
   const artifactLayer = ArtifactStoreLayer.layer.pipe(Layer.provide(db));
-  const sinkLayer = TelemetrySinkLayer.layer.pipe(
-    Layer.provide(Layer.mergeAll(db, artifactLayer)),
-  );
+  const sinkLayer = TelemetrySinkLayer.layer.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer)));
   const resolverLayer = ExecutionRunResolverLayer.layer.pipe(Layer.provide(db));
   return Layer.mergeAll(
     db,

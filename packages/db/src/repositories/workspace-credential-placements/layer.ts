@@ -1,9 +1,26 @@
 import { and, eq, inArray, notInArray, or, sql, type SQL } from "drizzle-orm";
 import { Effect, Layer, Schema } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { placementAccountStatus, type HomeState, type PlacementAccount } from "../../credential-placements.js";
-import { connectedAccountDefaults, connectedAccounts, workspaceCredentialHomes, workspaceCredentialPlacements as placements, workspaceRuntimeInstances, workspaceCredentialPlacementLoginSchema } from "../../schema.js";
-import { type CredentialPlacementHome, CredentialPlacementRepo, CredentialPlacementRepoError, type CredentialPlacementRepoService } from "./service.js";
+import {
+  placementAccountStatus,
+  type HomeState,
+  type PlacementAccount,
+} from "../../credential-placements.js";
+import {
+  connectedAccountDefaults,
+  connectedAccounts,
+  workspaceCredentialHomes,
+  workspaceCredentialPlacements as placements,
+  workspaceRuntimeInstances,
+  workspaceCredentialPlacementLoginSchema,
+} from "../../schema.js";
+import {
+  type CredentialPlacementHome,
+  CredentialPlacementRepo,
+  CredentialPlacementRepoError,
+  type CredentialPlacementRepoService,
+} from "./service.js";
 
 const key = (home: CredentialPlacementHome) =>
   and(eq(placements.runId, home.runId), eq(placements.home, home.home));
@@ -28,7 +45,8 @@ const safe = <A, E>(effect: Effect.Effect<A, E>) =>
     ),
   );
 
-export const make: Effect.Effect<CredentialPlacementRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<CredentialPlacementRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     const rowsOf = (home: CredentialPlacementHome) =>
@@ -176,6 +194,10 @@ export const make: Effect.Effect<CredentialPlacementRepo["Service"], never, Seal
             ),
         ),
     } satisfies CredentialPlacementRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<CredentialPlacementRepo, never, SealantDB> = Layer.effect(CredentialPlacementRepo, make);
+export const layer: Layer.Layer<CredentialPlacementRepo, never, SealantDB> = Layer.effect(
+  CredentialPlacementRepo,
+  make,
+);

@@ -1,8 +1,25 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { repositories, repositoryProfileProfileLinks, repositoryProfileRevisions, repositoryProfiles, type NewRepository, type NewRepositoryProfile, type NewRepositoryProfileProfileLink, type NewRepositoryProfileRevision } from "../../schema.js";
-import { RepositoryProfileRepo, type RepositoryProfileRepoError, RepositoryProfileRepoInvariantError, repositoryProfileRepoOperationSchema, type RepositoryProfileRepoService, RepositoryProfileRepoUnexpectedError } from "./service.js";
+import {
+  repositories,
+  repositoryProfileProfileLinks,
+  repositoryProfileRevisions,
+  repositoryProfiles,
+  type NewRepository,
+  type NewRepositoryProfile,
+  type NewRepositoryProfileProfileLink,
+  type NewRepositoryProfileRevision,
+} from "../../schema.js";
+import {
+  RepositoryProfileRepo,
+  type RepositoryProfileRepoError,
+  RepositoryProfileRepoInvariantError,
+  repositoryProfileRepoOperationSchema,
+  type RepositoryProfileRepoService,
+  RepositoryProfileRepoUnexpectedError,
+} from "./service.js";
 
 type RepositoryProfileRepoOperation = typeof repositoryProfileRepoOperationSchema.Type;
 
@@ -31,7 +48,8 @@ const withRepositoryProfileRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapRepositoryProfileRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<RepositoryProfileRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<RepositoryProfileRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     return {
@@ -344,6 +362,10 @@ export const make: Effect.Effect<RepositoryProfileRepo["Service"], never, Sealan
           }),
         ),
     } satisfies RepositoryProfileRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<RepositoryProfileRepo, never, SealantDB> = Layer.effect(RepositoryProfileRepo, make);
+export const layer: Layer.Layer<RepositoryProfileRepo, never, SealantDB> = Layer.effect(
+  RepositoryProfileRepo,
+  make,
+);

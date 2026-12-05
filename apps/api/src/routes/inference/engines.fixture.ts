@@ -5,10 +5,10 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { type Config, ConfigProvider, Layer } from "effect";
 
-import { type InferenceEngine } from "./claude-engine/service.js";
 import * as InferenceEngineLayer from "./claude-engine/layer.js";
-import { CodexEngineCommand, type CodexInferenceEngine } from "./codex-engine/service.js";
+import { type InferenceEngine } from "./claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./codex-engine/layer.js";
+import { CodexEngineCommand, type CodexInferenceEngine } from "./codex-engine/service.js";
 
 export interface ClaudeEngineTestOptions {
   readonly query?: typeof query;

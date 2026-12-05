@@ -13,6 +13,7 @@ import { Layer } from "effect";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import type { Socket } from "effect/socket";
 
+import * as SealantApiClientLayer from "./api-client/layer.js";
 import { SealantApiClient } from "./api-client/service.js";
 import type { SealantConfig } from "./config/service.js";
 import * as SealantEventsLayer from "./events/layer.js";
@@ -24,7 +25,6 @@ import type { Sessions } from "./sessions/service.js";
 import { WebSocketConstructorLayer } from "./websocket.js";
 import * as WorkspacesLayer from "./workspaces/layer.js";
 import type { Workspaces } from "./workspaces/service.js";
-import * as SealantApiClientLayer from "./api-client/layer.js";
 
 /** Every service the SDK provides. */
 export type SealantServices = SealantApiClient | SealantEvents | Workspaces | Runs | Sessions;

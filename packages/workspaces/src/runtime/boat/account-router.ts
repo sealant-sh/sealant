@@ -2,7 +2,11 @@ import type { NativeCatalogStoreError } from "@sealant/db";
 import type { NativeBuildOwnership, NativePublication } from "@sealant/validators";
 import { Effect, type Scope } from "effect";
 
-import { NativeCatalogError, type BoatNativeCatalogService, type NativeAcquireInput } from "../../images/boat/catalog/service.js";
+import {
+  NativeCatalogError,
+  type BoatNativeCatalogService,
+  type NativeAcquireInput,
+} from "../../images/boat/catalog/service.js";
 import { withLaunchTelemetry, type DaemonSentryConfig } from "../daemon-telemetry.js";
 import { failLaunch, type RuntimeAdapterLaunchHooks } from "../launch-retention.js";
 import {

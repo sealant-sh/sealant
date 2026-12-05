@@ -12,7 +12,12 @@ import { Cause, Context, Effect, Redacted } from "effect";
 
 import type { EffectRunner } from "../../../effect-runner.js";
 import { safeCommandTail } from "../../../images/boat/command-diagnostics.js";
-import { SealantControlError, TransportError, type SealantError, type SealantRuntimeService } from "../../../sealantd/runtime/service.js";
+import {
+  SealantControlError,
+  TransportError,
+  type SealantError,
+  type SealantRuntimeService,
+} from "../../../sealantd/runtime/service.js";
 import {
   BOAT_AGENT_BIND_REFUSALS,
   boatAgentRefusalSchema,

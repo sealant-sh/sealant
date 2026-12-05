@@ -16,12 +16,12 @@ import { BoatAllocationProvider } from "../runtime/boat/provider.js";
 import type { BoatTunnelCarrier } from "../runtime/boat/tunnel-carrier/service.js";
 import * as BoatVmLaunchLayer from "../runtime/boat/vm/launch/layer.js";
 import type { BoatVmLaunch } from "../runtime/boat/vm/launch/service.js";
-import { SealantRuntime } from "../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
-import { type BoatReadiness } from "./boat-readiness/service.js";
+import { SealantRuntime } from "../sealantd/runtime/service.js";
 import * as BoatReadinessLayer from "./boat-readiness/layer.js";
-import { type BoatResources, type BoatResourcesHost } from "./boat-resources/service.js";
+import { type BoatReadiness } from "./boat-readiness/service.js";
 import * as BoatResourcesLayer from "./boat-resources/layer.js";
+import { type BoatResources, type BoatResourcesHost } from "./boat-resources/service.js";
 
 /**
  * The authenticated guest transport over Boat's real API and the live control runtime: one per

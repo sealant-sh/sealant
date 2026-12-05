@@ -1,7 +1,23 @@
 import { createPrivateKey, createPublicKey, randomUUID } from "node:crypto";
 
-import { CredentialCipher, CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
-import { BoatTunnelRepo, SealantDB, user, workspaceAttempts, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, BoatRunLaunchRepo, BoatTunnelRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  CredentialCipher,
+  CredentialCipherError,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
+import {
+  BoatTunnelRepo,
+  SealantDB,
+  user,
+  workspaceAttempts,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunLaunchRepo,
+  BoatTunnelRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import {
   corruptBoatTunnel,
@@ -21,8 +37,11 @@ import { Effect, Layer, Redacted } from "effect";
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 
-import { BoatTunnelCredentialsOwner, type BoatTunnelCredentials } from "./tunnel-credentials/service.js";
 import * as BoatTunnelCredentialsOwnerLayer from "./tunnel-credentials/layer.js";
+import {
+  BoatTunnelCredentialsOwner,
+  type BoatTunnelCredentials,
+} from "./tunnel-credentials/service.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const execute = Effect.runPromise;
@@ -118,7 +137,9 @@ const test = async (run: (context: TestContext) => Promise<void>) => {
           execute(
             Effect.gen(function* () {
               return yield* (yield* BoatTunnelCredentialsOwner).prepare(binding);
-            }).pipe(Effect.provide(BoatTunnelCredentialsOwnerLayer.layer.pipe(Layer.provide(Infra)))),
+            }).pipe(
+              Effect.provide(BoatTunnelCredentialsOwnerLayer.layer.pipe(Layer.provide(Infra))),
+            ),
           );
         const occupy = (host: string, ports: readonly number[]) =>
           execute(occupyBoatTunnelPorts(db, { gatewayHostId: host, ownerUserId: userId, ports }));

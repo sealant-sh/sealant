@@ -4,7 +4,28 @@
  * The pieces are under `boat/`; `boat-assembly.ts` composes them onto the worker's graph.
  */
 import { CredentialCipher } from "@sealant/credentials";
-import { type SealantDB, type ResourceWorkspaceLink, BoatAccountRepoLayer, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatRunRepoLayer, BoatRunLaunchRepoLayer, NativePublicationRepoLayer, NativePublicationRetentionRepoLayer, NativePublicationConsumerRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
+import {
+  type SealantDB,
+  type ResourceWorkspaceLink,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatRunRepoLayer,
+  BoatRunLaunchRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  BoatKeyProofRepoLayer,
+} from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
   BoatAllocationProvider,

@@ -1,8 +1,16 @@
 import { and, desc, eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { githubWebhookDeliveries, type NewGitHubWebhookDelivery } from "../../schema.js";
-import { GitHubWebhookDeliveryRepo, type GitHubWebhookDeliveryRepoError, GitHubWebhookDeliveryRepoInvariantError, gitHubWebhookDeliveryRepoOperationSchema, type GitHubWebhookDeliveryRepoService, GitHubWebhookDeliveryRepoUnexpectedError } from "./service.js";
+import {
+  GitHubWebhookDeliveryRepo,
+  type GitHubWebhookDeliveryRepoError,
+  GitHubWebhookDeliveryRepoInvariantError,
+  gitHubWebhookDeliveryRepoOperationSchema,
+  type GitHubWebhookDeliveryRepoService,
+  GitHubWebhookDeliveryRepoUnexpectedError,
+} from "./service.js";
 
 type GitHubWebhookDeliveryRepoOperation = typeof gitHubWebhookDeliveryRepoOperationSchema.Type;
 
@@ -33,7 +41,8 @@ const withGitHubWebhookDeliveryRepoError = <A, E>(
   );
 };
 
-export const make: Effect.Effect<GitHubWebhookDeliveryRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<GitHubWebhookDeliveryRepo["Service"], never, SealantDB> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
 
     const getWebhookDeliveryByDeliveryId = (deliveryId: string) =>
@@ -153,4 +162,7 @@ export const make: Effect.Effect<GitHubWebhookDeliveryRepo["Service"], never, Se
     } satisfies GitHubWebhookDeliveryRepoService;
   });
 
-export const layer: Layer.Layer<GitHubWebhookDeliveryRepo, never, SealantDB> = Layer.effect(GitHubWebhookDeliveryRepo, make);
+export const layer: Layer.Layer<GitHubWebhookDeliveryRepo, never, SealantDB> = Layer.effect(
+  GitHubWebhookDeliveryRepo,
+  make,
+);

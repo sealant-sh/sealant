@@ -1,4 +1,9 @@
-import { type BoatTunnelBinding, type BoatTunnelMaterial, type BoatTunnelReservation, type BoatNetworkIntent } from "@sealant/validators";
+import {
+  type BoatTunnelBinding,
+  type BoatTunnelMaterial,
+  type BoatTunnelReservation,
+  type BoatNetworkIntent,
+} from "@sealant/validators";
 import { Context, Effect } from "effect";
 
 export class BoatTunnelStoreError extends Error {

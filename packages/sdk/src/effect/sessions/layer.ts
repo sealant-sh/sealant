@@ -3,10 +3,12 @@ import type { Sse } from "effect/encoding";
 import type { HttpClient } from "effect/http";
 import { Socket } from "effect/socket";
 
+import * as SealantApiClientLayer from "../api-client/layer.js";
 import { CurrentRequestPriority, SealantApiClient } from "../api-client/service.js";
 import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { type SealantStreamRefusedError, SealantTransportError, transported } from "../errors.js";
+import * as SseClientLayer from "../http/layer.js";
 import { SseClient } from "../http/service.js";
 import { attachSession } from "./attach.js";
 import {
@@ -15,8 +17,6 @@ import {
   type OutputOptions,
   type SessionOutputChunk,
 } from "./service.js";
-import * as SealantApiClientLayer from "../api-client/layer.js";
-import * as SseClientLayer from "../http/layer.js";
 
 const encoder = new TextEncoder();
 

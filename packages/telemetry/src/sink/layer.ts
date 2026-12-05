@@ -1,6 +1,16 @@
-import { SealantDB, telemetryEvents, telemetryLossSpans, telemetryRunEpochs, telemetryScrollback, telemetryTimeline, type NewTelemetryScrollbackRow, type TSealantDB } from "@sealant/db";
+import {
+  SealantDB,
+  telemetryEvents,
+  telemetryLossSpans,
+  telemetryRunEpochs,
+  telemetryScrollback,
+  telemetryTimeline,
+  type NewTelemetryScrollbackRow,
+  type TSealantDB,
+} from "@sealant/db";
 import { and, asc, eq, inArray, max, or, sql } from "drizzle-orm";
 import { Effect, Layer, Stream } from "effect";
+
 import { ArtifactStore, type ArtifactStoreService } from "../artifact-store/service.js";
 import { TelemetrySinkConflictError, withTelemetrySinkError } from "../errors.js";
 import { deriveScrollbackRow, deriveTimelineRow, eventRow } from "../normalize.js";
@@ -277,10 +287,14 @@ export const makePostgresTelemetrySink = (
     ),
 });
 
-export const make: Effect.Effect<TelemetrySink["Service"], never, SealantDB | ArtifactStore> = Effect.gen(function* () {
+export const make: Effect.Effect<TelemetrySink["Service"], never, SealantDB | ArtifactStore> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
     const artifacts = yield* ArtifactStore;
     return makePostgresTelemetrySink(db, artifacts);
   });
 
-export const layer: Layer.Layer<TelemetrySink, never, SealantDB | ArtifactStore> = Layer.effect(TelemetrySink, make);
+export const layer: Layer.Layer<TelemetrySink, never, SealantDB | ArtifactStore> = Layer.effect(
+  TelemetrySink,
+  make,
+);

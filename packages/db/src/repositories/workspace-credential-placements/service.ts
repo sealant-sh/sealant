@@ -1,6 +1,11 @@
 import { Context, Effect, Schema } from "effect";
+
 import { type HomeChange, type HomeState } from "../../credential-placements.js";
-import { type WorkspaceCredentialHome, type WorkspaceCredentialPlacementLogin, type WorkspaceRuntimeInstance } from "../../schema.js";
+import {
+  type WorkspaceCredentialHome,
+  type WorkspaceCredentialPlacementLogin,
+  type WorkspaceRuntimeInstance,
+} from "../../schema.js";
 
 export class CredentialPlacementRepoError extends Schema.TaggedError<CredentialPlacementRepoError>()(
   "CredentialPlacementRepoError",

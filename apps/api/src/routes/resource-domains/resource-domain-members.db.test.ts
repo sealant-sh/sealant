@@ -5,7 +5,14 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { type DB, type ResourceDomainMemberDecision, ResourceDomainRepo, SealantDB, user, ResourceDomainRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  type ResourceDomainMemberDecision,
+  ResourceDomainRepo,
+  SealantDB,
+  user,
+  ResourceDomainRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Deferred, Effect, Exit, Fiber } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -25,7 +32,10 @@ describe.skipIf(DATABASE_URL === undefined)("resource domain members (Postgres)"
 
   const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(ResourceDomainRepoLayer.layer), Effect.provideService(SealantDB, db)),
+      effect.pipe(
+        Effect.provide(ResourceDomainRepoLayer.layer),
+        Effect.provideService(SealantDB, db),
+      ),
     );
 
   /** A fresh person in a fresh domain. */

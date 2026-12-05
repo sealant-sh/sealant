@@ -1,4 +1,5 @@
 import { Context, Effect, Schema } from "effect";
+
 import { type PackageResolutionCacheEntry } from "../../schema.js";
 
 export interface UpsertPackageResolutionCacheEntryInput {
@@ -10,7 +11,10 @@ export interface UpsertPackageResolutionCacheEntryInput {
 /** @deprecated Use PackageResolutionCacheRepoService instead. */
 export type PackageResolutionCacheRepository = PackageResolutionCacheRepoService;
 
-export const packageResolutionCacheRepoOperationSchema = Schema.Literals(["getByQuery", "upsertByQuery"]);
+export const packageResolutionCacheRepoOperationSchema = Schema.Literals([
+  "getByQuery",
+  "upsertByQuery",
+]);
 
 export class PackageResolutionCacheRepoInvariantError extends Schema.TaggedError<PackageResolutionCacheRepoInvariantError>()(
   "PackageResolutionCacheRepoInvariantError",

@@ -1405,13 +1405,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
       Effect.runPromise(
         Effect.gen(function* () {
           return yield* use(yield* review9.WorkspaceCaptureDrainRepo);
-        }).pipe(
-          Effect.provide(
-            review9.layer.pipe(
-              Layer.provide(Layer.succeed(SealantDB, dbB)),
-            ),
-          ),
-        ),
+        }).pipe(Effect.provide(review9.layer.pipe(Layer.provide(Layer.succeed(SealantDB, dbB))))),
       );
     const current = <A, E>(use: (drains: CaptureLedger) => Effect.Effect<A, E>) =>
       Effect.runPromise(
@@ -1636,13 +1630,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
             token: again,
             leaseMs: 60_000,
           });
-        }).pipe(
-          Effect.provide(
-            review9.layer.pipe(
-              Layer.provide(Layer.succeed(SealantDB, dbB)),
-            ),
-          ),
-        ),
+        }).pipe(Effect.provide(review9.layer.pipe(Layer.provide(Layer.succeed(SealantDB, dbB))))),
       );
       expect(Exit.isFailure(repeat)).toBe(true);
       expect((await row(runId))?.deletionState).toBe("deleting-issued");
@@ -1853,13 +1841,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
         Effect.gen(function* () {
           const repo = yield* review11.WorkspaceCaptureDrainRepo;
           yield* repo.releaseDeletion({ runId, token: repeat.ticket.token });
-        }).pipe(
-          Effect.provide(
-            review11.layer.pipe(
-              Layer.provide(Layer.succeed(SealantDB, dbB)),
-            ),
-          ),
-        ),
+        }).pipe(Effect.provide(review11.layer.pipe(Layer.provide(Layer.succeed(SealantDB, dbB))))),
       );
       const after = await row(runId);
       // The removal stays issued with both requests on record, and excludes recovery and
@@ -1957,13 +1939,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
             token: randomUUID(),
             leaseMs: 60_000,
           });
-        }).pipe(
-          Effect.provide(
-            review9.layer.pipe(
-              Layer.provide(Layer.succeed(SealantDB, dbB)),
-            ),
-          ),
-        ),
+        }).pipe(Effect.provide(review9.layer.pipe(Layer.provide(Layer.succeed(SealantDB, dbB))))),
       );
       expect(Exit.isFailure(refused)).toBe(true);
       expect((await row(runId))?.deletionState).toBeNull();

@@ -1,5 +1,6 @@
 import type { EndpointUrl } from "@sealant/api-contracts";
 import { Context, Effect } from "effect";
+
 import { InferenceEngineError, type InferenceEngineTurn } from "../claude-engine/service.js";
 
 // ---------------------------------------------------------------------------------------------

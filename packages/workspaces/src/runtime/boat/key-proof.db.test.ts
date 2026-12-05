@@ -7,7 +7,12 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { BoatKeyProofRepo, type BoatKeyProofRepoService, SealantDB, BoatKeyProofRepoLayer } from "@sealant/db";
+import {
+  BoatKeyProofRepo,
+  type BoatKeyProofRepoService,
+  SealantDB,
+  BoatKeyProofRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
@@ -81,7 +86,9 @@ const withProof = (
         Effect.gen(function* () {
           return yield* BoatKeyProofRepo;
         }).pipe(
-          Effect.provide(BoatKeyProofRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+          Effect.provide(
+            BoatKeyProofRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+          ),
         ),
       );
       const credential = BoatSecret.parse(KEY);

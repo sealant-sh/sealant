@@ -11,13 +11,13 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import { user } from "../schema/auth.js";
-import { WorkspaceAttemptRepo } from "./workspace-attempts/service.js";
 import * as WorkspaceAttemptRepoLayer from "./workspace-attempts/layer.js";
-import { WorkspaceRepo } from "./workspaces/service.js";
+import { WorkspaceAttemptRepo } from "./workspace-attempts/service.js";
 import * as WorkspaceRepoLayer from "./workspaces/layer.js";
+import { WorkspaceRepo } from "./workspaces/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

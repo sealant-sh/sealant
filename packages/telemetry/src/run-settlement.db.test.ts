@@ -4,7 +4,20 @@
  * and its run settle together or not at all. Against a real Postgres, gated on
  * SEALANT_TEST_DATABASE_URL (or DATABASE_URL) like the other db suites.
  */
-import { RunRepo, RunRepoUnexpectedError, runs, SealantDB, user, WorkspaceSessionRepo, workspaceSessions, workspaces, DatabaseTransactionLayer, RunRepoLayer, WorkspaceSessionRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  RunRepo,
+  RunRepoUnexpectedError,
+  runs,
+  SealantDB,
+  user,
+  WorkspaceSessionRepo,
+  workspaceSessions,
+  workspaces,
+  DatabaseTransactionLayer,
+  RunRepoLayer,
+  WorkspaceSessionRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import { Effect, Layer, Result } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -102,9 +115,11 @@ describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgre
 
 describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgres)", () => {
   const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
-  const repos = Layer.mergeAll(WorkspaceSessionRepoLayer.layer, RunRepoLayer.layer, DatabaseTransactionLayer.layer).pipe(
-    Layer.provideMerge(db),
-  );
+  const repos = Layer.mergeAll(
+    WorkspaceSessionRepoLayer.layer,
+    RunRepoLayer.layer,
+    DatabaseTransactionLayer.layer,
+  ).pipe(Layer.provideMerge(db));
   /** The run repository, with the run's completion failing as an interrupted write would. */
   const failingRuns = Layer.effect(
     RunRepo,

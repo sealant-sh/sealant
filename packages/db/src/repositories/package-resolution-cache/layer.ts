@@ -1,8 +1,19 @@
 import { eq, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { packageResolutionCacheEntries, type NewPackageResolutionCacheEntry } from "../../schema.js";
-import { PackageResolutionCacheRepo, type PackageResolutionCacheRepoError, PackageResolutionCacheRepoInvariantError, packageResolutionCacheRepoOperationSchema, type PackageResolutionCacheRepoService, PackageResolutionCacheRepoUnexpectedError } from "./service.js";
+import {
+  packageResolutionCacheEntries,
+  type NewPackageResolutionCacheEntry,
+} from "../../schema.js";
+import {
+  PackageResolutionCacheRepo,
+  type PackageResolutionCacheRepoError,
+  PackageResolutionCacheRepoInvariantError,
+  packageResolutionCacheRepoOperationSchema,
+  type PackageResolutionCacheRepoService,
+  PackageResolutionCacheRepoUnexpectedError,
+} from "./service.js";
 
 type PackageResolutionCacheRepoOperation = typeof packageResolutionCacheRepoOperationSchema.Type;
 
@@ -33,7 +44,8 @@ const withPackageResolutionCacheRepoError = <A, E>(
   );
 };
 
-export const make: Effect.Effect<PackageResolutionCacheRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<PackageResolutionCacheRepo["Service"], never, SealantDB> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
 
     return {
@@ -95,4 +107,7 @@ export const make: Effect.Effect<PackageResolutionCacheRepo["Service"], never, S
     } satisfies PackageResolutionCacheRepoService;
   });
 
-export const layer: Layer.Layer<PackageResolutionCacheRepo, never, SealantDB> = Layer.effect(PackageResolutionCacheRepo, make);
+export const layer: Layer.Layer<PackageResolutionCacheRepo, never, SealantDB> = Layer.effect(
+  PackageResolutionCacheRepo,
+  make,
+);

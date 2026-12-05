@@ -8,8 +8,8 @@ import type { ControlPlaneEvent } from "@sealant/api-contracts";
 import { Effect, Layer, Queue, Ref, Stream, type Cause } from "effect";
 import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http";
 
-import { SealantConfig } from "./config/service.js";
 import * as SealantConfigLayer from "./config/layer.js";
+import { SealantConfig } from "./config/service.js";
 
 export interface RecordedRequest {
   readonly method: string;

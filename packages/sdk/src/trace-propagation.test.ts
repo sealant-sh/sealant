@@ -3,9 +3,9 @@ import { createServer, type IncomingHttpHeaders, type ServerResponse } from "nod
 import { Effect, Layer, Option, References, Tracer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { getWorkspaceOp, resolveInternalConfig, } from "./effect/index.js";
-import { opencode, Sealant, type SealantConfig } from "./index.js";
 import * as SealantApiClientLayer from "./effect/api-client/layer.js";
+import { getWorkspaceOp, resolveInternalConfig } from "./effect/index.js";
+import { opencode, Sealant, type SealantConfig } from "./index.js";
 
 const now = "2026-11-25T00:00:00.000Z";
 const workspace = (status: string) => ({
@@ -417,7 +417,9 @@ describe("SDK calls continue the caller's trace", () => {
 
   it("an Effect caller composing operations directly continues its own trace", async () => {
     const s = await serve();
-    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: s.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(
+      resolveInternalConfig({ baseUrl: s.baseUrl }),
+    );
     const span = await Effect.runPromise(
       Effect.gen(function* () {
         const current = yield* Effect.currentSpan;
@@ -434,7 +436,9 @@ describe("SDK calls continue the caller's trace", () => {
 
   it("sends no trace header for a caller that turned tracing and propagation off", async () => {
     const s = await serve();
-    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: s.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(
+      resolveInternalConfig({ baseUrl: s.baseUrl }),
+    );
     // How Mend runs with telemetry off: every span is disabled, its IDs `noop`.
     const off = Layer.mergeAll(
       Layer.succeed(References.TracerEnabled, false),
@@ -455,7 +459,9 @@ describe("SDK calls continue the caller's trace", () => {
 
   it("never sends a disabled span as a parent, even with propagation left on", async () => {
     const s = await serve();
-    const layer = SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: s.baseUrl }));
+    const layer = SealantApiClientLayer.layerFromInternalConfig(
+      resolveInternalConfig({ baseUrl: s.baseUrl }),
+    );
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* Effect.promise(() => s.client.workspaces.get("ws_1"));

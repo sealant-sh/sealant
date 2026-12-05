@@ -1,10 +1,31 @@
 import { randomUUID } from "node:crypto";
 import { hostname } from "node:os";
-import { ControlPlaneEventBus, type ControlPlaneBusEvent, RunRepo, type RunRepoError, TelemetryIngestLeases, WorkspaceRepo, WorkspaceRuntimeInstanceRepo } from "@sealant/db";
+
+import {
+  ControlPlaneEventBus,
+  type ControlPlaneBusEvent,
+  RunRepo,
+  type RunRepoError,
+  TelemetryIngestLeases,
+  WorkspaceRepo,
+  WorkspaceRuntimeInstanceRepo,
+} from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { TelemetryIngester } from "@sealant/telemetry";
 import { sealantTargetForRuntimeInstance } from "@sealant/workspaces";
-import { Cause, Clock, Effect, FiberMap, Layer, Option, Schedule, Schema, type Scope, Stream } from "effect";
+import {
+  Cause,
+  Clock,
+  Effect,
+  FiberMap,
+  Layer,
+  Option,
+  Schedule,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
+
 import { WorkspaceTargets } from "../workspaces/targets/service.js";
 import { type RecordedRun, RunTargets } from "./service.js";
 

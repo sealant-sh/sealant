@@ -1,8 +1,31 @@
 import { RuntimeState } from "@sealant/runtime-client";
 import type { EventEnvelope } from "@sealant/runtime-protocol";
-import { LIVE_ACK_CAPABILITY, SealantRuntime, type SealantRuntimeService, type SealantSession, SPOOL_ACK_CAPABILITY, SPOOL_REPLAY_CAPABILITY } from "@sealant/workspaces";
-import { Cause, Config, Deferred, Effect, Layer, Ref, Schedule, Stream, SubscriptionRef } from "effect";
-import { attributeBatch, collectExecutionIds, ExecutionRunResolver, type ExecutionRunResolverService } from "../attribution/service.js";
+import {
+  LIVE_ACK_CAPABILITY,
+  SealantRuntime,
+  type SealantRuntimeService,
+  type SealantSession,
+  SPOOL_ACK_CAPABILITY,
+  SPOOL_REPLAY_CAPABILITY,
+} from "@sealant/workspaces";
+import {
+  Cause,
+  Config,
+  Deferred,
+  Effect,
+  Layer,
+  Ref,
+  Schedule,
+  Stream,
+  SubscriptionRef,
+} from "effect";
+
+import {
+  attributeBatch,
+  collectExecutionIds,
+  ExecutionRunResolver,
+  type ExecutionRunResolverService,
+} from "../attribution/service.js";
 import { TelemetrySinkConflictError, withTelemetryIngesterError } from "../errors.js";
 import { advanceSequence, markerLossSpan, normalizeEnvelope } from "../normalize.js";
 import { applyOutputBudget, makeOutputBudgetState } from "../output-budget.js";
@@ -303,7 +326,12 @@ export const makeTelemetryIngester = (
                   closeReason: stopped ? "shutdown" : "stream-end",
                   suspicious: !stopped,
                 })
-                .pipe(Effect.ignore);
+                .pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "The run's telemetry epoch did not close",
+                  }),
+                );
             }),
           ),
         );
@@ -311,14 +339,22 @@ export const makeTelemetryIngester = (
     ),
 });
 
-export const make: Effect.Effect<TelemetryIngester["Service"], Config.ConfigError, SealantRuntime | TelemetrySink | ExecutionRunResolver> = Effect.gen(function* () {
-    const runtime = yield* SealantRuntime;
-    const sink = yield* TelemetrySink;
-    const resolver = yield* ExecutionRunResolver;
-    const runOutputBudgetBytes = yield* Config.Int("SEALANT_BUDGET_RUN_OUTPUT_BYTES").pipe(
-      Config.withDefault(DEFAULT_RUN_OUTPUT_BUDGET_BYTES),
-    );
-    return makeTelemetryIngester(runtime, sink, resolver, runOutputBudgetBytes);
-  });
+export const make: Effect.Effect<
+  TelemetryIngester["Service"],
+  Config.ConfigError,
+  SealantRuntime | TelemetrySink | ExecutionRunResolver
+> = Effect.gen(function* () {
+  const runtime = yield* SealantRuntime;
+  const sink = yield* TelemetrySink;
+  const resolver = yield* ExecutionRunResolver;
+  const runOutputBudgetBytes = yield* Config.Int("SEALANT_BUDGET_RUN_OUTPUT_BYTES").pipe(
+    Config.withDefault(DEFAULT_RUN_OUTPUT_BUDGET_BYTES),
+  );
+  return makeTelemetryIngester(runtime, sink, resolver, runOutputBudgetBytes);
+});
 
-export const layer: Layer.Layer<TelemetryIngester, Config.ConfigError, SealantRuntime | TelemetrySink | ExecutionRunResolver> = Layer.effect(TelemetryIngester, make);
+export const layer: Layer.Layer<
+  TelemetryIngester,
+  Config.ConfigError,
+  SealantRuntime | TelemetrySink | ExecutionRunResolver
+> = Layer.effect(TelemetryIngester, make);

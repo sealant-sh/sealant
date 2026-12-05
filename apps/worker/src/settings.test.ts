@@ -10,7 +10,9 @@ const settingsFrom = (env: Record<string, string>) =>
       return yield* WorkerSettings;
     }).pipe(
       Effect.provide(
-        SettingsLayer.layer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
+        SettingsLayer.layer.pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+        ),
       ),
     ),
   );

@@ -1,7 +1,18 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import { ConnectedAccountRepo, type DB, schema, SealantDB, user, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, DatabaseTransactionLayer, ProfileRepoLayer } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  type DB,
+  schema,
+  SealantDB,
+  user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  DatabaseTransactionLayer,
+  ProfileRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

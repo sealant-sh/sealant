@@ -1,6 +1,11 @@
-import { CredentialCipher, type CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  CredentialCipher,
+  type CredentialCipherError,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
 import { type WorkerEnv, workerEnvConfig } from "@sealant/validators/env";
 import { Config, Effect, Layer, Option, Redacted } from "effect";
+
 import { WorkerConfigError, WorkerCredentialCipher, WorkerSettings } from "./service.js";
 
 export const make: Effect.Effect<WorkerEnv, WorkerConfigError> = workerEnvConfig.pipe(
@@ -29,7 +34,9 @@ export const layerCipher: Layer.Layer<
       );
     }
     // One cipher, both faces: the repositories yield `CredentialCipher`, the worker the option.
-    const cipher = CredentialCipherLayer.layerFromOptions({ key: Redacted.value(key.value).trim() });
+    const cipher = CredentialCipherLayer.layerFromOptions({
+      key: Redacted.value(key.value).trim(),
+    });
     return Layer.merge(
       cipher,
       Layer.effect(WorkerCredentialCipher, Effect.map(CredentialCipher, Option.some)).pipe(

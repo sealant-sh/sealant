@@ -1,7 +1,20 @@
 import { Cause, Effect, Equal, Exit, Hash, Layer, Pool, RcMap } from "effect";
 import * as Scope from "effect/Scope";
-import { SealantRuntime, type SealantError, type SealantSession, type SealantTarget, SealantUnexpectedError, TransportError } from "../runtime/service.js";
-import { DAEMON_CONNECTION_LIMITS, type DaemonAddress, DaemonConnections, type DaemonRpc } from "./service.js";
+
+import {
+  SealantRuntime,
+  type SealantError,
+  type SealantSession,
+  type SealantTarget,
+  SealantUnexpectedError,
+  TransportError,
+} from "../runtime/service.js";
+import {
+  DAEMON_CONNECTION_LIMITS,
+  type DaemonAddress,
+  DaemonConnections,
+  type DaemonRpc,
+} from "./service.js";
 
 export const make: Effect.Effect<
   DaemonConnections["Service"],

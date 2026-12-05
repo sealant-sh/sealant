@@ -11,12 +11,12 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import { user } from "../schema/auth.js";
 import { runs, workspaces } from "../schema/control-plane.js";
-import { RunRepo } from "./runs/service.js";
 import * as RunRepoLayer from "./runs/layer.js";
+import { RunRepo } from "./runs/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

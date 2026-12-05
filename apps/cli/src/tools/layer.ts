@@ -1,6 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
+
 import { Effect, Layer } from "effect";
+
 import { CliFailure, describeUnknown } from "../errors.js";
 import { candidateExecutablePaths, type ExternalTools, ExternalToolsService } from "./service.js";
 

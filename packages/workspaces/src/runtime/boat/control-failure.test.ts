@@ -4,8 +4,8 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocketServer } from "ws";
 
-import { SealantControlError, SealantRuntime } from "../../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
+import { SealantControlError, SealantRuntime } from "../../sealantd/runtime/service.js";
 import { BoatReadinessError } from "../../worker/boat-readiness/service.js";
 import { LaunchRetainedError } from "../launch-retention.js";
 import { sealantRefusalBehind } from "./adapter.js";

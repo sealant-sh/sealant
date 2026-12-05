@@ -1,6 +1,7 @@
 import { type SealantTarget } from "@sealant/workspaces";
 import { Context, Effect } from "effect";
 import type * as Scope from "effect/Scope";
+
 import { type TelemetryIngesterError } from "../errors.js";
 
 export interface TelemetryIngesterService {

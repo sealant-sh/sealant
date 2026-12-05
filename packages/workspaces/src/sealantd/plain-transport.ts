@@ -4,8 +4,8 @@ import { Duplex } from "node:stream";
 
 import { createWebSocketStream } from "ws";
 
-import { type SealantTarget } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { type SealantTarget } from "./runtime/service.js";
 
 /*
 Plain (non-Effect) control transport over a `SealantTarget`.

@@ -36,8 +36,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { imageAppliesOwnerMap } from "../buildkit/person-layout.js";
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
-import { SealantRuntime, type SealantSession } from "../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantSession } from "../sealantd/runtime/service.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import { startCaptureChannel, type CaptureChannel } from "./capture-channel.fixture.js";
 import {

@@ -2,7 +2,15 @@
  * Image retention for Lambda MicroVM images: the same keep rules as every other image, deleted with
  * `DeleteMicrovmImage` instead of through a registry, plus the builder's images no build job names.
  */
-import { type DB, type PublishedWorkspaceImage, SealantDB, type WorkspaceBuildJob, WorkspaceBuildJobRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  type PublishedWorkspaceImage,
+  SealantDB,
+  type WorkspaceBuildJob,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRepoLayer,
+} from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
 import { describe, expect, it, vi } from "vitest";

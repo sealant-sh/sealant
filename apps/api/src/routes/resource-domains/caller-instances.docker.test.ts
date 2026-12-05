@@ -4,7 +4,17 @@ import { promisify } from "node:util";
 
 import { ResourceInstanceKey } from "@sealant/api-contracts";
 import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
-import { ResourceDomainRepo, ResourceInstanceRepo, SealantDB, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceLinkRepo, ResourceNetworkRepo, ResourceDomainRepoLayer } from "@sealant/db";
+import {
+  ResourceDomainRepo,
+  ResourceInstanceRepo,
+  SealantDB,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  ResourceLinkRepo,
+  ResourceNetworkRepo,
+  ResourceDomainRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, type ScopeInstanceSpec } from "@sealant/sdk";
 import {

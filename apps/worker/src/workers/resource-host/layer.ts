@@ -1,6 +1,13 @@
 import { ResourceNetworkRepo } from "@sealant/db";
-import { DockerResourceRuntime, KubernetesCallerRuntime, parseResourceCallers, repositorySubnets, resourceSubnetPools } from "@sealant/workspaces";
+import {
+  DockerResourceRuntime,
+  KubernetesCallerRuntime,
+  parseResourceCallers,
+  repositorySubnets,
+  resourceSubnetPools,
+} from "@sealant/workspaces";
 import { Effect, FiberSet, Layer, Option, type Scope } from "effect";
+
 import { WorkerCredentialCipher, WorkerSettings } from "../../settings/service.js";
 import { ResourceHost, type ResourceHostShape } from "./service.js";
 

@@ -178,7 +178,10 @@ import { z } from "zod";
 import { ApiEnv } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
-import { WorkspaceBuildJobPublisherService, WorkspaceLifecyclePublisherService } from "../../services/control-plane-capabilities/service.js";
+import {
+  WorkspaceBuildJobPublisherService,
+  WorkspaceLifecyclePublisherService,
+} from "../../services/control-plane-capabilities/service.js";
 import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
 import { requireLiveWorkspaceRoom, spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { OWNER_REQUIRED_HINT, ownerScopeOf, scopeAdmits } from "../../services/owner-scope.js";

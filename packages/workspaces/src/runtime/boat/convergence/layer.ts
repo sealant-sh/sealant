@@ -1,12 +1,32 @@
-import { BoatRunRepo, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo, type SealantDB, type WorkspaceRuntimeInstanceStopReason, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunCreateRepo, NativePublicationConsumerRepoLayer, NativePublicationConsumerRepo, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureObservationRepo, WorkspaceRuntimeInstanceRepoLayer } from "@sealant/db";
+import {
+  BoatRunRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceRuntimeInstanceRepo,
+  type SealantDB,
+  type WorkspaceRuntimeInstanceStopReason,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunCreateRepo,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
+} from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Effect, Exit, Layer } from "effect";
+
 import { BoatResourcesHost } from "../../../worker/boat-resources/service.js";
 import { runtimeCall } from "../../runtime-call.js";
 import { boatKeptReports } from "../kept-report.js";
 import type { BoatAllocationProvider } from "../provider.js";
-import { BOAT_REMOVAL_CLAIM_MS, BoatRemoval, type BoatRemovalProvider } from "../removal/service.js";
 import * as BoatRemovalLayer from "../removal/layer.js";
+import {
+  BOAT_REMOVAL_CLAIM_MS,
+  BoatRemoval,
+  type BoatRemovalProvider,
+} from "../removal/service.js";
 import { BoatConvergence, BoatConvergenceError, type BoatSharedStop } from "./service.js";
 
 type Dependencies =
@@ -272,8 +292,10 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
 );
 
 /** Open assembly for tests that bring their own repositories and removal. */
-export const layerNoDeps: Layer.Layer<BoatConvergence, never, Dependencies> =
-  Layer.effect(BoatConvergence, make);
+export const layerNoDeps: Layer.Layer<BoatConvergence, never, Dependencies> = Layer.effect(
+  BoatConvergence,
+  make,
+);
 
 /** Owns its repositories and the removal. */
 export const layer: Layer.Layer<

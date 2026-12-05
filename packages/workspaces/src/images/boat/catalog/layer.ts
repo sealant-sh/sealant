@@ -1,11 +1,40 @@
 import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
-import { NativePublicationRepo, type NativeRetentionPolicy, type SealantDB, NativePublicationRepoLayer, NativePublicationConsumerRepoLayer, NativePublicationRetentionRepoLayer, NativePublicationConsumerRepo, NativePublicationRetentionRepo } from "@sealant/db";
-import { boatLaunchSupport, newWorkspaceSchema, nativeImageScopeSchema, nativeBuildRetryReasonSchema, nativePublicationKeySchema, type NativeBuildOwnership, type NativeCatalogRecord, type NativePublication, type NativePublicationKey } from "@sealant/validators";
+
+import {
+  NativePublicationRepo,
+  type NativeRetentionPolicy,
+  type SealantDB,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationRetentionRepoLayer,
+  NativePublicationConsumerRepo,
+  NativePublicationRetentionRepo,
+} from "@sealant/db";
+import {
+  boatLaunchSupport,
+  newWorkspaceSchema,
+  nativeImageScopeSchema,
+  nativeBuildRetryReasonSchema,
+  nativePublicationKeySchema,
+  type NativeBuildOwnership,
+  type NativeCatalogRecord,
+  type NativePublication,
+  type NativePublicationKey,
+} from "@sealant/validators";
 import { Effect, Layer, Result } from "effect";
+
 import { type NativeIdentityMismatch } from "../command-diagnostics.js";
 import type { NativeResult } from "../runtime-bundle.js";
-import { BoatNativeCatalog, type BoatNativeCatalogService, BoatNativeCatalogTarget, type NativeAcquireInput, NativeCatalogError, type NativeCatalogFailure, type NativeCatalogSweep } from "./service.js";
+import {
+  BoatNativeCatalog,
+  type BoatNativeCatalogService,
+  BoatNativeCatalogTarget,
+  type NativeAcquireInput,
+  NativeCatalogError,
+  type NativeCatalogFailure,
+  type NativeCatalogSweep,
+} from "./service.js";
 
 const claimMs = 30 * 60 * 1000;
 

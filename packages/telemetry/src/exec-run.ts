@@ -204,7 +204,10 @@ export const recordProcess = (input: {
               closeReason: exitCode === undefined ? "transport-close" : "stream-end",
               suspicious: exitCode === undefined,
             }),
-          ).pipe(Effect.timeout(bound), Effect.ignore);
+          ).pipe(
+            Effect.timeout(bound),
+            Effect.ignore({ log: "Warn", message: "The run's telemetry epoch did not close" }),
+          );
         }),
       ),
       Effect.result,

@@ -1,5 +1,9 @@
-import { type ResourceDomainBudgetDimension, type ResourceDomainOwnerKind } from "@sealant/api-contracts";
+import {
+  type ResourceDomainBudgetDimension,
+  type ResourceDomainOwnerKind,
+} from "@sealant/api-contracts";
 import { Context, Effect, Schema } from "effect";
+
 import { type ResourceDomainAllocation, type ResourceDomainMemberState } from "../../schema.js";
 
 export class ResourceDomainRepoError extends Schema.TaggedError<ResourceDomainRepoError>()(

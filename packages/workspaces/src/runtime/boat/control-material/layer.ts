@@ -1,7 +1,14 @@
 import type { CredentialCipher } from "@sealant/credentials";
-import { BoatRunRepo, WorkspaceRuntimeInstanceRepo, type SealantDB, BoatRunRepoLayer, WorkspaceRuntimeInstanceRepoLayer } from "@sealant/db";
+import {
+  BoatRunRepo,
+  WorkspaceRuntimeInstanceRepo,
+  type SealantDB,
+  BoatRunRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+} from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Effect, Layer, Redacted } from "effect";
+
 import { boatGuestControlWorkerLayer } from "../../../worker/boat-allocation.js";
 import { boatTargetIsCurrent } from "../../../worker/boat-current.js";
 import { BoatGuestControl } from "../execution/control/service.js";
@@ -102,8 +109,10 @@ const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> =
 );
 
 /** Open assembly for tests that bring their own guest control and repositories. */
-export const layerNoDeps: Layer.Layer<BoatControlMaterial, never, Dependencies> =
-  Layer.effect(BoatControlMaterial, make);
+export const layerNoDeps: Layer.Layer<BoatControlMaterial, never, Dependencies> = Layer.effect(
+  BoatControlMaterial,
+  make,
+);
 
 /**
  * The API's and the worker's assembly: the guest control over Boat's real API, with the

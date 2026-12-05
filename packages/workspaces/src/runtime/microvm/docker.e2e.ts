@@ -23,8 +23,8 @@ import { dirname } from "node:path";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantRuntime, type SealantTarget } from "../../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantTarget } from "../../sealantd/runtime/service.js";
 import { execInWorkspace, sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
 import { testControlChannel } from "../control-channel.fixture.js";
 import { parseMicrovmLaunchInput, type RuntimeAdapterLaunchResult } from "../runtime-adapter.js";

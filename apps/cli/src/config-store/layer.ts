@@ -65,4 +65,3 @@ export const layer: Layer.Layer<CliConfigStoreService> = Layer.sync(
   CliConfigStoreService,
   makeCliConfigStore,
 );
-

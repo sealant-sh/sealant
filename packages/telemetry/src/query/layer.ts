@@ -1,8 +1,23 @@
-import { SealantDB, telemetryEvents, telemetryLossSpans, telemetryRunEpochs, telemetryScrollback, telemetryTimeline, type TSealantDB } from "@sealant/db";
+import {
+  SealantDB,
+  telemetryEvents,
+  telemetryLossSpans,
+  telemetryRunEpochs,
+  telemetryScrollback,
+  telemetryTimeline,
+  type TSealantDB,
+} from "@sealant/db";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, lt, lte, or } from "drizzle-orm";
 import { Effect, Layer, Option, Stream } from "effect";
+
 import { ArtifactStore, type ArtifactStoreService } from "../artifact-store/service.js";
-import { mapTelemetryQueryError, TelemetryQueryInvariantError, type TelemetryQueryError, type TelemetryQueryOperation, withTelemetryQueryError } from "../errors.js";
+import {
+  mapTelemetryQueryError,
+  TelemetryQueryInvariantError,
+  type TelemetryQueryError,
+  type TelemetryQueryOperation,
+  withTelemetryQueryError,
+} from "../errors.js";
 import type { LossReport, RunSummary, TimelineEntry } from "../types.js";
 import { type ScrollbackChunk, TelemetryQuery, type TelemetryQueryService } from "./service.js";
 
@@ -445,10 +460,14 @@ export const makeTelemetryQuery = (
     ),
 });
 
-export const make: Effect.Effect<TelemetryQuery["Service"], never, SealantDB | ArtifactStore> = Effect.gen(function* () {
+export const make: Effect.Effect<TelemetryQuery["Service"], never, SealantDB | ArtifactStore> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
     const artifacts = yield* ArtifactStore;
     return makeTelemetryQuery(db, artifacts);
   });
 
-export const layer: Layer.Layer<TelemetryQuery, never, SealantDB | ArtifactStore> = Layer.effect(TelemetryQuery, make);
+export const layer: Layer.Layer<TelemetryQuery, never, SealantDB | ArtifactStore> = Layer.effect(
+  TelemetryQuery,
+  make,
+);

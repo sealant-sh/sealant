@@ -1,5 +1,11 @@
 import { Context, Effect, Schema } from "effect";
-import { type WorkspaceAttempt, type WorkspaceAttemptSnapshot, type WorkspaceAttemptStatus, type WorkspaceAttemptTriggerType } from "../../schema.js";
+
+import {
+  type WorkspaceAttempt,
+  type WorkspaceAttemptSnapshot,
+  type WorkspaceAttemptStatus,
+  type WorkspaceAttemptTriggerType,
+} from "../../schema.js";
 
 export interface CreateQueuedWorkspaceAttemptInput {
   readonly id: string;

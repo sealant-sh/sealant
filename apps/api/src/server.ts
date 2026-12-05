@@ -2,7 +2,11 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { type CredentialCipher, type CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  type CredentialCipher,
+  type CredentialCipherError,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
 import {
   type ControlPlaneDataAccess,
   ControlPlaneDataAccessLayer,

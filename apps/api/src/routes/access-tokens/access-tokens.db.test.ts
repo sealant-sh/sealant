@@ -6,7 +6,14 @@
 import { randomUUID } from "node:crypto";
 
 import { AccessTokenNotFoundError } from "@sealant/api-contracts";
-import { AccessTokenRepo, accessTokens, type DB, SealantDB, user, AccessTokenRepoLayer } from "@sealant/db";
+import {
+  AccessTokenRepo,
+  accessTokens,
+  type DB,
+  SealantDB,
+  user,
+  AccessTokenRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -43,7 +50,9 @@ describe.skipIf(DATABASE_URL === undefined)("revoking an access token (Postgres)
   const run = <A, E>(effect: Effect.Effect<A, E, AccessTokenRepo>) =>
     Effect.runPromise(
       effect.pipe(
-        Effect.provide(AccessTokenRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+        Effect.provide(
+          AccessTokenRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+        ),
       ),
     );
 

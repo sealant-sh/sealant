@@ -2,7 +2,12 @@ import { DEFAULT_ACCOUNT_SELECTOR } from "@sealant/api-contracts/connected-accou
 import { Console, Effect, Option } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 
-import { ControlPlaneClientService, toApiSettings, type ApiSettings, type ControlPlaneClient } from "../api-client/service.js";
+import {
+  ControlPlaneClientService,
+  toApiSettings,
+  type ApiSettings,
+  type ControlPlaneClient,
+} from "../api-client/service.js";
 import { currentSettings } from "../config.js";
 import { CliFailure } from "../errors.js";
 import {

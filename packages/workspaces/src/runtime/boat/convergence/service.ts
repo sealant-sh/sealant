@@ -1,5 +1,6 @@
 import { type WorkspaceRuntimeInstanceStopReason } from "@sealant/db";
 import { Context, Effect } from "effect";
+
 import type { WorkspaceStopOutcome } from "../../../worker/process-workspace-stop.js";
 
 /** The sweep's page could not be read, or its bounds are not a page. */

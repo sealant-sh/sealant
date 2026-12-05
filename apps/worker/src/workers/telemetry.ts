@@ -20,7 +20,13 @@ import {
   type WorkspaceRuntimeInstanceRepo,
   type WorkspaceSessionRepo,
 } from "@sealant/db";
-import { ExecutionRunResolverLayer, ArtifactStoreLayer, TelemetrySinkLayer, TelemetryIngesterLayer, TelemetryQueryLayer } from "@sealant/telemetry";
+import {
+  ExecutionRunResolverLayer,
+  ArtifactStoreLayer,
+  TelemetrySinkLayer,
+  TelemetryIngesterLayer,
+  TelemetryQueryLayer,
+} from "@sealant/telemetry";
 import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { type Config, Effect, Layer } from "effect";
 

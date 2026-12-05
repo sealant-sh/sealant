@@ -8,7 +8,21 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { type DB, SealantDB, user, workspaceAttempts, WorkspaceEgressRepo, WorkspaceRuntimeInstanceRepo, workspaces, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, WorkspaceEgressRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  SealantDB,
+  user,
+  workspaceAttempts,
+  WorkspaceEgressRepo,
+  WorkspaceRuntimeInstanceRepo,
+  workspaces,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  WorkspaceEgressRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

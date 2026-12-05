@@ -9,7 +9,16 @@ import {
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, type DB, SealantDB, user, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountSyncRepo, CredentialPlacementRepoLayer } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  type DB,
+  SealantDB,
+  user,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountSyncRepo,
+  CredentialPlacementRepoLayer,
+} from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";

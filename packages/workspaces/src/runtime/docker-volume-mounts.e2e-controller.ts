@@ -12,8 +12,8 @@ import { promisify } from "node:util";
 import { Effect, ManagedRuntime } from "effect";
 import { z } from "zod";
 
-import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
 import { execInWorkspace } from "../sealantd/target.js";
 import {
   DockerRuntimeAdapter,

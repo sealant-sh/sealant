@@ -4,7 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import { Cause, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { getWorkspaceOp, resolveInternalConfig, } from "./effect/index.js";
+import * as SealantApiClientLayer from "./effect/api-client/layer.js";
+import { getWorkspaceOp, resolveInternalConfig } from "./effect/index.js";
 import {
   opencode,
   Sealant,
@@ -14,7 +15,6 @@ import {
   type RequestPriority,
   type SealantConfig,
 } from "./index.js";
-import * as SealantApiClientLayer from "./effect/api-client/layer.js";
 
 const now = "2026-11-05T00:00:00.000Z";
 const details = {

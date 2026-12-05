@@ -24,8 +24,8 @@ import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { assertImageRequirement, docker, isImagePresent } from "../sealantd/boot.js";
-import { type SealantRuntime } from "../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
+import { type SealantRuntime } from "../sealantd/runtime/service.js";
 import { sealantTargetForDockerContainer } from "../sealantd/target.js";
 import {
   buildHomeCredentialScript,

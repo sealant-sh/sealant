@@ -191,7 +191,11 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
     const removeStaged =
       archives.length === 0
         ? Effect.void
-        : channel.run(target, buildDotfilesCleanupScript(runId)).pipe(Effect.ignore);
+        : channel
+            .run(target, buildDotfilesCleanupScript(runId))
+            .pipe(
+              Effect.ignore({ log: "Warn", message: "Staged dotfiles archives were not removed" }),
+            );
     const runs = yield* RunRepo;
     const repository = payload.repository;
     // The run and its dispatch commit together, or neither does and the staged archives go.

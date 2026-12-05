@@ -1,5 +1,10 @@
 import { Context, Effect, Schema } from "effect";
-import { type WorkspaceSession, type WorkspaceSessionMode, type WorkspaceSessionStatus } from "../../schema.js";
+
+import {
+  type WorkspaceSession,
+  type WorkspaceSessionMode,
+  type WorkspaceSessionStatus,
+} from "../../schema.js";
 
 export interface CreateWorkspaceSessionInput {
   readonly id: string;

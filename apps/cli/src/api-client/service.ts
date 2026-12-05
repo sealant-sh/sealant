@@ -1,6 +1,12 @@
 import { Context, Effect } from "effect";
+
 import { CliFailure } from "../errors.js";
-import { type ConnectedAccountProvider, type ConnectedAccountSummary, type ProfileCredentialBinding, type ProfileSummary } from "../schemas.js";
+import {
+  type ConnectedAccountProvider,
+  type ConnectedAccountSummary,
+  type ProfileCredentialBinding,
+  type ProfileSummary,
+} from "../schemas.js";
 
 /*
  * Control-plane REST client. Same trust model as the web server proxy: the caller supplies

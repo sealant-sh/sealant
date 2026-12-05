@@ -1,9 +1,31 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { profileEnvVars, profileRevisions, profileSecretBindings, profileSshKeyBindings, profileSshSettings, profiles, type NewProfile, type NewProfileEnvVar, type NewProfileRevision, type NewProfileSecretBinding, type NewProfileSshKeyBinding, type NewProfileSshSetting } from "../../schema.js";
-import { ProfileRepo, type ProfileRepoError, ProfileRepoInvariantError, profileRepoOperationSchema, type ProfileRepoService, ProfileRepoUnexpectedError, type ProfileRevisionGraph } from "./service.js";
+import {
+  profileEnvVars,
+  profileRevisions,
+  profileSecretBindings,
+  profileSshKeyBindings,
+  profileSshSettings,
+  profiles,
+  type NewProfile,
+  type NewProfileEnvVar,
+  type NewProfileRevision,
+  type NewProfileSecretBinding,
+  type NewProfileSshKeyBinding,
+  type NewProfileSshSetting,
+} from "../../schema.js";
+import {
+  ProfileRepo,
+  type ProfileRepoError,
+  ProfileRepoInvariantError,
+  profileRepoOperationSchema,
+  type ProfileRepoService,
+  ProfileRepoUnexpectedError,
+  type ProfileRevisionGraph,
+} from "./service.js";
 
 type ProfileRepoOperation = typeof profileRepoOperationSchema.Type;
 
@@ -26,7 +48,8 @@ const withProfileRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapProfileRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<ProfileRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<ProfileRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     const getProfileRevisionGraph = (
@@ -325,6 +348,7 @@ export const make: Effect.Effect<ProfileRepo["Service"], never, SealantDB> = Eff
           ),
         ),
     } satisfies ProfileRepoService;
-  });
+  },
+);
 
 export const layer: Layer.Layer<ProfileRepo, never, SealantDB> = Layer.effect(ProfileRepo, make);

@@ -4,10 +4,17 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+
 import { Config, Effect, Layer, Predicate } from "effect";
+
 import { InferenceEngineError, type InferenceEngineTurn } from "../claude-engine/service.js";
 import { extractJson, providerCliEnv, soundsLikeAuthFailure } from "../support.js";
-import { codexEndpointConfig, CodexEngineCommand, CodexInferenceEngine, type CodexInferenceStartInput } from "./service.js";
+import {
+  codexEndpointConfig,
+  CodexEngineCommand,
+  CodexInferenceEngine,
+  type CodexInferenceStartInput,
+} from "./service.js";
 
 /** How long one exchange waits for the CLI to settle before the subprocess is killed. */
 const EXCHANGE_TIMEOUT_MS = 5 * 60 * 1_000;
@@ -325,5 +332,7 @@ const make: Effect.Effect<CodexInferenceEngine["Service"], Config.ConfigError> =
   },
 );
 
-export const layer: Layer.Layer<CodexInferenceEngine, Config.ConfigError> =
-  Layer.effect(CodexInferenceEngine, make);
+export const layer: Layer.Layer<CodexInferenceEngine, Config.ConfigError> = Layer.effect(
+  CodexInferenceEngine,
+  make,
+);

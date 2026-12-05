@@ -1,20 +1,45 @@
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+
 import type { CredentialCipher } from "@sealant/credentials";
-import { BoatRunRepo, BoatTunnelRepo, BoatTunnelStoreError, ResourceInstanceRepo, type ResourceWorkspaceLink, type SealantDB, BoatRunRepoLayer, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceLinkRepo, BoatTunnelRepoLayer } from "@sealant/db";
+import {
+  BoatRunRepo,
+  BoatTunnelRepo,
+  BoatTunnelStoreError,
+  ResourceInstanceRepo,
+  type ResourceWorkspaceLink,
+  type SealantDB,
+  BoatRunRepoLayer,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceLinkRepo,
+  BoatTunnelRepoLayer,
+} from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase, type BoatExecutionTarget } from "@sealant/validators";
 import { Effect, Layer, Semaphore } from "effect";
+
 import { boatTunnelName } from "../../resources/boat-tunnel.js";
 import { reachNetworkName } from "../../resources/docker-resource-argv.js";
 import { BoatGuestNetwork } from "../../runtime/boat/execution/network/service.js";
 import { BoatExecutionError } from "../../runtime/boat/execution/shared.js";
-import { boatLaunchDiagnostic, type BoatLaunchDiagnostic } from "../../runtime/boat/launch-diagnostics.js";
+import {
+  boatLaunchDiagnostic,
+  type BoatLaunchDiagnostic,
+} from "../../runtime/boat/launch-diagnostics.js";
 import { BoatTunnelCarrier } from "../../runtime/boat/tunnel-carrier/service.js";
-import { BoatTunnelCredentialsOwner } from "../../runtime/boat/tunnel-credentials/service.js";
 import * as BoatTunnelCredentialsOwnerLayer from "../../runtime/boat/tunnel-credentials/layer.js";
+import { BoatTunnelCredentialsOwner } from "../../runtime/boat/tunnel-credentials/service.js";
 import { runtimeCall } from "../../runtime/runtime-call.js";
 import { boatTargetIsCurrent } from "../boat-current.js";
-import { BOAT_CARRIER_REOPEN, BOAT_RESOURCE_PASS, BoatResources, BoatResourcesError, BoatResourcesHost, type BoatResourcesOutcome, type BoatResourcesPage } from "./service.js";
+import {
+  BOAT_CARRIER_REOPEN,
+  BOAT_RESOURCE_PASS,
+  BoatResources,
+  BoatResourcesError,
+  BoatResourcesHost,
+  type BoatResourcesOutcome,
+  type BoatResourcesPage,
+} from "./service.js";
 
 /** The typed refusal of gateway work on a deployment that has no resource gateway. */
 const gatewayUnavailable = () =>

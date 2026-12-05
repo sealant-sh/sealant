@@ -3,8 +3,8 @@ import { Duplex } from "node:stream";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantRuntime, SealantTransport, TransportError } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantRuntime, SealantTransport, TransportError } from "./runtime/service.js";
 
 const droppedAfterFirstRequest = () =>
   new Duplex({

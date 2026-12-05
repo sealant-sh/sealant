@@ -29,7 +29,11 @@ import { sweepEgressProxy } from "./egress-proxy-sweep.js";
 const cipher = Effect.runSync(
   Effect.gen(function* () {
     return yield* CredentialCipher;
-  }).pipe(Effect.provide(CredentialCipherLayer.layerFromOptions({ key: randomBytes(32).toString("base64") }))),
+  }).pipe(
+    Effect.provide(
+      CredentialCipherLayer.layerFromOptions({ key: randomBytes(32).toString("base64") }),
+    ),
+  ),
 );
 
 const ca = generateExecutorCa({ executor: "sealant-run-1" });

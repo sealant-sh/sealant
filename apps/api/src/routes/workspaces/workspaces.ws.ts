@@ -284,7 +284,14 @@ export const WorkspaceForwardRoute = HttpRouter.add(
             yield* Fiber.interrupt(outputFiber);
             // Clean client close: reap the forward now instead of waiting for
             // the connection teardown to do it.
-            yield* daemon.closeForward(forward.channelId).pipe(Effect.ignore);
+            yield* daemon
+              .closeForward(forward.channelId)
+              .pipe(
+                Effect.ignore({
+                  log: "Debug",
+                  message: "Closing the forward after a clean client close failed",
+                }),
+              );
           }).pipe(
             // A token that lapses ends the socket: the close wins the race, and the scope takes
             // the forward with it.

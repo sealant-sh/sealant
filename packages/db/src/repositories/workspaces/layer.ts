@@ -1,8 +1,21 @@
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { workspaceRunLinks, workspaces, type NewWorkspace, type NewWorkspaceRunLink } from "../../schema.js";
-import { WorkspaceRepo, type WorkspaceRepoError, WorkspaceRepoInvariantError, workspaceRepoOperationSchema, type WorkspaceRepoService, WorkspaceRepoUnexpectedError } from "./service.js";
+import {
+  workspaceRunLinks,
+  workspaces,
+  type NewWorkspace,
+  type NewWorkspaceRunLink,
+} from "../../schema.js";
+import {
+  WorkspaceRepo,
+  type WorkspaceRepoError,
+  WorkspaceRepoInvariantError,
+  workspaceRepoOperationSchema,
+  type WorkspaceRepoService,
+  WorkspaceRepoUnexpectedError,
+} from "./service.js";
 
 type WorkspaceRepoOperation = typeof workspaceRepoOperationSchema.Type;
 
@@ -31,7 +44,8 @@ const withWorkspaceRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapWorkspaceRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<WorkspaceRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<WorkspaceRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     return {
@@ -276,6 +290,10 @@ export const make: Effect.Effect<WorkspaceRepo["Service"], never, SealantDB> = E
           }),
         ),
     } satisfies WorkspaceRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<WorkspaceRepo, never, SealantDB> = Layer.effect(WorkspaceRepo, make);
+export const layer: Layer.Layer<WorkspaceRepo, never, SealantDB> = Layer.effect(
+  WorkspaceRepo,
+  make,
+);

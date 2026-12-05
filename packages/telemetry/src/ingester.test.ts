@@ -28,7 +28,10 @@ import {
 import { type Cause, Deferred, Effect, Exit, Fiber, Queue, Ref, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
-import { ExecutionRunLookupError, type ExecutionRunResolverService } from "./attribution/service.js";
+import {
+  ExecutionRunLookupError,
+  type ExecutionRunResolverService,
+} from "./attribution/service.js";
 import { TelemetrySinkUnexpectedError } from "./errors.js";
 import * as TelemetryIngesterLayer from "./ingester/layer.js";
 import type { TelemetrySinkService } from "./sink/service.js";

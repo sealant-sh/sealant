@@ -1,6 +1,7 @@
 import type { query } from "@anthropic-ai/claude-agent-sdk";
 import type { EndpointUrl } from "@sealant/api-contracts";
 import { Context, Effect } from "effect";
+
 import type { Exchange } from "../exchange.js";
 import { type SessionTurn } from "../session-state.js";
 

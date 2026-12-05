@@ -1,7 +1,13 @@
 import { Effect, Layer } from "effect";
 import type { z } from "zod";
+
 import { CliFailure, describeUnknown } from "../errors.js";
-import { connectedAccountSummarySchema, listConnectedAccountsResponseSchema, listProfileCredentialBindingsResponseSchema, listProfilesResponseSchema } from "../schemas.js";
+import {
+  connectedAccountSummarySchema,
+  listConnectedAccountsResponseSchema,
+  listProfileCredentialBindingsResponseSchema,
+  listProfilesResponseSchema,
+} from "../schemas.js";
 import { type ApiSettings, type ControlPlaneClient, ControlPlaneClientService } from "./service.js";
 
 /* ----------------------------------- live implementation ----------------------------------- */

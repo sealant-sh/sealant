@@ -1,8 +1,23 @@
 import { type NativeCatalogStoreError } from "@sealant/db";
-import { type NativeArtifactConsumer, type NativeBuildOwnership, type NativeConsumerState, type NativePublication, type NativePublicationKey, type WorkspaceBlueprint } from "@sealant/validators";
+import {
+  type NativeArtifactConsumer,
+  type NativeBuildOwnership,
+  type NativeConsumerState,
+  type NativePublication,
+  type NativePublicationKey,
+  type WorkspaceBlueprint,
+} from "@sealant/validators";
 import { Context, Effect } from "effect";
+
 import type { IBoatSnapshotBuilder } from "../builder.js";
-import { nativeCommandFailureSchema, nativeIdentityMismatchSchema, nativeProviderFailureSchema, type NativeCommandFailure, type NativeIdentityMismatch, type NativeProviderFailure } from "../command-diagnostics.js";
+import {
+  nativeCommandFailureSchema,
+  nativeIdentityMismatchSchema,
+  nativeProviderFailureSchema,
+  type NativeCommandFailure,
+  type NativeIdentityMismatch,
+  type NativeProviderFailure,
+} from "../command-diagnostics.js";
 
 /** A pending or failed acquisition keeps its exact durable reservation and consumer pin. */
 export class NativeCatalogError extends Error {

@@ -30,7 +30,20 @@ import {
 import { ForwardDialError, SealantApiError } from "@sealant/sdk";
 import { openForwardV2 } from "@sealant/sdk/internal/forward";
 import { capabilitiesReport } from "@sealant/telemetry/testing";
-import { SealantControlError, SealantForwardBindingUnsupported, type SealantError, type SealantForwardChannel, type SealantForwardConnection, type SealantForwardConnectionOptions, SealantRuntime, type SealantSession, type SealantTarget, SealantTransport, TransportError, SealantRuntimeLayer } from "@sealant/workspaces";
+import {
+  SealantControlError,
+  SealantForwardBindingUnsupported,
+  type SealantError,
+  type SealantForwardChannel,
+  type SealantForwardConnection,
+  type SealantForwardConnectionOptions,
+  SealantRuntime,
+  type SealantSession,
+  type SealantTarget,
+  SealantTransport,
+  TransportError,
+  SealantRuntimeLayer,
+} from "@sealant/workspaces";
 import { Cause, Context, Effect, Exit, Layer, Logger, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { WebSocket as WsClient } from "ws";

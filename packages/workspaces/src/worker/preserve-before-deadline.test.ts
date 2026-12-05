@@ -40,7 +40,11 @@ import { Effect, Layer, Logger } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import type { RuntimeAdapter } from "../runtime/runtime-adapter.js";
-import { SealantRuntime, type SealantRuntimeService, type SealantSession } from "../sealantd/runtime/service.js";
+import {
+  SealantRuntime,
+  type SealantRuntimeService,
+  type SealantSession,
+} from "../sealantd/runtime/service.js";
 import { captureStatus, fakeCaptureDaemon, savedStatus } from "./capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger, type CaptureDrainLedger } from "./capture-drain.js";
 import {

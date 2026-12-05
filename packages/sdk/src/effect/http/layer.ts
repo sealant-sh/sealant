@@ -1,12 +1,19 @@
 import { Duration, Effect, Layer, Stream } from "effect";
 import { Sse } from "effect/encoding";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
-import { HostRequestPriority } from "../api-client/service.js";
+
 import * as SealantApiClientLayer from "../api-client/layer.js";
+import { HostRequestPriority } from "../api-client/service.js";
 import { SealantConfig } from "../config/service.js";
 import { SealantStreamRefusedError, SealantTransportError } from "../errors.js";
 import { traceCall } from "../trace.js";
-import { SSE_IDLE_TIMEOUT, SseClient, type SseClientShape, type SseConnectionError, type SseConnectOptions } from "./service.js";
+import {
+  SSE_IDLE_TIMEOUT,
+  SseClient,
+  type SseClientShape,
+  type SseConnectionError,
+  type SseConnectOptions,
+} from "./service.js";
 
 /** Statuses after which asking again could get another answer. */
 const mayChange = (status: number): boolean => status === 408 || status === 429 || status >= 500;

@@ -1,4 +1,5 @@
 import { Context, Effect, Stream } from "effect";
+
 import { type TelemetryQueryError } from "../errors.js";
 import { type TelemetryQueryService } from "../query/service.js";
 import type { FileTreeSnapshot, NetConn, ProcessTree, RunRollup, TimelineEntry } from "../types.js";

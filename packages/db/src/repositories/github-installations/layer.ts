@@ -1,8 +1,22 @@
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
-import { githubAppInstallations, githubInstallationUserGrants, type GitHubAppInstallation, type NewGitHubAppInstallation, type NewGitHubInstallationUserGrant } from "../../schema.js";
-import { GitHubInstallationRepo, type GitHubInstallationRepoError, GitHubInstallationRepoInvariantError, gitHubInstallationRepoOperationSchema, type GitHubInstallationRepoService, GitHubInstallationRepoUnexpectedError } from "./service.js";
+import {
+  githubAppInstallations,
+  githubInstallationUserGrants,
+  type GitHubAppInstallation,
+  type NewGitHubAppInstallation,
+  type NewGitHubInstallationUserGrant,
+} from "../../schema.js";
+import {
+  GitHubInstallationRepo,
+  type GitHubInstallationRepoError,
+  GitHubInstallationRepoInvariantError,
+  gitHubInstallationRepoOperationSchema,
+  type GitHubInstallationRepoService,
+  GitHubInstallationRepoUnexpectedError,
+} from "./service.js";
 
 type GitHubInstallationRepoOperation = typeof gitHubInstallationRepoOperationSchema.Type;
 
@@ -31,7 +45,8 @@ const withGitHubInstallationRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapGitHubInstallationRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<GitHubInstallationRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<GitHubInstallationRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     return {
@@ -250,6 +265,10 @@ export const make: Effect.Effect<GitHubInstallationRepo["Service"], never, Seala
           }),
         ),
     } satisfies GitHubInstallationRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<GitHubInstallationRepo, never, SealantDB> = Layer.effect(GitHubInstallationRepo, make);
+export const layer: Layer.Layer<GitHubInstallationRepo, never, SealantDB> = Layer.effect(
+  GitHubInstallationRepo,
+  make,
+);

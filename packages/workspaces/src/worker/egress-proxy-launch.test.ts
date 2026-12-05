@@ -22,7 +22,11 @@ import {
 const cipher = Effect.runSync(
   Effect.gen(function* () {
     return yield* CredentialCipher;
-  }).pipe(Effect.provide(CredentialCipherLayer.layerFromOptions({ key: randomBytes(32).toString("base64") }))),
+  }).pipe(
+    Effect.provide(
+      CredentialCipherLayer.layerFromOptions({ key: randomBytes(32).toString("base64") }),
+    ),
+  ),
 );
 
 /** The test's own runner: the launch's owner hands one in. */

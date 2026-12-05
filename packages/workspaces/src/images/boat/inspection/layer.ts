@@ -1,7 +1,12 @@
 import { Effect, Layer } from "effect";
+
 import { createNativeRecipe } from "../recipe.js";
 import { NativeBuildError } from "../runtime-bundle.js";
-import { BoatImageInspection, type BoatImageInspectionService, BoatInspectionBundle } from "./service.js";
+import {
+  BoatImageInspection,
+  type BoatImageInspectionService,
+  BoatInspectionBundle,
+} from "./service.js";
 
 /** No provider, journal, catalog reservation or publication mutation occurs during inspection. */
 const make: Effect.Effect<BoatImageInspectionService, never, BoatInspectionBundle> = Effect.gen(

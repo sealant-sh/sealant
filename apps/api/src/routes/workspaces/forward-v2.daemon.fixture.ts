@@ -19,7 +19,12 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
-import { SealantRuntime, SealantTransport, TransportError, SealantRuntimeLayer } from "@sealant/workspaces";
+import {
+  SealantRuntime,
+  SealantTransport,
+  TransportError,
+  SealantRuntimeLayer,
+} from "@sealant/workspaces";
 import { Effect, Exit, Layer, Scope } from "effect";
 
 /**

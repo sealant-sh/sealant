@@ -4,7 +4,26 @@
  */
 import type { CredentialCipher } from "@sealant/credentials";
 import type { SealantDB } from "@sealant/db";
-import { BoatNativeCatalogLayer, BoatNativeCatalogTarget, BoatRemovalProvider, BoatResourcesHost, BoatVmPresenceLayer, BoatVmReconcilerLayer, boatGuestBindingWorkerLayer, boatGuestControlWorkerLayer, boatReadinessWorkerLayer, boatResourcesWorkerLayer, boatVmLaunchWorkerLayer, type BoatAccountId, type BoatAccountProvider, type BoatTunnelCarrier, type EffectRunner, BoatConvergenceLayer, BoatControlMaterialLayer, BoatRemovalLayer } from "@sealant/workspaces";
+import {
+  BoatNativeCatalogLayer,
+  BoatNativeCatalogTarget,
+  BoatRemovalProvider,
+  BoatResourcesHost,
+  BoatVmPresenceLayer,
+  BoatVmReconcilerLayer,
+  boatGuestBindingWorkerLayer,
+  boatGuestControlWorkerLayer,
+  boatReadinessWorkerLayer,
+  boatResourcesWorkerLayer,
+  boatVmLaunchWorkerLayer,
+  type BoatAccountId,
+  type BoatAccountProvider,
+  type BoatTunnelCarrier,
+  type EffectRunner,
+  BoatConvergenceLayer,
+  BoatControlMaterialLayer,
+  BoatRemovalLayer,
+} from "@sealant/workspaces";
 import { Effect, Layer, LayerMap } from "effect";
 
 import { BoatAccounts, type BoatAccountsService } from "./accounts/service.js";

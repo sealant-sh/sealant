@@ -1,15 +1,45 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
-import { query, type SDKAssistantMessageError, type SpawnOptions } from "@anthropic-ai/claude-agent-sdk";
+
+import {
+  query,
+  type SDKAssistantMessageError,
+  type SpawnOptions,
+} from "@anthropic-ai/claude-agent-sdk";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { resolveClaudeCodeExecutable } from "@sealant/credentials";
-import { Cause, Config, Context, Duration, Effect, Layer, Predicate, Schedule, type Scope } from "effect";
+import {
+  Cause,
+  Config,
+  Context,
+  Duration,
+  Effect,
+  Layer,
+  Predicate,
+  Schedule,
+  type Scope,
+} from "effect";
+
 import type { Exchange } from "../exchange.js";
-import { InferenceSessionState, SessionTurnTimeoutError, type ToolResultInput } from "../session-state.js";
+import {
+  InferenceSessionState,
+  SessionTurnTimeoutError,
+  type ToolResultInput,
+} from "../session-state.js";
 import { extractJson, providerCliEnv, soundsLikeAuthFailure } from "../support.js";
-import { type ClaudeEngineDriverShape, type InferenceAuth, type InferenceContinueInput, InferenceEngine, InferenceEngineError, type InferenceEngineService, type InferenceEngineTurn, type InferenceStartInput, type InferenceToolDefinition } from "./service.js";
+import {
+  type ClaudeEngineDriverShape,
+  type InferenceAuth,
+  type InferenceContinueInput,
+  InferenceEngine,
+  InferenceEngineError,
+  type InferenceEngineService,
+  type InferenceEngineTurn,
+  type InferenceStartInput,
+  type InferenceToolDefinition,
+} from "./service.js";
 
 const CALLER_SERVER_NAME = "caller";
 

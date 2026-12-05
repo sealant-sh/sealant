@@ -1,4 +1,5 @@
 import { Context, Effect } from "effect";
+
 import { type TelemetryProjectorError } from "../errors.js";
 
 export interface TelemetryProjectorService {

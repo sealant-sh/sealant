@@ -1,4 +1,5 @@
 import { Effect, Layer, Stream } from "effect";
+
 import { TelemetryQueryUnimplementedError } from "../errors.js";
 import { TelemetryQuery, type TelemetryQueryService } from "../query/service.js";
 import { RunTelemetry, type RunTelemetryService } from "./service.js";
@@ -26,9 +27,14 @@ export const makeRunTelemetry = (query: TelemetryQueryService): RunTelemetryServ
   tail: () => Stream.fail(unimplemented("tail")),
 });
 
-export const make: Effect.Effect<RunTelemetry["Service"], never, TelemetryQuery> = Effect.gen(function* () {
+export const make: Effect.Effect<RunTelemetry["Service"], never, TelemetryQuery> = Effect.gen(
+  function* () {
     const query = yield* TelemetryQuery;
     return makeRunTelemetry(query);
-  });
+  },
+);
 
-export const layer: Layer.Layer<RunTelemetry, never, TelemetryQuery> = Layer.effect(RunTelemetry, make);
+export const layer: Layer.Layer<RunTelemetry, never, TelemetryQuery> = Layer.effect(
+  RunTelemetry,
+  make,
+);

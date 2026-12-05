@@ -1,11 +1,22 @@
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+
 import { CredentialCipher } from "@sealant/credentials";
 import { BoatTunnelRepo, type SealantDB, BoatTunnelRepoLayer } from "@sealant/db";
-import { boatWireGuardKeySchema, type BoatTunnelBinding, type BoatTunnelMaterial, type BoatTunnelReservation } from "@sealant/validators";
+import {
+  boatWireGuardKeySchema,
+  type BoatTunnelBinding,
+  type BoatTunnelMaterial,
+  type BoatTunnelReservation,
+} from "@sealant/validators";
 import { Effect, Layer, Redacted } from "effect";
 import { z } from "zod";
-import { type BoatTunnelCredentials, BoatTunnelCredentialsError, BoatTunnelCredentialsOwner } from "./service.js";
+
+import {
+  type BoatTunnelCredentials,
+  BoatTunnelCredentialsError,
+  BoatTunnelCredentialsOwner,
+} from "./service.js";
 
 const privateKeys = z.strictObject({
   gateway: boatWireGuardKeySchema,
@@ -128,8 +139,5 @@ export const layerNoDeps: Layer.Layer<
 > = Layer.effect(BoatTunnelCredentialsOwner, make);
 
 /** Owns its repository; worker composition must supply PostgreSQL and the existing credential cipher. */
-export const layer: Layer.Layer<
-  BoatTunnelCredentialsOwner,
-  never,
-  SealantDB | CredentialCipher
-> = layerNoDeps.pipe(Layer.provide(BoatTunnelRepoLayer.layer));
+export const layer: Layer.Layer<BoatTunnelCredentialsOwner, never, SealantDB | CredentialCipher> =
+  layerNoDeps.pipe(Layer.provide(BoatTunnelRepoLayer.layer));

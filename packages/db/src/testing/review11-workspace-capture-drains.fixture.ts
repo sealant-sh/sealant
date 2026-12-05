@@ -481,7 +481,8 @@ const progressColumns = (progress: WorkspaceCaptureDrainProgress) => ({
   ...(progress.observedAt === undefined ? {} : { observedAt: progress.observedAt }),
 });
 
-export const make: Effect.Effect<WorkspaceCaptureDrainRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<WorkspaceCaptureDrainRepo["Service"], never, SealantDB> =
+  Effect.gen(function* () {
     const db = yield* SealantDB;
 
     return {
@@ -1356,4 +1357,7 @@ export const make: Effect.Effect<WorkspaceCaptureDrainRepo["Service"], never, Se
     } satisfies WorkspaceCaptureDrainRepoService;
   });
 
-export const layer: Layer.Layer<WorkspaceCaptureDrainRepo, never, SealantDB> = Layer.effect(WorkspaceCaptureDrainRepo, make);
+export const layer: Layer.Layer<WorkspaceCaptureDrainRepo, never, SealantDB> = Layer.effect(
+  WorkspaceCaptureDrainRepo,
+  make,
+);

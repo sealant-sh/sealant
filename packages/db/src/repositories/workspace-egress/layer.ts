@@ -1,11 +1,21 @@
 import { canonicalRevocationHost } from "@sealant/api-contracts";
 import { and, asc, eq, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { workspaces } from "../../schema/control-plane.js";
 import { workspaceRuntimeInstances } from "../../schema/workspace-build-jobs.js";
-import { workspaceEgressPolicies, workspaceEgressProxies, workspaceEgressRevocations } from "../../schema/workspace-egress.js";
-import { tombstonesOf, WorkspaceEgressRepo, WorkspaceEgressRepoError, type WorkspaceEgressRepoService } from "./service.js";
+import {
+  workspaceEgressPolicies,
+  workspaceEgressProxies,
+  workspaceEgressRevocations,
+} from "../../schema/workspace-egress.js";
+import {
+  tombstonesOf,
+  WorkspaceEgressRepo,
+  WorkspaceEgressRepoError,
+  type WorkspaceEgressRepoService,
+} from "./service.js";
 
 const withRepoError = <A, E>(operation: string, effect: Effect.Effect<A, E>) =>
   effect.pipe(
@@ -248,5 +258,7 @@ const make: Effect.Effect<WorkspaceEgressRepoService, never, SealantDB> = Effect
   });
 });
 
-export const layer: Layer.Layer<WorkspaceEgressRepo, never, SealantDB> =
-  Layer.effect(WorkspaceEgressRepo, make);
+export const layer: Layer.Layer<WorkspaceEgressRepo, never, SealantDB> = Layer.effect(
+  WorkspaceEgressRepo,
+  make,
+);

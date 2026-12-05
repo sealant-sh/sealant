@@ -11,11 +11,11 @@ import { describe, expect, it } from "@effect/vitest";
 import { inArray } from "drizzle-orm";
 import { Effect, Layer, Redacted } from "effect";
 
-import { SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import { githubWebhookDeliveries } from "../schema/control-plane.js";
-import { GitHubWebhookDeliveryRepo } from "./github-webhook-deliveries/service.js";
 import * as GitHubWebhookDeliveryRepoLayer from "./github-webhook-deliveries/layer.js";
+import { GitHubWebhookDeliveryRepo } from "./github-webhook-deliveries/service.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 

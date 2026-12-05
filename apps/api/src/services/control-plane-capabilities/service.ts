@@ -1,6 +1,11 @@
 import { type TraceCarrier } from "@sealant/observability";
-import { type PackageStandardizer, type RegistryClient, type WorkspaceStopReason } from "@sealant/workspaces";
+import {
+  type PackageStandardizer,
+  type RegistryClient,
+  type WorkspaceStopReason,
+} from "@sealant/workspaces";
 import { Context } from "effect";
+
 import type { WorkspaceBuildJobPublisher } from "../../lib/types.js";
 
 export class PackageStandardizerService extends Context.Service<

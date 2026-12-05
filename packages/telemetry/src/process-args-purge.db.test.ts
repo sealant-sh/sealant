@@ -18,7 +18,18 @@ import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 
-import { runs, SealantDB, telemetryEvents, telemetryTimeline, user, workspaceSessions, workspaces, describeArguments, type NewTelemetryEvent, SealantDBLayer } from "@sealant/db";
+import {
+  runs,
+  SealantDB,
+  telemetryEvents,
+  telemetryTimeline,
+  user,
+  workspaceSessions,
+  workspaces,
+  describeArguments,
+  type NewTelemetryEvent,
+  SealantDBLayer,
+} from "@sealant/db";
 import { eq, sql } from "drizzle-orm";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";

@@ -1,9 +1,15 @@
 import dgram from "node:dgram";
+
 import { Config, Effect, FiberSet, Layer, Redacted, type Scope } from "effect";
 import { WebSocket } from "ws";
+
 import type { EffectRunner } from "../../../effect-runner.js";
 import type { BoatTunnelConnection } from "../execution/shared.js";
-import { BoatTunnelCarrier, type BoatTunnelCarrierInput, type BoatTunnelCarrierOptions } from "./service.js";
+import {
+  BoatTunnelCarrier,
+  type BoatTunnelCarrierInput,
+  type BoatTunnelCarrierOptions,
+} from "./service.js";
 
 /** The carrier's timings, with production defaults; tests shorten them through a `ConfigProvider`. */
 export const BoatTunnelCarrierConfig: Config.Config<BoatTunnelCarrierOptions> = Config.all({

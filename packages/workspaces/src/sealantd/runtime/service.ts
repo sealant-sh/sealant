@@ -1,9 +1,19 @@
 import { Duplex } from "node:stream";
+
 import type { ExecutorOrigin } from "@sealant/db";
 import { type Channel } from "@sealant/runtime-client";
-import { CaptureClass as WireCaptureClass, type Capabilities, type CaptureReplanned, type CaptureStatusReport, type EventEnvelope, type ExecAccepted, type HealthReport } from "@sealant/runtime-protocol";
+import {
+  CaptureClass as WireCaptureClass,
+  type Capabilities,
+  type CaptureReplanned,
+  type CaptureStatusReport,
+  type EventEnvelope,
+  type ExecAccepted,
+  type HealthReport,
+} from "@sealant/runtime-protocol";
 import { Context, Effect, Schema, Stream } from "effect";
 import type * as Scope from "effect/Scope";
+
 import type { DaemonProcessId, DaemonSessionId, DaemonSignal } from "../signals.js";
 
 export {

@@ -1,9 +1,16 @@
 import { and, desc, eq, isNotNull, isNull, lt, ne, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { boatAccounts, boatKeyProofs } from "../../schema/boat-accounts.js";
 import { createWalletOf, installCreateWallet } from "../boat-wallets.js";
-import { type BoatKeyProofRecord, BoatKeyProofRepo, type BoatKeyProofRepoService, BoatKeyProofStoreError, type Failing } from "./service.js";
+import {
+  type BoatKeyProofRecord,
+  BoatKeyProofRepo,
+  type BoatKeyProofRepoService,
+  BoatKeyProofStoreError,
+  type Failing,
+} from "./service.js";
 
 type ProofRow = typeof boatKeyProofs.$inferSelect;
 

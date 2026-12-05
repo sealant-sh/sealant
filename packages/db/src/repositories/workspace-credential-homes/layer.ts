@@ -1,9 +1,19 @@
 import { and, eq, sql } from "drizzle-orm";
 import { Config, Effect, Layer } from "effect";
 import { SqlError } from "effect/sql/SqlError";
+
 import { SealantDB } from "../../client/service.js";
-import { workspaceCredentialHomes, type WorkspaceCredentialHome } from "../../schema/workspace-build-jobs.js";
-import { WorkspaceCredentialHomeBusyError, type WorkspaceCredentialHomeOutcome, WorkspaceCredentialHomeRepo, WorkspaceCredentialHomeRepoError, type WorkspaceCredentialHomeRepoService } from "./service.js";
+import {
+  workspaceCredentialHomes,
+  type WorkspaceCredentialHome,
+} from "../../schema/workspace-build-jobs.js";
+import {
+  WorkspaceCredentialHomeBusyError,
+  type WorkspaceCredentialHomeOutcome,
+  WorkspaceCredentialHomeRepo,
+  WorkspaceCredentialHomeRepoError,
+  type WorkspaceCredentialHomeRepoService,
+} from "./service.js";
 
 /**
  * Whether a database failure is Postgres's lock timeout (55P03), anywhere in its causes: drizzle
@@ -162,4 +172,5 @@ const make: Effect.Effect<WorkspaceCredentialHomeRepoService, Config.ConfigError
     } satisfies WorkspaceCredentialHomeRepoService;
   });
 
-export const layer: Layer.Layer<WorkspaceCredentialHomeRepo, Config.ConfigError, SealantDB> = Layer.effect(WorkspaceCredentialHomeRepo, make);
+export const layer: Layer.Layer<WorkspaceCredentialHomeRepo, Config.ConfigError, SealantDB> =
+  Layer.effect(WorkspaceCredentialHomeRepo, make);

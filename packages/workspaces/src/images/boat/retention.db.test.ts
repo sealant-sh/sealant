@@ -49,8 +49,13 @@ import { reopenBoatQuarantine } from "../../runtime/boat/key-refresh.js";
 import { boatKeyReposRunner } from "../../runtime/boat/repo-runners.fixture.js";
 import { nativeBuilderProbe } from "./builder.fixture.js";
 import { BoatSnapshotBuilder, type IBoatSnapshotBuilder } from "./builder.js";
-import { BoatNativeCatalog, NativeCatalogError, BoatNativeCatalogTarget, type BoatNativeCatalogService } from "./catalog/service.js";
 import * as BoatNativeCatalogLayer from "./catalog/layer.js";
+import {
+  BoatNativeCatalog,
+  NativeCatalogError,
+  BoatNativeCatalogTarget,
+  type BoatNativeCatalogService,
+} from "./catalog/service.js";
 import { createNativeRecipe } from "./recipe.js";
 import { NativeBuildError, VerifiedRuntimeBundle } from "./runtime-bundle.js";
 

@@ -1,6 +1,14 @@
-import { SealantDB, telemetryEvents, telemetryScrollback, telemetryTimeline, type NewTelemetryScrollbackRow, type TSealantDB } from "@sealant/db";
+import {
+  SealantDB,
+  telemetryEvents,
+  telemetryScrollback,
+  telemetryTimeline,
+  type NewTelemetryScrollbackRow,
+  type TSealantDB,
+} from "@sealant/db";
 import { asc, eq } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { withTelemetryProjectorError } from "../errors.js";
 import { deriveScrollbackRow, deriveTimelineRow, eventRowToNormalized } from "../normalize.js";
 import { TelemetryProjector, type TelemetryProjectorService } from "./service.js";
@@ -40,9 +48,14 @@ export const makeTelemetryProjector = (db: TSealantDB): TelemetryProjectorServic
     ),
 });
 
-export const make: Effect.Effect<TelemetryProjector["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<TelemetryProjector["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
     return makeTelemetryProjector(db);
-  });
+  },
+);
 
-export const layer: Layer.Layer<TelemetryProjector, never, SealantDB> = Layer.effect(TelemetryProjector, make);
+export const layer: Layer.Layer<TelemetryProjector, never, SealantDB> = Layer.effect(
+  TelemetryProjector,
+  make,
+);

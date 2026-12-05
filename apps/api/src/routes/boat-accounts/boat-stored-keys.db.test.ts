@@ -7,7 +7,22 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, BoatKeyProofRepo, type DB, SealantDB, BoatAccountRepoLayer, BoatInstallRepoLayer, BoatInstallRepo, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatAccountRemovalRepoLayer, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
+import {
+  BoatAccountRepo,
+  BoatKeyProofRepo,
+  type DB,
+  SealantDB,
+  BoatAccountRepoLayer,
+  BoatInstallRepoLayer,
+  BoatInstallRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatKeyProofRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { HttpBoatApi } from "@sealant/workspaces";

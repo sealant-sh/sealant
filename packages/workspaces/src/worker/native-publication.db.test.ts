@@ -2,7 +2,35 @@ import { randomUUID } from "node:crypto";
 
 import { workspacePublicationSchema as publicPublicationSchema } from "@sealant/api-contracts";
 import { sha256Hex, type CredentialCipherService } from "@sealant/credentials";
-import { ConnectedAccountRepo, CredentialPlacementRepo, SealantDB, user, WorkspaceAttemptRepo, WorkspaceBuildJobRepo, WorkspaceBuildJobRepoUnexpectedError, WorkspaceCredentialHomeRepo, WorkspaceRepo, WorkspaceRuntimeInstanceRepo, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, WorkspaceBuildJobRepoLayer, WorkspaceBuildJobStateRepoLayer, WorkspaceBuildJobStateRepo, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, CredentialPlacementRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceCredentialHomeRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  CredentialPlacementRepo,
+  SealantDB,
+  user,
+  WorkspaceAttemptRepo,
+  WorkspaceBuildJobRepo,
+  WorkspaceBuildJobRepoUnexpectedError,
+  WorkspaceCredentialHomeRepo,
+  WorkspaceRepo,
+  WorkspaceRuntimeInstanceRepo,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceBuildJobRepoLayer,
+  WorkspaceBuildJobStateRepoLayer,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  CredentialPlacementRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  WorkspaceCredentialHomeRepoLayer,
+  WorkspaceRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -25,8 +53,12 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { resolveWorkspacePublication, resolveWorkspacePublishedImage } from "../api/workspace.js";
 import { nativeBuilderFixture } from "../images/boat/builder.fixture.js";
 import type { IBoatSnapshotBuilder } from "../images/boat/builder.js";
-import { BoatNativeCatalog, BoatNativeCatalogTarget, NativeCatalogError } from "../images/boat/catalog/service.js";
 import * as BoatNativeCatalogLayer from "../images/boat/catalog/layer.js";
+import {
+  BoatNativeCatalog,
+  BoatNativeCatalogTarget,
+  NativeCatalogError,
+} from "../images/boat/catalog/service.js";
 import * as BoatImageInspectionLayer from "../images/boat/inspection/layer.js";
 import { BoatImageInspection, BoatInspectionBundle } from "../images/boat/inspection/service.js";
 import { boatProofConfigSchema } from "../operator/boat-live-check.js";

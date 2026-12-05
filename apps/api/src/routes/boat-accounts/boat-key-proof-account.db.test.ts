@@ -9,7 +9,22 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, BoatKeyProofRepo, type DB, SealantDB, BoatAccountRepoLayer, BoatAccountRemovalRepoLayer, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, BoatInstallRepo, BoatWalletRepoLayer, BoatObjectWalletRepoLayer, BoatInstallRepoLayer, BoatKeyProofRepoLayer } from "@sealant/db";
+import {
+  BoatAccountRepo,
+  BoatKeyProofRepo,
+  type DB,
+  SealantDB,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatKeyProofRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import {

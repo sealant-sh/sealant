@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { Cause, Effect, Exit, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantTransport, TransportError } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import { SealantTransport, TransportError } from "./runtime/service.js";
 
 const listen = (server: ReturnType<typeof createServer>, socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {

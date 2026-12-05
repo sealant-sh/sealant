@@ -2,9 +2,25 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import { Effect, Layer } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
+
 import { SealantDB } from "../../client/service.js";
-import { workspaceAttempts, workspaceAttemptSnapshots, type NewWorkspaceAttempt, type NewWorkspaceAttemptSnapshot, type WorkspaceAttempt, type WorkspaceAttemptStatus } from "../../schema.js";
-import { WorkspaceAttemptRepo, type WorkspaceAttemptRepoError, WorkspaceAttemptRepoInvariantError, workspaceAttemptRepoOperationSchema, type WorkspaceAttemptRepoService, WorkspaceAttemptRepoUnexpectedError, WorkspaceControlScopeTakenError } from "./service.js";
+import {
+  workspaceAttempts,
+  workspaceAttemptSnapshots,
+  type NewWorkspaceAttempt,
+  type NewWorkspaceAttemptSnapshot,
+  type WorkspaceAttempt,
+  type WorkspaceAttemptStatus,
+} from "../../schema.js";
+import {
+  WorkspaceAttemptRepo,
+  type WorkspaceAttemptRepoError,
+  WorkspaceAttemptRepoInvariantError,
+  workspaceAttemptRepoOperationSchema,
+  type WorkspaceAttemptRepoService,
+  WorkspaceAttemptRepoUnexpectedError,
+  WorkspaceControlScopeTakenError,
+} from "./service.js";
 
 type WorkspaceAttemptRepoOperation = typeof workspaceAttemptRepoOperationSchema.Type;
 
@@ -34,7 +50,8 @@ const withWorkspaceAttemptRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapWorkspaceAttemptRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<WorkspaceAttemptRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<WorkspaceAttemptRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     const finalizeAttempt = (
@@ -268,6 +285,10 @@ export const make: Effect.Effect<WorkspaceAttemptRepo["Service"], never, Sealant
           }),
         ),
     } satisfies WorkspaceAttemptRepoService;
-  });
+  },
+);
 
-export const layer: Layer.Layer<WorkspaceAttemptRepo, never, SealantDB> = Layer.effect(WorkspaceAttemptRepo, make);
+export const layer: Layer.Layer<WorkspaceAttemptRepo, never, SealantDB> = Layer.effect(
+  WorkspaceAttemptRepo,
+  make,
+);

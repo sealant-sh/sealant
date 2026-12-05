@@ -7,7 +7,51 @@ import {
   type CreateWorkspaceRequest,
 } from "@sealant/api-contracts";
 import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
-import { ConnectedAccountRepo, DatabaseTransaction, GitHubInstallationRepo, GitHubInstallationRepositoryCacheRepo, type PersonBinding, ProfileRepo, ResourceDomainRepo, SealantDB, user, UserRepo, type Workspace, type WorkspaceAttempt, WorkspaceAttemptRepo, type WorkspaceAttemptRepoService, type WorkspaceAttemptSnapshot, type WorkspaceBuildJob, WorkspaceBuildJobRepo, type WorkspaceBuildJobRepoService, WorkspaceCaptureDrainRepo, WorkspaceControlScopeTakenError, type WorkspaceCreateReservation, WorkspaceCreateReservationRepo, WorkspaceEgressRepo, WorkspaceRepo, type WorkspaceRepoService, WorkspaceRepoUnexpectedError, type WorkspaceRuntimeInstance, WorkspaceRuntimeInstanceRepo, BoatInstallRepo, BoatAccountRepo, BoatAccountRemovalRepo, BoatWalletRepo, BoatObjectWalletRepo, ConnectedAccountSyncRepo, ConnectedAccountBindingRepo, WorkspaceBuildJobStateRepo, type WorkspaceBuildJobStateRepoService, WorkspaceCaptureObservationRepo, WorkspaceCaptureDeletionRepo, WorkspaceCaptureRecoveryRepo, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, ResourceDomainRepoLayer } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  DatabaseTransaction,
+  GitHubInstallationRepo,
+  GitHubInstallationRepositoryCacheRepo,
+  type PersonBinding,
+  ProfileRepo,
+  ResourceDomainRepo,
+  SealantDB,
+  user,
+  UserRepo,
+  type Workspace,
+  type WorkspaceAttempt,
+  WorkspaceAttemptRepo,
+  type WorkspaceAttemptRepoService,
+  type WorkspaceAttemptSnapshot,
+  type WorkspaceBuildJob,
+  WorkspaceBuildJobRepo,
+  type WorkspaceBuildJobRepoService,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceControlScopeTakenError,
+  type WorkspaceCreateReservation,
+  WorkspaceCreateReservationRepo,
+  WorkspaceEgressRepo,
+  WorkspaceRepo,
+  type WorkspaceRepoService,
+  WorkspaceRepoUnexpectedError,
+  type WorkspaceRuntimeInstance,
+  WorkspaceRuntimeInstanceRepo,
+  BoatInstallRepo,
+  BoatAccountRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  ConnectedAccountSyncRepo,
+  ConnectedAccountBindingRepo,
+  WorkspaceBuildJobStateRepo,
+  type WorkspaceBuildJobStateRepoService,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  ResourceDomainRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -36,7 +80,10 @@ import { z } from "zod";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
-import { PackageStandardizerService, WorkspaceBuildJobPublisherService } from "../../services/control-plane-capabilities/service.js";
+import {
+  PackageStandardizerService,
+  WorkspaceBuildJobPublisherService,
+} from "../../services/control-plane-capabilities/service.js";
 import { listWorkspaceRuntimes, runtimeInstall } from "../../services/runtime-support.js";
 import { CurrentPrincipal, type RequestPrincipal } from "../../services/service-principals.js";
 import { cancelWorkspaceCreate, createWorkspace, getWorkspaceCreate } from "./workspaces.module.js";

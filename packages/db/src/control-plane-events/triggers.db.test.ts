@@ -17,8 +17,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Layer, Queue, Stream } from "effect";
 
-import { SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import { user } from "../schema/auth.js";
 import {
   accessTokens,

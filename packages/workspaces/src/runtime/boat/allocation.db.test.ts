@@ -2,8 +2,68 @@ import { createHash, randomUUID } from "node:crypto";
 import http from "node:http";
 
 import { ResourceWorktreeKey, ResourceInstanceKey } from "@sealant/api-contracts";
-import { CredentialCipher, type CredentialCipherError, CredentialCipherLayer } from "@sealant/credentials";
-import { BoatRunRepo, BoatTunnelRepo, type BoatTunnelStoreError, LAUNCH_RETAINED_ERROR_CODE, WorkspaceCaptureDrainRepo, ResourceInstanceRepo, NativePublicationRepo, SealantDB, WorkspaceRuntimeInstanceRepo, user, workspaceAttempts, schema, type DB, BoatRunRepoLayer, BoatRunCreateRepo, BoatRunLaunchRepo, BoatRunDeletionRepo, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, NativePublicationRepoLayer, NativePublicationConsumerRepoLayer, NativePublicationConsumerRepo, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceLinkRepo, ResourceNetworkRepo, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, type WorkspaceCaptureDrainRepoService, WorkspaceCaptureObservationRepo, type WorkspaceCaptureObservationRepoService, WorkspaceCaptureDeletionRepo, type WorkspaceCaptureDeletionRepoService, WorkspaceCaptureRecoveryRepo, type WorkspaceCaptureRecoveryRepoService, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceRuntimeLaunchRepo, WorkspaceRuntimeRemainsRepo, type WorkspaceRuntimeInstanceRepoService, type WorkspaceRuntimeLaunchRepoService, type WorkspaceRuntimeRemainsRepoService, DatabaseTransactionLayer, BoatTunnelRepoLayer, WorkspaceRepoLayer, WorkspaceAttemptRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  CredentialCipher,
+  type CredentialCipherError,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
+import {
+  BoatRunRepo,
+  BoatTunnelRepo,
+  type BoatTunnelStoreError,
+  LAUNCH_RETAINED_ERROR_CODE,
+  WorkspaceCaptureDrainRepo,
+  ResourceInstanceRepo,
+  NativePublicationRepo,
+  SealantDB,
+  WorkspaceRuntimeInstanceRepo,
+  user,
+  workspaceAttempts,
+  schema,
+  type DB,
+  BoatRunRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  NativePublicationRepoLayer,
+  NativePublicationConsumerRepoLayer,
+  NativePublicationConsumerRepo,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  ResourceLinkRepo,
+  ResourceNetworkRepo,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  type WorkspaceCaptureDrainRepoService,
+  WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureObservationRepoService,
+  WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDeletionRepoService,
+  WorkspaceCaptureRecoveryRepo,
+  type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
+  DatabaseTransactionLayer,
+  BoatTunnelRepoLayer,
+  WorkspaceRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import {
   backdateBoatCreate,
   claimBoatDeletionAgo,
@@ -72,10 +132,14 @@ import {
   boatVmLaunchWorkerLayer,
   verifyBoatBearers,
 } from "../../worker/boat-allocation.js";
-import { BoatReadiness } from "../../worker/boat-readiness/service.js";
 import * as BoatReadinessLayer from "../../worker/boat-readiness/layer.js";
-import { BOAT_RESOURCE_PASS, BoatResources, BoatResourcesHost } from "../../worker/boat-resources/service.js";
+import { BoatReadiness } from "../../worker/boat-readiness/service.js";
 import * as BoatResourcesLayer from "../../worker/boat-resources/layer.js";
+import {
+  BOAT_RESOURCE_PASS,
+  BoatResources,
+  BoatResourcesHost,
+} from "../../worker/boat-resources/service.js";
 import {
   fakeCaptureDaemon,
   savedStatus,
@@ -112,10 +176,20 @@ import {
 import { ProviderFixture, GuestFixture, GatewayFixture } from "./allocation.fixture.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatOwnership, BoatSecret } from "./config.js";
-import { BoatControlError, BoatControlMaterial, boatConnectMaterial, boatDrainConnectMaterial, BoatRunControl } from "./control-material/service.js";
 import * as BoatControlMaterialLayer from "./control-material/layer.js";
-import { BOAT_KEPT_REPORT_MS, BoatConvergence, type BoatConvergenceSweep } from "./convergence/service.js";
+import {
+  BoatControlError,
+  BoatControlMaterial,
+  boatConnectMaterial,
+  boatDrainConnectMaterial,
+  BoatRunControl,
+} from "./control-material/service.js";
 import * as BoatConvergenceLayer from "./convergence/layer.js";
+import {
+  BOAT_KEPT_REPORT_MS,
+  BoatConvergence,
+  type BoatConvergenceSweep,
+} from "./convergence/service.js";
 import { BoatGuestBinding } from "./execution/binding/service.js";
 import { BoatGuestControl } from "./execution/control/service.js";
 import {
@@ -129,8 +203,8 @@ import { BoatGuestTransportService } from "./execution/transport.js";
 import { boatFailureInMessage } from "./failure.js";
 import { BoatAllocationProvider } from "./provider.js";
 import { RecordedBoat } from "./recorded-boat.fixture.js";
-import { BOAT_REMOVAL_CLAIM_MS, BoatRemoval, BoatRemovalProvider } from "./removal/service.js";
 import * as BoatRemovalLayer from "./removal/layer.js";
+import { BOAT_REMOVAL_CLAIM_MS, BoatRemoval, BoatRemovalProvider } from "./removal/service.js";
 import { BoatTunnelCarrier, type BoatTunnelCarrierInput } from "./tunnel-carrier/service.js";
 import * as BoatVmCreateLayer from "./vm/create/layer.js";
 import * as BoatVmLaunchLayer from "./vm/launch/layer.js";
@@ -293,7 +367,9 @@ const seed = (db: DB, catalog: NativePublicationRepo["Service"]) =>
 
 /** The capture token every fixture launch carries, as the recovery sweep unseals it. */
 const CAPTURE_TOKEN = "local-proof-token";
-const cipherLayer = CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") });
+const cipherLayer = CredentialCipherLayer.layerFromOptions({
+  key: Buffer.alloc(32, 7).toString("base64"),
+});
 
 /**
  * The worker's shared paths for a Boat run, over the test database and the fixtures: what the
@@ -1661,7 +1737,11 @@ describe.runIf(databaseUrl !== undefined)("Boat ordinary runtime adapter", () =>
       try {
         const token = await execute(
           Effect.flatMap(CredentialCipher, (cipher) => cipher.encrypt("local-capture-only")).pipe(
-            Effect.provide(CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") })),
+            Effect.provide(
+              CredentialCipherLayer.layerFromOptions({
+                key: Buffer.alloc(32, 7).toString("base64"),
+              }),
+            ),
           ),
         );
         await execute(
@@ -2084,7 +2164,9 @@ const controlMaterial = async (s: AllocationFixture, deploymentId: string) => {
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(SealantDB, s.db),
-          CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }).pipe(Layer.orDie),
+          CredentialCipherLayer.layerFromOptions({
+            key: Buffer.alloc(32, 7).toString("base64"),
+          }).pipe(Layer.orDie),
           Layer.succeed(BoatAllocationProvider, { deploymentId, api: s.api }),
         ),
       ),

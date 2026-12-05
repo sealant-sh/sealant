@@ -1,8 +1,16 @@
 import { and, desc, eq, isNull } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { sshKeys, type NewSshKey } from "../../schema.js";
-import { SshKeyRepo, type SshKeyRepoError, SshKeyRepoInvariantError, sshKeyRepoOperationSchema, type SshKeyRepoService, SshKeyRepoUnexpectedError } from "./service.js";
+import {
+  SshKeyRepo,
+  type SshKeyRepoError,
+  SshKeyRepoInvariantError,
+  sshKeyRepoOperationSchema,
+  type SshKeyRepoService,
+  SshKeyRepoUnexpectedError,
+} from "./service.js";
 
 type SshKeyRepoOperation = typeof sshKeyRepoOperationSchema.Type;
 
@@ -25,7 +33,8 @@ const withSshKeyRepoError = <A, E>(
   return effect.pipe(Effect.mapError((cause) => mapSshKeyRepoError(operation, cause)));
 };
 
-export const make: Effect.Effect<SshKeyRepo["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<SshKeyRepo["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
 
     return {
@@ -132,6 +141,7 @@ export const make: Effect.Effect<SshKeyRepo["Service"], never, SealantDB> = Effe
           }),
         ),
     } satisfies SshKeyRepoService;
-  });
+  },
+);
 
 export const layer: Layer.Layer<SshKeyRepo, never, SealantDB> = Layer.effect(SshKeyRepo, make);

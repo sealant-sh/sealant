@@ -3,9 +3,14 @@ import { randomBytes } from "node:crypto";
 import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { CredentialCipher, CredentialCipherError, type CredentialCipherOptions, type CredentialCipherService } from "./cipher/service.js";
 import { sha256Hex } from "./cipher/digest.js";
 import * as CredentialCipherLayer from "./cipher/layer.js";
+import {
+  CredentialCipher,
+  CredentialCipherError,
+  type CredentialCipherOptions,
+  type CredentialCipherService,
+} from "./cipher/service.js";
 
 const keyA = randomBytes(32).toString("base64");
 const keyB = randomBytes(32).toString("base64");

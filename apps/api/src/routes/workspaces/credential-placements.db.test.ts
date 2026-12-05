@@ -8,7 +8,12 @@ import type {
   PutWorkspaceCredentialsRequest,
   WorkspaceCredentialPlacementReceipt,
 } from "@sealant/api-contracts";
-import { CredentialCipher, sha256Hex, type CredentialCipherService, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  CredentialCipher,
+  sha256Hex,
+  type CredentialCipherService,
+  CredentialCipherLayer,
+} from "@sealant/credentials";
 import {
   ConnectedAccountRepo,
   ControlPlaneDataAccessLayer,

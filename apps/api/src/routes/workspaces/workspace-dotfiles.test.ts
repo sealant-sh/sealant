@@ -55,7 +55,8 @@ let CurrentPrincipal: (typeof import("../../services/service-principals.js"))["C
 
 beforeAll(async () => {
   routes = await import("./workspace-dotfiles.js");
-  ({ RunExecPublisherService } = await import("../../services/control-plane-capabilities/service.js"));
+  ({ RunExecPublisherService } =
+    await import("../../services/control-plane-capabilities/service.js"));
   ({ CurrentPrincipal } = await import("../../services/service-principals.js"));
 });
 

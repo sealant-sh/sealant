@@ -24,8 +24,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import { TelemetrySinkConflictError } from "./errors.js";
 import { eventRow, normalizeEnvelope } from "./normalize.js";
-import { TelemetrySink } from "./sink/service.js";
 import * as TelemetrySinkLayer from "./sink/layer.js";
+import { TelemetrySink } from "./sink/service.js";
 import type { NormalizedEvent } from "./types.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL ?? process.env.DATABASE_URL;

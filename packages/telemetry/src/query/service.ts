@@ -1,5 +1,6 @@
 import { type TelemetryEvent } from "@sealant/db";
 import { Context, Effect, Option, Stream } from "effect";
+
 import { type TelemetryQueryError } from "../errors.js";
 import type { LossReport, PayloadCase, RunSummary, TimelineEntry } from "../types.js";
 

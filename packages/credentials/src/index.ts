@@ -1,4 +1,13 @@
-export { CredentialCipher, CredentialCipherConfig, CredentialCipherError, SEALED_CREDENTIAL_VERSION, type CredentialCipherOperation, type CredentialCipherOptions, type CredentialCipherService, type SealedCredential } from "./cipher/service.js";
+export {
+  CredentialCipher,
+  CredentialCipherConfig,
+  CredentialCipherError,
+  SEALED_CREDENTIAL_VERSION,
+  type CredentialCipherOperation,
+  type CredentialCipherOptions,
+  type CredentialCipherService,
+  type SealedCredential,
+} from "./cipher/service.js";
 export * as CredentialCipherLayer from "./cipher/layer.js";
 export { sha256Hex } from "./cipher/digest.js";
 

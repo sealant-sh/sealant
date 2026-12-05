@@ -1,4 +1,5 @@
 import { Context, Effect, Schema } from "effect";
+
 import { type AccessToken, type AccessTokenScope } from "../../schema.js";
 
 export interface CreateAccessTokenInput {

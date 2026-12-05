@@ -4,8 +4,12 @@ import { create, encodeFrame, encodeServer, ServerMessageSchema } from "@sealant
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { SealantForwardBindingUnsupported, SealantRuntime, SealantTransport } from "./runtime/service.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
+import {
+  SealantForwardBindingUnsupported,
+  SealantRuntime,
+  SealantTransport,
+} from "./runtime/service.js";
 
 const daemonOpening = (boundSessionId: string | undefined) =>
   new Duplex({

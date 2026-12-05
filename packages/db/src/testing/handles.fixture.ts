@@ -1,8 +1,8 @@
 import * as Effect from "effect/Effect";
 import * as ManagedRuntime from "effect/ManagedRuntime";
 
-import { type DB, SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { type DB, SealantDB } from "../client/service.js";
 
 /**
  * Database handles for tests and the scripts beside them, which are not Effect: each handle's pool

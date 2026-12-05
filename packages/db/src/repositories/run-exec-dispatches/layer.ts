@@ -1,8 +1,14 @@
 import { and, asc, eq, exists, inArray, isNotNull, isNull, lte, notInArray } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { SealantDB } from "../../client/service.js";
 import { runExecDispatches, runs } from "../../schema.js";
-import { RunExecDispatchRepo, RunExecDispatchRepoError, runExecDispatchRepoOperationSchema, type RunExecDispatchRepoService } from "./service.js";
+import {
+  RunExecDispatchRepo,
+  RunExecDispatchRepoError,
+  runExecDispatchRepoOperationSchema,
+  type RunExecDispatchRepoService,
+} from "./service.js";
 
 type RunExecDispatchRepoOperation = typeof runExecDispatchRepoOperationSchema.Type;
 
@@ -257,5 +263,7 @@ const make: Effect.Effect<RunExecDispatchRepoService, never, SealantDB> = Effect
   });
 });
 
-export const layer: Layer.Layer<RunExecDispatchRepo, never, SealantDB> =
-  Layer.effect(RunExecDispatchRepo, make);
+export const layer: Layer.Layer<RunExecDispatchRepo, never, SealantDB> = Layer.effect(
+  RunExecDispatchRepo,
+  make,
+);

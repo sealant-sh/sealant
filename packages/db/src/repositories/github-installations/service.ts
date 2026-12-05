@@ -1,5 +1,12 @@
 import { Context, Effect, Schema } from "effect";
-import { type GitHubAppInstallation, type GitHubInstallationAccountType, type GitHubInstallationRepositorySelection, type GitHubInstallationStatus, type GitHubInstallationUserGrant } from "../../schema.js";
+
+import {
+  type GitHubAppInstallation,
+  type GitHubInstallationAccountType,
+  type GitHubInstallationRepositorySelection,
+  type GitHubInstallationStatus,
+  type GitHubInstallationUserGrant,
+} from "../../schema.js";
 
 export interface UpsertGitHubInstallationInput {
   readonly id: string;

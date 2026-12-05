@@ -1,5 +1,6 @@
 import type { WorkspaceBlueprint } from "@sealant/validators";
 import { Context, Effect } from "effect";
+
 import { NativeBuildError, type VerifiedRuntimeBundle } from "../runtime-bundle.js";
 
 /** Read-only native planning needs the exact verified bundle, never a Containerfile planner. */

@@ -1,5 +1,10 @@
 import { Context, Effect } from "effect";
-import { type ConsumeJobQueueJsonOptions, type JobQueueConsumer, type JobQueueConsumerStartError } from "../consumer.js";
+
+import {
+  type ConsumeJobQueueJsonOptions,
+  type JobQueueConsumer,
+  type JobQueueConsumerStartError,
+} from "../consumer.js";
 import { type PublishJobQueueJsonInput } from "../publisher.js";
 import { type JobQueueSingleton } from "../singleton.js";
 import type { JobQueueDefinition } from "../topology.js";

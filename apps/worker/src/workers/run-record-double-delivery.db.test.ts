@@ -16,7 +16,14 @@
  */
 import { runs, SealantDB, user, workspaces, SealantDBLayer } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
-import { captureRun, TelemetryIngester, ExecutionRunResolverLayer, ArtifactStoreLayer, TelemetrySinkLayer, TelemetryIngesterLayer } from "@sealant/telemetry";
+import {
+  captureRun,
+  TelemetryIngester,
+  ExecutionRunResolverLayer,
+  ArtifactStoreLayer,
+  TelemetrySinkLayer,
+  TelemetryIngesterLayer,
+} from "@sealant/telemetry";
 import {
   capabilitiesReport,
   daemonEvent,

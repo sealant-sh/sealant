@@ -1,7 +1,14 @@
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Context, Effect, Redacted } from "effect";
-import { type BoatLaunchMaterial, type BoatReadyReceipt } from "../../runtime/boat/execution/shared.js";
-import { boatLaunchSummary, type BoatLaunchDiagnostic } from "../../runtime/boat/launch-diagnostics.js";
+
+import {
+  type BoatLaunchMaterial,
+  type BoatReadyReceipt,
+} from "../../runtime/boat/execution/shared.js";
+import {
+  boatLaunchSummary,
+  type BoatLaunchDiagnostic,
+} from "../../runtime/boat/launch-diagnostics.js";
 
 /** Refusal leaves the original launch and reservations in custody. No output or secrets escape. */
 export class BoatReadinessError extends Error {

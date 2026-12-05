@@ -13,8 +13,8 @@ import type { Socket } from "effect/socket";
 
 import type { SealantInternalConfig } from "../internal/config.js";
 import { toSealantError } from "../internal/map-error.js";
-import { HostRequestPriority } from "./api-client/service.js";
 import * as SealantApiClientLayer from "./api-client/layer.js";
+import { HostRequestPriority } from "./api-client/service.js";
 import type { SealantApiClient } from "./api-client/service.js";
 import type { SealantConfig } from "./config/service.js";
 import type { SealantEvents } from "./events/service.js";
@@ -64,7 +64,9 @@ export const sdkLayer: (
     ]),
     // Merged, not only provided: the facade's effects yield `SealantConfig` (the owner) and the
     // attach socket's `WebSocketConstructor` themselves (`SdkServices`).
-    Layer.provideMerge(Layer.merge(SealantApiClientLayer.sealantConfigFrom(config), WebSocketConstructorLayer)),
+    Layer.provideMerge(
+      Layer.merge(SealantApiClientLayer.sealantConfigFrom(config), WebSocketConstructorLayer),
+    ),
   );
 
 /**

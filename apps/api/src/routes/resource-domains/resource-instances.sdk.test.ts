@@ -8,7 +8,17 @@ import { createHash, randomUUID } from "node:crypto";
  * job queue (pg-boss, in the same database). Gated on SEALANT_TEST_DATABASE_URL.
  */
 import { CredentialCipherLayer } from "@sealant/credentials";
-import { type DB, type ResourceInstanceRecord, schema, SealantDB, user, ResourceInstanceRepoLayer, ResourceLinkRepoLayer, ResourceNetworkRepoLayer, ResourceDomainRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  type ResourceInstanceRecord,
+  schema,
+  SealantDB,
+  user,
+  ResourceInstanceRepoLayer,
+  ResourceLinkRepoLayer,
+  ResourceNetworkRepoLayer,
+  ResourceDomainRepoLayer,
+} from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
@@ -162,7 +172,9 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   const boot = async (host: ResourceRuntimeHostShape) => {
     const provides = Layer.mergeAll(
       publisher,
-      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(Layer.orDie),
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(
+        Layer.orDie,
+      ),
       ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,
       ResourceLinkRepoLayer.layer,

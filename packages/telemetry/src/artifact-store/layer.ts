@@ -1,6 +1,7 @@
 import { SealantDB, telemetryArtifacts, type TSealantDB } from "@sealant/db";
 import { and, eq } from "drizzle-orm";
 import { Effect, Layer } from "effect";
+
 import { ArtifactStoreInvariantError, withArtifactStoreError } from "../errors.js";
 import { ArtifactStore, type ArtifactStoreService } from "./service.js";
 
@@ -50,10 +51,14 @@ export const makeInlineByteaArtifactStore = (db: TSealantDB): ArtifactStoreServi
     ),
 });
 
-export const make: Effect.Effect<ArtifactStore["Service"], never, SealantDB> = Effect.gen(function* () {
+export const make: Effect.Effect<ArtifactStore["Service"], never, SealantDB> = Effect.gen(
+  function* () {
     const db = yield* SealantDB;
     return makeInlineByteaArtifactStore(db);
-  });
+  },
+);
 
-export const layer: Layer.Layer<ArtifactStore, never, SealantDB> = Layer.effect(ArtifactStore, make);
-
+export const layer: Layer.Layer<ArtifactStore, never, SealantDB> = Layer.effect(
+  ArtifactStore,
+  make,
+);

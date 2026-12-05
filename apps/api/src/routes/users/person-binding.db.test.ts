@@ -37,7 +37,9 @@ describe.skipIf(DATABASE_URL === undefined)("person binding (Postgres)", () => {
 
   const run = <A, E>(effect: Effect.Effect<A, E, UserRepo>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(UserRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))))),
+      effect.pipe(
+        Effect.provide(UserRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+      ),
     );
   const bind = (userId: string, person: typeof ALICE) =>
     run(Effect.flatMap(UserRepo, (users) => users.bindPerson(userId, person)));

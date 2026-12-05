@@ -6,7 +6,19 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { runs, SealantDB, telemetryArtifacts, telemetryEvents, telemetryLossSpans, telemetryRunEpochs, telemetryScrollback, telemetryTimeline, user, workspaces, SealantDBLayer } from "@sealant/db";
+import {
+  runs,
+  SealantDB,
+  telemetryArtifacts,
+  telemetryEvents,
+  telemetryLossSpans,
+  telemetryRunEpochs,
+  telemetryScrollback,
+  telemetryTimeline,
+  user,
+  workspaces,
+  SealantDBLayer,
+} from "@sealant/db";
 import { count, eq, inArray } from "drizzle-orm";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";

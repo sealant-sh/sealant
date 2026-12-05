@@ -35,8 +35,8 @@ import { Effect, Layer, Redacted } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { SealantRuntime } from "../../sealantd/runtime/service.js";
 import * as SealantRuntimeLayer from "../../sealantd/runtime/layer.js";
+import { SealantRuntime } from "../../sealantd/runtime/service.js";
 import {
   BOAT_AGENT_GATEWAY_ADDRESS,
   boatAgentBindRecordSchema,
@@ -749,7 +749,9 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
                 ...lossy,
                 probe: async () => ({ runtimeId: "rt_fixture", healthy: true }),
               }),
-              CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") }),
+              CredentialCipherLayer.layerFromOptions({
+                key: Buffer.alloc(32, 7).toString("base64"),
+              }),
             ),
           ),
         ),

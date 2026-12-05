@@ -1,7 +1,19 @@
 import { randomUUID } from "node:crypto";
 
 import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
-import { BoatRunRepo, BoatTunnelRepo, BoatRunRepoLayer, BoatRunCreateRepoLayer, BoatRunLaunchRepoLayer, BoatRunDeletionRepoLayer, BoatRunCreateRepo, BoatRunLaunchRepo, BoatRunDeletionRepo, BoatTunnelRepoLayer, SealantDBLayer } from "@sealant/db";
+import {
+  BoatRunRepo,
+  BoatTunnelRepo,
+  BoatRunRepoLayer,
+  BoatRunCreateRepoLayer,
+  BoatRunLaunchRepoLayer,
+  BoatRunDeletionRepoLayer,
+  BoatRunCreateRepo,
+  BoatRunLaunchRepo,
+  BoatRunDeletionRepo,
+  BoatTunnelRepoLayer,
+  SealantDBLayer,
+} from "@sealant/db";
 import { withDatabaseBeforeMigration } from "@sealant/db/testing/workspace-publications";
 import {
   boatExecutionTargetSchema,
@@ -28,7 +40,9 @@ const MIGRATION = "20261110223249_boat_runs";
 const DEPLOYMENT = "test";
 const BEARER = "a".repeat(64);
 const OPERATION = `bdop_${"c".repeat(32)}`;
-const cipherLayer = CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 7).toString("base64") });
+const cipherLayer = CredentialCipherLayer.layerFromOptions({
+  key: Buffer.alloc(32, 7).toString("base64"),
+});
 
 type Before = Parameters<Parameters<typeof withDatabaseBeforeMigration>[2]>[0];
 type Sql = Before["client"];

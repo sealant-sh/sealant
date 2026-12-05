@@ -13,6 +13,7 @@
  */
 import { Duration, Context, Effect, Stream } from "effect";
 import { Sse } from "effect/encoding";
+
 import { SealantStreamRefusedError, SealantTransportError } from "../errors.js";
 
 /** What one stream connection fails with. */

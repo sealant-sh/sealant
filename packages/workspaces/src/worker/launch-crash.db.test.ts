@@ -14,7 +14,29 @@ import { randomUUID } from "node:crypto";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
-import { type DB, LAUNCH_LOST_ERROR_CODE, LAUNCH_RETAINED_ERROR_CODE, SealantDB, user, WorkspaceAttemptRepo, workspaceAttempts, WorkspaceCaptureDrainRepo, WorkspaceRuntimeInstanceRepo, ConnectedAccountRepoLayer, ConnectedAccountSyncRepoLayer, ConnectedAccountBindingRepoLayer, WorkspaceCaptureDrainRepoLayer, WorkspaceCaptureObservationRepoLayer, WorkspaceCaptureDeletionRepoLayer, WorkspaceCaptureRecoveryRepoLayer, WorkspaceRuntimeInstanceRepoLayer, WorkspaceRuntimeLaunchRepoLayer, WorkspaceRuntimeRemainsRepoLayer, WorkspaceAttemptRepoLayer, WorkspaceRepoLayer } from "@sealant/db";
+import {
+  type DB,
+  LAUNCH_LOST_ERROR_CODE,
+  LAUNCH_RETAINED_ERROR_CODE,
+  SealantDB,
+  user,
+  WorkspaceAttemptRepo,
+  workspaceAttempts,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceRuntimeInstanceRepo,
+  ConnectedAccountRepoLayer,
+  ConnectedAccountSyncRepoLayer,
+  ConnectedAccountBindingRepoLayer,
+  WorkspaceCaptureDrainRepoLayer,
+  WorkspaceCaptureObservationRepoLayer,
+  WorkspaceCaptureDeletionRepoLayer,
+  WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceAttemptRepoLayer,
+  WorkspaceRepoLayer,
+} from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { Effect, Layer } from "effect";

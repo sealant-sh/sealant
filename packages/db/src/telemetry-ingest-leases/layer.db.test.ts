@@ -13,8 +13,8 @@ import { describe, expect, it } from "@effect/vitest";
 import { eq } from "drizzle-orm";
 import { Effect, Fiber, Layer, Stream } from "effect";
 
-import { SealantDB } from "../client/service.js";
 import * as SealantDBLayer from "../client/layer.js";
+import { SealantDB } from "../client/service.js";
 import * as ControlPlaneEventBusLayer from "../control-plane-events/layer.js";
 import { ControlPlaneEventBus } from "../control-plane-events/service.js";
 import { user } from "../schema/auth.js";

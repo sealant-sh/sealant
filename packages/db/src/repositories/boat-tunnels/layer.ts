@@ -1,7 +1,20 @@
 import { isDeepStrictEqual } from "node:util";
-import { BOAT_TUNNEL_PORTS, boatNetworkIntentSchema, boatRunLaunchPhase, boatRunSchema, boatTunnelBindingSchema, boatTunnelMaterialSchema, boatTunnelReservationSchema, type BoatTunnelBinding, type BoatTunnelMaterial, type BoatTunnelReservation } from "@sealant/validators";
+
+import {
+  BOAT_TUNNEL_PORTS,
+  boatNetworkIntentSchema,
+  boatRunLaunchPhase,
+  boatRunSchema,
+  boatTunnelBindingSchema,
+  boatTunnelMaterialSchema,
+  boatTunnelReservationSchema,
+  type BoatTunnelBinding,
+  type BoatTunnelMaterial,
+  type BoatTunnelReservation,
+} from "@sealant/validators";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { Effect, Fiber, Layer, type Scope } from "effect";
+
 import { SealantDB, type DB } from "../../client/service.js";
 import { boatRuns } from "../../schema/boat-runs.js";
 import { boatTunnels } from "../../schema/boat-tunnels.js";

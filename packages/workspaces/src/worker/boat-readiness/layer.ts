@@ -1,9 +1,14 @@
 import { isDeepStrictEqual } from "node:util";
+
 import { BoatRunRepo, type SealantDB, BoatRunRepoLayer } from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Clock, Effect, Layer, Redacted, Schedule } from "effect";
+
 import { BoatGuestLaunch } from "../../runtime/boat/execution/launch/service.js";
-import { boatExecutionRetryable, type BoatLaunchMaterial } from "../../runtime/boat/execution/shared.js";
+import {
+  boatExecutionRetryable,
+  type BoatLaunchMaterial,
+} from "../../runtime/boat/execution/shared.js";
 import { boatLaunchDiagnostic } from "../../runtime/boat/launch-diagnostics.js";
 import { boatTargetIsCurrent } from "../boat-current.js";
 import { BoatResources } from "../boat-resources/service.js";
@@ -135,8 +140,5 @@ export const layerNoDeps: Layer.Layer<
 > = Layer.effect(BoatReadiness, make);
 
 /** Owns its reads of the run; the worker shares its existing launch and resource owners. */
-export const layer: Layer.Layer<
-  BoatReadiness,
-  never,
-  SealantDB | BoatGuestLaunch | BoatResources
-> = layerNoDeps.pipe(Layer.provide(BoatRunRepoLayer.layer));
+export const layer: Layer.Layer<BoatReadiness, never, SealantDB | BoatGuestLaunch | BoatResources> =
+  layerNoDeps.pipe(Layer.provide(BoatRunRepoLayer.layer));

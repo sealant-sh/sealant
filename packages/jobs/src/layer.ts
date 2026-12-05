@@ -49,8 +49,7 @@ const make: (
 
 export const layer: (options: JobQueueOptions) => Layer.Layer<JobQueue, JobQueueStartError> = (
   options,
-) =>
-  Layer.effect(JobQueue, make(options));
+) => Layer.effect(JobQueue, make(options));
 
 export const layerConfig: (
   config: Config.Wrap<JobQueueOptions>,
