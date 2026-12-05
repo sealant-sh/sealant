@@ -257,7 +257,7 @@ describe("Boat tunnel carrier", () => {
   it("closes every carrier with its layer", async () => {
     const agent = await startAgent();
     const gateway = await startGateway();
-    const runtime = ManagedRuntime.make(Layer.fresh(BoatTunnelCarrierLayer.layer));
+    const runtime = ManagedRuntime.make(BoatTunnelCarrierLayer.layer);
     await runtime.runPromise(
       Effect.flatMap(BoatTunnelCarrier, (carrier) =>
         carrier.ensure({
