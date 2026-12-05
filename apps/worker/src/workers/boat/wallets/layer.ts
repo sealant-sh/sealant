@@ -1,0 +1,432 @@
+import {
+  BoatObjectWalletRepo,
+  BoatWalletRepo,
+  NativePublicationRepo,
+  SealantDB,
+  type BoatWalletOwner,
+  type BoatWalletResolution,
+} from "@sealant/db";
+import {
+  HttpBoatApi,
+  boatSandboxIdSchema,
+  boatSnapshotNameSchema,
+  checkBoatKey,
+  openStoredBoatKey,
+  type BoatAccountId,
+  type BoatApi,
+  type BoatSecret,
+} from "@sealant/workspaces";
+import { Effect, Layer, Option, Result } from "effect";
+
+import { BoatAccounts } from "../accounts/service.js";
+import { BoatAssemblyInputs } from "../inputs.js";
+import type { AssemblyContext } from "../owners.js";
+import { boatCheckClient, pooled } from "../shared.js";
+import { BoatStacks } from "../stacks/service.js";
+import { BoatWalletResolver, type BoatWalletResolverService } from "./service.js";
+
+export const make: Effect.Effect<
+  BoatWalletResolverService,
+  never,
+  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext
+> = Effect.gen(function* () {
+  const { envAccount, launches, credentialCipher, directory } = yield* BoatAccounts;
+  const input = yield* BoatAssemblyInputs;
+  const stacks = yield* BoatStacks;
+  const { fallback } = stacks;
+  const db = yield* SealantDB;
+  const context = yield* Effect.context<AssemblyContext>();
+  const runAssembly = Effect.runPromiseWith(context);
+  const checkClient = boatCheckClient(input);
+
+  /** Every owner of Boat objects here: the install's own key, and each stored account. */
+  const owners = async () => {
+    const accounts = await directory.list();
+    return [
+      ...(fallback === undefined
+        ? []
+        : [
+            {
+              accountId: null,
+              owner: { install: { deploymentId: fallback.deploymentId } } as BoatWalletOwner,
+            },
+          ]),
+      ...accounts.map((account) => ({
+        accountId: account.id as BoatAccountId,
+        owner: { accountId: account.id } as BoatWalletOwner,
+      })),
+    ];
+  };
+
+  /**
+   * One pass over the saved images recorded in a wallet other than the one their account creates
+   * in now (it was pointed at another wallet since they were made): each is removed through the
+   * catalog whose builder names the wallet it was made in, by the recorded removal that retention
+   * uses. A launch never uses one (it builds in the account's wallet); this frees its slot.
+   */
+  const removeImagesElsewhere = async () => {
+    const report: { accountId: string; removed: number; pending: number }[] = [];
+    for (const { accountId, owner } of await owners()) {
+      const outcome = await (async () => {
+        // Builds not finished in a wallet the account no longer names (a change of wallet, or of
+        // the install's setting, then a restart mid-build): each reconciled under its own wallet.
+        const builds = await runAssembly(
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.buildsElsewhere(owner)),
+        );
+        if (builds.length > 0) {
+          const stack = await stacks.stackOf(accountId);
+          for (const unfinished of builds)
+            await (async () => {
+              const service = await stack?.catalogIn?.(unfinished.wallet);
+              if (service?.reconcilePublication !== undefined)
+                await runAssembly(service.reconcilePublication(unfinished.publicationId));
+            })().catch(() => undefined);
+        }
+        const elsewhere = await runAssembly(
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere(owner)),
+        );
+        if (elsewhere.length === 0) return undefined;
+        const stack = await stacks.stackOf(accountId);
+        if (stack?.catalogIn === undefined) return { removed: 0, pending: elsewhere.length };
+        let removed = 0;
+        let pending = 0;
+        for (const image of elsewhere) {
+          const record = await runAssembly(
+            Effect.flatMap(NativePublicationRepo, (catalog) => catalog.get(image.publicationId)),
+          );
+          if (record === undefined) continue;
+          const service = await stack.catalogIn(image.wallet);
+          const withdrawn = await runAssembly(Effect.result(service.withdraw(record.ownership)));
+          if (Result.isFailure(withdrawn)) pending += 1;
+          else removed += 1;
+        }
+        return { removed, pending };
+      })().catch(() => ({ removed: 0, pending: 1 }));
+      if (outcome !== undefined) report.push({ accountId: accountId ?? "default", ...outcome });
+    }
+    return report;
+  };
+
+  /** A check client for a key; probes name each wallet explicitly, with a bounded wait. */
+  const probeClient = (credential: BoatSecret, wallet: string | null) =>
+    (
+      input.clientFor ??
+      ((key, options) => HttpBoatApi.create({ credential: key, timeoutMs: 10_000, ...options }))
+    )(credential, wallet === null ? undefined : { organization: wallet });
+  type Seen = "found" | "absent" | "unanswered";
+  /**
+   * Where something is: the one wallet that has it, every wallet that does (Boat reads a VM or a
+   * saved snapshot by id whichever wallet is named), nowhere (every wallet said so), or unknown.
+   */
+  const locate = async (
+    wallets: readonly string[],
+    read: (api: BoatApi) => Promise<Seen>,
+    credential: BoatSecret,
+  ): Promise<{ readonly in: string } | { readonly several: true } | "nowhere" | "unanswered"> => {
+    const seen = await Promise.all(
+      wallets.map(async (wallet) => {
+        const api = probeClient(credential, wallet);
+        return [
+          wallet,
+          api.ok ? await read(api.value).catch((): Seen => "unanswered") : "unanswered",
+        ] as const;
+      }),
+    );
+    const found = seen.filter(([, each]) => each === "found");
+    if (found.length === 1 && found[0] !== undefined) return { in: found[0][0] };
+    if (found.length > 1) return { several: true };
+    return seen.every(([, each]) => each === "absent") ? "nowhere" : "unanswered";
+  };
+
+  /**
+   * One pass over every owner sealant has not pinned (accounts connected before sealant pinned them,
+   * the install's own key without a setting) and every object whose wallet sealant does not know.
+   * An owner not pinned is pinned at once: to the install's setting, to an organization key's only
+   * wallet, or to the wallet a personal key bills now (which needs `account.read`). The pin is for
+   * what it makes from then on and waits for nothing it made before.
+   *
+   * Each object of unknown wallet is then read by id under every wallet the key can bill, naming
+   * each. Boat answers a personal key's read by id whichever wallet is named (observed 2026-11-13),
+   * so the read shows whether Boat has it, not where:
+   * - found under exactly one wallet: that is recorded;
+   * - found under several: a saved image is recorded in the wallet the owner creates in now, and
+   *   is from then on an image like any other there (a launch finds it if its recipe matches;
+   *   retention removes it when nothing uses it); a VM or a full check is left unknown, since the
+   *   VM list, which is per wallet, is what places it, and every request by id about it works;
+   * - found under none of a complete list: a saved image is recorded removed (Boat's answer proves
+   *   it gone); a run's VM and a full check are left to their own reads, which now take that 404
+   *   as Boat's word;
+   * - Boat not answering, or no list (no `account.read`): only that object waits for the next pass.
+   * Under a complete list, what an earlier build recorded unreachable is looked at again the same
+   * way: an image found is placed, one gone is recorded removed; a run whose VM Boat had reported is
+   * recorded not found; a build becomes unknown, for its own catalog to look for.
+   * An image build is reconciled by a catalog of its own whose builder does the same. Then the
+   * install's setting is applied, if it changed.
+   */
+  const resolveWallets = async () => {
+    const report: { accountId: string; outcome: string }[] = [];
+    const targets: {
+      readonly accountId: BoatAccountId;
+      readonly owner: BoatWalletOwner;
+      readonly deploymentId: string;
+      readonly credential: () => Promise<BoatSecret | undefined>;
+      readonly desired: string | undefined;
+    }[] = [
+      ...(fallback === undefined || envAccount === undefined
+        ? []
+        : [
+            {
+              accountId: null,
+              owner: { install: { deploymentId: fallback.deploymentId } },
+              deploymentId: fallback.deploymentId,
+              credential: () => Promise.resolve(envAccount.credential),
+              desired: envAccount.organization,
+            },
+          ]),
+      ...(await directory.listUnresolved()).map((account) => ({
+        accountId: account.id,
+        owner: { accountId: account.id },
+        deploymentId: account.deploymentId,
+        credential: async () =>
+          (await openStoredBoatKey({ db, cipher: credentialCipher }, account.id))?.credential,
+        desired: undefined,
+      })),
+    ];
+    const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
+      runAssembly(Effect.flatMap(BoatWalletRepo, (repo) => repo.resolveWallets(owner, resolution)));
+    const nothing = { runs: [], images: [], proofs: [] } as const;
+    for (const target of targets) {
+      const outcome = await (async () => {
+        let current = await stacks.createWallet(target.accountId);
+        // The install's setting names its wallet whatever the key can show.
+        if (current.kind === "unresolved" && target.desired !== undefined) {
+          await resolve(target.owner, {
+            ...nothing,
+            pin: { organization: target.desired, keyKind: null },
+          });
+          current = { kind: "known", wallet: target.desired };
+        }
+        const unknownObjects = () =>
+          runAssembly(
+            Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.unknownObjects(target.owner)),
+          );
+        let unknown = await unknownObjects();
+        if (
+          current.kind === "known" &&
+          unknown.liveRuns.length === 0 &&
+          unknown.images.length === 0 &&
+          unknown.builds.length === 0 &&
+          unknown.proofs.length === 0 &&
+          unknown.relook.images.length === 0 &&
+          unknown.relook.builds.length === 0 &&
+          unknown.relook.runs.length === 0
+        )
+          return "resolved";
+        // Each build, by a catalog of its own; one failing leaves only that build for the next pass.
+        if (unknown.builds.length > 0) {
+          const stack = await stacks.stackOf(target.accountId).catch(() => undefined);
+          for (const publicationId of unknown.builds)
+            await stack?.reconcileBuild?.(publicationId).catch(() => undefined);
+          // A build finished just now is a saved image to place in this same pass.
+          unknown = await unknownObjects();
+        }
+        const credential = await target.credential();
+        if (credential === undefined) return "unavailable";
+        const client = checkClient(credential);
+        if (!client.ok) return "unavailable";
+        const check = await checkBoatKey(client.value, { organization: null }).catch(
+          () => undefined,
+        );
+        if (check?.kind !== "checked") return "unavailable";
+        const observed = check.report;
+        const keyKind = observed.keyKind.observed ? observed.keyKind.kind : null;
+        if (keyKind === "organization")
+          return resolve(target.owner, {
+            runs: unknown.liveRuns.map((run) => ({ runId: run.runId, wallet: null })),
+            images: unknown.images.map((image) => ({
+              publicationId: image.publicationId,
+              wallet: null,
+            })),
+            proofs: unknown.proofs.map((proof) => ({ id: proof.id, wallet: null })),
+            pin: { organization: null, keyKind: "organization" },
+          });
+        const billed = !observed.wallet.observed
+          ? undefined
+          : observed.wallet.kind === "personal"
+            ? "personal"
+            : observed.wallet.organizationId;
+        // Pinned now, before anything is looked for: nothing it made before waits on the pin.
+        if (current.kind === "unresolved") {
+          if (billed === undefined) return "unavailable";
+          await resolve(target.owner, { ...nothing, pin: { organization: billed, keyKind } });
+        }
+        // Where the owner creates now: where an image found under several wallets is placed.
+        const pinned = current.kind === "known" ? current.wallet : (billed ?? null);
+        const wallets =
+          observed.wallets?.observed === true
+            ? observed.wallets.choices.map((choice) => choice.id)
+            : undefined;
+        // Without the list, sealant looks where it can, and a miss there proves nothing.
+        const complete = wallets !== undefined;
+        const searched = wallets ?? [
+          ...new Set([billed, target.desired, "personal"].filter((each) => each !== undefined)),
+        ];
+        const runs = await pooled(
+          unknown.liveRuns.map((run) => async () => {
+            // A create whose VM is not on record is found by its run's own convergence.
+            if (run.sandboxId === null) return undefined;
+            const id = boatSandboxIdSchema.safeParse(run.sandboxId);
+            if (!id.success) return undefined;
+            const found = await locate(
+              searched,
+              async (api) => {
+                const read = await api.get(id.data);
+                if (read.ok)
+                  return read.value.labels?.["sealant-deployment"] === target.deploymentId
+                    ? "found"
+                    : "absent";
+                return read.error.status === 404 ? "absent" : "unanswered";
+              },
+              credential,
+            );
+            // Found nowhere: its own read (presence, a stop) takes Boat's 404 as its word.
+            return typeof found === "object" && "in" in found
+              ? { runId: run.runId, wallet: found.in }
+              : undefined;
+          }),
+        );
+        /** An image, read by name under every wallet: placed, gone, or left for the next pass. */
+        const placeImage = async (image: {
+          readonly publicationId: string;
+          readonly name: string;
+        }) => {
+          const name = boatSnapshotNameSchema.safeParse(image.name);
+          if (!name.success) return undefined;
+          const found = await locate(
+            searched,
+            async (api) => {
+              const read = await api.getSnapshot(name.data);
+              return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
+            },
+            credential,
+          );
+          return typeof found === "object"
+            ? { publicationId: image.publicationId, wallet: "in" in found ? found.in : pinned }
+            : found === "nowhere" && complete
+              ? { publicationId: image.publicationId, gone: true as const }
+              : undefined;
+        };
+        const images = await pooled(unknown.images.map((image) => () => placeImage(image)));
+        // What an earlier build recorded unreachable, only under a complete list.
+        const relookImages = complete
+          ? await pooled(unknown.relook.images.map((image) => () => placeImage(image)))
+          : [];
+        const relookRuns = complete
+          ? await pooled(
+              unknown.relook.runs.map((run) => async () => {
+                const id = boatSandboxIdSchema.safeParse(run.sandboxId);
+                if (!id.success) return undefined;
+                const found = await locate(
+                  searched,
+                  async (api) => {
+                    const read = await api.get(id.data);
+                    return read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered";
+                  },
+                  credential,
+                );
+                // Found, the VM is still there: it stays reported unreachable.
+                return found === "nowhere" ? { runId: run.runId, gone: true as const } : undefined;
+              }),
+            )
+          : [];
+        const proofs = await pooled(
+          unknown.proofs.map((proof) => async () => {
+            const found = await locate(
+              searched,
+              async (api): Promise<Seen> => {
+                const vm = boatSandboxIdSchema.safeParse(proof.sandboxId);
+                const snapshot = boatSnapshotNameSchema.safeParse(proof.snapshotName);
+                const reads: Seen[] = [];
+                if (vm.success) {
+                  const read = await api.get(vm.data);
+                  reads.push(
+                    read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
+                  );
+                }
+                if (snapshot.success) {
+                  const read = await api.getSnapshot(snapshot.data);
+                  reads.push(
+                    read.ok ? "found" : read.error.status === 404 ? "absent" : "unanswered",
+                  );
+                }
+                return reads.includes("found")
+                  ? "found"
+                  : reads.includes("unanswered")
+                    ? "unanswered"
+                    : "absent";
+              },
+              credential,
+            );
+            // Found under several, or nowhere: the check's sweep reads it by id with the account's
+            // locating client, which takes a 404 under every wallet as Boat's word.
+            return typeof found === "object" && "in" in found
+              ? { id: proof.id, wallet: found.in }
+              : undefined;
+          }),
+        );
+        await resolve(target.owner, {
+          runs: [...runs, ...relookRuns].filter((each) => each !== undefined),
+          images: [...images, ...relookImages].filter((each) => each !== undefined),
+          proofs: proofs.filter((each) => each !== undefined),
+          ...(complete ? { builds: unknown.relook.builds } : {}),
+        });
+        return current.kind === "unresolved" ? "pinned" : "recorded";
+      })().catch(() => "unavailable");
+      if (outcome === "pinned" && target.accountId !== null) directory.forget(target.accountId);
+      if (outcome !== "resolved")
+        report.push({ accountId: target.accountId ?? "default", outcome });
+    }
+    // The install's setting, if it names another wallet than the one applied: what the install makes
+    // from then on is made there; nothing it made before waits.
+    const desired = envAccount?.organization;
+    if (desired !== undefined && fallback !== undefined) {
+      const applied = await runAssembly(
+        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
+      );
+      if (applied?.organization != null && applied.organization !== desired) {
+        const changed = await runAssembly(
+          Effect.flatMap(BoatWalletRepo, (repo) =>
+            repo.changeOrganization(
+              { install: { deploymentId: fallback.deploymentId } },
+              { organization: desired, expected: applied.organization },
+            ),
+          ),
+        ).catch(() => undefined);
+        report.push({ accountId: "default", outcome: `setting-${changed?.kind ?? "unavailable"}` });
+      }
+    }
+    return report;
+  };
+
+  // At start, where unpinned owners' things are, then the install's own catalog in the wallet it
+  // makes things in (none while its key is not pinned): in the background, so a Boat that does not
+  // answer delays nothing. The sweep tick goes on from there.
+  const startup = resolveWallets()
+    .then(() => fallback?.catalog())
+    .then(
+      () => undefined,
+      () => undefined,
+    );
+  return {
+    resolveWallets,
+    startup,
+    removeImagesElsewhere: launches ? removeImagesElsewhere : undefined,
+  };
+});
+
+/** Over the worker's settings, inputs, stacks and repositories. */
+export const layer: Layer.Layer<
+  BoatWalletResolver,
+  never,
+  BoatAccounts | BoatAssemblyInputs | BoatStacks | AssemblyContext
+> = Layer.effect(BoatWalletResolver, Effect.map(make, Option.some));

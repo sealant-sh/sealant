@@ -36,7 +36,7 @@ import {
 } from "./settle-interactive-runs.js";
 import { sweep } from "./sweep.js";
 import * as TelemetryIngest from "./telemetry-ingest.js";
-import { WorkspaceAssembly } from "./workspaces.js";
+import { WorkspaceTargets } from "./workspaces/targets/service.js";
 
 const IngesterLayer = TelemetryIngesterLive.pipe(
   Layer.provide(
@@ -71,7 +71,7 @@ export const layer: Layer.Layer<
   Config.ConfigError,
   | SealantDB
   | PgClient.PgClient
-  | WorkspaceAssembly
+  | WorkspaceTargets
   | RunRepo
   | WorkspaceRepo
   | WorkspaceRuntimeInstanceRepo

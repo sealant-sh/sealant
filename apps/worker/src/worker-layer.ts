@@ -34,8 +34,10 @@ import type { SqlError } from "effect/sql/SqlError";
 import * as DataAccess from "./data-access.js";
 import * as Settings from "./settings.js";
 import * as Boat from "./workers/boat-assembly.js";
+import type { BoatAssemblyError } from "./workers/boat/shared.js";
 import * as Telemetry from "./workers/telemetry.js";
 import * as Workspaces from "./workers/workspaces.js";
+import type { WorkspaceAssemblyError } from "./workers/workspaces/shared.js";
 
 const DatabaseUrl = Config.Redacted("DATABASE_URL");
 
@@ -121,8 +123,8 @@ export type WorkerStartupError =
   | JobQueueStartError
   | JobQueueConsumerStartError
   | Settings.WorkerConfigError
-  | Boat.BoatAssemblyError
-  | Workspaces.WorkspaceAssemblyError;
+  | BoatAssemblyError
+  | WorkspaceAssemblyError;
 
 export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWorker({
   workers: Layer.mergeAll(
