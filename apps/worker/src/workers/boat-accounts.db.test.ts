@@ -75,7 +75,7 @@ import {
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
 import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
 import { boatAccountReposContext } from "@sealant/workspaces/testing/repo-runners";
-import { Context, Effect, Exit, Layer, Result, Schema, Scope } from "effect";
+import { Context, Effect, Exit, Layer, Redacted, Result, Schema, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { assembleBoatFor, settled, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
@@ -313,7 +313,7 @@ const withAccounts = async (
     const closes: (() => Promise<void>)[] = [];
     try {
       const built = await Effect.runPromise(
-        Layer.buildWithScope(SealantDBLayer.layerFromUrl(url), scope),
+        Layer.buildWithScope(SealantDBLayer.layerFromUrl(Redacted.make(url)), scope),
       );
       const db = Context.get(built, SealantDB);
       const atA = await a.listen();
@@ -1192,7 +1192,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         let close: (() => Promise<void>) | undefined;
         try {
           const built = await Effect.runPromise(
-            Layer.buildWithScope(SealantDBLayer.layerFromUrl(url), scope),
+            Layer.buildWithScope(SealantDBLayer.layerFromUrl(Redacted.make(url)), scope),
           );
           const db = Context.get(built, SealantDB);
           const repo = <A, E>(effect: Effect.Effect<A, E, TestRepos>) =>

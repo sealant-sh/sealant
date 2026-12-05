@@ -4,9 +4,24 @@
  * reads `process.env` for them.
  */
 import type { AppEnv } from "@sealant/validators/env";
-import { Context, Runtime, Schema } from "effect";
+import { Context, type Redacted, Runtime, Schema } from "effect";
 
-export class ApiEnv extends Context.Service<ApiEnv, AppEnv>()("@sealant/api/config/ApiEnv") {}
+/** The settings that are secrets: held as `Redacted`, so a log or an error never prints one. */
+export type ApiSecretSetting =
+  | "DATABASE_URL"
+  | "SEALANT_CREDENTIALS_KEY"
+  | "SEALANT_SERVICE_KEYS"
+  | "WORKSPACE_SSH_GATEWAY_TOKEN";
+
+/** {@link AppEnv} with each {@link ApiSecretSetting} redacted; read one with `Redacted.value`. */
+export type ApiSettings = Omit<AppEnv, ApiSecretSetting> & {
+  readonly DATABASE_URL: Redacted.Redacted<string>;
+  readonly SEALANT_CREDENTIALS_KEY?: Redacted.Redacted<string>;
+  readonly SEALANT_SERVICE_KEYS?: Redacted.Redacted<string>;
+  readonly WORKSPACE_SSH_GATEWAY_TOKEN?: Redacted.Redacted<string>;
+};
+
+export class ApiEnv extends Context.Service<ApiEnv, ApiSettings>()("@sealant/api/config/ApiEnv") {}
 
 /** EX_CONFIG from sysexits(3): the process was started with configuration it refuses. */
 const EX_CONFIG = 78;

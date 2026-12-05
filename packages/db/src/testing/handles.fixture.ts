@@ -1,3 +1,4 @@
+import { Redacted } from "effect";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -25,7 +26,7 @@ export const scopedSealantDB = (databaseUrl: string): Effect.Effect<DB, SqlError
     // `SealantDBLayer.layer` built over another URL, and would hand that pool back.
     const memoMap = yield* Layer.makeMemoMap;
     const context = yield* Layer.buildWithMemoMap(
-      SealantDBLayer.layerFromUrl(databaseUrl),
+      SealantDBLayer.layerFromUrl(Redacted.make(databaseUrl)),
       memoMap,
       yield* Scope.Scope,
     );
@@ -41,7 +42,7 @@ export interface SealantDBHandle extends AsyncDisposable {
 
 /** Opens a database handle, its pool held until `close` (or `await using`). */
 export const openSealantDB = async (databaseUrl: string): Promise<SealantDBHandle> => {
-  const runtime = ManagedRuntime.make(SealantDBLayer.layerFromUrl(databaseUrl));
+  const runtime = ManagedRuntime.make(SealantDBLayer.layerFromUrl(Redacted.make(databaseUrl)));
   const close = () => runtime.dispose();
   const db = await runtime.runPromise(Effect.service(SealantDB)).catch(async (error: unknown) => {
     await close();

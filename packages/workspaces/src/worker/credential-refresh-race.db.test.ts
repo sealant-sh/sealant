@@ -11,7 +11,7 @@ import {
   ConnectedAccountSyncRepo,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { persistClaudeCredentialsIfNewer } from "./claude-credentials-sync-back.js";
 import { persistCodexAuthJsonIfNewer } from "./codex-auth-sync-back.js";
@@ -48,7 +48,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, ConnectedAccountRepo | ConnectedA
   );
 
 describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postgres)", () => {
-  const Fixture = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const Fixture = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const account = (input: {

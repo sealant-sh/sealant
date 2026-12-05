@@ -125,7 +125,6 @@ import {
   workspaceDotfilesArchiveSchema,
   type NewWorkspace,
 } from "@sealant/validators";
-import type { AppEnv } from "@sealant/validators/env";
 import { schemaIssues } from "@sealant/validators/schema";
 import {
   bakedImagesFromEnv,
@@ -175,7 +174,8 @@ import {
 } from "@sealant/workspaces";
 import { Cause, type Context, Duration, Effect, Option, Result, Schema, type Types } from "effect";
 
-import { ApiEnv } from "../../config/service.js";
+import { revealed } from "../../config/secrets.js";
+import { ApiEnv, type ApiSettings } from "../../config/service.js";
 import { resolveWorkspaceSshGatewayConfig } from "../../lib/workspace-ssh-gateway.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
 import {
@@ -346,7 +346,7 @@ export const isUniqueConstraintError = (error: unknown): boolean => {
 
 /** The runtime an image's per-person capability is answered for, and its ACL support. */
 const personLayoutContext = (
-  env: AppEnv,
+  env: ApiSettings,
   /** The workspace's own runtime when it has one; the deployment's default otherwise. */
   adapter?: RuntimeAdapterId | null,
 ): PersonLayoutContext => ({
@@ -358,7 +358,7 @@ const personLayoutContext = (
 export const parseWorkspaceSpec = (spec: unknown) =>
   Effect.flatMap(ApiEnv, (env) => parseWorkspaceSpecFor(env, spec));
 
-const parseWorkspaceSpecFor = (env: AppEnv, spec: unknown) => {
+const parseWorkspaceSpecFor = (env: ApiSettings, spec: unknown) => {
   const parsed = Schema.decodeUnknownResult(newWorkspaceSchema)(spec);
 
   if (Result.isFailure(parsed)) {
@@ -574,7 +574,7 @@ export const sealBrokeredSecretValues = Effect.fn("sealant.workspace.seal_secret
     return yield* new WorkspaceBadRequestError({ message: problems.join("; ") });
   }
   if (brokeredSecrets.length === 0) return undefined;
-  if ((env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "") {
+  if ((revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === "") {
     return yield* new WorkspaceServiceUnavailableError({
       message: "Brokered secrets require SEALANT_CREDENTIALS_KEY to be configured.",
     });
@@ -1269,7 +1269,7 @@ export const resolveWorkspaceCredentialRefs = Effect.fn(
 });
 
 const mapWorkspaceAttemptSummary = (
-  env: AppEnv,
+  env: ApiSettings,
   link: WorkspaceRunLinkRecord,
   attempt: WorkspaceAttemptRecord,
   latestJob: WorkspaceBuildJobRecord,
@@ -1344,7 +1344,7 @@ const toEventResponse = (input: WorkspaceEventDraft): WorkspaceEvent => {
 };
 
 const mapWorkspaceSummary = (
-  env: AppEnv,
+  env: ApiSettings,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -1435,7 +1435,7 @@ const mapWorkspaceSummary = (
 };
 
 const mapWorkspaceDetails = (
-  env: AppEnv,
+  env: ApiSettings,
   workspace: WorkspaceRecord,
   attempt: WorkspaceAttemptRecord | undefined,
   latestJob: WorkspaceBuildJobRecord,
@@ -2565,7 +2565,7 @@ export const mapWorkspaceCaptureDrain = (
 export const getWorkspaceSshTarget = Effect.fn("sealant.workspace.get_ssh_target")(
   function* (input: { readonly workspaceId: string; readonly headers: WorkspaceGatewayHeaders }) {
     const env = yield* ApiEnv;
-    const expectedGatewayToken = env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim();
+    const expectedGatewayToken = revealed(env.WORKSPACE_SSH_GATEWAY_TOKEN)?.trim();
 
     if (expectedGatewayToken === undefined || expectedGatewayToken.length === 0) {
       return yield* new WorkspaceServiceUnavailableError({
@@ -3147,7 +3147,9 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
   const runId = `run_${yield* randomId}`;
   // As the worker decides: the API always holds a cipher, one that refuses every call without the key.
   const credentialCipher =
-    (env.SEALANT_CREDENTIALS_KEY?.trim() ?? "") === "" ? undefined : yield* CredentialCipher;
+    (revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === ""
+      ? undefined
+      : yield* CredentialCipher;
   const answer = yield* executeExecRun({
     run: {
       id: runId,

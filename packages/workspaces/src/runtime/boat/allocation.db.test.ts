@@ -708,7 +708,7 @@ const test = async (
 ) => {
   if (databaseUrl === undefined) throw new Error("SEALANT_TEST_DATABASE_URL required");
   await withWorkspaceJobTestDatabase(databaseUrl, async (url) => {
-    const DBLayer = SealantDBLayer.layerFromUrl(url);
+    const DBLayer = SealantDBLayer.layerFromUrl(Redacted.make(url));
     const Repos = Layer.mergeAll(
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,

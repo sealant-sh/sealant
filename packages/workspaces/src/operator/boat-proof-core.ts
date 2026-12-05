@@ -20,7 +20,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { boatRunLaunchPhase, boatRunVmPhase } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { BoatSnapshotBuilder } from "../images/boat/builder.js";
@@ -49,7 +49,7 @@ interface BoatProofInput {
 export const boatProofServices = (
   input: BoatProofInput & { readonly databaseUrl: string; readonly journalDirectory: string },
 ): Layer.Layer<BoatProofServices, SqlError> => {
-  const DB = SealantDBLayer.layerFromUrl(input.databaseUrl);
+  const DB = SealantDBLayer.layerFromUrl(Redacted.make(input.databaseUrl));
   const Repos = Layer.mergeAll(
     BoatRunRepoLayer.layer,
     BoatTunnelRepoLayer.layer,

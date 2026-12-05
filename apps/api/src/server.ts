@@ -52,7 +52,6 @@ import {
   Effect,
   type FileSystem,
   Layer,
-  Option,
   type Path,
   Redacted,
   Runtime,
@@ -70,6 +69,7 @@ import {
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as ApiEnvLayer from "./config/layer.js";
+import { revealed } from "./config/secrets.js";
 import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
@@ -241,10 +241,12 @@ const telemetrySinkLayer = TelemetrySinkLayer.layer.pipe(
  * A configured key that is not 32 random bytes stops startup.
  */
 const credentialCipher = Layer.unwrap(
-  Effect.map(Config.option(Config.Redacted("SEALANT_CREDENTIALS_KEY")), (key) =>
-    Option.isNone(key)
+  Effect.map(ApiEnv, (env) =>
+    env.SEALANT_CREDENTIALS_KEY === undefined
       ? CredentialCipherLayer.layerUnconfigured
-      : CredentialCipherLayer.layerFromOptions({ key: Redacted.value(key.value).trim() }),
+      : CredentialCipherLayer.layerFromOptions({
+          key: Redacted.value(env.SEALANT_CREDENTIALS_KEY).trim(),
+        }),
   ),
 );
 
@@ -536,13 +538,17 @@ const serverMiddleware = Effect.gen(function* () {
   const env = yield* ApiEnv;
   const { principals } = yield* ServiceAuth;
   const limits = budgetLimitsOf(env);
-  const authGate = servicePrincipalMiddleware(principals, env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim(), {
-    window: makeRateWindow(),
-    requestsPerMinute: limits.principalRequestsPerMinute,
-    ownerRequestsPerMinute: limits.serviceOwnerRequestsPerMinute,
-    unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
-    interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
-  });
+  const authGate = servicePrincipalMiddleware(
+    principals,
+    revealed(env.WORKSPACE_SSH_GATEWAY_TOKEN)?.trim(),
+    {
+      window: makeRateWindow(),
+      requestsPerMinute: limits.principalRequestsPerMinute,
+      ownerRequestsPerMinute: limits.serviceOwnerRequestsPerMinute,
+      unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
+      interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
+    },
+  );
   const cors = corsMiddleware(env.CORS_ALLOWED_ORIGINS);
   return HttpMiddleware.make((app) => cors(authGate(app)));
 });
@@ -560,7 +566,7 @@ const observabilitySetting = observabilitySettingConfig({
 const StartupLogLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const env = yield* ApiEnv;
-    const databaseUrl = new URL(env.DATABASE_URL);
+    const databaseUrl = new URL(Redacted.value(env.DATABASE_URL));
     yield* Effect.logInfo(
       `[api] database: ${databaseUrl.protocol}//${databaseUrl.host}${databaseUrl.pathname}`,
     );
@@ -638,7 +644,9 @@ export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLaye
   Layer.provide(ConnectedAccountDefaultsBackfillLayer.pipe(Layer.provide(databaseLayer))),
   Layer.provide(
     CodexApiKeyConversionLayer.pipe(
-      Layer.provide(Layer.mergeAll(databaseLayer, credentialCipher, ApiEnvLayer.layer)),
+      Layer.provide(
+        Layer.mergeAll(databaseLayer, credentialCipher).pipe(Layer.provideMerge(ApiEnvLayer.layer)),
+      ),
     ),
   ),
   // Health and readiness polls start no trace of their own (one would land in Sentry per poll).

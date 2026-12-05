@@ -23,7 +23,7 @@ import {
   WorkspaceAttemptRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const run = <A, E>(
@@ -62,7 +62,7 @@ describe.skipIf(DATABASE_URL === undefined)("executor control scopes (Postgres)"
       const db = yield* SealantDB;
       yield* db.insert(user).values({ id: userId, name: "scope", email: `${userId}@example.test` });
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     it.effect("lets no second executor take a scope another holds, and any number name none", () =>

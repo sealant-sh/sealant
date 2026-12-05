@@ -24,7 +24,7 @@ import {
 } from "@sealant/db";
 import { BoatSecret, HttpBoatApi } from "@sealant/workspaces";
 import { FakeBoat } from "@sealant/workspaces/testing/fake-boat";
-import { Effect, Exit, Layer, Schema } from "effect";
+import { Effect, Exit, Layer, Redacted, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 import type { ApiEnv } from "../../config/service.js";
@@ -78,7 +78,7 @@ describe.skipIf(DATABASE_URL === undefined)("Boat key reports (Postgres, fake Bo
           yield* Effect.promise(() => Promise.all([account.stop(), install.stop()]));
         }).pipe(Effect.orDie),
     ),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     beforeEach(() => {

@@ -9,12 +9,11 @@ import {
   type RegistryTagsResponse,
   type RegistryExtensionsResponse,
 } from "@sealant/api-contracts";
-import type { AppEnv } from "@sealant/validators/env";
 import { splitUrlUserinfo, urlForDisplay } from "@sealant/validators/url-for-display";
 import { RegistryClientHttpError } from "@sealant/workspaces";
 import { Effect } from "effect";
 
-import { ApiEnv } from "../../config/service.js";
+import { ApiEnv, type ApiSettings } from "../../config/service.js";
 import { RegistryClientService } from "../../services/control-plane-capabilities/service.js";
 
 const toErrorMessage = (error: unknown, fallback: string): string => {
@@ -52,7 +51,7 @@ const withRegistryFailure = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
  * Whether the registry client sends a Basic credential: an explicit username and password, or the
  * `user:password@` of the base URL, which the client sends the same way (ZotRegistryClient).
  */
-const registrySendsBasicAuth = (env: AppEnv): boolean =>
+const registrySendsBasicAuth = (env: ApiSettings): boolean =>
   env.REGISTRY_USERNAME !== undefined ||
   (env.REGISTRY_BASE_URL !== undefined &&
     splitUrlUserinfo(env.REGISTRY_BASE_URL).username !== undefined);

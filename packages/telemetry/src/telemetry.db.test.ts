@@ -28,7 +28,7 @@ import {
   type SealantSession,
 } from "@sealant/workspaces";
 import { count, eq, sql } from "drizzle-orm";
-import { Effect, Layer, Stream } from "effect";
+import { Effect, Layer, Redacted, Stream } from "effect";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import * as ExecutionRunResolverLayer from "./attribution/layer.js";
@@ -206,7 +206,8 @@ const makeStubRuntime = (events: readonly EventEnvelope[], runtimeId: string) =>
   return runtime;
 };
 
-const dbLayer = DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(DATABASE_URL);
+const dbLayer =
+  DATABASE_URL === undefined ? undefined : SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL));
 
 const buildTestLayer = (db: NonNullable<typeof dbLayer>, runtime: SealantRuntimeService) => {
   const runtimeLayer = Layer.succeed(SealantRuntime, runtime);

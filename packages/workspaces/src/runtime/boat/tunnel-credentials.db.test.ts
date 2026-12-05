@@ -88,7 +88,7 @@ const test = <E>(run: (context: TestContext) => Effect.Effect<void, E>) =>
     if (databaseUrl === undefined) return yield* Effect.die("SEALANT_TEST_DATABASE_URL required");
     const url = yield* workspaceJobTestDatabase(databaseUrl);
     const Infra = Layer.mergeAll(
-      SealantDBLayer.layerFromUrl(url),
+      SealantDBLayer.layerFromUrl(Redacted.make(url)),
       CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }),
     );
     const Test = BoatTunnelCredentialsOwnerLayer.layerNoDeps.pipe(

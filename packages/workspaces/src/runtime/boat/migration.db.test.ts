@@ -21,7 +21,7 @@ import {
   boatRunVmPhase,
   type BoatExecutionTarget,
 } from "@sealant/validators";
-import { Effect, Layer, Logger, Schema } from "effect";
+import { Effect, Layer, Logger, Redacted, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { verifyBoatBearers } from "../../worker/boat-allocation.js";
@@ -354,7 +354,7 @@ const upgraded = async <A>(
           ),
           Layer.provide(
             Layer.mergeAll(
-              SealantDBLayer.layerFromUrl(url),
+              SealantDBLayer.layerFromUrl(Redacted.make(url)),
               cipherLayer,
               Layer.succeed(BoatGuestTransportService, new GuestFixture()),
             ),

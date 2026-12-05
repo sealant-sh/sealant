@@ -21,7 +21,7 @@ import {
   SealantDBLayer,
 } from "@sealant/db";
 import { eq } from "drizzle-orm";
-import { Effect, Layer, Option } from "effect";
+import { Effect, Layer, Option, Redacted } from "effect";
 
 import * as ArtifactStoreLayer from "./artifact-store/layer.js";
 import * as TelemetryQueryLayer from "./query/layer.js";
@@ -35,7 +35,7 @@ const STDERR = 3;
 const PTY_OUTPUT = 5;
 
 const TestLayer = () => {
-  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const db = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
   return Layer.mergeAll(
     TelemetryQueryLayer.layer.pipe(
       Layer.provide(Layer.mergeAll(db, ArtifactStoreLayer.layer.pipe(Layer.provide(db)))),

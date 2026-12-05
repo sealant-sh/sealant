@@ -19,7 +19,7 @@ import {
   WorkspaceSessionRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
 
 import { settleSessionRecord } from "./session-settlement.js";
 
@@ -34,7 +34,7 @@ const sessionRunId = `run_session_${TAG}`;
 const sessionId = `ses_${TAG}`;
 
 describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgres)", () => {
-  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const db = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
   const serviceLayer = Layer.mergeAll(db, RunRepoLayer.layer.pipe(Layer.provide(db)));
 
   const cleanup = Effect.gen(function* () {
@@ -117,7 +117,7 @@ describe.skipIf(DATABASE_URL === undefined)("a run's failure write (real Postgre
 });
 
 describe.skipIf(DATABASE_URL === undefined)("a session's settlement (real Postgres)", () => {
-  const db = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const db = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
   const repos = Layer.mergeAll(
     WorkspaceSessionRepoLayer.layer,
     RunRepoLayer.layer,

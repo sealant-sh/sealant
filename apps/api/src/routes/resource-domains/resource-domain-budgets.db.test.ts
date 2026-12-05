@@ -14,7 +14,7 @@ import {
   ResourceDomainRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Deferred, Effect, Fiber } from "effect";
+import { Deferred, Effect, Fiber, Redacted } from "effect";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -27,7 +27,7 @@ const run = <A, E>(effect: Effect.Effect<A, E, ResourceDomainRepo | SealantDB>) 
   effect.pipe(Effect.provide(ResourceDomainRepoLayer.layer));
 
 describe.skipIf(DATABASE_URL === undefined)("resource domain budgets (Postgres)", () => {
-  const Fixture = SealantDBLayer.layerFromUrl(DATABASE_URL ?? "");
+  const Fixture = SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const domain = (budget?: ResourceDomainBudget) =>

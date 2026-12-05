@@ -52,6 +52,7 @@ import {
 } from "@sealant/workspaces";
 import { Cause, Effect, Fiber, Option, Result, Schema } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import {
   BoatConfigured,
@@ -167,7 +168,7 @@ const internal = (message: string) => () => new BoatAccountInternalServerError({
  */
 const requireBoatAccounts = Effect.gen(function* () {
   const env = yield* ApiEnv;
-  const key = (yield* BoatConfigured) ? env.SEALANT_CREDENTIALS_KEY?.trim() : undefined;
+  const key = (yield* BoatConfigured) ? revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() : undefined;
   if (key === undefined || key.length === 0)
     return yield* new BoatAccountServiceUnavailableError({
       message: "Boat accounts require SEALANT_CREDENTIALS_KEY to be configured.",

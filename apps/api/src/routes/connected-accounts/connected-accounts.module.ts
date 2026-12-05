@@ -51,6 +51,7 @@ import {
 } from "@sealant/db";
 import { Effect, Schema } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 
@@ -81,7 +82,7 @@ const { withInternalError, failInternal } = internalErrors(
  */
 const requireCredentialsKey = Effect.gen(function* () {
   const env = yield* ApiEnv;
-  const key = env.SEALANT_CREDENTIALS_KEY?.trim();
+  const key = revealed(env.SEALANT_CREDENTIALS_KEY)?.trim();
 
   if (key === undefined || key.length === 0) {
     return yield* new ConnectedAccountServiceUnavailableError({

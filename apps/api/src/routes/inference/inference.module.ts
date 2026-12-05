@@ -48,6 +48,7 @@ import {
 import { redactProviderKeys } from "@sealant/observability";
 import { Effect, Exit } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { budgetLimits } from "../../services/budget-limits.js";
 import { budgetMessage, ceilingDecision, secondsUntilUtcMidnight } from "../../services/budgets.js";
@@ -76,7 +77,7 @@ const { withInternalError } = internalErrors(
 /** Same gate as connected-accounts: without the cipher key there are no credentials to resolve. */
 const requireCredentialsKey = Effect.gen(function* () {
   const env = yield* ApiEnv;
-  const key = env.SEALANT_CREDENTIALS_KEY?.trim();
+  const key = revealed(env.SEALANT_CREDENTIALS_KEY)?.trim();
   if (key === undefined || key.length === 0) {
     return yield* new InferenceUnavailableError({
       message: "Inference on connected accounts requires SEALANT_CREDENTIALS_KEY to be configured.",

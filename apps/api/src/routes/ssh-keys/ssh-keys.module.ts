@@ -21,6 +21,7 @@ import {
 } from "@sealant/validators/ssh-public-key";
 import { Effect } from "effect";
 
+import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { internalErrors } from "../internal-error.js";
 
@@ -57,7 +58,7 @@ const gatewayTokenMatches = (provided: string | undefined, expected: string): bo
 const requireGatewayToken = (headers: SshKeyGatewayHeaders) => {
   return Effect.gen(function* () {
     const env = yield* ApiEnv;
-    const expectedGatewayToken = env.WORKSPACE_SSH_GATEWAY_TOKEN?.trim();
+    const expectedGatewayToken = revealed(env.WORKSPACE_SSH_GATEWAY_TOKEN)?.trim();
 
     if (expectedGatewayToken === undefined || expectedGatewayToken.length === 0) {
       return yield* new SshKeyServiceUnavailableError({

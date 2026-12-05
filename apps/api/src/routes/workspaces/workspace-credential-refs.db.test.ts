@@ -13,7 +13,7 @@ import {
   ProfileRepoLayer,
   SealantDBLayer,
 } from "@sealant/db";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
 
@@ -31,7 +31,7 @@ describe.skipIf(DATABASE_URL === undefined)("a workspace's logins at create (Pos
     Effect.gen(function* () {
       workspaces = yield* Effect.promise(() => import("./workspaces.module.js"));
     }),
-  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(DATABASE_URL ?? "")));
+  ).pipe(Layer.provideMerge(SealantDBLayer.layerFromUrl(Redacted.make(DATABASE_URL ?? ""))));
 
   layer(Fixture, { excludeTestServices: true })((it) => {
     const serviceLayer = () =>
