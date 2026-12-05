@@ -59,7 +59,9 @@ the sweeps yield the piece that owns each transaction. No ledger transaction, ru
 order changed; no model change. Read again at `84886054` (SLNT-1530, 2026-12-05): the database
 ledger is built on the repositories of the graph that builds it, captured once, instead of a layer
 over a database handle provided to each call; every ledger transaction and its fail-safe answer are
-as before. No model change.
+as before. No model change. Read again at `ecb938d6` (SLNT-1535, 2026-12-05): the covered files
+changed only their import paths (the database client, the sealantd runtime and Boat's services moved
+into `service.ts` and `layer.ts` modules). No model change; `sync` moves to `ecb938d6`.
 
 ## The promise
 

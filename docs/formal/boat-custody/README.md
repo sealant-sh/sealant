@@ -96,7 +96,14 @@ the `ApiEnv` service, so `boat-accounts.module.ts` yields it where it read the c
 the deployment label (`installDeployment` reads the stored label through the same
 `installDeployment` statement first, then takes the setting over it, as before), and
 `process-workspace-build-job.ts` takes the operator's recovery-boot images as an option instead of
-reading them from the process. No statement, call, guard or order changed; no model change.
+reading them from the process. No statement, call, guard or order changed; no model change. Read
+again at `ecb938d6` (SLNT-1535, 2026-12-05): `removal.ts`, `convergence.ts` and `boat-key-proofs.ts`
+each split into a `service.ts` (tag, errors, types) and a `layer.ts` (`make` and the layers, renamed
+`layer` and `layerNoDeps`), every statement moved verbatim; `boat-key-proofs`' error helper moved
+out of `make` unchanged; a removal's `lapseDeletionClaim` after an unanswered `DELETE` now logs its
+failure at Warn instead of dropping it silently, and still never fails the removal. The other
+covered files changed only their import paths. No statement, call, guard or order changed; no model
+change. `sync` moves to `ecb938d6`.
 
 ## The two promises
 
