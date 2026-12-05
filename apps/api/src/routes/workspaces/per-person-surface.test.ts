@@ -72,6 +72,8 @@ import {
 import { Effect, Layer, Result, Schema, Stream } from "effect";
 
 import { testApiEnv, testApiServices } from "../../config/api-env.fixture.js";
+import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
+import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
 let workspacesModule: typeof import("./workspaces.module.js");
 let sessionsModule: typeof import("../sessions/sessions.module.js");
@@ -279,7 +281,9 @@ describe("a process as a Linux user", () => {
           : Effect.succeed(answer);
       },
     };
+    // One set of kept answers per world, as one API process has.
     const serviceLayer = Layer.mergeAll(
+      Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
       testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
       Layer.succeed(
         WorkspaceRepo,
@@ -418,8 +422,6 @@ describe("a process as a Linux user", () => {
 
   const allowed: ProcessUserCheck = { supported: true, exitCode: 0 };
   const noCapability: ProcessUserCheck = { supported: false, exitCode: undefined };
-
-  beforeEach(() => processUser.forgetProcessUserAnswers());
 
   it.effect("refuses root and a uid outside the range before the executor is asked", () =>
     Effect.gen(function* () {
@@ -575,7 +577,6 @@ describe("a process as a Linux user", () => {
 describe("a session as a user, on the connection that opens it", () => {
   it.effect("asks the daemon again and opens nothing when it does not report exec.user", () =>
     Effect.gen(function* () {
-      processUser.forgetProcessUserAnswers();
       const settled: string[] = [];
       let openCalls = 0;
       const daemon = fakeService<SealantSession>({
@@ -589,6 +590,7 @@ describe("a session as a user, on the connection that opens it", () => {
         },
       });
       const serviceLayer = Layer.mergeAll(
+        Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
         testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
         Layer.succeed(
           WorkspaceRepo,

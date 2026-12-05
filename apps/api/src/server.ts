@@ -108,6 +108,8 @@ import type { ResourceRuntimeHost } from "./services/resource-runtime/service.js
 import * as ServiceAuthLayer from "./services/service-auth/layer.js";
 import { ServiceAuth } from "./services/service-auth/service.js";
 import { servicePrincipalMiddleware } from "./services/service-principals.js";
+import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
+import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 
 /**
  * Parse `CORS_ALLOWED_ORIGINS` into a normalized set.
@@ -313,7 +315,8 @@ export type RequestServices =
   | CodexInferenceEngine
   | ResourceRuntimeHost
   | ServiceAuth
-  | BoatKeyClients;
+  | BoatKeyClients
+  | ExecutorAnswers;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -350,6 +353,8 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     // The install's Boat settings and how callers authenticate, from the API's settings.
     BoatSettingsLayer,
     BoatKeyClientsLayer,
+    // What executors said yes to, kept a while: one set per process.
+    ExecutorAnswersLayer.layer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

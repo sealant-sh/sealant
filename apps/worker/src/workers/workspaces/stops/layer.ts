@@ -54,7 +54,9 @@ export const make: Effect.Effect<
   // predecessor's lease rather than share a drain with it. Every executor recorded retained asks
   // the recovery sweep for a pass at once: its first attempt follows its exit within seconds, while
   // the session that owns it still honours its capture token.
-  const retained = yield* Queue.unbounded<string>();
+  // Bounded: the recovery consumer takes each at once, and its tick sweeps every retained executor
+  // anyway, so a notification dropped past 1,024 waiting is picked up at the next tick.
+  const retained = yield* Queue.dropping<string>(1024);
   const captureDrain = {
     ledger: notifyingRetention(
       yield* databaseCaptureDrainLedger({

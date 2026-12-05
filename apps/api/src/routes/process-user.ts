@@ -25,15 +25,10 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Result } from "effect";
 
-import { makeExecutorYesAnswers } from "./executor-answers.js";
+import { ExecutorAnswers } from "../services/executor-answers/service.js";
 
 /** How long the executor may take to answer the check: one connection and one short exec. */
 const CHECK_TIMEOUT = Duration.seconds(30);
-
-const allowed = makeExecutorYesAnswers({ ttlMs: 10 * 60_000, max: 1024 });
-
-/** For tests: forget every kept yes. */
-export const forgetProcessUserAnswers = (): void => allowed.forgetAll();
 
 /** The words a refusal is answered with, by reason. Nothing was started either way. */
 export const processUserRefusalMessage = (
@@ -89,7 +84,7 @@ export const checkProcessUser = (input: {
   readonly user: string;
   /** For tests; defaults to the live channel. */
   readonly channel?: ProcessUserChannel;
-}): Effect.Effect<ProcessUserVerdict, never, SealantRuntime> =>
+}): Effect.Effect<ProcessUserVerdict, never, SealantRuntime | ExecutorAnswers> =>
   Effect.gen(function* () {
     const { workspaceId, instance, user } = input;
     if (instance.adapter === null || !runtimeRunsProcessesAsUser(instance.adapter)) {
@@ -111,33 +106,30 @@ export const checkProcessUser = (input: {
         message: `sealant has no way to reach workspace ${workspaceId}'s executor from here (its control client is not configured for this runtime), so it cannot check '${user}'. Nothing was started.`,
       } satisfies ProcessUserVerdict;
     }
-    if (allowed.holds(instance.runId, user))
-      return { kind: "allowed" } satisfies ProcessUserVerdict;
-
     const channel = input.channel ?? liveProcessUserChannel;
-    const answered = yield* channel
-      .check(target, user)
-      .pipe(Effect.timeout(CHECK_TIMEOUT), Effect.result);
-    if (Result.isFailure(answered)) {
+    const ask = Effect.gen(function* () {
+      const answered = yield* channel
+        .check(target, user)
+        .pipe(Effect.timeout(CHECK_TIMEOUT), Effect.result);
+      if (Result.isFailure(answered)) {
+        return {
+          kind: "unanswered",
+          message: `The workspace's executor did not answer whether '${user}' may run a process: ${toErrorMessage(answered.failure)}. Nothing was started.`,
+        } satisfies ProcessUserVerdict;
+      }
+      const outcome = processUserCheckOutcome(answered.success);
+      if (outcome === "ok") return { kind: "allowed" } satisfies ProcessUserVerdict;
+      if (outcome === "unanswered") {
+        return {
+          kind: "unanswered",
+          message: `The workspace's executor did not confirm whether '${user}' may run a process (the check exited ${String(answered.success.exitCode)}). Nothing was started.`,
+        } satisfies ProcessUserVerdict;
+      }
       return {
-        kind: "unanswered",
-        message: `The workspace's executor did not answer whether '${user}' may run a process: ${toErrorMessage(answered.failure)}. Nothing was started.`,
+        kind: "refused",
+        message: processUserRefusalMessage(workspaceId, user, outcome),
       } satisfies ProcessUserVerdict;
-    }
-    const outcome = processUserCheckOutcome(answered.success);
-    if (outcome === "ok") {
-      allowed.rememberYes(instance.runId, user);
-      return { kind: "allowed" } satisfies ProcessUserVerdict;
-    }
-    if (outcome === "unanswered") {
-      return {
-        kind: "unanswered",
-        message: `The workspace's executor did not confirm whether '${user}' may run a process (the check exited ${String(answered.success.exitCode)}). Nothing was started.`,
-      } satisfies ProcessUserVerdict;
-    }
-    allowed.forget(instance.runId, user);
-    return {
-      kind: "refused",
-      message: processUserRefusalMessage(workspaceId, user, outcome),
-    } satisfies ProcessUserVerdict;
+    });
+    // A yes is kept a while; a refusal or no answer is asked again next time.
+    return yield* (yield* ExecutorAnswers).processUser(instance.runId, user, ask);
   });
