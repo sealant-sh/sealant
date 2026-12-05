@@ -46,7 +46,7 @@ import {
   Stream,
 } from "effect";
 
-import { WorkspaceAssembly } from "./workspaces.js";
+import { WorkspaceTargets } from "./workspaces/targets/service.js";
 
 /** How long a lease holds without a renewal, how often its holder renews it, and the sweep's pace. */
 export const LEASE_TTL_MILLIS = 30_000;
@@ -89,9 +89,9 @@ export class RunTargets extends Context.Service<
 const makeRunTargets: Effect.Effect<
   RunTargets["Service"],
   never,
-  WorkspaceAssembly | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
+  WorkspaceTargets | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
 > = Effect.gen(function* () {
-  const { targetOptions } = yield* WorkspaceAssembly;
+  const { targetOptions } = yield* WorkspaceTargets;
   const workspaces = yield* WorkspaceRepo;
   const instances = yield* WorkspaceRuntimeInstanceRepo;
   const resolve = Effect.fn("sealant.telemetry.resolve_run_target")(function* (run: RecordedRun) {
@@ -113,7 +113,7 @@ const makeRunTargets: Effect.Effect<
 export const layerRunTargets: Layer.Layer<
   RunTargets,
   never,
-  WorkspaceAssembly | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
+  WorkspaceTargets | WorkspaceRepo | WorkspaceRuntimeInstanceRepo
 > = Layer.effect(RunTargets, makeRunTargets);
 
 export const make: Effect.Effect<

@@ -13,7 +13,7 @@
 (* of the code named beside it; a process may stop between any two.        *)
 (* Paths are relative to the repository root.                              *)
 (*                                                                         *)
-(*   vm.ts          packages/workspaces/src/runtime/boat/vm.ts             *)
+(*   vm.ts          packages/workspaces/src/runtime/boat/vm/               *)
 (*   boat-runs.ts   packages/db/src/repositories/boat-runs/                *)
 (*   removal.ts     packages/workspaces/src/runtime/boat/removal.ts        *)
 (*   convergence.ts packages/workspaces/src/runtime/boat/convergence.ts    *)
@@ -32,8 +32,8 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
-    Sweeps,       \* workers running BoatVm.reconcile (vm.ts) at once
-    Inspectors,   \* other callers of BoatVm.observe: inspect, recovery (adapter.ts)
+    Sweeps,       \* workers running BoatVmReconciler.reconcile (vm.ts) at once
+    Inspectors,   \* other callers of BoatVmPresence.observe: inspect, recovery (adapter.ts)
     MaxSends,     \* creates sealant may send in one behaviour (first create plus replays)
     MaxLost,      \* replies Boat may lose after acting
     MaxRetries,   \* drive retries of the launch (vm.ts `prepared`: 119 in 120 s)
@@ -349,7 +349,7 @@ LaunchRetry ==
     ELSE LaunchEnds(FALSE) /\ UNCHANGED retries
 
 -----------------------------------------------------------------------------
-(* The launch: BoatVm.prepare -> drive -> resolve (vm.ts) *)
+(* The launch: BoatVmLaunch.prepare -> drive -> resolve (vm.ts) *)
 
 \* resolve: load the row, read its phase (and isActive for a reserved run)
 LLoad ==
@@ -545,7 +545,7 @@ LCrash ==
     /\ UNCHANGED <<boatVars, rowVars, envVars, seenPhase, got, sends, lost, retries, lapses, stops>>
 
 -----------------------------------------------------------------------------
-(* The VM sweep: BoatVm.reconcile -> resolve(id, undefined) (vm.ts), one per worker *)
+(* The VM sweep: BoatVmReconciler.reconcile -> resolve(id, undefined) (vm.ts), one per worker *)
 
 \* listUnresolved + load + launchInFlight: a live launch owns its run
 SCheck(s) ==

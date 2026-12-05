@@ -28,14 +28,17 @@ import type { SealantTarget } from "../../sealantd/runtime.js";
 import { GuestFixture } from "./allocation.fixture.js";
 import { BoatSecret } from "./config.js";
 import {
-  BoatExecution,
+  boatGuestLayerNoDeps,
+  boatGuestPieces,
+  type BoatGuestPieces,
+} from "./execution/pieces.fixture.js";
+import {
   BoatExecutionError,
-  BoatGuestTransportService,
-  boatExecutionLayer,
   boatExecutionRetryable,
   HOSTED_ACCESS_REUSE_MS,
   type BoatLaunchMaterial,
-} from "./execution.js";
+} from "./execution/shared.js";
+import { BoatGuestTransportService } from "./execution/transport.js";
 import { boatLaunchDiagnostic, boatLaunchSummary } from "./launch-diagnostics.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
@@ -63,7 +66,7 @@ const cookie = (control: Redacted.Redacted<SealantTarget>) => {
 const receipts = { resourceReceipt: "e".repeat(64), tunnelReceipt: "f".repeat(64) };
 const test = async (
   run: (context: {
-    executor: BoatExecution["Service"];
+    executor: BoatGuestPieces;
     repo: BoatRunRepo["Service"];
     cipher: CredentialCipher["Service"];
     db: SealantDB["Service"];
@@ -79,7 +82,7 @@ const test = async (
       credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
       Layer.succeed(BoatGuestTransportService, guest),
     );
-    const Test = boatExecutionLayer.pipe(
+    const Test = boatGuestLayerNoDeps.pipe(
       Layer.provideMerge(
         Layer.mergeAll(
           BoatRunRepoLayer.layer,
@@ -92,7 +95,7 @@ const test = async (
     );
     await Effect.runPromise(
       Effect.gen(function* () {
-        const executor = yield* BoatExecution;
+        const executor = yield* boatGuestPieces;
         const repo = yield* BoatRunRepo;
         const cipher = yield* CredentialCipher;
         const db = yield* SealantDB;
@@ -132,17 +135,21 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
   it("pushes the sealed launch once as the agent contract names it, and adopts a lost reply", () =>
     test(async (context) => {
       const { executor, repo, target, guest } = context;
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
       // No isolation receipts yet: nothing is pushed.
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("invocation-held");
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow(
+        "invocation-held",
+      );
       expect(await launchPhase(repo, target.runId)).toBe("installed");
-      await execute(executor.recordIsolation(target, receipts));
+      await execute(executor.launch.recordIsolation(target, receipts));
       guest.lostLaunchReply = true;
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("transport-unavailable");
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow(
+        "transport-unavailable",
+      );
       expect(await launchPhase(repo, target.runId)).toBe("issued");
       // The agent accepted the first push (its launch record is durable): the retry adopts it.
-      expect(await execute(executor.launch(target.runId))).toBe("running");
+      expect(await execute(executor.launch.launch(target.runId))).toBe("running");
       expect(guest.starts).toBe(1);
       expect(guest.launches).toHaveLength(1);
       expect(guest.launches[0]).toEqual({
@@ -160,15 +167,15 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       expect(settled?.launchAcceptedAt).toBeInstanceOf(Date);
       expect(settled?.sealedLaunch).not.toBeNull();
       // Running: nothing is pushed again.
-      expect(await execute(executor.launch(target.runId))).toBe("running");
+      expect(await execute(executor.launch.launch(target.runId))).toBe("running");
       expect(guest.actions.filter((action) => action === "launch")).toHaveLength(2);
     }));
   it("reuses a run's hosted access for its control connections for a minute, and any fresh one after", () =>
     test(async ({ executor, target, guest }) => {
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
-      await execute(executor.recordIsolation(target, receipts));
-      expect(await execute(executor.launch(target.runId))).toBe("running");
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
+      await execute(executor.launch.recordIsolation(target, receipts));
+      expect(await execute(executor.launch.launch(target.runId))).toBe("running");
       // Each hosted answer is told apart by its cookie, and counted.
       let hosts = 0;
       const hostAnswer = async () => ({
@@ -180,26 +187,26 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         Effect.gen(function* () {
           // Well past what the launch asked: its answer is not reused.
           yield* TestClock.setTime(Date.now() + 10 * 60_000);
-          const first = yield* executor.control(target);
+          const first = yield* executor.control.control(target);
           expect(hosts).toBe(1);
           // Every daemon call opens a connection: within the minute none asks Boat again.
           yield* TestClock.adjust(HOSTED_ACCESS_REUSE_MS - 1);
-          const second = yield* executor.control(target);
+          const second = yield* executor.control.control(target);
           expect(hosts).toBe(1);
           expect(yield* Effect.promise(() => cookie(second))).toBe(
             yield* Effect.promise(() => cookie(first)),
           );
           // Past it, Boat checks the VM's labels and answers the hosted cookie again.
           yield* TestClock.adjust(1);
-          const third = yield* executor.control(target);
+          const third = yield* executor.control.control(target);
           expect(hosts).toBe(2);
           expect(yield* Effect.promise(() => cookie(third))).toBe(
             "_port_auth=test-cookie-answer-2",
           );
           // A fresh answer any other caller gets (here the tunnel's) is what control reuses next.
-          yield* executor.tunnel(target);
+          yield* executor.network.tunnel(target);
           expect(hosts).toBe(3);
-          const fourth = yield* executor.control(target);
+          const fourth = yield* executor.control.control(target);
           expect(hosts).toBe(3);
           expect(yield* Effect.promise(() => cookie(fourth))).toBe(
             "_port_auth=test-cookie-answer-3",
@@ -210,10 +217,10 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
             hosts++;
             throw new Error("Boat refused the host");
           };
-          yield* Effect.flip(executor.tunnel(target));
+          yield* Effect.flip(executor.network.tunnel(target));
           expect(hosts).toBe(4);
           guest.host = hostAnswer;
-          const fifth = yield* executor.control(target);
+          const fifth = yield* executor.control.control(target);
           expect(hosts).toBe(5);
           expect(yield* Effect.promise(() => cookie(fifth))).toBe(
             "_port_auth=test-cookie-answer-5",
@@ -223,26 +230,28 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
     }));
   it("asks for the Docker service only when the sealed material does", () =>
     test(async ({ executor, target, guest }) => {
-      await execute(executor.exchange(target));
+      await execute(executor.binding.exchange(target));
       await execute(
-        executor.stage(
+        executor.launch.stage(
           target.runId,
           Redacted.make({ ...Redacted.value(material()), docker: true }),
         ),
       );
-      await execute(executor.recordIsolation(target, receipts));
-      await execute(executor.launch(target.runId));
+      await execute(executor.launch.recordIsolation(target, receipts));
+      await execute(executor.launch.launch(target.runId));
       expect(guest.launches[0]).toMatchObject({ version: 2, services: { docker: "required" } });
       // Today's agent says nothing of a containers' network policy: a Docker image is ready on
       // its health and its tunnel alone.
       expect(guest.networkStatus).not.toHaveProperty("docker_policy");
-      expect(await execute(executor.readiness(target))).toMatchObject({ handshake: "verified" });
+      expect(await execute(executor.launch.readiness(target))).toMatchObject({
+        handshake: "verified",
+      });
       // An agent built before the policy was removed (a session started before the upgrade) still
       // reports one. Its status parses, and whatever it says is neither waited for nor a failure.
       const current = guest.networkStatus;
       for (const policy of ["absent", "pending", "applied", "failed"]) {
         guest.networkStatus = { ...current, docker_policy: policy };
-        expect(await execute(executor.readiness(target)), policy).toMatchObject({
+        expect(await execute(executor.launch.readiness(target)), policy).toMatchObject({
           handshake: "verified",
           dns: "udp-and-tcp",
         });
@@ -272,7 +281,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
               },
             }
           : original(...args);
-      const probe = await execute(Effect.flip(executor.readiness(target)));
+      const probe = await execute(Effect.flip(executor.launch.readiness(target)));
       expect(boatLaunchDiagnostic(probe, "readiness")).toMatchObject({
         code: "guest-failed",
         check: "docker",
@@ -290,13 +299,13 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
   it("observes readiness from the agent's health, the tunnel's handshake and the daemon", () =>
     test(async (context) => {
       const { executor, repo, target, guest } = context;
-      await execute(context.executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
-      await execute(executor.recordIsolation(target, receipts));
-      await expect(execute(executor.readiness(target))).rejects.toThrow("invocation-held");
-      await execute(executor.launch(target.runId));
+      await execute(context.executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
+      await execute(executor.launch.recordIsolation(target, receipts));
+      await expect(execute(executor.launch.readiness(target))).rejects.toThrow("invocation-held");
+      await execute(executor.launch.launch(target.runId));
       const record = await execute(repo.get(target.runId));
-      expect(await execute(executor.readiness(target))).toEqual({
+      expect(await execute(executor.launch.readiness(target))).toEqual({
         runtimeId: "rt_fixture",
         bootId: target.bootId,
         isolationReceipt: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -325,7 +334,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
               },
             }
           : original(...args);
-      const exited = await execute(Effect.flip(executor.readiness(target)));
+      const exited = await execute(Effect.flip(executor.launch.readiness(target)));
       expect(exited).toBeInstanceOf(BoatExecutionError);
       expect(boatLaunchDiagnostic(exited, "readiness")).toMatchObject({
         code: "guest-failed",
@@ -342,7 +351,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         check: string,
       ) => {
         guest.request = async (...args) => reply(args[2]) ?? original(...args);
-        const failure = await execute(Effect.flip(executor.readiness(target)));
+        const failure = await execute(Effect.flip(executor.launch.readiness(target)));
         expect(boatLaunchDiagnostic(failure, "readiness")).toMatchObject({
           code: "agent-not-ready",
           check,
@@ -377,7 +386,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           transfer: { sent: 444, received: 0 },
         })(args[2]) ?? original(...args);
       const silent = boatLaunchDiagnostic(
-        await execute(Effect.flip(executor.readiness(target))),
+        await execute(Effect.flip(executor.launch.readiness(target))),
         "readiness",
       );
       expect(silent).toMatchObject({
@@ -396,7 +405,10 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           carrier_attached: false,
         })(args[2]) ?? original(...args);
       expect(
-        boatLaunchDiagnostic(await execute(Effect.flip(executor.readiness(target))), "readiness"),
+        boatLaunchDiagnostic(
+          await execute(Effect.flip(executor.launch.readiness(target))),
+          "readiness",
+        ),
       ).toMatchObject({ check: "handshake", tunnel: { carrierAttached: false } });
       guest.request = async (...args) =>
         tunnel({
@@ -405,7 +417,10 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           dns: "unavailable",
         })(args[2]) ?? original(...args);
       expect(
-        boatLaunchDiagnostic(await execute(Effect.flip(executor.readiness(target))), "readiness"),
+        boatLaunchDiagnostic(
+          await execute(Effect.flip(executor.launch.readiness(target))),
+          "readiness",
+        ),
       ).not.toHaveProperty("tunnel");
       await notReady(
         tunnel({
@@ -425,7 +440,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
             dns: "udp-and-tcp",
             docker_policy: policy,
           })(args[2]) ?? original(...args);
-        expect(await execute(executor.readiness(target)), policy).toMatchObject({
+        expect(await execute(executor.launch.readiness(target)), policy).toMatchObject({
           runtimeId: "rt_fixture",
         });
       }
@@ -434,7 +449,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         args[2] === "health"
           ? { status: 503, body: { error: "port 8080 is not open" } }
           : original(...args);
-      const proxied = await execute(Effect.flip(executor.readiness(target)));
+      const proxied = await execute(Effect.flip(executor.launch.readiness(target)));
       expect(boatLaunchDiagnostic(proxied, "readiness")).toMatchObject({
         code: "agent-not-ready",
         agent: { pathClass: "/sealant/health" },
@@ -444,34 +459,36 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       guest.request = original;
       // The daemon's own health decides, as on a MicroVM: no capability list is asked of it.
       expect(await guest.probe()).toEqual({ runtimeId: "rt_fixture", healthy: true });
-      expect(await execute(executor.readiness(target))).toMatchObject({ runtimeId: "rt_fixture" });
+      expect(await execute(executor.launch.readiness(target))).toMatchObject({
+        runtimeId: "rt_fixture",
+      });
       guest.probe = async () => ({ runtimeId: "rt_fixture", healthy: false });
-      await expect(execute(executor.readiness(target))).rejects.toThrow("invalid-reply");
+      await expect(execute(executor.launch.readiness(target))).rejects.toThrow("invalid-reply");
       expect(await execute(repo.get(target.runId))).toEqual(record);
       await expect(
-        execute(executor.readiness({ ...target, bootId: randomUUID() })),
+        execute(executor.launch.readiness({ ...target, bootId: randomUUID() })),
       ).rejects.toThrow("target-mismatch");
     }));
   it("maps every recovery answer: running, restarted, nothing-to-save and the typed refusals", () =>
     test(async (context) => {
       const { executor, repo, target, guest, db } = context;
-      await execute(executor.exchange(target));
-      await expect(execute(executor.recover(target, recoveryEnv))).rejects.toThrow(
+      await execute(executor.binding.exchange(target));
+      await expect(execute(executor.control.recover(target, recoveryEnv))).rejects.toThrow(
         "invocation-held",
       );
-      await execute(executor.stage(target.runId, material()));
-      await execute(executor.recordIsolation(target, receipts));
-      await execute(executor.launch(target.runId));
-      await expect(execute(executor.recover(target, recoveryEnv))).rejects.toThrow(
+      await execute(executor.launch.stage(target.runId, material()));
+      await execute(executor.launch.recordIsolation(target, receipts));
+      await execute(executor.launch.launch(target.runId));
+      await expect(execute(executor.control.recover(target, recoveryEnv))).rejects.toThrow(
         "invocation-held",
       );
-      await execute(executor.hold(target));
+      await execute(executor.launch.hold(target));
       const held = await execute(repo.get(target.runId));
-      expect(await execute(executor.recover(target, recoveryEnv))).toBe("running");
+      expect(await execute(executor.control.recover(target, recoveryEnv))).toBe("running");
       guest.recovery = "restarted";
-      expect(await execute(executor.recover(target, recoveryEnv))).toBe("restarted");
+      expect(await execute(executor.control.recover(target, recoveryEnv))).toBe("restarted");
       guest.recovery = "nothing-to-save";
-      expect(await execute(executor.recover(target, recoveryEnv))).toEqual({
+      expect(await execute(executor.control.recover(target, recoveryEnv))).toEqual({
         outcome: "nothing-to-save",
         basis: "daemon",
         detail: "sealant boot: nothing to save: never materialized (/workspace/repo)",
@@ -482,22 +499,26 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         "recover-state-unknown",
       ] as const) {
         guest.recovery = reason;
-        expect(await refusalReason(executor.recover(target, recoveryEnv))).toBe(reason);
+        expect(await refusalReason(executor.control.recover(target, recoveryEnv))).toBe(reason);
       }
       guest.recovery = "running";
       guest.malformedRecovery = true;
-      await expect(execute(executor.recover(target, recoveryEnv))).rejects.toThrow("invalid-reply");
+      await expect(execute(executor.control.recover(target, recoveryEnv))).rejects.toThrow(
+        "invalid-reply",
+      );
       guest.malformedRecovery = false;
       await expect(
-        execute(executor.recover({ ...target, bootId: randomUUID() }, recoveryEnv)),
+        execute(executor.control.recover({ ...target, bootId: randomUUID() }, recoveryEnv)),
       ).rejects.toThrow("target-mismatch");
       expect(await execute(repo.get(target.runId))).toEqual(held);
       // A held execution is fenced: the launch is never pushed again.
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("invocation-held");
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow(
+        "invocation-held",
+      );
       expect(guest.starts).toBe(1);
       // The capture token is the caller's to hand over: without it nothing is asked of the agent.
       const asked = guest.actions.length;
-      await expect(execute(executor.recover(target, Redacted.make({})))).rejects.toThrow(
+      await expect(execute(executor.control.recover(target, Redacted.make({})))).rejects.toThrow(
         "invalid-input",
       );
       expect(guest.actions).toHaveLength(asked);
@@ -505,11 +526,11 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       // changes nothing, and what the caller hands over is what the agent is sent.
       if (held?.sealedLaunch == null) throw new Error("held launch");
       await execute(corruptBoatRun(db, target.runId, { sealedLaunch: null }));
-      expect(await execute(executor.recover(target, recoveryEnv))).toBe("running");
+      expect(await execute(executor.control.recover(target, recoveryEnv))).toBe("running");
     }));
   it("delivers the same authenticated network intent after reply loss and refuses stale epochs, boots and replies", () =>
     test(async ({ executor, repo, target, guest }) => {
-      await execute(executor.exchange(target));
+      await execute(executor.binding.exchange(target));
       const operationId: string = randomUUID();
       const input = {
         network: { epoch: 1, operationId, subnet: "10.98.0.32/27" },
@@ -517,16 +538,18 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         publicKey: Buffer.alloc(32, 5).toString("base64"),
         gatewayKey: Buffer.alloc(32, 6).toString("base64"),
       };
-      await expect(execute(executor.isolate(target, input))).rejects.toThrow("invocation-held");
-      await execute(executor.stage(target.runId, material()));
+      await expect(execute(executor.network.isolate(target, input))).rejects.toThrow(
+        "invocation-held",
+      );
+      await execute(executor.launch.stage(target.runId, material()));
       const installed = await execute(repo.get(target.runId));
       if (installed?.admissionOperationId == null) throw new Error("no admission");
       input.network.operationId = installed.admissionOperationId;
       guest.lostIsolation = true;
-      await expect(execute(executor.isolate(target, input))).rejects.toThrow(
+      await expect(execute(executor.network.isolate(target, input))).rejects.toThrow(
         "transport-unavailable",
       );
-      expect(await execute(executor.isolate(target, input))).toEqual({
+      expect(await execute(executor.network.isolate(target, input))).toEqual({
         receipt: "e".repeat(64),
         handshake: "unverified",
         admission: "held",
@@ -536,11 +559,14 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       for (const changed of [{ epoch: 2 }, { operationId: randomUUID() }])
         await expect(
           execute(
-            executor.isolate(target, { ...input, network: { ...input.network, ...changed } }),
+            executor.network.isolate(target, {
+              ...input,
+              network: { ...input.network, ...changed },
+            }),
           ),
         ).rejects.toThrow("target-mismatch");
       await expect(
-        execute(executor.isolate({ ...target, bootId: randomUUID() }, input)),
+        execute(executor.network.isolate({ ...target, bootId: randomUUID() }, input)),
       ).rejects.toThrow("target-mismatch");
       const original = guest.request.bind(guest);
       guest.request = async (...args) => {
@@ -549,14 +575,16 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           ? { status: 200, body: { ...z.object({}).passthrough().parse(reply.body), binding: {} } }
           : reply;
       };
-      await expect(execute(executor.isolate(target, input))).rejects.toThrow("invalid-reply");
+      await expect(execute(executor.network.isolate(target, input))).rejects.toThrow(
+        "invalid-reply",
+      );
       expect(guest.starts).toBe(0);
       expect(JSON.stringify(installed)).not.toContain(Redacted.value(input.privateKey));
     }));
   it("carries the tunnel over the agent's WebSocket, and refuses by name an agent that cannot", () =>
     test(async ({ executor, repo, target, guest }) => {
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
       const installed = await execute(repo.get(target.runId));
       if (installed?.admissionOperationId == null) throw new Error("no admission");
       const input = {
@@ -572,7 +600,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       const bodies = () =>
         guest.networkBodies.map((raw) => z.record(z.string(), z.unknown()).parse(JSON.parse(raw)));
       // The one body there is: the keys, the subnet and the carrier. No address or port to dial.
-      await execute(executor.isolate(target, input));
+      await execute(executor.network.isolate(target, input));
       expect(Object.keys(bodies()[0] ?? {}).toSorted()).toEqual([
         "binding",
         "carrier",
@@ -586,7 +614,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       // An agent from when a VM could also dial the gateway lists both: it is carried all the same.
       const current = guest.networkStatus;
       guest.networkStatus = { ...current, carriers: ["udp", "websocket"], docker_policy: "absent" };
-      await execute(executor.isolate(target, input));
+      await execute(executor.network.isolate(target, input));
       expect(bodies()[1]).toEqual(bodies()[0]);
       // An agent that cannot carry the tunnel (it lists no carrier, or only the dialled one) is
       // refused by name, and nothing is sent to it: there is no other transport to fall back to.
@@ -594,7 +622,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         const { carriers: _listed, ...older } = current;
         guest.networkStatus = carriers === undefined ? older : { ...older, carriers };
         const before = guest.networkBodies.length;
-        const refused = await execute(Effect.flip(executor.isolate(target, input)));
+        const refused = await execute(Effect.flip(executor.network.isolate(target, input)));
         expect(refused).toBeInstanceOf(BoatExecutionError);
         expect(boatLaunchDiagnostic(refused, "readiness")).toMatchObject({
           code: "carrier-unavailable",
@@ -606,14 +634,14 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       guest.networkStatus = current;
       // sealant's end connects to the agent's carrier route with the control token and hosted
       // cookie.
-      const connection = Redacted.value(await execute(executor.tunnel(target)));
+      const connection = Redacted.value(await execute(executor.network.tunnel(target)));
       expect(connection.url).toMatch(/^wss:\/\/.+\/sealant\/tunnel$/);
       expect(connection.headers["Authorization"]).toMatch(/^Bearer [a-f0-9]{64}$/);
       expect(connection.headers["Cookie"]).toMatch(/^_port_auth=/);
     }));
   it("refuses another run claiming either the owned sandbox or disk before provider delivery", () =>
     test(async ({ executor, target, db, guest }) => {
-      await execute(executor.exchange(target));
+      await execute(executor.binding.exchange(target));
       for (const changed of [
         { sandboxId: "bx_3456789a", diskLineage: target.diskLineage },
         { sandboxId: target.sandboxId, diskLineage: randomUUID() },
@@ -635,17 +663,17 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           runId,
           runtimeInstanceId: runId,
         });
-        await expect(execute(executor.exchange(next))).rejects.toThrow("invalid-input");
+        await expect(execute(executor.binding.exchange(next))).rejects.toThrow("invalid-input");
       }
       expect(guest.targets).toHaveLength(1);
     }));
   it("refuses duplicate pins before sealing anything", () =>
     test(async ({ executor, repo, target, guest }) => {
-      await execute(executor.exchange(target));
+      await execute(executor.binding.exchange(target));
       const original = Redacted.value(material());
       await expect(
         execute(
-          executor.stage(
+          executor.launch.stage(
             target.runId,
             Redacted.make({
               ...original,
@@ -680,8 +708,10 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         }
         return reply;
       };
-      await expect(execute(executor.exchange(target))).rejects.toThrow("transport-unavailable");
-      const receipt = await execute(executor.exchange(target));
+      await expect(execute(executor.binding.exchange(target))).rejects.toThrow(
+        "transport-unavailable",
+      );
+      const receipt = await execute(executor.binding.exchange(target));
       expect(receipt).toMatch(/^[a-f0-9]{64}$/);
       // The exchange is proven with the bearer before it is sealed: health answered it.
       expect(guest.actions).toEqual(["health"]);
@@ -696,7 +726,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       const opened = await execute(cipher.decrypt(record.sealedControl));
       expect(opened).toContain("a".repeat(64));
       // A replay after the commit is a no-op that answers the same binding receipt.
-      expect(await execute(executor.exchange(target))).toBe(receipt);
+      expect(await execute(executor.binding.exchange(target))).toBe(receipt);
       expect(requests).toHaveLength(2);
     }));
   it("retries the bind proof while the hosted proxy answers for an agent not listening yet", () =>
@@ -713,7 +743,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         }
         return original(...args);
       };
-      const receipt = await execute(executor.exchange(target));
+      const receipt = await execute(executor.binding.exchange(target));
       expect(receipt).toMatch(/^[a-f0-9]{64}$/);
       expect(guest.actions).toEqual(["health", "health", "health"]);
       expect(await launchPhase(repo, target.runId)).toBe("control");
@@ -731,7 +761,7 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           },
         };
       };
-      await expect(execute(executor.exchange(target))).rejects.toThrow("invalid-reply");
+      await expect(execute(executor.binding.exchange(target))).rejects.toThrow("invalid-reply");
       expect(await launchPhase(repo, target.runId)).toBe("exchange");
       guest.bind = async () => {
         throw new BoatExecutionError("agent-refused", {
@@ -741,15 +771,15 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
           command: { exitCode: 1, timedOut: false, stderrTail: "bind-manifest-mismatch" },
         });
       };
-      await expect(execute(executor.exchange(target))).rejects.toThrow("agent-refused");
+      await expect(execute(executor.binding.exchange(target))).rejects.toThrow("agent-refused");
       expect(await launchPhase(repo, target.runId)).toBe("exchange");
     }));
   it("freezes the first sealed material; later callers with newer material change nothing", () =>
     test(async ({ executor, repo, target, guest }) => {
-      await execute(executor.exchange(target));
+      await execute(executor.binding.exchange(target));
       const results = await Promise.allSettled([
-        execute(executor.stage(target.runId, material("one"))),
-        execute(executor.stage(target.runId, material("two"))),
+        execute(executor.launch.stage(target.runId, material("one"))),
+        execute(executor.launch.stage(target.runId, material("two"))),
       ]);
       expect(results.some((result) => result.status === "fulfilled")).toBe(true);
       for (const result of results)
@@ -758,34 +788,36 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
       const installed = await execute(repo.get(target.runId));
       expect(await launchPhase(repo, target.runId)).toBe("installed");
       expect(JSON.stringify(installed)).not.toContain("version-");
-      await execute(executor.stage(target.runId, material("three")));
+      await execute(executor.launch.stage(target.runId, material("three")));
       expect(await execute(repo.get(target.runId))).toEqual(installed);
-      await execute(executor.recordIsolation(target, receipts));
-      await execute(executor.launch(target.runId));
+      await execute(executor.launch.recordIsolation(target, receipts));
+      await execute(executor.launch.launch(target.runId));
       // What the agent received is the first sealed material, whichever caller won.
       expect(["one", "two"]).toContain(guest.launches[0]?.bootEnv["TOKEN_VERSION"]);
     }));
   it("freezes isolation receipts once and refuses a changed set", () =>
     test(async ({ executor, repo, target }) => {
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
-      await execute(executor.recordIsolation(target, receipts));
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
+      await execute(executor.launch.recordIsolation(target, receipts));
       expect((await execute(repo.get(target.runId)))?.isolation).toEqual(receipts);
-      await execute(executor.recordIsolation(target, receipts));
+      await execute(executor.launch.recordIsolation(target, receipts));
       await expect(
-        execute(executor.recordIsolation(target, { ...receipts, tunnelReceipt: "a".repeat(64) })),
+        execute(
+          executor.launch.recordIsolation(target, { ...receipts, tunnelReceipt: "a".repeat(64) }),
+        ),
       ).rejects.toThrow("stale-transition");
     }));
   it("never adopts a refused launch as accepted, and refuses fresh target identities on the same disk", () =>
     test(async (context) => {
       const { executor, repo, target, guest } = context;
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
-      await execute(executor.recordIsolation(target, receipts));
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
+      await execute(executor.launch.recordIsolation(target, receipts));
       // "Already booted" (a `message`) is the only 409 that adopts a launch. A `{reason}`, which
       // an agent from before the park route was removed could answer, is no acceptance.
       guest.request = async () => ({ status: 409, body: { reason: "parked" } });
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("invalid-reply");
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow("invalid-reply");
       expect(await launchPhase(repo, target.runId)).toBe("issued");
       expect(guest.starts).toBe(0);
       for (const changed of [
@@ -793,22 +825,26 @@ describe.runIf(databaseUrl !== undefined)("durable Boat worker ownership", () =>
         { diskLineage: randomUUID() },
         { launchAttemptId: "fresh" },
       ])
-        await expect(execute(executor.exchange({ ...target, ...changed }))).rejects.toThrow(
+        await expect(execute(executor.binding.exchange({ ...target, ...changed }))).rejects.toThrow(
           "target-mismatch",
         );
-      await execute(executor.hold(target));
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("invocation-held");
+      await execute(executor.launch.hold(target));
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow(
+        "invocation-held",
+      );
     }));
   it("rejects swapped encrypted purposes and malformed persisted state", () =>
     test(async ({ executor, repo, target, db }) => {
-      await execute(executor.exchange(target));
-      await execute(executor.stage(target.runId, material()));
+      await execute(executor.binding.exchange(target));
+      await execute(executor.launch.stage(target.runId, material()));
       const record = await execute(repo.get(target.runId));
       if (record?.sealedControl == null || record.target === null) throw new Error("no bearer");
       // The bearer's ciphertext where the launch's is read: sealed for another purpose.
       await execute(corruptBoatRun(db, target.runId, { sealedLaunch: record.sealedControl }));
-      await execute(executor.recordIsolation(target, receipts));
-      await expect(execute(executor.launch(target.runId))).rejects.toThrow("seal-context-mismatch");
+      await execute(executor.launch.recordIsolation(target, receipts));
+      await expect(execute(executor.launch.launch(target.runId))).rejects.toThrow(
+        "seal-context-mismatch",
+      );
       await execute(
         corruptBoatRun(db, target.runId, { target: { ...record.target, bootId: "nonsense" } }),
       );

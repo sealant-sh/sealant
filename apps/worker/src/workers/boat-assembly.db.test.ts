@@ -14,8 +14,8 @@ import {
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { assembleBoatFor } from "./boat-assembly.fixture.js";
-import type { BoatAssembly, BoatResourceDockerHost } from "./boat-assembly.js";
+import { assembleBoatFor, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
+import type { BoatResourceDockerHost } from "./boat/shared.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -98,7 +98,7 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
   const assemble = async (
     settings: Record<string, string>,
     docker: BoatResourceDockerHost | undefined,
-  ): Promise<BoatAssembly | undefined> => {
+  ): Promise<AssembledBoatPieces | undefined> => {
     // The same parse the worker's start runs: a refused environment never reaches the assembly.
     const env = parseWorkerEnv(settings);
     // No Boat answers here: every client is refused, so nothing reaches Boat's real API (the
@@ -128,7 +128,7 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
       { ...provider, ...builder(), DOCKER_RUNTIME_ENABLED: "false" },
       undefined,
     );
-    const registration = boat?.registration;
+    const registration = boat?.launching.registration;
     if (boat === undefined || registration === undefined) throw new Error("Boat not registered");
     expect(registration.kind).toBe("boat-native");
     expect(registration.adapter.id).toBe("boat");
@@ -156,9 +156,9 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
       }),
     ).toThrow(expect.objectContaining({ code: "gateway-unavailable" }));
     // No gateway means no resource reach to account for, and its sweeps run with nothing to do.
-    expect(boat.reach).toBeUndefined();
+    expect(boat.runs.reach).toBeUndefined();
     // The sweeps visit the default account first.
-    const [only] = await boat.sweptStacks();
+    const [only] = await boat.runs.sweptStacks();
     if (only === undefined) throw new Error("the default account is not swept");
     expect(only.accountId).toBeNull();
     expect(await only.reconcileConvergence?.({ limit: 20, stop: neverStops })).toEqual({
@@ -166,14 +166,14 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
     });
     expect(await only.reconcileResources?.({ limit: 20 })).toEqual({ entries: [] });
     // The shared stop, exit and recovery paths hold the one adapter the launches use.
-    expect(boat.lifecycle).toBe(registration.adapter);
+    expect(boat.launching.lifecycle).toBe(registration.adapter);
     // A tick with its page of live runs, and a link job, find nothing to configure here.
     expect(await only.reconcileResources?.({ limit: 20, live: { limit: 20 } })).toEqual({
       entries: [],
       live: { entries: [] },
     });
-    expect(await boat.applyLink?.("run_unknown")).toBe("pending");
-    expect(boat.control).toBeDefined();
+    expect(await boat.runs.applyLink?.("run_unknown")).toBe("pending");
+    expect(boat.launching.control).toBeDefined();
     // The adapter's stop and inspect find a VM by its id in this assembly: one it holds no
     // allocation for is refused before Boat is asked anything, and nothing is said of it.
     await expect(registration.adapter.stop({ resourceId: "bx_23456789" })).rejects.toMatchObject({
@@ -184,7 +184,10 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
       state: "running",
     });
     // The worker's drains and its exec jobs each have their own way to a Boat daemon.
-    for (const open of [boat.control?.connectMaterial, boat.control?.drainMaterial]) {
+    for (const open of [
+      boat.launching.control?.connectMaterial,
+      boat.launching.control?.drainMaterial,
+    ]) {
       if (open === undefined) throw new Error("Boat control is not assembled");
       expect(
         await Effect.runPromise(Effect.flip(open("run_unknown", "bx_23456789"))),
@@ -194,7 +197,7 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
 
   it("registers Boat with its resource gateway as before: every Boat workspace is served", async () => {
     const boat = await assemble({ ...provider, ...builder(), ...gateway }, dockerHost);
-    const registration = boat?.registration;
+    const registration = boat?.launching.registration;
     if (boat === undefined || registration === undefined) throw new Error("Boat not registered");
     expect(registration.adapter.supports({ blueprint: boatWorkspace() })).toEqual({
       supported: true,
@@ -202,15 +205,15 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
     expect(registration.adapter.supports({ blueprint: boatWorkspace("none") })).toEqual({
       supported: true,
     });
-    expect(await boat.reach?.()).toEqual([]);
-    const [only] = await boat.sweptStacks();
+    expect(await boat.runs.reach?.()).toEqual([]);
+    const [only] = await boat.runs.sweptStacks();
     expect(await only?.reconcileResources?.({ limit: 20 })).toEqual({ entries: [] });
     expect(await only?.reconcileResources?.({ limit: 20, live: { limit: 20 } })).toEqual({
       entries: [],
       live: { entries: [] },
     });
     // A link job for a run this deployment never had changes nothing.
-    expect(await boat.applyLink?.("run_unknown")).toBe("pending");
+    expect(await boat.runs.applyLink?.("run_unknown")).toBe("pending");
   });
 
   it("refuses the gateway settings without the Docker resource host they run on", async () => {
@@ -221,26 +224,26 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's Boat assembly (Postgre
 
   it("launches nothing without the builder: allocations alone, or its gateway's sweeps", async () => {
     const keyOnly = await assemble(provider, undefined);
-    expect(keyOnly).toMatchObject({
+    expect(keyOnly?.launching).toMatchObject({
       registration: undefined,
       control: undefined,
       lifecycle: undefined,
     });
-    const [keyOnlyStack] = (await keyOnly?.sweptStacks()) ?? [];
+    const [keyOnlyStack] = (await keyOnly?.runs.sweptStacks()) ?? [];
     expect(keyOnlyStack?.reconcileConvergence).toBeUndefined();
     expect(await keyOnlyStack?.reconcileAllocations({ limit: 20 })).toEqual({ entries: [] });
     // No resource owner here: this worker takes no link jobs.
-    expect(keyOnly?.applyLink).toBeUndefined();
+    expect(keyOnly?.runs.applyLink).toBeUndefined();
     const sweeps = await assemble({ ...provider, ...gateway }, dockerHost);
-    expect(sweeps?.registration).toBeUndefined();
-    const [sweepsStack] = (await sweeps?.sweptStacks()) ?? [];
+    expect(sweeps?.launching.registration).toBeUndefined();
+    const [sweepsStack] = (await sweeps?.runs.sweptStacks()) ?? [];
     expect(await sweepsStack?.reconcileConvergence?.({ limit: 20, stop: neverStops })).toEqual({
       entries: [],
     });
     // It launches nothing and still ends Boat sessions: only it can release their tunnels, so
     // the shared stop, exit and recovery paths are given its adapter.
-    expect(sweeps?.lifecycle?.id).toBe("boat");
-    expect(sweeps?.lifecycle?.supports({ blueprint: boatWorkspace() })).toEqual({
+    expect(sweeps?.launching.lifecycle?.id).toBe("boat");
+    expect(sweeps?.launching.lifecycle?.supports({ blueprint: boatWorkspace() })).toEqual({
       supported: true,
     });
   });

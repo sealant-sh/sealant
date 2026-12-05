@@ -8,12 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SealantRuntimeService } from "../../sealantd/runtime.js";
 import type { BoatSandbox } from "./api.js";
 import { BoatSecret, boatSandboxIdSchema } from "./config.js";
-import {
-  BoatExecutionError,
-  boatLaunchRequest,
-  createBoatGuestTransport,
-  type BoatAgentRoute,
-} from "./execution.js";
+import { BoatExecutionError, boatLaunchRequest, type BoatAgentRoute } from "./execution/shared.js";
+import { createBoatGuestTransport } from "./execution/transport.js";
 import { boatLaunchDiagnostic } from "./launch-diagnostics.js";
 
 const target = boatExecutionTargetSchema.parse({

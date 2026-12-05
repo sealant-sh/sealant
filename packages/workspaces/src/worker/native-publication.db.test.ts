@@ -66,7 +66,7 @@ import { makeBoatProofCore } from "../operator/boat-proof-core.js";
 import type { RegistryClient } from "../registry/client.js";
 import { BoatAdapterError } from "../runtime/boat/adapter.js";
 import { BoatApiError } from "../runtime/boat/config.js";
-import { BoatExecutionError } from "../runtime/boat/execution.js";
+import { BoatExecutionError } from "../runtime/boat/execution/shared.js";
 import { boatLaunchDiagnostic } from "../runtime/boat/launch-diagnostics.js";
 import { LaunchRetainedError } from "../runtime/launch-retention.js";
 import type { RuntimeAdapter, RuntimeLaunch } from "../runtime/runtime-adapter.js";

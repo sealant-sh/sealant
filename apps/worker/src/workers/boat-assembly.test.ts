@@ -11,13 +11,9 @@ import type { BoatAccountDirectory, BoatApi, BoatNativeCatalogOptions } from "@s
 import { Duration, Effect, Exit, Layer } from "effect";
 import { TestClock } from "effect/testing";
 
-import {
-  BOAT_OWNERS_IDLE,
-  BoatAccounts,
-  BoatImageCatalogs,
-  type BoatSnapshotBuilderFactory,
-  imageCatalog,
-} from "./boat-assembly.js";
+import { BoatAccounts } from "./boat/accounts/service.js";
+import { BoatImageCatalogs, imageCatalog } from "./boat/owners.js";
+import { BOAT_OWNERS_IDLE, type BoatSnapshotBuilderFactory } from "./boat/shared.js";
 
 /** Nothing here builds an image: the builder is only handed to the catalog. */
 const unused = async (): Promise<never> => {

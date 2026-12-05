@@ -31,7 +31,6 @@ import * as TestClock from "effect/testing/TestClock";
 import { describe, expect, it } from "vitest";
 
 import { BoatResourcesHost } from "../../worker/boat-resources.js";
-import { GuestFixture } from "./allocation.fixture.js";
 import { HttpBoatApi } from "./api.js";
 import { BoatSecret } from "./config.js";
 import {
@@ -40,11 +39,13 @@ import {
   boatConvergenceLayerNoDeps,
   boatConvergenceObligations,
 } from "./convergence.js";
-import { BoatGuestTransportService, boatExecutionLayer } from "./execution.js";
 import { boatKeptReports } from "./kept-report.js";
 import { BoatAllocationProvider } from "./provider.js";
 import { BoatRemoval } from "./removal.js";
-import { BoatVm, boatAllocationObligations, boatVmLayerNoDeps } from "./vm.js";
+import * as BoatVmCreateLayer from "./vm/create/layer.js";
+import * as BoatVmReconcilerLayer from "./vm/reconciler/layer.js";
+import { BoatVmReconciler } from "./vm/reconciler/service.js";
+import { boatAllocationObligations } from "./vm/shared.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 const execute = Effect.runPromise;
@@ -222,7 +223,7 @@ const test = async (
   run: (context: {
     readonly db: DB;
     readonly repo: BoatRunRepo["Service"];
-    readonly vm: BoatVm["Service"];
+    readonly vm: BoatVmReconciler["Service"];
     readonly convergence: BoatConvergence["Service"];
     /** The runs the convergence sweep handed to the cleanup after absence. */
     readonly cleaned: string[];
@@ -242,7 +243,6 @@ const test = async (
     const Infra = Layer.mergeAll(
       makeSealantDBLayer(url),
       credentialCipherLayer({ key: Buffer.alloc(32, 7).toString("base64") }),
-      Layer.succeed(BoatGuestTransportService, new GuestFixture()),
       Layer.succeed(BoatAllocationProvider, { deploymentId: DEPLOYMENT, api: api.value }),
       Layer.succeed(BoatResourcesHost, { deploymentId: DEPLOYMENT }),
       Layer.succeed(
@@ -274,14 +274,14 @@ const test = async (
       WorkspaceCaptureRecoveryRepoLayer.layer,
     );
     const Test = Layer.mergeAll(
-      boatVmLayerNoDeps.pipe(Layer.provide(boatExecutionLayer)),
+      BoatVmReconcilerLayer.layerNoDeps.pipe(Layer.provide(BoatVmCreateLayer.layerNoDeps)),
       boatConvergenceLayerNoDeps,
     ).pipe(Layer.provideMerge(Stores), Layer.provideMerge(Infra));
     await execute(
       Effect.gen(function* () {
         const db = yield* SealantDB;
         const repo = yield* BoatRunRepo;
-        const vm = yield* BoatVm;
+        const vm = yield* BoatVmReconciler;
         const convergence = yield* BoatConvergence;
         yield* Effect.promise(() => run({ db, repo, vm, convergence, cleaned }));
       }).pipe(Effect.provide(Test)),

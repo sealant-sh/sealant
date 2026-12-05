@@ -33,9 +33,10 @@ import { type Context, Effect, Layer, Logger, Redacted } from "effect";
 import { BoatReadiness, type BoatReadinessService } from "../../worker/boat-readiness.js";
 import type { RuntimeLaunch } from "../runtime-adapter.js";
 import type { BoatAdapterServices } from "./adapter.js";
-import { BoatExecution, type BoatExecutionService } from "./execution.js";
+import { BoatGuestControl, type BoatGuestControlService } from "./execution/control/service.js";
 import { BoatRemoval } from "./removal.js";
-import { BoatVm, type BoatVmService } from "./vm.js";
+import { BoatVmLaunch, type BoatVmLaunchService } from "./vm/launch/service.js";
+import { BoatVmPresence, type BoatVmPresenceService } from "./vm/presence/service.js";
 
 export const HASH = "a".repeat(64);
 export const RUN_ID = "11111111-1111-4111-8111-111111111111";
@@ -154,10 +155,10 @@ export const readyReceipt = {
 
 /** The owners a test replaces; every one it leaves out answers as a launch that goes well. */
 export interface AdapterFakes {
-  readonly prepare?: BoatVmService["prepare"];
-  readonly observe?: BoatVmService["observe"];
+  readonly prepare?: BoatVmLaunchService["prepare"];
+  readonly observe?: BoatVmPresenceService["observe"];
   readonly readiness?: BoatReadinessService["launch"];
-  readonly execution?: Partial<BoatExecutionService>;
+  readonly control?: Partial<BoatGuestControlService>;
   readonly runs?: Partial<BoatRunRepo["Service"]>;
   /** Where every line logged at warning level or above goes, as `LEVEL message`. */
   readonly logged?: string[];
@@ -196,11 +197,16 @@ export const fakeAdapterServices = (
       ),
     ),
     Layer.succeed(
-      BoatVm,
-      fakeService<BoatVmService>({
+      BoatVmLaunch,
+      fakeService<BoatVmLaunchService>({
         prepare: fakes.prepare ?? (() => Effect.succeed(executionTarget)),
-        ...(fakes.observe === undefined ? {} : { observe: fakes.observe }),
       }),
+    ),
+    Layer.succeed(
+      BoatVmPresence,
+      fakeService<BoatVmPresenceService>(
+        fakes.observe === undefined ? {} : { observe: fakes.observe },
+      ),
     ),
     Layer.succeed(
       BoatReadiness,
@@ -209,8 +215,8 @@ export const fakeAdapterServices = (
       }),
     ),
     Layer.succeed(
-      BoatExecution,
-      fakeService<BoatExecutionService>({
+      BoatGuestControl,
+      fakeService<BoatGuestControlService>({
         control: () =>
           Effect.succeed(
             Redacted.make({
@@ -219,7 +225,7 @@ export const fakeAdapterServices = (
               token: "tok",
             }),
           ),
-        ...fakes.execution,
+        ...fakes.control,
       }),
     ),
     Layer.succeed(BoatRemoval, fakeService<BoatRemoval["Service"]>({})),

@@ -31,7 +31,7 @@ import {
   type BoatExecutionTarget,
   type BoatRun,
 } from "@sealant/validators";
-import { Context, Effect, Layer, Redacted } from "effect";
+import { Effect, Layer, Redacted } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 
@@ -44,14 +44,16 @@ import {
 import type { BoatApi, BoatSandbox } from "./api.js";
 import { BoatSecret, boatSandboxIdSchema } from "./config.js";
 import {
-  BoatExecution,
-  BoatExecutionError,
+  boatGuestLayerNoDeps,
+  boatGuestPiecesOf,
+  type BoatGuestPieces,
+} from "./execution/pieces.fixture.js";
+import { BoatExecutionError, type BoatLaunchMaterial } from "./execution/shared.js";
+import {
   BoatGuestTransportService,
-  boatExecutionLayerNoDeps,
   createBoatGuestTransport,
   type BoatGuestTransport,
-  type BoatLaunchMaterial,
-} from "./execution.js";
+} from "./execution/transport.js";
 import { boatLaunchDiagnostic } from "./launch-diagnostics.js";
 
 const PACKAGE_ROOT = fileURLToPath(new URL("../../../", import.meta.url));
@@ -556,7 +558,7 @@ const memoryRepo = (t: BoatExecutionTarget): MemoryRuns => {
 };
 
 interface Core {
-  readonly executor: BoatExecution["Service"];
+  readonly executor: BoatGuestPieces;
   readonly repo: MemoryRuns;
   readonly transport: BoatGuestTransport;
   readonly probe: { healthy: boolean };
@@ -589,7 +591,7 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
   const repo = memoryRepo(t);
   const context = await Effect.runPromise(
     Layer.build(
-      boatExecutionLayerNoDeps.pipe(
+      boatGuestLayerNoDeps.pipe(
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(BoatRunRepo, repo),
@@ -603,7 +605,7 @@ const core = async (vm: Vm, t: BoatExecutionTarget, agent: Agent): Promise<Core>
       ),
     ).pipe(Effect.scoped),
   );
-  return { executor: Context.get(context, BoatExecution), repo, transport: real, probe };
+  return { executor: boatGuestPiecesOf(context), repo, transport: real, probe };
 };
 const execute = Effect.runPromise;
 const refusalReason = async (effect: Effect.Effect<unknown, unknown>) => {
@@ -640,14 +642,14 @@ const launched = async (extraEnv: Record<string, string> = {}) => {
   const agent = await startAgent(vm, extraEnv);
   const t = target(await vm.bootId());
   const c = await core(vm, t, agent);
-  await execute(c.executor.exchange(t));
-  await execute(c.executor.stage(t.runtimeInstanceId, material()));
+  await execute(c.executor.binding.exchange(t));
+  await execute(c.executor.launch.stage(t.runtimeInstanceId, material()));
   const record = await execute(c.repo.get(t.runtimeInstanceId));
   if (record?.admissionOperationId == null || record.admissionEpoch === null)
     throw new Error("no admission");
   const gatewayKey = wireguardKey();
   const network = await execute(
-    c.executor.isolate(t, {
+    c.executor.network.isolate(t, {
       network: {
         epoch: record.admissionEpoch,
         operationId: record.admissionOperationId,
@@ -658,7 +660,9 @@ const launched = async (extraEnv: Record<string, string> = {}) => {
       gatewayKey,
     }),
   );
-  await execute(c.executor.recordIsolation(t, { ...receipts, resourceReceipt: network.receipt }));
+  await execute(
+    c.executor.launch.recordIsolation(t, { ...receipts, resourceReceipt: network.receipt }),
+  );
   await vm.setHandshake(`${gatewayKey}\t1760000000`);
   return { vm, agent, t, c, gatewayKey };
 };
@@ -686,8 +690,8 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
       ),
     );
     // Nothing is launched before sealant pushes it: readiness says so.
-    await expect(execute(c.executor.readiness(t))).rejects.toThrow("invocation-held");
-    expect(await execute(c.executor.launch(t.runtimeInstanceId))).toBe("running");
+    await expect(execute(c.executor.launch.readiness(t))).rejects.toThrow("invocation-held");
+    expect(await execute(c.executor.launch.launch(t.runtimeInstanceId))).toBe("running");
     const launch = boatAgentLaunchRecordSchema.parse(
       JSON.parse(await readFile(path.join(vm.dataDir, "launch.json"), "utf8")),
     );
@@ -704,7 +708,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
     expect(JSON.parse(await readFile(daemon.env["SEALANT_SECRET_ENV_FILE"] ?? "", "utf8"))).toEqual(
       { SEALANT_CAPTURE_TOKEN: "mst_secret" },
     );
-    expect(await execute(c.executor.readiness(t))).toEqual({
+    expect(await execute(c.executor.launch.readiness(t))).toEqual({
       runtimeId: "rt_fixture",
       bootId: t.bootId,
       isolationReceipt: expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -713,7 +717,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
       admission: "held",
     });
     // Running: the launch is the agent's durable record; nothing is pushed or started again.
-    expect(await execute(c.executor.launch(t.runtimeInstanceId))).toBe("running");
+    expect(await execute(c.executor.launch.launch(t.runtimeInstanceId))).toBe("running");
     const pids = (await readFile(`${vm.recordFile}.pids`, "utf8")).trim().split("\n");
     expect(pids).toHaveLength(1);
   }, 30_000);
@@ -735,7 +739,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
     };
     const context = await Effect.runPromise(
       Layer.build(
-        boatExecutionLayerNoDeps.pipe(
+        boatGuestLayerNoDeps.pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.succeed(BoatRunRepo, c.repo),
@@ -750,15 +754,15 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
         ),
       ).pipe(Effect.scoped),
     );
-    const executor = Context.get(context, BoatExecution);
-    await expect(execute(executor.launch(t.runtimeInstanceId))).rejects.toThrow(
+    const executor = boatGuestPiecesOf(context);
+    await expect(execute(executor.launch.launch(t.runtimeInstanceId))).rejects.toThrow(
       "transport-unavailable",
     );
     const issued = await execute(c.repo.get(t.runtimeInstanceId));
     if (issued === undefined) throw new Error("no run");
     expect(boatRunLaunchPhase(issued)).toBe("issued");
     // The agent answers 409 "already booted": the same launch, adopted.
-    expect(await execute(executor.launch(t.runtimeInstanceId))).toBe("running");
+    expect(await execute(executor.launch.launch(t.runtimeInstanceId))).toBe("running");
     await waitFor(() => exists(vm.socketPath));
     expect((await readFile(`${vm.recordFile}.pids`, "utf8")).trim().split("\n")).toHaveLength(1);
     // A wrong bearer is refused by the agent as such, before anything else.
@@ -777,13 +781,13 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
       FAKE_SEALANTD_EXIT75: "1",
       FAKE_SEALANTD_RECOVERY_EXIT76: "1",
     });
-    await execute(c.executor.launch(t.runtimeInstanceId));
+    await execute(c.executor.launch.launch(t.runtimeInstanceId));
     // The daemon exited 75: the agent's health says so, and readiness names the guest failure.
     await waitFor(async () => {
-      const failure = await execute(Effect.flip(c.executor.readiness(t)));
+      const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
       return failure instanceof BoatExecutionError && failure.code === "guest-failed";
     });
-    const failure = await execute(Effect.flip(c.executor.readiness(t)));
+    const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
     // What the daemon printed last comes with it, so a failed boot says why without the VM.
     expect(boatLaunchDiagnostic(failure, "readiness")).toMatchObject({
       code: "guest-failed",
@@ -793,9 +797,9 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
         outputTail: "Error: final capture incomplete; exiting with EX_TEMPFAIL",
       },
     });
-    await execute(c.executor.hold(t));
+    await execute(c.executor.launch.hold(t));
     // The recovery boot found nothing to save (exit 76): a distinct outcome, never `held`.
-    expect(await execute(c.executor.recover(t, recoveryEnv))).toEqual({
+    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toEqual({
       outcome: "nothing-to-save",
       basis: "daemon",
       detail: "sealantd boot: nothing to save: never materialized (/workspace/repo)",
@@ -810,7 +814,9 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
     // Rebooted: the earlier boot's bearer is answered with a typed refusal, from this agent and
     // from a fresh one, never read as nothing to save.
     await vm.reboot();
-    expect(await refusalReason(c.executor.recover(t, recoveryEnv))).toBe("recover-new-boot");
+    expect(await refusalReason(c.executor.control.recover(t, recoveryEnv))).toBe(
+      "recover-new-boot",
+    );
     await stopAgent(agent);
     const fresh = await startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" });
     const again = await core(vm, t, fresh);
@@ -835,17 +841,17 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
 
   it("says restarted for a daemon the agent started again in recovery mode", async () => {
     const { vm, t, c } = await launched({ FAKE_SEALANTD_EXIT75: "1" });
-    await execute(c.executor.launch(t.runtimeInstanceId));
+    await execute(c.executor.launch.launch(t.runtimeInstanceId));
     await waitFor(async () => {
-      const failure = await execute(Effect.flip(c.executor.readiness(t)));
+      const failure = await execute(Effect.flip(c.executor.launch.readiness(t)));
       return failure instanceof BoatExecutionError && failure.code === "guest-failed";
     });
-    await execute(c.executor.hold(t));
-    expect(await execute(c.executor.recover(t, recoveryEnv))).toBe("restarted");
+    await execute(c.executor.launch.hold(t));
+    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toBe("restarted");
     await waitFor(async () => (await daemonRecord(vm)).argv.includes("--recovery"));
     await waitFor(() => exists(vm.socketPath));
     // Running again: a second recovery is an observation.
-    expect(await execute(c.executor.recover(t, recoveryEnv))).toBe("running");
+    expect(await execute(c.executor.control.recover(t, recoveryEnv))).toBe("running");
   }, 30_000);
 
   it("keeps the control relay's refusal typed until the daemon answers on its socket", async () => {
@@ -854,7 +860,7 @@ describe("sealant's Boat execution owner against the real guest agent", () => {
     const agent = await startAgent(vm, { FAKE_SEALANTD_EXIT75: "1" });
     const t = target(await vm.bootId());
     const c = await core(vm, t, agent);
-    await execute(c.executor.exchange(t));
+    await execute(c.executor.binding.exchange(t));
     const arm = z
       .object({ bearer: z.string() })
       .parse(JSON.parse(await readFile(path.join(vm.dir, "state", "agent", "arm.json"), "utf8")));

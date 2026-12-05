@@ -23,9 +23,9 @@ import { Clock, Context, Effect, Exit, Layer, Ref, Result } from "effect";
 import { BoatResourcesHost } from "../../worker/boat-resources.js";
 import type { BoatApi, BoatDeletion } from "./api.js";
 import { boatDeletionIdSchema, boatSandboxIdSchema, type BoatResult } from "./config.js";
-import type { BoatExecution } from "./execution.js";
 import type { BoatAllocationProvider } from "./provider.js";
-import { BoatVm, boatVmLayer } from "./vm.js";
+import * as BoatVmPresenceLayer from "./vm/presence/layer.js";
+import { BoatVmPresence } from "./vm/presence/service.js";
 
 /**
  * Why a removal did not finish. `held`: the run is not this removal's to remove as it stands (it is
@@ -184,7 +184,7 @@ type Dependencies =
   | NativePublicationConsumerRepo
   | BoatResourcesHost
   | BoatRemovalProvider
-  | BoatVm;
+  | BoatVmPresence;
 
 const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.gen(function* () {
   const runs = yield* BoatRunRepo;
@@ -195,7 +195,7 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
   const catalog = yield* NativePublicationConsumerRepo;
   const host = yield* BoatResourcesHost;
   const provider = yield* BoatRemovalProvider;
-  const vm = yield* BoatVm;
+  const vm = yield* BoatVmPresence;
   const waitMs = provider.deletionWaitMs ?? DELETION_WAIT_MS;
   const freezing = provider.freeze ?? BOAT_REMOVAL_FREEZE;
 
@@ -676,21 +676,21 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
   return BoatRemoval.of({ remove, cleanup });
 });
 
-/** Open assembly for tests that bring their own repositories, VM owner and provider. */
+/** Open assembly for tests that bring their own repositories, VM presence and provider. */
 export const boatRemovalLayerNoDeps: Layer.Layer<BoatRemoval, never, Dependencies> = Layer.effect(
   BoatRemoval,
   make,
 );
 
-/** Shares the sealed execution owner; owns its repositories and the VM owner. */
+/** Owns its repositories and the VM's presence. */
 export const boatRemovalLayer: Layer.Layer<
   BoatRemoval,
   never,
-  SealantDB | BoatExecution | BoatResourcesHost | BoatRemovalProvider | BoatAllocationProvider
+  SealantDB | BoatResourcesHost | BoatRemovalProvider | BoatAllocationProvider
 > = boatRemovalLayerNoDeps.pipe(
   Layer.provide(
     Layer.mergeAll(
-      boatVmLayer,
+      BoatVmPresenceLayer.layer,
       BoatRunRepoLayer.layer,
       BoatRunLaunchRepoLayer.layer,
       BoatRunDeletionRepoLayer.layer,

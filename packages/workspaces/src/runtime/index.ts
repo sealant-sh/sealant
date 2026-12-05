@@ -294,27 +294,46 @@ export type {
 } from "./runtime-adapter.js";
 export { parseMicrovmLaunchInput } from "./runtime-adapter.js";
 
+export { BoatExecutionError } from "./boat/execution/shared.js";
 export {
-  BoatExecution,
-  BoatExecutionError,
   BoatGuestTransportService,
-  boatExecutionLayer,
-  boatExecutionLayerNoDeps,
   createBoatGuestTransport,
-  type BoatExecutionService,
   type BoatGuestTransport,
-} from "./boat/execution.js";
+} from "./boat/execution/transport.js";
+export { BoatGuestAccess, type BoatGuestAccessService } from "./boat/execution/access/service.js";
+export * as BoatGuestAccessLayer from "./boat/execution/access/layer.js";
+export {
+  BoatGuestBinding,
+  type BoatGuestBindingService,
+} from "./boat/execution/binding/service.js";
+export * as BoatGuestBindingLayer from "./boat/execution/binding/layer.js";
+export { BoatGuestLaunch, type BoatGuestLaunchService } from "./boat/execution/launch/service.js";
+export * as BoatGuestLaunchLayer from "./boat/execution/launch/layer.js";
+export {
+  BoatGuestNetwork,
+  type BoatGuestNetworkService,
+} from "./boat/execution/network/service.js";
+export * as BoatGuestNetworkLayer from "./boat/execution/network/layer.js";
+export {
+  BoatGuestControl,
+  type BoatGuestControlService,
+} from "./boat/execution/control/service.js";
+export * as BoatGuestControlLayer from "./boat/execution/control/layer.js";
 
 export {
   BoatAllocationError,
-  BoatVm,
   boatAllocationObligations,
-  boatVmLayer,
-  boatVmLayerNoDeps,
   type BoatPresence,
-  type BoatVmService,
   type BoatVmSweep,
-} from "./boat/vm.js";
+} from "./boat/vm/shared.js";
+export { BoatVmPresence, type BoatVmPresenceService } from "./boat/vm/presence/service.js";
+export * as BoatVmPresenceLayer from "./boat/vm/presence/layer.js";
+export { BoatVmCreate, type BoatVmCreateService } from "./boat/vm/create/service.js";
+export * as BoatVmCreateLayer from "./boat/vm/create/layer.js";
+export { BoatVmLaunch, type BoatVmLaunchService } from "./boat/vm/launch/service.js";
+export * as BoatVmLaunchLayer from "./boat/vm/launch/layer.js";
+export { BoatVmReconciler, type BoatVmReconcilerService } from "./boat/vm/reconciler/service.js";
+export * as BoatVmReconcilerLayer from "./boat/vm/reconciler/layer.js";
 export { BOAT_KEPT_REPORT_MS, boatKeptReports } from "./boat/kept-report.js";
 export { BoatAllocationProvider } from "./boat/provider.js";
 

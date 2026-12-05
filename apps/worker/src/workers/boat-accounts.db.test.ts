@@ -75,8 +75,8 @@ import { RecordedBoat } from "@sealant/workspaces/testing/recorded-boat";
 import { Context, Effect, Exit, Layer, Result, Scope } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { assembleBoatFor } from "./boat-assembly.fixture.js";
-import type { BoatAssembly, BoatSnapshotBuilderFactory } from "./boat-assembly.js";
+import { assembleBoatFor, type AssembledBoatPieces } from "./boat-assembly.fixture.js";
+import type { BoatSnapshotBuilderFactory } from "./boat/shared.js";
 
 /** The repositories the tests read and write directly. */
 type TestRepos =
@@ -266,11 +266,11 @@ interface Context {
   readonly deployments: { readonly a: string; readonly b: string };
   readonly builders: MadeBuilder[];
   readonly state: string;
-  readonly boat: BoatAssembly;
+  readonly boat: AssembledBoatPieces;
   readonly repo: <A, E>(effect: Effect.Effect<A, E, TestRepos>) => Promise<A>;
   readonly clientFor: BoatClientFactory;
   /** Assembles another worker's Boat on the same database, with these settings beside the cipher. */
-  readonly assemble: (env: Record<string, string>) => Promise<BoatAssembly>;
+  readonly assemble: (env: Record<string, string>) => Promise<AssembledBoatPieces>;
   readonly owner: string;
   /**
    * One Boat run of an account with its VM in that account's Boat, as a launch leaves it: bound,
@@ -388,7 +388,7 @@ const withAccounts = async (
         closes.push(close);
         if (assembled === undefined) throw new Error("Boat is not assembled");
         // The start-time pass that pins the install's own key, which the worker runs unawaited.
-        await assembled.startup;
+        await assembled.wallets.startup;
         return assembled;
       };
       const boat = await assembleWith(settings);
@@ -504,7 +504,7 @@ describe.skipIf(DATABASE_URL === undefined)(
   () => {
     it("builds each account's images in that account, on its first launch and never before", () =>
       withAccounts(async (c) => {
-        const registration = c.boat.registration;
+        const registration = c.boat.launching.registration;
         if (registration === undefined) throw new Error("Boat not registered");
         // At start: the default account's builder alone. No stored account has launched.
         expect(c.builders.map((builder) => builder.owner)).toEqual([
@@ -548,7 +548,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     it("resolves, stops and sweeps each account's runs with its own key, and never another's", () =>
       withAccounts(async (c) => {
-        const lifecycle = c.boat.lifecycle;
+        const lifecycle = c.boat.launching.lifecycle;
         if (lifecycle === undefined) throw new Error("no Boat lifecycle");
         const inA = await c.seedRun({
           accountId: c.accounts.a,
@@ -576,7 +576,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         });
 
         // The sweeps visit every account that has runs, the default one first.
-        const swept = await c.boat.sweptStacks();
+        const swept = await c.boat.runs.sweptStacks();
         expect(swept.map((stack) => stack.accountId)).toEqual([
           null,
           ...[c.accounts.a, c.accounts.b].toSorted((x, y) => (x < y ? -1 : 1)),
@@ -621,7 +621,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
         // Their convergence settles each account's runs and asks no Boat for another's.
         const asked = [c.boats.a, c.boats.b, c.boats.fallback].map((boat) => boat.requests.length);
-        for (const stack of await c.boat.sweptStacks())
+        for (const stack of await c.boat.runs.sweptStacks())
           await stack.reconcileConvergence?.({ limit: 20, stop: neverStops });
         expect(
           [c.boats.a, c.boats.b, c.boats.fallback].map((boat) => boat.requests.length),
@@ -630,7 +630,7 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     it("keeps a run in its account after the account's key is rotated, and uses the new key", () =>
       withAccounts(async (c) => {
-        const lifecycle = c.boat.lifecycle;
+        const lifecycle = c.boat.launching.lifecycle;
         if (lifecycle === undefined) throw new Error("no Boat lifecycle");
         const run = await c.seedRun({
           accountId: c.accounts.a,
@@ -667,8 +667,8 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     it("refuses an account's removal while it has a run Boat may hold a VM for, then deletes its saved images and its key", () =>
       withAccounts(async (c) => {
-        const registration = c.boat.registration;
-        const lifecycle = c.boat.lifecycle;
+        const registration = c.boat.launching.registration;
+        const lifecycle = c.boat.launching.lifecycle;
         if (registration === undefined || lifecycle === undefined)
           throw new Error("not registered");
         // Account A built one image on its first launch.
@@ -706,7 +706,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect(await Effect.runPromise(nativeConsumerRows(c.db, live.runId))).toEqual([
           { state: "released", publicationId: image.publicationId },
         ]);
-        for (const stack of await c.boat.sweptStacks())
+        for (const stack of await c.boat.runs.sweptStacks())
           await stack.reconcileConvergence?.({ limit: 20, stop: neverStops });
         expect(await request()).toMatchObject({ kind: "requested" });
         // From now on nothing launches in it.
@@ -740,7 +740,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         );
         expect(Result.isFailure(reserved) && reserved.failure.code).toBe("account-unavailable");
         // The worker deletes the image it built in A, with A's builder, then erases A's key.
-        expect(await c.boat.reconcileRemovals?.()).toEqual([
+        expect(await c.boat.removals?.reconcileRemovals()).toEqual([
           { accountId: c.accounts.a, outcome: "removed" },
         ]);
         const builderA = c.builders.find(
@@ -758,7 +758,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           await c.repo(Effect.flatMap(BoatRunRepo, (runs) => runs.get(live.runId))),
         ).toMatchObject({ accountId: c.accounts.a });
         // Nothing is left to do.
-        expect(await c.boat.reconcileRemovals?.()).toEqual([]);
+        expect(await c.boat.removals?.reconcileRemovals()).toEqual([]);
       }));
 
     it("reads a rotated key again at once when Boat refuses the one it holds", () =>
@@ -796,9 +796,9 @@ describe.skipIf(DATABASE_URL === undefined)(
 
     it("launches in a stored account with no Boat key in its environment, and says the install's own account is not there", () =>
       withAccounts(async (c) => {
-        const registration = c.boat.registration;
+        const registration = c.boat.launching.registration;
         if (registration === undefined) throw new Error("Boat not registered");
-        expect(c.boat.launchReport).toEqual({
+        expect(c.boat.launching.launchReport).toEqual({
           launches: true,
           defaultAccount: false,
           resourceGateway: false,
@@ -822,7 +822,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           "boat-account-unavailable",
         );
         // The API reads what the worker wrote, and gives the worker's answer.
-        await c.boat.reportLaunch("worker-stored-only");
+        await c.boat.launching.reportLaunch("worker-stored-only");
         const reports = await c.repo(
           Effect.flatMap(BoatInstallRepo, (repo) =>
             repo.launchReports(BOAT_LAUNCH_REPORT_FRESH_MS),
@@ -840,7 +840,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           "no resource gateway",
         );
         // A worker that stopped reporting is not counted after five minutes.
-        await c.boat.reportLaunch(
+        await c.boat.launching.reportLaunch(
           "worker-stored-only",
           new Date(Date.now() - BOAT_LAUNCH_REPORT_FRESH_MS - 1_000),
         );
@@ -868,7 +868,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect(stored).toEqual([DEFAULT_DEPLOYMENT, EXPLICIT_ENV.SEALANT_BOAT_BUILDER_OWNER]);
         // The same install, its operator having dropped both settings.
         const after = await c.assemble({ SEALANT_BOAT_API_KEY: DEFAULT_KEY });
-        const [fallback] = await after.sweptStacks();
+        const [fallback] = await after.runs.sweptStacks();
         expect(fallback).toMatchObject({ accountId: null, deploymentId: DEFAULT_DEPLOYMENT });
         // Its default catalog was built at start, under the owner it always had.
         expect(c.builders.map((builder) => builder.owner)).toEqual([
@@ -894,7 +894,7 @@ describe.skipIf(DATABASE_URL === undefined)(
     it("makes the install's own names once when none is set, and every process reads the same", () =>
       withAccounts(
         async (c) => {
-          const [fallback] = await c.boat.sweptStacks();
+          const [fallback] = await c.boat.runs.sweptStacks();
           const deployment = fallback?.deploymentId ?? "";
           expect(deployment).toMatch(/^sealant-install-[0-9a-f-]{36}$/);
           const owner = c.builders[0]?.owner ?? "";
@@ -903,7 +903,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           );
           // Another worker, or this one restarted, gets the same names.
           const again = await c.assemble({ SEALANT_BOAT_API_KEY: DEFAULT_KEY });
-          const [second] = await again.sweptStacks();
+          const [second] = await again.runs.sweptStacks();
           expect(second?.deploymentId).toBe(deployment);
           expect(c.builders[1]?.owner).toBe(owner);
           // The API's control connections read the same row.
@@ -1013,9 +1013,11 @@ const nameOf = (image: NativePublication) => image.snapshot.identity.name;
 interface AfterUpgrade {
   readonly fake: FakeBoat;
   readonly worker: {
-    readonly lifecycle?:
-      | { readonly stop: (input: { readonly resourceId: string }) => Promise<unknown> }
-      | undefined;
+    readonly launching: {
+      readonly lifecycle?:
+        | { readonly stop: (input: { readonly resourceId: string }) => Promise<unknown> }
+        | undefined;
+    };
   };
   readonly runOf: (runId: string) => Promise<BoatRun | undefined>;
   readonly account: (id: string) => Promise<{ readonly organization: string | null }>;
@@ -1024,7 +1026,7 @@ interface AfterUpgrade {
 }
 /** Stops a session as the shared stop does, tried again on the next tick when Boat did not answer. */
 const stopSession = async (c: AfterUpgrade, vm: string) => {
-  const lifecycle = c.worker.lifecycle;
+  const lifecycle = c.worker.launching.lifecycle;
   if (lifecycle === undefined) throw new Error("no Boat lifecycle");
   for (let attempt = 0; attempt < 3; attempt++) {
     const stopped = await lifecycle.stop({ resourceId: vm }).catch(() => undefined);
@@ -1102,7 +1104,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       run: (c: {
         readonly db: DB;
         readonly fake: FakeBoat;
-        readonly worker: BoatAssembly;
+        readonly worker: AssembledBoatPieces;
         readonly faults: { crashes: number; gate?: Promise<void> };
         readonly store: (
           organization: string | null,
@@ -1237,7 +1239,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           close = made.close;
           const assembled = made.boat;
           if (assembled === undefined) throw new Error("Boat is not assembled");
-          await assembled.startup;
+          await assembled.wallets.startup;
           const owner = `usr_${randomUUID()}`;
           await Effect.runPromise(
             db
@@ -1265,7 +1267,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               return { id: created.id, deploymentId: created.deploymentId };
             },
             launchImage: async (accountId, as) => {
-              const registration = assembled.registration;
+              const registration = assembled.launching.registration;
               if (registration === undefined) throw new Error("Boat not registered");
               const runId = randomUUID();
               const by = as ?? owner;
@@ -1317,7 +1319,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               repo(Effect.flatMap(BoatWalletRepo, (accounts) => accounts.installWallet())),
             report: async () => {
               const reporter = `worker-${randomUUID()}`;
-              await assembled.reportLaunch(reporter);
+              await assembled.launching.reportLaunch(reporter);
               const reports = await repo(
                 Effect.flatMap(BoatInstallRepo, (accounts) => accounts.launchReports(60_000)),
               );
@@ -1486,7 +1488,7 @@ describe.skipIf(DATABASE_URL === undefined)(
               ? { status: 503, code: "unavailable", message: "Boat is busy." }
               : undefined,
         };
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         expect(await c.account(account.id)).toMatchObject({ organization: "personal" });
         expect(await c.walletOf(old.publicationId)).toEqual({ state: "unknown" });
         // A session of the same recipe launches: it builds its own image in the pinned wallet.
@@ -1494,14 +1496,14 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect(rebuilt.publicationId).not.toBe(old.publicationId);
         // The step that used to fail: the next pass finds the old image in that same wallet.
         c.fake.faults = {};
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         // Outcome: the old image is recorded there, retiring; the run, which Boat reads by id under
         // every wallet, stays unknown (every request about it is answered); retention removes the
         // old image under its wallet and keeps the new one.
         expect(await c.walletOf(old.publicationId)).toEqual({ state: "known", wallet: "personal" });
         expect(await c.stateOf(old.publicationId)).toBe("retiring");
         expect(await c.objectOf(account.id, { run: live.runId })).toEqual({ kind: "unknown" });
-        await c.worker.reapImages?.({ stoppedSince: new Date(), unusedSince: new Date(0) });
+        await c.worker.reaper?.reapImages({ stoppedSince: new Date(), unusedSince: new Date(0) });
         expect(await c.stateOf(old.publicationId)).toBe("removed");
         expect(c.fake.heldIn("personal").snapshots).toEqual([rebuilt.snapshot.identity.name]);
         expect(await c.stateOf(rebuilt.publicationId)).toBe("ready");
@@ -1550,7 +1552,9 @@ describe.skipIf(DATABASE_URL === undefined)(
           await proofRow(check, true);
           // The step: sealant deletes each itself, and reads it gone under the wallet the delete
           // was made in.
-          expect(await c.worker.sweepKeyProofs()).toEqual([{ proofId: check, outcome: "settled" }]);
+          expect(await c.worker.keys.sweepKeyProofs()).toEqual([
+            { proofId: check, outcome: "settled" },
+          ]);
           await stopSession(c, live.sandboxId);
           // Outcome: both deleted and read gone, neither recorded unreachable.
           expect(c.fake.heldIn("personal").sandboxes).toEqual([]);
@@ -1588,11 +1592,11 @@ describe.skipIf(DATABASE_URL === undefined)(
           wallet: "personal",
         });
         // The step that did nothing: the worker's passes after the restart.
-        await c.worker.resolveWallets();
-        await c.worker.removeImagesElsewhere?.();
+        await c.worker.wallets.resolveWallets();
+        await c.worker.wallets.removeImagesElsewhere?.();
         // Outcome: the build is finished under personal, and its image then removed there.
         expect(await c.stateOf(built.publicationId)).not.toBe("reserved");
-        await c.worker.removeImagesElsewhere?.();
+        await c.worker.wallets.removeImagesElsewhere?.();
         expect(await c.stateOf(built.publicationId)).toBe("removed");
         expect(c.fake.heldIn("personal").snapshots).toEqual([]);
         expect(await c.building(account.deploymentId)).toBe(false);
@@ -1629,11 +1633,11 @@ describe.skipIf(DATABASE_URL === undefined)(
         const account = await c.store("personal", "personal");
         await c.legacy(account.id);
         const issued = await c.seedRun({ ...account, accountId: account.id, vm: "issued" });
-        expect(await c.worker.resolveWallets()).toEqual([
+        expect(await c.worker.wallets.resolveWallets()).toEqual([
           { accountId: account.id, outcome: "pinned" },
         ]);
         // The VM sweep replays the create as the released build made it, naming no wallet.
-        for (const stack of await c.worker.sweptStacks())
+        for (const stack of await c.worker.runs.sweptStacks())
           await stack.reconcileAllocations({ limit: 20 });
         const replayed = await c.runOf(issued.runId);
         expect(replayed?.sandboxId).not.toBeNull();
@@ -1659,7 +1663,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         await stopSession(c, gone.sandboxId);
         expect(await c.runOf(gone.runId)).toMatchObject({ absentBasis: "not-found" });
         expect(await c.unreachable(account.id)).toMatchObject({ runs: [] });
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         await startsPinned(c, account.id, "personal");
         await nothingStranded(c, [gone.runId]);
       }));
@@ -1679,7 +1683,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           vm: { wallet: "team_acme" },
         });
         c.fake.account = { ...c.fake.account, activeWallet: "team_acme" };
-        expect(await c.worker.resolveWallets()).toEqual([
+        expect(await c.worker.wallets.resolveWallets()).toEqual([
           { accountId: account.id, outcome: "pinned" },
         ]);
         expect(await c.account(account.id)).toMatchObject({ organization: "team_acme" });
@@ -1700,7 +1704,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         );
         await c.legacy(account.id);
         c.fake.account = { ...c.fake.account, activeWallet: "team_acme" };
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         // Boat reads its image under every wallet, so which one it counts on cannot be read: it is
         // recorded where the account creates now, an image like any other there. (sealant#641
         // recorded it in personal, on a fake that hid it from a request naming team_acme.)
@@ -1714,7 +1718,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect((await c.launchImage(account.id)).publicationId).toBe(built.publicationId);
         // Retention removes it once nothing uses it, with requests that name the pinned wallet.
         const from = c.mark();
-        await c.worker.reapImages?.(retention);
+        await c.worker.reaper?.reapImages(retention);
         expect(new Set(c.namedSince(from))).toEqual(new Set(["team_acme"]));
         expect(await c.stateOf(built.publicationId)).toBe("removed");
         expect(c.fake.snapshots.has(built.snapshot.identity.name)).toBe(false);
@@ -1729,7 +1733,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         );
         c.fake.snapshots.delete(built.snapshot.identity.name);
         await c.legacy(account.id);
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         // Its catalog reads what it left under every wallet of a complete list, and Boat has it
         // under none: the cleanup is done, the build abandoned, and nothing is reported.
         // (sealant#641 recorded it unreachable and reported it in `builds` for good.)
@@ -1751,7 +1755,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             vm: { wallet: "personal" },
           });
           const gone = await c.seedRun({ ...account, accountId: account.id, vm: "gone" });
-          expect(await c.worker.resolveWallets()).toEqual([
+          expect(await c.worker.wallets.resolveWallets()).toEqual([
             { accountId: account.id, outcome: "unavailable" },
           ]);
           await expect(c.launchImage(account.id)).rejects.toThrow();
@@ -1764,7 +1768,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           // A key that has account.read takes its place, as a rotation does (Boat adds no permission
           // to an existing key).
           c.fake.faults = {};
-          expect(await c.worker.resolveWallets()).toEqual([
+          expect(await c.worker.wallets.resolveWallets()).toEqual([
             { accountId: account.id, outcome: "pinned" },
           ]);
           await startsPinned(c, account.id, "personal");
@@ -1779,7 +1783,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         const lost = await c.launchImage(account.id);
         c.fake.snapshots.delete(lost.snapshot.identity.name);
         await c.legacy(account.id);
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         // Read by name under every wallet of a complete list, found under none: Boat's answer
         // proves it gone. (sealant#641 recorded it unreachable and reported it for good.)
         expect(await c.stateOf(lost.publicationId)).toBe("removed");
@@ -1850,9 +1854,9 @@ describe.skipIf(DATABASE_URL === undefined)(
             expect(await c.walletOf(image.publicationId)).toEqual({ state: "unknown" });
 
           // The worker's passes: the resolve pass, a new session, then the hourly retention.
-          await c.worker.resolveWallets();
+          await c.worker.wallets.resolveWallets();
           const fresh = await c.launchImage(undefined);
-          await c.worker.reapImages?.({
+          await c.worker.reaper?.reapImages({
             stoppedSince: new Date(0),
             unusedSince: new Date(Date.now() - 86_400_000),
           });
@@ -1912,7 +1916,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         );
         // The list under the active wallet alone is empty, long after the create.
         expect(c.fake.heldIn("personal").sandboxes).toEqual([]);
-        await c.worker.sweepKeyProofs();
+        await c.worker.keys.sweepKeyProofs();
         // Found under team_acme and deleted there: Boat holds nothing of the check.
         expect(c.fake.heldIn("team_acme").sandboxes).toEqual([]);
         expect(
@@ -1929,10 +1933,10 @@ describe.skipIf(DATABASE_URL === undefined)(
           accountId: account.id,
           vm: { wallet: "team_acme", onRecord: false },
         });
-        await c.worker.resolveWallets();
+        await c.worker.wallets.resolveWallets();
         expect(await c.account(account.id)).toMatchObject({ organization: "personal" });
         // The VM sweep: the list under the active wallet (personal) is empty.
-        for (const stack of await c.worker.sweptStacks())
+        for (const stack of await c.worker.runs.sweptStacks())
           await stack.reconcileAllocations({ limit: 20 });
         const run = await c.runOf(issued.runId);
         // Found in team_acme's list and recorded there; no second VM made anywhere.
@@ -1966,14 +1970,14 @@ describe.skipIf(DATABASE_URL === undefined)(
         // The owner switches the active wallet in Boat for their own use.
         c.fake.account = { ...c.fake.account, activeWallet: "team_acme" };
         // Retention before sealant has found where the image is: nothing is asked, nothing removed.
-        await c.worker.reapImages?.(retention);
+        await c.worker.reaper?.reapImages(retention);
         expect(await c.stateOf(first.publicationId)).toBe("ready");
         expect(c.fake.heldIn("personal").snapshots).toEqual([first.snapshot.identity.name]);
 
         // The resolve pass finds the image where it is, and pins the account to the wallet it
         // bills now (no VM of it runs).
         const from = c.mark();
-        expect(await c.worker.resolveWallets()).toEqual([
+        expect(await c.worker.wallets.resolveWallets()).toEqual([
           { accountId: pinned.id, outcome: "pinned" },
         ]);
         // The key check names no wallet (read-only, never read as absence); the image is looked
@@ -1992,9 +1996,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         });
 
         // Retention removes it, by requests that name that wallet.
-        expect(await c.worker.removeImagesElsewhere?.()).toEqual([]);
+        expect(await c.worker.wallets.removeImagesElsewhere?.()).toEqual([]);
         const removal = c.mark();
-        await c.worker.reapImages?.(retention);
+        await c.worker.reaper?.reapImages(retention);
         expect(new Set(c.namedSince(removal))).toEqual(new Set(["team_acme"]));
         expect(c.fake.heldIn("personal")).toEqual({ sandboxes: [], snapshots: [] });
         expect(await c.stateOf(first.publicationId)).toBe("removed");
@@ -2007,10 +2011,10 @@ describe.skipIf(DATABASE_URL === undefined)(
         const inPersonal = await c.launchImage(pinned.id);
         expect(inPersonal.publicationId).not.toBe(inAcme.publicationId);
         expect(c.fake.heldIn("personal").snapshots).toEqual([inPersonal.snapshot.identity.name]);
-        await c.worker.removeImagesElsewhere?.();
+        await c.worker.wallets.removeImagesElsewhere?.();
         expect(c.fake.heldIn("team_acme").snapshots).toEqual([]);
         expect(await c.change(pinned.id, "personal", "team_acme")).toBe("changed");
-        await c.worker.removeImagesElsewhere?.();
+        await c.worker.wallets.removeImagesElsewhere?.();
         expect(c.fake.heldIn("personal").snapshots).toEqual([]);
         // Nothing recorded removed that Boat still has.
         for (const image of [first, inAcme, inPersonal])
@@ -2038,7 +2042,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         expect(c.fake.heldIn("personal").snapshots).toEqual([image.snapshot.identity.name]);
         delete c.faults.gate;
         const removal = c.mark();
-        await c.worker.removeImagesElsewhere?.();
+        await c.worker.wallets.removeImagesElsewhere?.();
         expect(new Set(c.namedSince(removal))).toEqual(new Set(["personal"]));
         expect(c.fake.heldIn("personal").snapshots).toEqual([]);
         expect(await c.stateOf(image.publicationId)).toBe("removed");
@@ -2048,10 +2052,10 @@ describe.skipIf(DATABASE_URL === undefined)(
       withWallets(async (c) => {
         const account = await c.store("personal", "personal");
         const image = await c.launchImage(account.id);
-        await c.worker.reapImages?.({ stoppedSince: new Date(0), unusedSince: new Date(0) });
+        await c.worker.reaper?.reapImages({ stoppedSince: new Date(0), unusedSince: new Date(0) });
         c.fake.account = { ...c.fake.account, activeWallet: "team_acme" };
         const from = c.mark();
-        await c.worker.reapImages?.(retention);
+        await c.worker.reaper?.reapImages(retention);
         expect(new Set(c.namedSince(from))).toEqual(new Set(["personal"]));
         expect(await c.stateOf(image.publicationId)).toBe("removed");
         expect(c.fake.heldIn("personal").snapshots).toEqual([]);
@@ -2089,7 +2093,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           expect(c.fake.organizationHeaders.map((each) => each.path)).not.toContain("/sandboxes");
           // Once Boat shows it (the key gained account.read), the next pass pins it, and it launches.
           c.fake.faults = {};
-          expect(await c.worker.resolveWallets()).toEqual([
+          expect(await c.worker.wallets.resolveWallets()).toEqual([
             { accountId: "default", outcome: "pinned" },
           ]);
           expect(await c.report()).toMatchObject({ defaultAccount: true });

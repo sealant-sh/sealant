@@ -78,7 +78,11 @@ order changed; no model change. `sync` moves to `5e232f04`. Read again at `a70eb
 (`boat-runs/`, `boat-accounts/`, `workspace-runtime-instances/`), each statement moved verbatim into
 one of them, and their callers yield the piece that owns each statement; the Boat catalog is opened
 over a target tag instead of an options argument. No guard, order or covered column changed; no
-model change.
+model change. Read again at `e1eabd5a` (SLNT-1529, 2026-12-05): `vm.ts` split into `vm/` (the
+create's resolution, a launch's preparation, presence and the sweep of unresolved creates) and the
+worker's `boat-assembly.ts` into `boat/` (`sweepKeyProofs` in `key-checks/`, `reconcileRemovals` in
+`removals/`), each function moved verbatim with only its callees renamed to the piece that now owns
+them. No statement, call, guard or order changed; no model change.
 
 ## The two promises
 

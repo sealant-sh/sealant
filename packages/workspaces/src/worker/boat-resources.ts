@@ -25,11 +25,11 @@ import {
 } from "../resources/boat-tunnel.js";
 import { reachNetworkName } from "../resources/docker-resource-argv.js";
 import type { ResourceSubnets } from "../resources/docker-resource-runtime.js";
+import { BoatGuestNetwork } from "../runtime/boat/execution/network/service.js";
 import {
-  BoatExecution,
   BoatExecutionError,
   type BoatGuestNetworkReceipt,
-} from "../runtime/boat/execution.js";
+} from "../runtime/boat/execution/shared.js";
 import {
   boatLaunchDiagnostic,
   boatLaunchSummary,
@@ -228,7 +228,7 @@ const make: Effect.Effect<
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | BoatTunnelCredentialsOwner
-  | BoatExecution
+  | BoatGuestNetwork
   | BoatResourcesHost
   | BoatTunnelCarrier
 > = Effect.gen(function* () {
@@ -237,7 +237,7 @@ const make: Effect.Effect<
   const resources = yield* ResourceInstanceRepo;
   const resourcesResourceLink = yield* ResourceLinkRepo;
   const credentials = yield* BoatTunnelCredentialsOwner;
-  const guest = yield* BoatExecution;
+  const guest = yield* BoatGuestNetwork;
   const host = yield* BoatResourcesHost;
   const carrier = yield* BoatTunnelCarrier;
   const isCurrent = (target: BoatExecutionTarget) =>
@@ -589,15 +589,15 @@ export const boatResourcesLayerNoDeps: Layer.Layer<
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | BoatTunnelCredentialsOwner
-  | BoatExecution
+  | BoatGuestNetwork
   | BoatResourcesHost
   | BoatTunnelCarrier
 > = Layer.effect(BoatResources, make);
-/** Owns its stores and sealed tunnel credentials. The worker supplies authenticated exchange and host I/O. */
+/** Owns its stores and sealed tunnel credentials. The worker supplies the guest network and host I/O. */
 export const boatResourcesLayer: Layer.Layer<
   BoatResources,
   never,
-  SealantDB | CredentialCipher | BoatExecution | BoatResourcesHost | BoatTunnelCarrier
+  SealantDB | CredentialCipher | BoatGuestNetwork | BoatResourcesHost | BoatTunnelCarrier
 > = boatResourcesLayerNoDeps.pipe(
   Layer.provide(
     Layer.mergeAll(

@@ -1,14 +1,15 @@
 # Boat worker exchange and launch ownership
 
 Boat remains unregistered. This layer provides the executable worker exchange, the sealed launch
-material and the launch owner (`BoatExecution`, `src/runtime/boat/execution.ts`). It does not
-establish resource isolation, FINAL settlement, recovery or an end-to-end Boat session.
+material and the launch owner (`BoatGuestLaunch` and the rest of the guest execution,
+`src/runtime/boat/execution/`). It does not establish resource isolation, FINAL settlement, recovery
+or an end-to-end Boat session.
 
-`BoatExecution` uses the existing credential cipher and `BoatRunRepo`: the launch's facts are
-columns of the run's one row in `boat_runs`. The native publication catalog continues to own
-reusable images. [Allocation reconciliation](boat-allocation-reconciliation.md) supplies the
-reserved, verified provider target and composes this service for the bind exchange. Ordinary runtime
-registration remains disabled.
+The guest access (`BoatGuestAccess`) uses the existing credential cipher and `BoatRunRepo`: the
+launch's facts are columns of the run's one row in `boat_runs`. The native publication catalog
+continues to own reusable images. [Allocation reconciliation](boat-allocation-reconciliation.md)
+supplies the reserved, verified provider target and composes this service for the bind exchange.
+Ordinary runtime registration remains disabled.
 
 ## Exchange
 

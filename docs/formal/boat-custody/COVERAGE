@@ -4,9 +4,17 @@
 # `sync` is the commit the models were last confirmed to describe. A pull request that changes a
 # covered path also changes the models or moves `sync` (CI's drift guard, `pnpm verify formal`).
 # Move it only after reading every covered hunk since it against the models.
-sync a70eb23ccb20831db951ee8ab55b58efb983a281
+sync e1eabd5af7b768df6ebc05b76e499f5c5808607f
 
-path packages/workspaces/src/runtime/boat/vm.ts
+path packages/workspaces/src/runtime/boat/vm/shared.ts
+path packages/workspaces/src/runtime/boat/vm/create/layer.ts
+path packages/workspaces/src/runtime/boat/vm/create/service.ts
+path packages/workspaces/src/runtime/boat/vm/launch/layer.ts
+path packages/workspaces/src/runtime/boat/vm/launch/service.ts
+path packages/workspaces/src/runtime/boat/vm/presence/layer.ts
+path packages/workspaces/src/runtime/boat/vm/presence/service.ts
+path packages/workspaces/src/runtime/boat/vm/reconciler/layer.ts
+path packages/workspaces/src/runtime/boat/vm/reconciler/service.ts
 path packages/workspaces/src/runtime/boat/api.ts
 path packages/workspaces/src/runtime/boat/failure.ts
 path packages/workspaces/src/runtime/boat/removal.ts
@@ -45,5 +53,8 @@ path packages/db/src/repositories/workspace-runtime-instances/shared.ts
 path packages/validators/src/workspaces/boat-run.ts
 path packages/workspaces/src/worker/process-workspace-build-job.ts
 path packages/workspaces/src/worker/process-workspace-stop.ts
-path apps/worker/src/workers/boat-assembly.ts
+path apps/worker/src/workers/boat/key-checks/layer.ts
+path apps/worker/src/workers/boat/key-checks/service.ts
+path apps/worker/src/workers/boat/removals/layer.ts
+path apps/worker/src/workers/boat/removals/service.ts
 path apps/api/src/routes/boat-accounts/boat-accounts.module.ts

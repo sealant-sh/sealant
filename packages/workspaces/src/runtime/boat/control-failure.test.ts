@@ -13,7 +13,8 @@ import { BoatReadinessError } from "../../worker/boat-readiness.js";
 import { LaunchRetainedError } from "../launch-retention.js";
 import { sealantRefusalBehind } from "./adapter.js";
 import { BoatSecret } from "./config.js";
-import { BoatExecutionError, createBoatGuestTransport } from "./execution.js";
+import { BoatExecutionError } from "./execution/shared.js";
+import { createBoatGuestTransport } from "./execution/transport.js";
 import { boatLaunchDiagnostic } from "./launch-diagnostics.js";
 
 const secret = (value: string) => {

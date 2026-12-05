@@ -4,7 +4,7 @@ Boat remains unregistered. This layer provides an explicit worker launch and rea
 admission still held. It does not publish a ready runtime row or start sessions from a scanner.
 
 `BoatReadiness.launch` requires the current bound allocation and an active run. It seals the launch
-material once (`BoatExecution.stage`), prepares current resource networking
+material once (`BoatGuestLaunch.stage`), prepares current resource networking
 (`BoatResources.prepare`, which has the [guest agent](boat-guest-agent.md) configure its tunnel),
 freezes the guest and gateway receipts in the execution record (`recordIsolation`), pushes the
 launch to the agent (`launch`) and observes readiness (`readiness`). Each external boundary rechecks
