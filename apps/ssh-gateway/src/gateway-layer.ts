@@ -21,15 +21,8 @@ import {
   sshGatewayEnvConfig,
   sshGatewayHostKeyEnvConfig,
 } from "@sealant/validators/env";
-import { targetDerivationOptionsFromEnv } from "@sealant/workspaces";
-import {
-  type Config,
-  Effect,
-  Layer,
-  Runtime,
-  Schema,
-  type Scope,
-} from "effect";
+import { microvmEndpointTokensFromEnv, targetDerivationOptionsFromEnv } from "@sealant/workspaces";
+import { type Config, Effect, Layer, Runtime, Schema, type Scope } from "effect";
 
 import { parseAuthorizedKeys } from "./authorized-keys.js";
 import { startSshGatewayServer } from "./gateway-server.js";
@@ -54,8 +47,7 @@ export class SshGatewayListenError extends Schema.TaggedError<SshGatewayListenEr
 ) {}
 
 /** Why the gateway did not start; each is reported once and exits the process non-zero. */
-export type SshGatewayStartupError =
-  SshGatewayConfigError | SshGatewayListenError;
+export type SshGatewayStartupError = SshGatewayConfigError | SshGatewayListenError;
 
 const messageOf = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
@@ -121,6 +113,8 @@ const listen = (
 
     // DB-registered keys (ssh_keys table) resolve per connection through the API: a newly added
     // key works immediately, no gateway restart.
+    // One endpoint-token store for every MicroVM connection this process opens.
+    const microvmTokens = yield* microvmEndpointTokensFromEnv(env);
     const lookupPrincipal = createPrincipalResolver({
       apiBaseUrl: env.CORE_API_BASE_URL,
       gatewayToken: env.WORKSPACE_SSH_GATEWAY_TOKEN,
@@ -151,15 +145,14 @@ const listen = (
             gatewayToken: env.WORKSPACE_SSH_GATEWAY_TOKEN,
             // Kubernetes runtimes need the gateway's client mTLS material; bridge-fronted runtimes
             // its bearer token. One shared derivation with the worker and API.
-            controlTargetOptions: targetDerivationOptionsFromEnv(env),
+            controlTargetOptions: targetDerivationOptionsFromEnv(env, microvmTokens),
             lookupPrincipal,
             limits: {
               loginGraceMs: env.SSH_GATEWAY_LOGIN_GRACE_SECONDS * 1000,
               maxAuthTries: env.SSH_GATEWAY_MAX_AUTH_TRIES,
               maxStartups: env.SSH_GATEWAY_MAX_STARTUPS,
               perSourceMaxStartups: env.SSH_GATEWAY_PER_SOURCE_MAX_STARTUPS,
-              perSourceKeyLookupsPerMinute:
-                env.SSH_GATEWAY_PER_SOURCE_KEY_LOOKUPS_PER_MINUTE,
+              perSourceKeyLookupsPerMinute: env.SSH_GATEWAY_PER_SOURCE_KEY_LOOKUPS_PER_MINUTE,
             },
             keyRecheckIntervalMs: env.SSH_GATEWAY_KEY_RECHECK_SECONDS * 1000,
             captureError: errors.captureError,
@@ -179,9 +172,7 @@ const listen = (
         Effect.logInfo("SSH gateway stopping").pipe(
           Effect.andThen(
             Effect.tryPromise(() => server.stop()).pipe(
-              Effect.catch((cause) =>
-                Effect.logError("SSH gateway did not stop cleanly", cause),
-              ),
+              Effect.catch((cause) => Effect.logError("SSH gateway did not stop cleanly", cause)),
             ),
           ),
         ),
@@ -190,12 +181,11 @@ const listen = (
   });
 
 /** The gateway: settings, error capture and the SSH server, in one scope. */
-export const SshGatewayLayer: Layer.Layer<never, SshGatewayStartupError> =
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const { env, observability } = yield* settings;
-      const errors = yield* processErrors(observability);
-      yield* Effect.logInfo(`SSH gateway ${describeSetting(errors.setting)}`);
-      yield* listen(env, errors);
-    }),
-  );
+export const SshGatewayLayer: Layer.Layer<never, SshGatewayStartupError> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { env, observability } = yield* settings;
+    const errors = yield* processErrors(observability);
+    yield* Effect.logInfo(`SSH gateway ${describeSetting(errors.setting)}`);
+    yield* listen(env, errors);
+  }),
+);

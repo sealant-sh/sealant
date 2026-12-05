@@ -2,7 +2,6 @@ import { endpointHost } from "./adapter.js";
 import { AGENT_HEALTH_ROUTE } from "./agent-contract.js";
 import type { MicrovmApi } from "./api.js";
 import { safeAgentHealthEvidence } from "./docker-e2e-validation.js";
-import type { MicrovmEndpointTokens } from "./endpoint-tokens.js";
 
 export interface PreTerminationHealthEvidence {
   readonly step: "capture authenticated agent health before termination";
@@ -35,7 +34,8 @@ const recordBestEffort = async (
 /** Read only the existing authenticated agent health route immediately before VM termination. */
 export const captureAuthenticatedAgentHealthBeforeTermination = async (input: {
   readonly api: Pick<MicrovmApi, "getMicrovm">;
-  readonly tokens: Pick<MicrovmEndpointTokens, "headers">;
+  /** The VM's endpoint-token headers (`MicrovmEndpointTokens.headers`, run by the e2e). */
+  readonly tokens: { readonly headers: (microvmId: string) => Promise<Record<string, string>> };
   readonly evidence: PreTerminationHealthEvidenceSink;
   readonly microvmId: string;
   readonly controlBearerToken: string;

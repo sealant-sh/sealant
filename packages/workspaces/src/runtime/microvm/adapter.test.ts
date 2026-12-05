@@ -1,9 +1,3 @@
-/**
- * Adapter behaviour against an in-memory Lambda MicroVMs API, a recorded endpoint (fetch) and
- * a scripted control channel: support gating, the RunMicrovm request (golden), launch-material
- * delivery (headers, body, retries, adoption), readiness, stop/fence, inspect state mapping and
- * the poll-based exit watch. No network, no AWS.
- */
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -32,6 +26,7 @@ import {
   MICROVM_STOP_READ_BOUND_MS,
   MICROVM_TERMINATE_BOUND_MS,
   MicrovmRuntimeAdapter,
+  type MicrovmRuntimeAdapterOptions,
   supportForMicrovm,
 } from "./adapter.js";
 import {
@@ -51,6 +46,20 @@ import type {
 } from "./api.js";
 import { createLiveMicrovmApi, isServiceRefusal } from "./api.js";
 import { microvmRuntimeConfigFromEnv, type MicrovmRuntimeConfig } from "./config.js";
+/**
+ * Adapter behaviour against an in-memory Lambda MicroVMs API, a recorded endpoint (fetch) and
+ * a scripted control channel: support gating, the RunMicrovm request (golden), launch-material
+ * delivery (headers, body, retries, adoption), readiness, stop/fence, inspect state mapping and
+ * the poll-based exit watch. No network, no AWS.
+ */
+import { microvmEndpointTokensForConfig } from "./endpoint-tokens.js";
+
+/** The adapter over `options`, with an endpoint-token store of its own built from its config. */
+const microvmAdapter = (options: Omit<MicrovmRuntimeAdapterOptions, "tokens">) =>
+  new MicrovmRuntimeAdapter({
+    ...options,
+    tokens: Effect.runSync(microvmEndpointTokensForConfig(options.config, options.api)),
+  });
 
 const config: MicrovmRuntimeConfig = (() => {
   const parsed = microvmRuntimeConfigFromEnv({
@@ -265,7 +274,7 @@ const build = (
   runtimeConfig: MicrovmRuntimeConfig = config,
 ) =>
   promisedAdapter(
-    new MicrovmRuntimeAdapter({
+    microvmAdapter({
       config: runtimeConfig,
       api,
       fetchImpl: endpoint.fetchImpl,
@@ -1124,7 +1133,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
     const api = new FakeMicrovmApi();
     api.terminatingGets = Number.POSITIVE_INFINITY;
     const adapter = promisedAdapter(
-      new MicrovmRuntimeAdapter({
+      microvmAdapter({
         config: { ...config, terminateTimeoutMs: 20 },
         api,
         fetchImpl: fakeEndpoint([json(200, { outcome: "booting" })]).fetchImpl,
@@ -1141,7 +1150,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
   it("aborts the platform read of a stop its caller gave up, and sends no termination", async () => {
     const api = new FakeMicrovmApi();
     const reading = Deferred.makeUnsafe<AbortSignal | undefined>();
-    const adapter = new MicrovmRuntimeAdapter({
+    const adapter = microvmAdapter({
       controlChannel: testControlChannel,
       config,
       api: {
@@ -1176,7 +1185,7 @@ describe("MicrovmRuntimeAdapter.stop", () => {
       const api = new FakeMicrovmApi();
       const signals: (AbortSignal | undefined)[] = [];
       const adapter = promisedAdapter(
-        new MicrovmRuntimeAdapter({
+        microvmAdapter({
           controlChannel: testControlChannel,
           config,
           api: {
@@ -1445,7 +1454,7 @@ describe("MicrovmRuntimeAdapter.watchExits", () => {
         },
       };
       const adapter = promisedAdapter(
-        new MicrovmRuntimeAdapter({
+        microvmAdapter({
           controlChannel: testControlChannel,
           config,
           api: flaky,
@@ -1665,7 +1674,7 @@ describe("TerminateMicrovm through the live SDK client (review 10 #3)", () => {
       maxAttempts: 3,
     });
     const adapter = promisedAdapter(
-      new MicrovmRuntimeAdapter({
+      microvmAdapter({
         controlChannel: testControlChannel,
         config,
         api: createLiveMicrovmApi({ region: "eu-central-1", client }),

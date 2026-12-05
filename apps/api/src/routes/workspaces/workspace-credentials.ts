@@ -75,7 +75,7 @@ import { Duration, Effect, Option, Result, Semaphore } from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
-import { requestTargetOptions } from "../../services/control-target-options.js";
+import { requestTargetOptions } from "../../services/control-target-options/layer.js";
 import { CurrentPrincipal } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { resolveSelectedConnectedAccount } from "./connected-account-selection.js";

@@ -6,10 +6,7 @@
  * (bearer token) and MicroVM instances (bearer token + minted endpoint tokens) become
  * addressable; Docker deployments leave all of it unset.
  */
-import {
-  microvmEndpointTokensFromEnv,
-  type MicrovmEndpointTokens,
-} from "../runtime/microvm/endpoint-tokens.js";
+import type { MicrovmEndpointTokens } from "../runtime/microvm/endpoint-tokens.js";
 import type { SealantTargetDerivationOptions } from "./target.js";
 
 export interface ControlClientTlsEnvLike {
@@ -26,18 +23,19 @@ export interface ControlClientTlsEnvLike {
 
 /**
  * Derivation options for this process: websocket TLS when fully configured, the bearer token
- * when set, and MicroVM endpoint-token minting when a region is set. Pass `microvmTokens` to
- * share one token cache with a `MicrovmRuntimeAdapter` in the same process (the worker does).
+ * when set, and MicroVM endpoint tokens from `microvmTokens`, the process's one token store
+ * (`microvmEndpointTokensFromEnv`, built once; the worker shares it with its
+ * `MicrovmRuntimeAdapter`). Undefined when the process reaches no MicroVMs.
  */
 export const targetDerivationOptionsFromEnv = (
   env: ControlClientTlsEnvLike,
-  microvmTokens?: MicrovmEndpointTokens,
+  microvmTokens: MicrovmEndpointTokens | undefined,
 ): SealantTargetDerivationOptions => {
   const certPath = env.SEALANT_CONTROL_CLIENT_CERT_PATH;
   const keyPath = env.SEALANT_CONTROL_CLIENT_KEY_PATH;
   const caPath = env.SEALANT_CONTROL_CA_PATH;
   const bearerToken = env.SEALANT_CONTROL_BEARER_TOKEN;
-  const tokens = microvmTokens ?? microvmEndpointTokensFromEnv(env);
+  const tokens = microvmTokens;
   return {
     ...(certPath === undefined || keyPath === undefined || caPath === undefined
       ? {}

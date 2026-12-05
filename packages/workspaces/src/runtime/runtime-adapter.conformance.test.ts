@@ -1,21 +1,3 @@
-/**
- * Every runtime builds the blueprint's image and boots it
- * (docs/workspace-image-builders-design.md, D1 and D2).
- *
- * A blueprint's operating system and packages are part of what a project is, on every runtime.
- * This file holds each adapter id to two facts, without a daemon, a cluster or a cloud account:
- *
- *   1. the recipe its builder plans starts from the blueprint's OS family and installs its package,
- *      and
- *   2. the launch boots the image that build published, and no other.
- *
- * A blueprint's dotfiles are part of what a project is too. Each adapter id is also held to a
- * third fact:
- *
- *   3. the dotfiles archives a launch carries (staged by the stager the worker pairs with that
- *      runtime) reach the transport sealantd reads them from, whole, in order, with their managers,
- *      and the daemon is told where to find them.
- */
 import { readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -57,10 +39,29 @@ import {
   removeStagedDotfilesArchives,
   type LaunchMaterialStager,
 } from "./launch-material.js";
-import { MicrovmRuntimeAdapter } from "./microvm/adapter.js";
+import { MicrovmRuntimeAdapter, type MicrovmRuntimeAdapterOptions } from "./microvm/adapter.js";
 import { agentLaunchRequestSchema } from "./microvm/agent-contract.js";
 import type { MicrovmRunInput } from "./microvm/api.js";
 import { microvmRuntimeConfigFromEnv } from "./microvm/config.js";
+/**
+ * Every runtime builds the blueprint's image and boots it
+ * (docs/workspace-image-builders-design.md, D1 and D2).
+ *
+ * A blueprint's operating system and packages are part of what a project is, on every runtime.
+ * This file holds each adapter id to two facts, without a daemon, a cluster or a cloud account:
+ *
+ *   1. the recipe its builder plans starts from the blueprint's OS family and installs its package,
+ *      and
+ *   2. the launch boots the image that build published, and no other.
+ *
+ * A blueprint's dotfiles are part of what a project is too. Each adapter id is also held to a
+ * third fact:
+ *
+ *   3. the dotfiles archives a launch carries (staged by the stager the worker pairs with that
+ *      runtime) reach the transport sealantd reads them from, whole, in order, with their managers,
+ *      and the daemon is told where to find them.
+ */
+import { microvmEndpointTokensForConfig } from "./microvm/endpoint-tokens.js";
 import { microvmImageReference } from "./microvm/image-reference.js";
 import { collectMountIntents } from "./mount-intent.js";
 import { promisedAdapter } from "./runtime-adapter.fixture.js";
@@ -69,6 +70,13 @@ import {
   runtimeAdapterIdSchema,
   type RuntimeAdapterId,
 } from "./runtime-adapter.js";
+
+/** The adapter over `options`, with an endpoint-token store of its own built from its config. */
+const microvmAdapter = (options: Omit<MicrovmRuntimeAdapterOptions, "tokens">) =>
+  new MicrovmRuntimeAdapter({
+    ...options,
+    tokens: Effect.runSync(microvmEndpointTokensForConfig(options.config, options.api)),
+  });
 
 const PACKAGE = "ripgrep";
 
@@ -282,7 +290,7 @@ const bootedImage: Record<ConformanceFamily, () => Promise<BuiltAndBooted>> = {
     if (config === undefined) throw new Error("the MicroVM runtime is not configured");
     const runs: MicrovmRunInput[] = [];
     const adapter = promisedAdapter(
-      new MicrovmRuntimeAdapter({
+      microvmAdapter({
         controlChannel: testControlChannel,
         config,
         api: {
@@ -635,7 +643,7 @@ const carriedDotfiles: Record<ConformanceFamily, () => Promise<CarriedDotfiles>>
     };
     const pushes: unknown[] = [];
     const adapter = promisedAdapter(
-      new MicrovmRuntimeAdapter({
+      microvmAdapter({
         controlChannel: testControlChannel,
         config,
         api: {

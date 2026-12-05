@@ -28,9 +28,7 @@ const launchExitCode = (env: Record<string, string>) =>
   Effect.gen(function* () {
     const ended = yield* Effect.exit(
       Layer.launch(
-        SshGatewayLayer.pipe(
-          Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
-        ),
+        SshGatewayLayer.pipe(Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env })))),
       ).pipe(observedMain),
     );
     const codes: Array<number> = [];
@@ -96,9 +94,7 @@ const startGateway = (name: string, port: number) => {
   const exited = new Promise<{
     code: number | null;
     signal: NodeJS.Signals | null;
-  }>((resolve) =>
-    child.once("exit", (code, signal) => resolve({ code, signal })),
-  );
+  }>((resolve) => child.once("exit", (code, signal) => resolve({ code, signal })));
   return { child, exited, output };
 };
 
@@ -126,41 +122,34 @@ describe("the SSH gateway's entrypoint", () => {
       const built = yield* Effect.exit(
         Layer.build(
           SshGatewayLayer.pipe(
-            Layer.provide(
-              ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
-            ),
+            Layer.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
           ),
         ).pipe(Effect.scoped),
       );
       expect(Exit.isFailure(built)).toBe(true);
       const reason = Exit.isFailure(built) ? built.cause.reasons[0] : undefined;
-      const failure =
-        reason !== undefined && "error" in reason ? reason.error : undefined;
+      const failure = reason !== undefined && "error" in reason ? reason.error : undefined;
       expect(failure).toBeInstanceOf(SshGatewayConfigError);
       expect(yield* launchExitCode(env)).toEqual([78]);
     }),
   );
 
   for (const signal of ["SIGTERM", "SIGINT"] as const) {
-    it(
-      `stops listening and exits on ${signal}`,
-      { timeout: 30_000 },
-      async () => {
-        const port = await freePort();
-        const gateway = startGateway(signal, port);
-        try {
-          const listening = await waitFor(() => accepts(port), 20_000);
-          expect(listening, gateway.output.join("")).toBe(true);
-          gateway.child.kill(signal);
-          // `runMain` ends an interrupted program with 130, after every finalizer has run.
-          const { code } = await gateway.exited;
-          expect(code, gateway.output.join("")).toBe(130);
-          expect(await accepts(port)).toBe(false);
-          expect(gateway.output.join("")).toContain("SSH gateway stopping");
-        } finally {
-          gateway.child.kill("SIGKILL");
-        }
-      },
-    );
+    it(`stops listening and exits on ${signal}`, { timeout: 30_000 }, async () => {
+      const port = await freePort();
+      const gateway = startGateway(signal, port);
+      try {
+        const listening = await waitFor(() => accepts(port), 20_000);
+        expect(listening, gateway.output.join("")).toBe(true);
+        gateway.child.kill(signal);
+        // `runMain` ends an interrupted program with 130, after every finalizer has run.
+        const { code } = await gateway.exited;
+        expect(code, gateway.output.join("")).toBe(130);
+        expect(await accepts(port)).toBe(false);
+        expect(gateway.output.join("")).toContain("SSH gateway stopping");
+      } finally {
+        gateway.child.kill("SIGKILL");
+      }
+    });
   }
 });

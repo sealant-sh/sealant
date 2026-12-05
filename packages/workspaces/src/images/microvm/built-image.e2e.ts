@@ -48,7 +48,7 @@ import { hostDirectoryLaunchMaterialStager } from "../../runtime/launch-material
 import { MicrovmRuntimeAdapter } from "../../runtime/microvm/adapter.js";
 import { createLiveMicrovmApi } from "../../runtime/microvm/api.js";
 import { microvmRuntimeConfigFromEnv } from "../../runtime/microvm/config.js";
-import { MicrovmEndpointTokens } from "../../runtime/microvm/endpoint-tokens.js";
+import { microvmEndpointTokensForConfig } from "../../runtime/microvm/endpoint-tokens.js";
 import { parseMicrovmImageReference } from "../../runtime/microvm/image-reference.js";
 import { promisedAdapter } from "../../runtime/runtime-adapter.fixture.js";
 import { parseMicrovmLaunchInput } from "../../runtime/runtime-adapter.js";
@@ -237,13 +237,7 @@ describe.skipIf(!E2E_ENABLED)(
         let imageName: string | undefined;
         let microvmId: string | undefined;
         const microvmApi = createLiveMicrovmApi({ region: config.region });
-        const tokens = new MicrovmEndpointTokens({
-          api: microvmApi,
-          port: config.agentPort,
-          ttlMinutes: config.endpointTokenTtlMinutes,
-          refreshMarginMs: config.endpointTokenRefreshMarginMs,
-          webSocketAuth: config.endpointWebSocketAuth,
-        });
+        const tokens = Effect.runSync(microvmEndpointTokensForConfig(config, microvmApi));
         const adapter = promisedAdapter(
           new MicrovmRuntimeAdapter({
             controlChannel: testControlChannel,

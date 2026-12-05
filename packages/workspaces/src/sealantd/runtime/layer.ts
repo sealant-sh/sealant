@@ -26,16 +26,7 @@ import {
   type CommandResult,
   type EventEnvelope,
 } from "@sealant/runtime-protocol";
-import {
-  Context,
-  Effect,
-  Exit,
-  Layer,
-  Option,
-  Schema,
-  Scope,
-  Stream,
-} from "effect";
+import { Context, Effect, Exit, Layer, Option, Schema, Scope, Stream } from "effect";
 import { WebSocket, createWebSocketStream } from "ws";
 
 import { countedEvents } from "../counted-events.js";
@@ -69,10 +60,7 @@ import {
 
 /** The request as the wire's `CaptureFlushArgs`: kind, and deadline and grace when given. */
 const captureFlushArgs = (request: CaptureFlushRequest | undefined) => ({
-  kind:
-    request?.kind === "final"
-      ? WireCaptureFlushKind.FINAL
-      : WireCaptureFlushKind.SUSPEND,
+  kind: request?.kind === "final" ? WireCaptureFlushKind.FINAL : WireCaptureFlushKind.SUSPEND,
   ...(request?.deadlineMs === undefined
     ? {}
     : { deadlineMs: BigInt(Math.max(0, Math.round(request.deadlineMs))) }),
@@ -157,14 +145,12 @@ const channelError =
       : connection.lost()
         ? new TransportError({
             operation,
-            message:
-              "The control connection closed before the daemon answered.",
+            message: "The control connection closed before the daemon answered.",
             cause,
           })
         : new SealantUnexpectedError({
             operation,
-            message:
-              cause instanceof Error ? cause.message : `${operation} failed.`,
+            message: cause instanceof Error ? cause.message : `${operation} failed.`,
             cause,
           });
 
@@ -180,9 +166,7 @@ const snakeCaseOperation = (operation: string): string =>
  */
 const daemonCall =
   (connection: ControlConnection, operation: SealantOperation) =>
-  <A, R>(
-    request: Effect.Effect<A, RuntimeClientError, R>,
-  ): Effect.Effect<A, SealantError, R> =>
+  <A, R>(request: Effect.Effect<A, RuntimeClientError, R>): Effect.Effect<A, SealantError, R> =>
     Effect.withSpan(
       Effect.mapError(request, fromClientError(connection, operation)),
       `sealant.daemon.${snakeCaseOperation(operation)}`,
@@ -236,20 +220,11 @@ const openUnixSocket = (socketPath: string) =>
     });
   });
 
-const openDockerExec = (
-  target: Extract<SealantTarget, { readonly kind: "docker-exec" }>,
-) =>
+const openDockerExec = (target: Extract<SealantTarget, { readonly kind: "docker-exec" }>) =>
   Effect.callback<OpenTransport, TransportError>((resume) => {
     const child = spawn(
       "docker",
-      [
-        "exec",
-        "-i",
-        target.containerId,
-        "socat",
-        "-",
-        `UNIX-CONNECT:${target.socketPath}`,
-      ],
+      ["exec", "-i", target.containerId, "socat", "-", `UNIX-CONNECT:${target.socketPath}`],
       { stdio: ["pipe", "pipe", "pipe"] },
     );
 
@@ -314,12 +289,9 @@ export const createControlWebSocket = (
   const tls = target.tls;
   const headers = {
     ...material?.headers,
-    ...(auth === undefined
-      ? {}
-      : { authorization: `Bearer ${auth.bearerToken}` }),
+    ...(auth === undefined ? {} : { authorization: `Bearer ${auth.bearerToken}` }),
   };
-  const protocols =
-    material?.protocols === undefined ? [] : [...material.protocols];
+  const protocols = material?.protocols === undefined ? [] : [...material.protocols];
   return new WebSocket(material?.url ?? target.url, protocols, {
     ...(tls === undefined
       ? {}
@@ -327,9 +299,7 @@ export const createControlWebSocket = (
           ca: readFileSync(tls.caPath),
           cert: readFileSync(tls.certPath),
           key: readFileSync(tls.keyPath),
-          ...(tls.servername === undefined
-            ? {}
-            : { servername: tls.servername }),
+          ...(tls.servername === undefined ? {} : { servername: tls.servername }),
         }),
     ...(Object.keys(headers).length === 0 ? {} : { headers }),
     rejectUnauthorized: true,
@@ -338,9 +308,7 @@ export const createControlWebSocket = (
   });
 };
 
-const openWebSocket = (
-  target: Extract<SealantTarget, { readonly kind: "websocket" }>,
-) =>
+const openWebSocket = (target: Extract<SealantTarget, { readonly kind: "websocket" }>) =>
   Effect.gen(function* () {
     const material =
       target.prepare === undefined
@@ -460,9 +428,8 @@ const refusalSchema = Schema.Struct({
 const refusalReason = (body: string): string | undefined => {
   if (body.length > REFUSAL_BODY_LIMIT) return undefined;
   try {
-    return Option.getOrUndefined(
-      Schema.decodeUnknownOption(refusalSchema)(JSON.parse(body)),
-    )?.error;
+    return Option.getOrUndefined(Schema.decodeUnknownOption(refusalSchema)(JSON.parse(body)))
+      ?.error;
   } catch {
     return undefined;
   }
@@ -481,21 +448,21 @@ const openTarget = (target: SealantTarget) => {
 
 const controlTransport: SealantTransportService = {
   open: (target) =>
-    Effect.acquireRelease(openTarget(target), ({ close }) =>
-      Effect.sync(close),
-    ).pipe(Effect.map(({ duplex }) => duplex)),
+    Effect.acquireRelease(openTarget(target), ({ close }) => Effect.sync(close)).pipe(
+      Effect.map(({ duplex }) => duplex),
+    ),
 };
 
 /**
  * Live control transport: persisted host Unix sockets, docker-exec fallback, and sealantd's
  * secure WebSocket frontend. One layer for every runtime adapter.
  */
-export const layerControlTransport: Layer.Layer<SealantTransport> =
-  Layer.succeed(SealantTransport, controlTransport);
+export const layerControlTransport: Layer.Layer<SealantTransport> = Layer.succeed(
+  SealantTransport,
+  controlTransport,
+);
 
-const toWireSessionMode = (
-  mode: SealantSessionMode | undefined,
-): WireSessionMode =>
+const toWireSessionMode = (mode: SealantSessionMode | undefined): WireSessionMode =>
   mode === "pipe" ? WireSessionMode.PIPE : WireSessionMode.PTY;
 
 const fromWireSessionMode = (mode: WireSessionMode): SealantSessionMode =>
@@ -508,11 +475,9 @@ type CommandInit = Parameters<SealantRuntimeClient["Service"]["request"]>[0];
 
 /** Each result case a control command can answer with, and its value's type. */
 type CommandResultValues = {
-  [
-    Result in CommandResultOneof as Result["case"] extends string
-      ? Result["case"]
-      : never
-  ]: Result["value"];
+  [Result in CommandResultOneof as Result["case"] extends string
+    ? Result["case"]
+    : never]: Result["value"];
 };
 
 type CommandResultCase = keyof CommandResultValues;
@@ -551,8 +516,7 @@ const makeSession = ({
   scope,
   counted,
 }: SessionConnection): SealantSession => {
-  const call = (operation: SealantOperation) =>
-    daemonCall(connection, operation);
+  const call = (operation: SealantOperation) => daemonCall(connection, operation);
 
   /** A control command with no method of its own, and the value of the result case it answers. */
   const requestResult = <Case extends CommandResultCase>(
@@ -585,9 +549,7 @@ const makeSession = ({
   ): Effect.Effect<SealantSessionOutputWindow, SealantError> =>
     call("listSessions")(daemon.listSessions()).pipe(
       Effect.flatMap((list) => {
-        const summary = list.sessions.find(
-          (listed) => listed.sessionId === sessionId,
-        );
+        const summary = list.sessions.find((listed) => listed.sessionId === sessionId);
         if (summary === undefined) {
           return Effect.fail(
             new SealantControlError({
@@ -603,12 +565,8 @@ const makeSession = ({
           ...(summary.state === WireSessionState.EXITED
             ? {
                 exit: {
-                  ...(summary.exitCode === undefined
-                    ? {}
-                    : { exitCode: summary.exitCode }),
-                  ...(summary.signal === undefined
-                    ? {}
-                    : { signal: summary.signal }),
+                  ...(summary.exitCode === undefined ? {} : { exitCode: summary.exitCode }),
+                  ...(summary.signal === undefined ? {} : { signal: summary.signal }),
                 },
               }
             : {}),
@@ -624,14 +582,10 @@ const makeSession = ({
   const followSessionOutput = (
     sessionId: string,
     fromSequence: bigint,
-  ): Stream.Stream<
-    SealantSessionOutput,
-    SealantError | SealantSessionOutputCut
-  > =>
+  ): Stream.Stream<SealantSessionOutput, SealantError | SealantSessionOutputCut> =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const cut = (reason: string) =>
-          new SealantSessionOutputCut({ sessionId, reason });
+        const cut = (reason: string) => new SealantSessionOutputCut({ sessionId, reason });
         const { result, channel } = yield* call("attachSession")(
           daemon.attachSession(sessionId, { fromSequence }),
         );
@@ -645,20 +599,13 @@ const makeSession = ({
           Effect.suspend(() => {
             const close = channel.closeCause;
             if (close?.kind !== "remote") {
-              return Effect.fail(
-                cut("the attach channel closed before the session ended"),
-              );
+              return Effect.fail(cut("the attach channel closed before the session ended"));
             }
-            if (close.end.error !== undefined)
-              return Effect.fail(cut(close.end.error));
+            if (close.end.error !== undefined) return Effect.fail(cut(close.end.error));
             return Effect.succeed<SealantSessionOutput>({
               kind: "exited",
-              ...(close.end.exitCode === undefined
-                ? {}
-                : { exitCode: close.end.exitCode }),
-              ...(close.end.signal === undefined
-                ? {}
-                : { signal: close.end.signal }),
+              ...(close.end.exitCode === undefined ? {} : { exitCode: close.end.exitCode }),
+              ...(close.end.signal === undefined ? {} : { signal: close.end.signal }),
             });
           }),
         );
@@ -682,31 +629,22 @@ const makeSession = ({
         daemon.exec({
           executable: options.executable,
           ...(options.args === undefined ? {} : { args: [...options.args] }),
-          ...(options.executionId === undefined
-            ? {}
-            : { executionId: options.executionId }),
-          ...(options.sessionId === undefined
-            ? {}
-            : { sessionId: options.sessionId }),
+          ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
+          ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
           ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-          ...(options.timeoutMillis === undefined
-            ? {}
-            : { timeoutMillis: options.timeoutMillis }),
-          ...(options.background === undefined
-            ? {}
-            : { background: options.background }),
+          ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
+          ...(options.background === undefined ? {} : { background: options.background }),
           ...(options.user === undefined ? {} : { user: options.user }),
         }),
       ),
 
-    writeStdin: (processId, data) =>
-      call("writeStdin")(daemon.writeStdin(processId, data)),
+    writeStdin: (processId, data) => call("writeStdin")(daemon.writeStdin(processId, data)),
 
     closeStdin: (processId) =>
-      call("closeStdin")(
-        daemon.request({ case: "closeStdin", value: { processId } }),
-      ).pipe(Effect.asVoid),
+      call("closeStdin")(daemon.request({ case: "closeStdin", value: { processId } })).pipe(
+        Effect.asVoid,
+      ),
 
     signalProcess: (processId, signal) =>
       call("signalProcess")(daemon.signalProcess(processId, signal)),
@@ -717,9 +655,7 @@ const makeSession = ({
     openSession: (options) =>
       call("openSession")(
         daemon.openSession({
-          ...(options.executionId === undefined
-            ? {}
-            : { executionId: options.executionId }),
+          ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
           ...(options.shell === undefined ? {} : { shell: options.shell }),
           ...(options.args === undefined ? {} : { args: [...options.args] }),
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
@@ -738,8 +674,7 @@ const makeSession = ({
         })),
       ),
 
-    closeSession: (sessionId) =>
-      call("closeSession")(daemon.closeSession(sessionId)),
+    closeSession: (sessionId) => call("closeSession")(daemon.closeSession(sessionId)),
 
     resizePty: (sessionId, cols, rows) =>
       call("resizePty")(daemon.resizePty(sessionId, cols, rows)),
@@ -753,9 +688,7 @@ const makeSession = ({
           cols: s.cols,
           rows: s.rows,
           mode: fromWireSessionMode(s.mode),
-          ...(s.executionId === undefined
-            ? {}
-            : { executionId: s.executionId }),
+          ...(s.executionId === undefined ? {} : { executionId: s.executionId }),
         })),
       ),
     ),
@@ -774,48 +707,39 @@ const makeSession = ({
         daemon.execAttached({
           executable: options.executable,
           ...(options.args === undefined ? {} : { args: [...options.args] }),
-          ...(options.executionId === undefined
-            ? {}
-            : { executionId: options.executionId }),
-          ...(options.sessionId === undefined
-            ? {}
-            : { sessionId: options.sessionId }),
+          ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
+          ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
-          ...(options.timeoutMillis === undefined
-            ? {}
-            : { timeoutMillis: options.timeoutMillis }),
+          ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
         }),
       ).pipe(
         Scope.provide(scope),
-        Effect.map(({ result, channel }): SealantAttachedProcess => ({
-          processId: result.processId,
-          output: Stream.fromAsyncIterable(
-            channel,
-            channelError(connection, "execAttached"),
-          ),
-          exit: Effect.promise(() => channel.closed).pipe(
-            Effect.flatMap((closed) =>
-              closed.kind === "remote"
-                ? Effect.succeed({
-                    exitCode: closed.end.exitCode,
-                    signal: closed.end.signal,
-                    error: closed.end.error,
-                  })
-                : Effect.fail(
-                    channelError(
-                      connection,
-                      "execAttached",
-                    )(
-                      closed.kind === "error"
-                        ? closed.error
-                        : new Error(
-                            "The attached process's channel was closed here.",
-                          ),
+        Effect.map(
+          ({ result, channel }): SealantAttachedProcess => ({
+            processId: result.processId,
+            output: Stream.fromAsyncIterable(channel, channelError(connection, "execAttached")),
+            exit: Effect.promise(() => channel.closed).pipe(
+              Effect.flatMap((closed) =>
+                closed.kind === "remote"
+                  ? Effect.succeed({
+                      exitCode: closed.end.exitCode,
+                      signal: closed.end.signal,
+                      error: closed.end.error,
+                    })
+                  : Effect.fail(
+                      channelError(
+                        connection,
+                        "execAttached",
+                      )(
+                        closed.kind === "error"
+                          ? closed.error
+                          : new Error("The attached process's channel was closed here."),
+                      ),
                     ),
-                  ),
+              ),
             ),
-          ),
-        })),
+          }),
+        ),
       ),
 
     // A forward lives in a scope of its own inside the connection's: the connection closing ends
@@ -831,9 +755,7 @@ const makeSession = ({
           }),
         ).pipe(
           Scope.provide(forwardScope),
-          Effect.onError((cause) =>
-            Scope.close(forwardScope, Exit.failCause(cause)),
-          ),
+          Effect.onError((cause) => Scope.close(forwardScope, Exit.failCause(cause))),
         );
         forwards.set(result.channelId, forwardScope);
         return { channelId: result.channelId, channel };
@@ -848,8 +770,7 @@ const makeSession = ({
         return Scope.close(forwardScope, Exit.void);
       }),
 
-    bindMount: (mountPath, subpath) =>
-      call("bindMount")(daemon.bindMount(mountPath, subpath)),
+    bindMount: (mountPath, subpath) => call("bindMount")(daemon.bindMount(mountPath, subpath)),
 
     captureFlush: (flush) =>
       requestResult(
@@ -859,18 +780,14 @@ const makeSession = ({
       ).pipe(Effect.map(captureFlushReportFromWire)),
 
     captureStatus: () =>
-      requestResult(
-        "captureStatus",
-        { case: "captureStatus", value: {} },
-        "captureStatus",
-      ).pipe(Effect.map(captureFlushReportFromWire)),
+      requestResult("captureStatus", { case: "captureStatus", value: {} }, "captureStatus").pipe(
+        Effect.map(captureFlushReportFromWire),
+      ),
 
     captureReplan: () =>
-      requestResult(
-        "captureReplan",
-        { case: "captureReplan", value: {} },
-        "captureReplanned",
-      ).pipe(Effect.map(captureReplanReportFromWire)),
+      requestResult("captureReplan", { case: "captureReplan", value: {} }, "captureReplanned").pipe(
+        Effect.map(captureReplanReportFromWire),
+      ),
 
     dotfilesApply: (args) =>
       requestResult(
@@ -899,12 +816,8 @@ const makeSession = ({
                       : { bootstrapCommand: args.repository.bootstrapCommand }),
                   },
                 }),
-            ...(args.archiveDir === undefined
-              ? {}
-              : { archiveDir: args.archiveDir }),
-            ...(args.executionId === undefined
-              ? {}
-              : { executionId: args.executionId }),
+            ...(args.archiveDir === undefined ? {} : { archiveDir: args.archiveDir }),
+            ...(args.executionId === undefined ? {} : { executionId: args.executionId }),
           },
         },
         "dotfilesApplied",
@@ -932,20 +845,13 @@ const makeSession = ({
     // iterator that counts what it yielded, so the session reads the client's events through
     // `countedEvents`. `Stream.fromAsyncIterable` pulls one event per `next()` (the iterator is the
     // backpressure boundary). Iterator exhaustion (after the client closes) is normal completion.
-    events: Stream.fromAsyncIterable(
-      counted.events,
-      channelError(connection, "events"),
-    ),
+    events: Stream.fromAsyncIterable(counted.events, channelError(connection, "events")),
 
-    replaySpooledEvents: call("replaySpooledEvents")(
-      events.replaySpooledEvents(),
-    ),
+    replaySpooledEvents: call("replaySpooledEvents")(events.replaySpooledEvents()),
 
     claimSpooledEvents: (options) =>
       call("claimSpooledEvents")(
-        events.claimSpooledEvents(
-          options?.liveAck === true ? { liveAck: true } : undefined,
-        ),
+        events.claimSpooledEvents(options?.liveAck === true ? { liveAck: true } : undefined),
       ),
 
     ackSpooledEvents: call("ackSpooledEvents")(events.ackSpooledEvents()),
@@ -969,25 +875,17 @@ const refuseUnboundForward = <
   opened: Opened,
   ownerSessionId: string | undefined,
 ) =>
-  ownerSessionId === undefined ||
-  opened.result.boundSessionId === ownerSessionId
+  ownerSessionId === undefined || opened.result.boundSessionId === ownerSessionId
     ? Effect.succeed(opened)
     : Effect.sync(() => opened.channel.destroy()).pipe(
-        Effect.andThen(
-          Effect.fail(new SealantForwardBindingUnsupported({ ownerSessionId })),
-        ),
+        Effect.andThen(Effect.fail(new SealantForwardBindingUnsupported({ ownerSessionId }))),
       );
 
-const makeSealantRuntime = (
-  transport: SealantTransportService,
-): SealantRuntimeService => ({
+const makeSealantRuntime = (transport: SealantTransportService): SealantRuntimeService => ({
   connect: (target, options) =>
     Effect.withSpan(
       Effect.gen(function* () {
-        yield* Effect.annotateCurrentSpan(
-          "sealant.daemon.transport",
-          target.kind,
-        );
+        yield* Effect.annotateCurrentSpan("sealant.daemon.transport", target.kind);
         const duplex = yield* transport.open(target);
         const connection = watchConnection(duplex);
 
@@ -1030,8 +928,7 @@ const makeSealantRuntime = (
         // the transport it owns, which the scope does.
         Effect.withSpan(
           Effect.tryPromise({
-            try: () =>
-              openForwardConnection(duplex, { ...options, protocol: "tcp" }),
+            try: () => openForwardConnection(duplex, { ...options, protocol: "tcp" }),
             catch: channelError(connection, "openForward"),
           }),
           "sealant.daemon.open_forward",
@@ -1040,11 +937,7 @@ const makeSealantRuntime = (
             attributes: { "sealantd.method": "openForward" },
             captureStackTrace: false,
           },
-        ).pipe(
-          Effect.flatMap((opened) =>
-            refuseUnboundForward(opened, ownerSessionId),
-          ),
-        ),
+        ).pipe(Effect.flatMap((opened) => refuseUnboundForward(opened, ownerSessionId))),
         (opened) => Effect.sync(() => opened.channel.destroy()),
         { interruptible: true },
       );
@@ -1060,18 +953,18 @@ const makeSealantRuntime = (
  * Live `SealantRuntime` layer. Requires a `SealantTransport` in context (e.g.
  * `layerControlTransport`); the transport is resolved once here, so tests can bring their own.
  */
-export const make: Effect.Effect<
-  SealantRuntime["Service"],
-  never,
-  SealantTransport
-> = Effect.gen(function* () {
-  const transport = yield* SealantTransport;
+export const make: Effect.Effect<SealantRuntime["Service"], never, SealantTransport> = Effect.gen(
+  function* () {
+    const transport = yield* SealantTransport;
 
-  return makeSealantRuntime(transport);
-});
+    return makeSealantRuntime(transport);
+  },
+);
 
-export const layerNoDeps: Layer.Layer<SealantRuntime, never, SealantTransport> =
-  Layer.effect(SealantRuntime, make);
+export const layerNoDeps: Layer.Layer<SealantRuntime, never, SealantTransport> = Layer.effect(
+  SealantRuntime,
+  make,
+);
 
 /** The runtime service wired to the live control transport, which stays hidden behind it. */
 export const layer: Layer.Layer<SealantRuntime> = layerNoDeps.pipe(

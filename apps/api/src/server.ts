@@ -103,6 +103,7 @@ import type {
   WorkspaceBuildJobPublisherService,
   WorkspaceLifecyclePublisherService,
 } from "./services/control-plane-capabilities/service.js";
+import * as ControlTargetOptionsLayer from "./services/control-target-options/layer.js";
 import * as ExecutorAnswersLayer from "./services/executor-answers/layer.js";
 import type { ExecutorAnswers } from "./services/executor-answers/service.js";
 import * as ResourceRuntimeHostLayer from "./services/resource-runtime/layer.js";
@@ -136,14 +137,18 @@ const parseAllowedOrigins = (value: string): Set<string> => {
  * This layer is allocated once at process startup and shared across requests.
  * It is not recreated per request.
  */
-const pgClientLayer = PgClient.layerConfig({ url: Config.Redacted("DATABASE_URL") });
+const pgClientLayer = PgClient.layerConfig({
+  url: Config.Redacted("DATABASE_URL"),
+});
 const databaseClientLayer = SealantDBLayer.layer.pipe(Layer.provide(pgClientLayer));
 
 /**
  * pg-boss, in the same database: the API only publishes. It starts on the first publish and is
  * stopped with the server, so a shutdown no longer leaves its pool open.
  */
-const jobQueueLayer = JobQueueLayer.layerConfig({ databaseUrl: Config.Redacted("DATABASE_URL") });
+const jobQueueLayer = JobQueueLayer.layerConfig({
+  databaseUrl: Config.Redacted("DATABASE_URL"),
+});
 
 /**
  * Control-plane events (`GET /v1/events`): one LISTEN for the whole process, holding one pooled
@@ -355,6 +360,8 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     BoatKeyClientsLayer,
     // What executors said yes to, kept a while: one set per process.
     ExecutorAnswersLayer.layer,
+    // How requests reach a daemon, with the process's one MicroVM endpoint-token store.
+    ControlTargetOptionsLayer.layer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

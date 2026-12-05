@@ -9,30 +9,14 @@
  * work is Promise code (the SSH gateway's ssh2 server) makes its {@link ProcessErrors} once, in the
  * layer that launches it, and hands its capture to its boundaries.
  */
-import {
-  Duration,
-  Effect,
-  ErrorReporter,
-  Layer,
-  Option,
-  References,
-  Tracer,
-} from "effect";
+import { Duration, Effect, ErrorReporter, Layer, Option, References, Tracer } from "effect";
 import { FetchHttpClient } from "effect/http";
-import {
-  OtlpLogger,
-  OtlpSerialization,
-  OtlpTracer,
-} from "effect/observability";
+import { OtlpLogger, OtlpSerialization, OtlpTracer } from "effect/observability";
 
 import type { ObservabilityConfig, ObservabilitySetting } from "./config.js";
 import { CredentialRedactionLayer } from "./redaction.js";
 import { sentryShapedTracer } from "./sentry-span.js";
-import {
-  type CaptureContext,
-  makeSentryErrors,
-  type SentryErrors,
-} from "./sentry.js";
+import { type CaptureContext, makeSentryErrors, type SentryErrors } from "./sentry.js";
 
 /** How long shutdown waits for the last spans, logs and errors to leave. */
 export const SHUTDOWN_FLUSH = Duration.seconds(2);
@@ -40,10 +24,7 @@ const EXPORT_INTERVAL = Duration.seconds(5);
 const MAX_BATCH = 512;
 
 /** Span attributes that identify a person rather than the request, never exported. */
-const DROPPED_ATTRIBUTES: ReadonlySet<string> = new Set([
-  "client.address",
-  "user_agent.original",
-]);
+const DROPPED_ATTRIBUTES: ReadonlySet<string> = new Set(["client.address", "user_agent.original"]);
 
 /** A name the telemetry contract shapes: `<product>.<area>.<operation>`, lower snake case. */
 const NAMED_WORK = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\.[a-z0-9_.]+$/;
@@ -76,9 +57,7 @@ export const samplingTracer = (
         ...options,
         sampled:
           options.sampled &&
-          (!root ||
-            (mayStartTrace(options.name, options.kind) &&
-              (rate >= 1 || random() < rate))),
+          (!root || (mayStartTrace(options.name, options.kind) && (rate >= 1 || random() < rate))),
       });
       const attribute = span.attribute.bind(span);
       span.attribute = (key, value) => {
@@ -94,17 +73,12 @@ const resourceOf = (config: ObservabilityConfig) => ({
   attributes: {
     "deployment.environment.name": config.environment,
     "sentry.environment": config.environment,
-    ...(config.release === undefined
-      ? {}
-      : { "sentry.release": config.release }),
+    ...(config.release === undefined ? {} : { "sentry.release": config.release }),
   },
 });
 
 /** The exporters for `config` and the Sentry client, before redaction. */
-const exportersLayer = (
-  config: ObservabilityConfig,
-  sentry: SentryErrors,
-): Layer.Layer<never> => {
+const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Layer.Layer<never> => {
   const shared = {
     resource: resourceOf(config),
     headers: config.otlp.headers,
@@ -120,10 +94,7 @@ const exportersLayer = (
       mergeWithExisting: true,
       excludeLogSpans: true,
     }),
-  ).pipe(
-    Layer.provide(OtlpSerialization.layerJson),
-    Layer.provide(FetchHttpClient.layer),
-  );
+  ).pipe(Layer.provide(OtlpSerialization.layerJson), Layer.provide(FetchHttpClient.layer));
 
   const sampling = Layer.effect(
     Tracer.Tracer,
@@ -173,9 +144,7 @@ export const ObservedLayer: (
   sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined,
 ) =>
   setting.kind === "on" && sentry !== undefined
-    ? CredentialRedactionLayer.pipe(
-        Layer.provide(exportersLayer(setting.config, sentry)),
-      )
+    ? CredentialRedactionLayer.pipe(Layer.provide(exportersLayer(setting.config, sentry)))
     : Layer.mergeAll(CredentialRedactionLayer, TracingOffLayer);
 
 /** One sentence for the process's startup log saying where its telemetry goes. */
@@ -196,16 +165,15 @@ export const describeSetting = (setting: ObservabilitySetting): string => {
  * stops every exporter. A build that fails leaves telemetry off, and says so: a process whose
  * telemetry is off should not look healthy.
  */
-export const ProcessObservedLayer: (
-  setting: ObservabilitySetting,
-) => Layer.Layer<never> = (setting) =>
+export const ProcessObservedLayer: (setting: ObservabilitySetting) => Layer.Layer<never> = (
+  setting,
+) =>
   Layer.unwrap(Effect.sync(() => ObservedLayer(setting))).pipe(
     Layer.catchCause((cause) =>
       Layer.unwrap(
-        Effect.logWarning(
-          "Telemetry could not start; this process runs with it off.",
-          cause,
-        ).pipe(Effect.as(TracingOffLayer)),
+        Effect.logWarning("Telemetry could not start; this process runs with it off.", cause).pipe(
+          Effect.as(TracingOffLayer),
+        ),
       ),
     ),
   );
@@ -224,11 +192,8 @@ export interface ProcessErrors {
 }
 
 /** `setting`'s error capture for a process whose work is Promise code. Make it once per process. */
-export const makeProcessErrors = (
-  setting: ObservabilitySetting,
-): ProcessErrors => {
-  const sentry =
-    setting.kind === "on" ? makeSentryErrors(setting.config) : undefined;
+export const makeProcessErrors = (setting: ObservabilitySetting): ProcessErrors => {
+  const sentry = setting.kind === "on" ? makeSentryErrors(setting.config) : undefined;
   return {
     setting,
     captureError: sentry?.captureError ?? (() => undefined),

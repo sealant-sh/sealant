@@ -52,7 +52,7 @@ import {
 } from "@sealant/workspaces";
 import { Clock, Effect, identity, Stream } from "effect";
 
-import { requestTargetOptions } from "../../services/control-target-options.js";
+import { requestTargetOptions } from "../../services/control-target-options/layer.js";
 import { ServiceAuth } from "../../services/service-auth/service.js";
 import { internalErrors } from "../internal-error.js";
 import {

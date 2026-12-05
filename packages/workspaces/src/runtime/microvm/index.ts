@@ -31,9 +31,12 @@ export {
   type MicrovmRuntimeEnvLike,
 } from "./config.js";
 export {
-  MicrovmEndpointTokens,
+  makeMicrovmEndpointTokens,
+  type MicrovmEndpointTokens,
+  microvmEndpointTokensForConfig,
   microvmEndpointTokensFromEnv,
   type MicrovmEndpointTokensOptions,
+  MicrovmTokenMintError,
 } from "./endpoint-tokens.js";
 export {
   AGENT_CONTRACT_VERSION,
