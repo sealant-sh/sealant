@@ -102,131 +102,124 @@ export const WorkspaceCredentialHomeLockTimeoutMs: Config.Config<number> = Confi
   "SEALANT_CREDENTIAL_HOME_LOCK_TIMEOUT_MS",
 ).pipe(Config.withDefault(20_000));
 
-const make: Effect.Effect<
-  WorkspaceCredentialHomeRepoService,
-  Config.ConfigError,
-  SealantDB
-> = Effect.gen(function* () {
-      const db = yield* SealantDB;
-      const lockTimeoutMs = yield* WorkspaceCredentialHomeLockTimeoutMs;
+const make: Effect.Effect<WorkspaceCredentialHomeRepoService, Config.ConfigError, SealantDB> =
+  Effect.gen(function* () {
+    const db = yield* SealantDB;
+    const lockTimeoutMs = yield* WorkspaceCredentialHomeLockTimeoutMs;
 
-      function withLockedHome<A, E, R>(
-        input: { readonly runId: string; readonly home: string },
-        use: (
-          held: WorkspaceCredentialHome | undefined,
-          nextFence: Effect.Effect<string, WorkspaceCredentialHomeRepoError>,
-        ) => Effect.Effect<
-          { readonly result: A; readonly outcome: WorkspaceCredentialHomeOutcome },
-          E,
-          R
-        >,
-      ): Effect.Effect<
-        A,
-        E | WorkspaceCredentialHomeRepoError | WorkspaceCredentialHomeBusyError,
+    function withLockedHome<A, E, R>(
+      input: { readonly runId: string; readonly home: string },
+      use: (
+        held: WorkspaceCredentialHome | undefined,
+        nextFence: Effect.Effect<string, WorkspaceCredentialHomeRepoError>,
+      ) => Effect.Effect<
+        { readonly result: A; readonly outcome: WorkspaceCredentialHomeOutcome },
+        E,
         R
-      > {
-        const lockKey = `${input.runId} ${input.home}`;
-        return Effect.scoped(
-          Effect.gen(function* () {
-            const connection = yield* db.$client.reserve;
-            const execute = (statement: string, params: readonly unknown[] = []) =>
-              withRepoError("withLockedHome", connection.execute(statement, params, undefined));
-            // The connection goes back to the pool without the wait, even when the lock timed out.
-            yield* Effect.addFinalizer(() => execute("set lock_timeout = 0").pipe(Effect.orDie));
-            yield* Effect.acquireRelease(
-              execute(
-                `set lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`,
-              ).pipe(
-                Effect.andThen(
-                  execute("select pg_advisory_lock(hashtextextended($1, 0))", [lockKey]),
-                ),
+      >,
+    ): Effect.Effect<
+      A,
+      E | WorkspaceCredentialHomeRepoError | WorkspaceCredentialHomeBusyError,
+      R
+    > {
+      const lockKey = `${input.runId} ${input.home}`;
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const connection = yield* db.$client.reserve;
+          const execute = (statement: string, params: readonly unknown[] = []) =>
+            withRepoError("withLockedHome", connection.execute(statement, params, undefined));
+          // The connection goes back to the pool without the wait, even when the lock timed out.
+          yield* Effect.addFinalizer(() => execute("set lock_timeout = 0").pipe(Effect.orDie));
+          yield* Effect.acquireRelease(
+            execute(`set lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`).pipe(
+              Effect.andThen(
+                execute("select pg_advisory_lock(hashtextextended($1, 0))", [lockKey]),
               ),
-              () =>
-                execute("select pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).pipe(
-                  Effect.orDie,
-                ),
+            ),
+            () =>
+              execute("select pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).pipe(
+                Effect.orDie,
+              ),
+          );
+          return yield* Effect.gen(function* () {
+            const [held] = yield* withRepoError(
+              "withLockedHome",
+              db.select().from(workspaceCredentialHomes).where(homeKey(input)),
             );
-            return yield* Effect.gen(function* () {
-              const [held] = yield* withRepoError(
+            const nextFence = withRepoError(
+              "nextFence",
+              db.execute<{ readonly fence: string }>(
+                sql`select nextval(${"workspace_credential_home_fences"}::regclass)::text as fence`,
+                "objects",
+              ),
+            ).pipe(
+              Effect.flatMap(([row]) =>
+                row === undefined
+                  ? Effect.fail(toRepoError("nextFence", new Error("No fencing token was issued.")))
+                  : Effect.succeed(row.fence),
+              ),
+            );
+            const { result, outcome } = yield* use(held, nextFence);
+            if (outcome.kind === "release") {
+              yield* withRepoError(
                 "withLockedHome",
-                db.select().from(workspaceCredentialHomes).where(homeKey(input)),
+                db.delete(workspaceCredentialHomes).where(homeKey(input)),
               );
-              const nextFence = withRepoError(
-                "nextFence",
-                db.execute<{ readonly fence: string }>(
-                  sql`select nextval(${"workspace_credential_home_fences"}::regclass)::text as fence`,
-                  "objects",
-                ),
-              ).pipe(
-                Effect.flatMap(([row]) =>
-                  row === undefined
-                    ? Effect.fail(
-                        toRepoError("nextFence", new Error("No fencing token was issued.")),
-                      )
-                    : Effect.succeed(row.fence),
-                ),
-              );
-              const { result, outcome } = yield* use(held, nextFence);
-              if (outcome.kind === "release") {
-                yield* withRepoError(
-                  "withLockedHome",
-                  db.delete(workspaceCredentialHomes).where(homeKey(input)),
-                );
-              } else if (outcome.kind === "hold") {
-                yield* withRepoError(
-                  "withLockedHome",
-                  db
-                    .insert(workspaceCredentialHomes)
-                    .values({
-                      runId: input.runId,
-                      home: input.home,
+            } else if (outcome.kind === "hold") {
+              yield* withRepoError(
+                "withLockedHome",
+                db
+                  .insert(workspaceCredentialHomes)
+                  .values({
+                    runId: input.runId,
+                    home: input.home,
+                    onBehalfOfUserId: outcome.onBehalfOfUserId,
+                    generation: outcome.generation,
+                  })
+                  .onConflictDoUpdate({
+                    target: [workspaceCredentialHomes.runId, workspaceCredentialHomes.home],
+                    set: {
                       onBehalfOfUserId: outcome.onBehalfOfUserId,
                       generation: outcome.generation,
-                    })
-                    .onConflictDoUpdate({
-                      target: [workspaceCredentialHomes.runId, workspaceCredentialHomes.home],
-                      set: {
-                        onBehalfOfUserId: outcome.onBehalfOfUserId,
-                        generation: outcome.generation,
-                        releasing: false,
-                        updatedAt: new Date(),
-                      },
-                    }),
-                );
-              }
-              return result;
-              // An idle reserved connection has depth -1: queries run on it directly, and each
-              // transaction opened on it begins and commits on its own.
-            }).pipe(Effect.provideService(db.$client.transactionService, [connection, -1]));
-          }),
-        ).pipe(
-          Effect.mapError((error) =>
-            (error instanceof SqlError || error instanceof WorkspaceCredentialHomeRepoError) &&
-            isLockTimeout(error)
-              ? new WorkspaceCredentialHomeBusyError({
-                  message: "Another write into the home held it past the wait; try again.",
-                })
-              : error instanceof SqlError
-                ? toRepoError("withLockedHome", error)
-                : error,
-          ),
-        );
-      }
+                      releasing: false,
+                      updatedAt: new Date(),
+                    },
+                  }),
+              );
+            }
+            return result;
+            // An idle reserved connection has depth -1: queries run on it directly, and each
+            // transaction opened on it begins and commits on its own.
+          }).pipe(Effect.provideService(db.$client.transactionService, [connection, -1]));
+        }),
+      ).pipe(
+        Effect.mapError((error) =>
+          (error instanceof SqlError || error instanceof WorkspaceCredentialHomeRepoError) &&
+          isLockTimeout(error)
+            ? new WorkspaceCredentialHomeBusyError({
+                message: "Another write into the home held it past the wait; try again.",
+              })
+            : error instanceof SqlError
+              ? toRepoError("withLockedHome", error)
+              : error,
+        ),
+      );
+    }
 
-      return {
-        withLockedHome,
+    return {
+      withLockedHome,
 
-        listByRunId: (runId) =>
-          withRepoError(
-            "listByRunId",
-            db
-              .select()
-              .from(workspaceCredentialHomes)
-              .where(eq(workspaceCredentialHomes.runId, runId))
-              .orderBy(workspaceCredentialHomes.createdAt, workspaceCredentialHomes.home),
-          ),
-      } satisfies WorkspaceCredentialHomeRepoService;
-    });
+      listByRunId: (runId) =>
+        withRepoError(
+          "listByRunId",
+          db
+            .select()
+            .from(workspaceCredentialHomes)
+            .where(eq(workspaceCredentialHomes.runId, runId))
+            .orderBy(workspaceCredentialHomes.createdAt, workspaceCredentialHomes.home),
+        ),
+    } satisfies WorkspaceCredentialHomeRepoService;
+  });
 
 export const WorkspaceCredentialHomeRepoLive: Layer.Layer<
   WorkspaceCredentialHomeRepo,

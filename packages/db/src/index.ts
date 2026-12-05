@@ -592,8 +592,6 @@ export {
 } from "./repositories/native-publications.js";
 
 export {
-  BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatAccountStoreError,
   boatAccountBuilderOwner,
   boatAccountDeploymentId,
@@ -606,11 +604,35 @@ export {
   type BoatWalletOwner,
   type BoatWalletResolution,
   type BoatAccountRemovalRequest,
-  type BoatAccountRepoService,
   type BoatAccountSealedKey,
   type BoatLaunchReportRecord,
   type BoatKeyReportRecord,
-} from "./repositories/boat-accounts.js";
+} from "./repositories/boat-accounts/shared.js";
+export {
+  BoatAccountRepo,
+  type BoatAccountRepoService,
+} from "./repositories/boat-accounts/account/service.js";
+export * as BoatAccountRepoLayer from "./repositories/boat-accounts/account/layer.js";
+export {
+  BoatAccountRemovalRepo,
+  type BoatAccountRemovalRepoService,
+} from "./repositories/boat-accounts/removal/service.js";
+export * as BoatAccountRemovalRepoLayer from "./repositories/boat-accounts/removal/layer.js";
+export {
+  BoatWalletRepo,
+  type BoatWalletRepoService,
+} from "./repositories/boat-accounts/wallet/service.js";
+export * as BoatWalletRepoLayer from "./repositories/boat-accounts/wallet/layer.js";
+export {
+  BoatObjectWalletRepo,
+  type BoatObjectWalletRepoService,
+} from "./repositories/boat-accounts/object-wallet/service.js";
+export * as BoatObjectWalletRepoLayer from "./repositories/boat-accounts/object-wallet/layer.js";
+export {
+  BoatInstallRepo,
+  type BoatInstallRepoService,
+} from "./repositories/boat-accounts/install/service.js";
+export * as BoatInstallRepoLayer from "./repositories/boat-accounts/install/layer.js";
 export {
   BoatRunRepo,
   BoatRunRepoLive,

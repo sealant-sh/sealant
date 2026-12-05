@@ -3,7 +3,6 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { CredentialCipher, type CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   type DB,
@@ -11,6 +10,15 @@ import {
   SealantDB,
   user,
   workspaceAttempts,
+  BoatAccountRepoLayer,
+  BoatInstallRepoLayer,
+  BoatInstallRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
 } from "@sealant/db";
 import { corruptBoatRun, seedBoatRun } from "@sealant/db/testing/boat-runs";
 import { supersedeNativePublication } from "@sealant/db/testing/native-publications";
@@ -65,12 +73,32 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
   });
 
   const layer = () =>
-    Layer.merge(BoatAccountRepoLive, BoatKeyProofRepoLive).pipe(
+    Layer.merge(
+      Layer.mergeAll(
+        BoatAccountRepoLayer.layer,
+        BoatAccountRemovalRepoLayer.layer,
+        BoatWalletRepoLayer.layer,
+        BoatObjectWalletRepoLayer.layer,
+        BoatInstallRepoLayer.layer,
+      ),
+      BoatKeyProofRepoLive,
+    ).pipe(
       Layer.provideMerge(Layer.succeed(SealantDB, db)),
       Layer.provideMerge(Layer.succeed(CredentialCipher, cipher)),
     );
   const run = <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | BoatAccountRepo
+      | BoatAccountRemovalRepo
+      | BoatWalletRepo
+      | BoatObjectWalletRepo
+      | BoatInstallRepo
+      | BoatKeyProofRepo
+      | CredentialCipher
+      | SealantDB
+    >,
     configured = true,
   ) =>
     Effect.runPromise(
@@ -88,14 +116,25 @@ describe.skipIf(DATABASE_URL === undefined)("Boat accounts API (Postgres)", () =
       ),
     );
   const refusal = <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatKeyProofRepo | CredentialCipher | SealantDB>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | BoatAccountRepo
+      | BoatAccountRemovalRepo
+      | BoatWalletRepo
+      | BoatObjectWalletRepo
+      | BoatInstallRepo
+      | BoatKeyProofRepo
+      | CredentialCipher
+      | SealantDB
+    >,
     configured = true,
   ) => run(Effect.flip(effect), configured);
 
   /** A worker of this install launches Boat, in the install's own account and with the gateway. */
   const workerLaunches = () =>
     run(
-      Effect.flatMap(BoatAccountRepo, (repo) =>
+      Effect.flatMap(BoatInstallRepo, (repo) =>
         repo.reportLaunch({
           worker: "worker-boat-accounts-test",
           launches: true,

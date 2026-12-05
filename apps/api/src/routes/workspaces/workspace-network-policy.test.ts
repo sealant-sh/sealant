@@ -52,6 +52,10 @@ import {
   type WorkspaceEgressRevocation,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -886,7 +890,13 @@ describe("createWorkspace · network policy and brokered secrets", () => {
   const createLayer = (egress: MemoryEgress, state: CreateState) =>
     Layer.mergeAll(
       Layer.mock(ConnectedAccountRepo, {}),
-      Layer.mock(BoatAccountRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(BoatAccountRepo, {}),
+        Layer.mock(BoatAccountRemovalRepo, {}),
+        Layer.mock(BoatWalletRepo, {}),
+        Layer.mock(BoatObjectWalletRepo, {}),
+        Layer.mock(BoatInstallRepo, {}),
+      ),
       Layer.mock(GitHubInstallationRepo, {}),
       Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
       Layer.mock(GitHubSourceIntegrationService, {

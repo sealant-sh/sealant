@@ -1,7 +1,7 @@
 import { CredentialCipher } from "@sealant/credentials";
 import {
-  type BoatAccountRepo,
-  BoatAccountRepoLive,
+  type BoatInstallRepo,
+  BoatInstallRepoLayer,
   BoatRunRepo,
   BoatRunRepoLive,
   SealantDB,
@@ -64,100 +64,98 @@ const make: Effect.Effect<
   | SealantDB
   | CredentialCipher
   | BoatRunRepo
-  | BoatAccountRepo
+  | BoatInstallRepo
   | BoatRunControlSettings
   | Scope.Scope
 > = Effect.gen(function* () {
-      const options = yield* BoatRunControlSettings;
-      const db = yield* SealantDB;
-      const cipher = yield* CredentialCipher;
-      const runs = yield* BoatRunRepo;
-      // Each account's subgraph is built from the services this layer was given, never from a
-      // second copy of them.
-      const context = yield* Effect.context<SealantDB | CredentialCipher>();
-      const fallback = options.defaultAccount;
-      // A store that cannot say the install's name fails the process's build, as it always has.
-      const fallbackDeployment =
-        fallback === undefined
-          ? undefined
-          : (yield* readBoatInstallNames({
-              deploymentId: fallback.deploymentId,
-              withBuilder: false,
-            }).pipe(Effect.orDie)).deploymentId;
-      const defaultAccount =
-        fallback === undefined || fallbackDeployment === undefined
-          ? undefined
-          : {
-              api: installBoatApi({
-                db,
-                credential: fallback.credential,
-                deploymentId: fallbackDeployment,
-                ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
-              }),
-              deploymentId: fallbackDeployment,
-            };
-      const directory = new BoatAccountDirectory({
-        db,
-        cipher,
-        ...(defaultAccount === undefined ? {} : { defaultAccount }),
-        ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
-      });
-
-      /** One account's control, built in the scope the map gives its entry. */
-      const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
-        const provider = yield* runtimeCall("reading the Boat account", () =>
-          directory.provider(accountId),
-        );
-        if (provider === undefined) return undefined;
-        const built = yield* Layer.build(
-          boatControlMaterialLayer.pipe(
-            Layer.provide(
-              Layer.succeed(BoatAllocationProvider, {
-                deploymentId: provider.deploymentId,
-                ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
-                api: provider.api,
-              }),
-            ),
-          ),
-        ).pipe(Effect.provideContext(context));
-        return Context.get(built, BoatControlMaterial);
-      });
-      const controls = yield* RcMap.make({
-        lookup: buildControl,
-        idleTimeToLive: ACCOUNT_IDLE_TTL,
-      });
-
-      /**
-       * The account's control, held for the caller's scope. An account with no control (unknown,
-       * or a store that failed) is dropped from the map at once, so the next call asks again.
-       */
-      const controlOf = (accountId: BoatAccountId) =>
-        RcMap.get(controls, accountId).pipe(
-          Effect.tap((control) =>
-            control === undefined ? RcMap.invalidate(controls, accountId) : Effect.void,
-          ),
-          Effect.onError(() => RcMap.invalidate(controls, accountId)),
-        );
-
-      return boatAccountControl((runId) =>
-        runs
-          .get(runId)
-          .pipe(
-            Effect.flatMap((run) =>
-              run === undefined ? Effect.undefined : controlOf(run.accountId),
-            ),
-          ),
-      );
+  const options = yield* BoatRunControlSettings;
+  const db = yield* SealantDB;
+  const cipher = yield* CredentialCipher;
+  const runs = yield* BoatRunRepo;
+  // Each account's subgraph is built from the services this layer was given, never from a
+  // second copy of them.
+  const context = yield* Effect.context<SealantDB | CredentialCipher>();
+  const fallback = options.defaultAccount;
+  // A store that cannot say the install's name fails the process's build, as it always has.
+  const fallbackDeployment =
+    fallback === undefined
+      ? undefined
+      : (yield* readBoatInstallNames({
+          deploymentId: fallback.deploymentId,
+          withBuilder: false,
+        }).pipe(Effect.orDie)).deploymentId;
+  const defaultAccount =
+    fallback === undefined || fallbackDeployment === undefined
+      ? undefined
+      : {
+          api: installBoatApi({
+            db,
+            credential: fallback.credential,
+            deploymentId: fallbackDeployment,
+            ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
+          }),
+          deploymentId: fallbackDeployment,
+        };
+  const directory = new BoatAccountDirectory({
+    db,
+    cipher,
+    ...(defaultAccount === undefined ? {} : { defaultAccount }),
+    ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
   });
+
+  /** One account's control, built in the scope the map gives its entry. */
+  const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
+    const provider = yield* runtimeCall("reading the Boat account", () =>
+      directory.provider(accountId),
+    );
+    if (provider === undefined) return undefined;
+    const built = yield* Layer.build(
+      boatControlMaterialLayer.pipe(
+        Layer.provide(
+          Layer.succeed(BoatAllocationProvider, {
+            deploymentId: provider.deploymentId,
+            ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
+            api: provider.api,
+          }),
+        ),
+      ),
+    ).pipe(Effect.provideContext(context));
+    return Context.get(built, BoatControlMaterial);
+  });
+  const controls = yield* RcMap.make({
+    lookup: buildControl,
+    idleTimeToLive: ACCOUNT_IDLE_TTL,
+  });
+
+  /**
+   * The account's control, held for the caller's scope. An account with no control (unknown,
+   * or a store that failed) is dropped from the map at once, so the next call asks again.
+   */
+  const controlOf = (accountId: BoatAccountId) =>
+    RcMap.get(controls, accountId).pipe(
+      Effect.tap((control) =>
+        control === undefined ? RcMap.invalidate(controls, accountId) : Effect.void,
+      ),
+      Effect.onError(() => RcMap.invalidate(controls, accountId)),
+    );
+
+  return boatAccountControl((runId) =>
+    runs
+      .get(runId)
+      .pipe(
+        Effect.flatMap((run) => (run === undefined ? Effect.undefined : controlOf(run.accountId))),
+      ),
+  );
+});
 
 export const layerNoDeps: Layer.Layer<
   BoatRunControl,
   never,
-  SealantDB | CredentialCipher | BoatRunRepo | BoatAccountRepo | BoatRunControlSettings
+  SealantDB | CredentialCipher | BoatRunRepo | BoatInstallRepo | BoatRunControlSettings
 > = Layer.effect(BoatRunControl, make);
 
 export const layer: Layer.Layer<
   BoatRunControl,
   never,
   SealantDB | CredentialCipher | BoatRunControlSettings
-> = layerNoDeps.pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatAccountRepoLive)));
+> = layerNoDeps.pipe(Layer.provide(Layer.mergeAll(BoatRunRepoLive, BoatInstallRepoLayer.layer)));

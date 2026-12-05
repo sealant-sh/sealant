@@ -46,8 +46,8 @@ import type {
   InferenceStartInput,
 } from "./claude-engine.js";
 import { InferenceEngine, InferenceEngineError } from "./claude-engine.js";
-import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
 import { CodexInferenceEngine, type CodexInferenceStartInput } from "./codex-engine.js";
+import { claudeEngineFor, codexEngineFor } from "./engines.fixture.js";
 import type { Exchange } from "./exchange.js";
 import { startFakeAnthropic, type FakeAnthropic } from "./fake-anthropic.fixture.js";
 import { startFakeOpenAi } from "./fake-openai.fixture.js";

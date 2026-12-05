@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 
 import type { CredentialCipherService } from "@sealant/credentials";
-import { BoatAccountRepo, BoatAccountRepoLive, makeSealantDBs, SealantDB } from "@sealant/db";
+import { BoatAccountRepo, makeSealantDBs, SealantDB, BoatAccountRepoLayer } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -56,7 +56,9 @@ describe.skipIf(databaseUrl === undefined)("a stored account's organization", ()
               keyKind: "personal",
             }),
           ).pipe(
-            Effect.provide(BoatAccountRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+            Effect.provide(
+              BoatAccountRepoLayer.layer.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+            ),
           ),
         );
         const directory = new BoatAccountDirectory({

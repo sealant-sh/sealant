@@ -1,7 +1,11 @@
 import { Layer } from "effect";
 
 import { AccessTokenRepoLive } from "./repositories/access-tokens.js";
-import { BoatAccountRepoLive } from "./repositories/boat-accounts.js";
+import * as BoatAccountRepoLayer from "./repositories/boat-accounts/account/layer.js";
+import * as BoatInstallRepoLayer from "./repositories/boat-accounts/install/layer.js";
+import * as BoatObjectWalletRepoLayer from "./repositories/boat-accounts/object-wallet/layer.js";
+import * as BoatAccountRemovalRepoLayer from "./repositories/boat-accounts/removal/layer.js";
+import * as BoatWalletRepoLayer from "./repositories/boat-accounts/wallet/layer.js";
 import { BoatKeyProofRepoLive } from "./repositories/boat-key-proofs.js";
 import { BoatRunRepoLive } from "./repositories/boat-runs.js";
 import { ConnectedAccountRepoLive } from "./repositories/connected-accounts.js";
@@ -70,7 +74,11 @@ export const ControlPlaneDataAccessLive = Layer.mergeAll(
   ProfileRepoLive,
   SshKeyRepoLive,
   UserRepoLive,
-  BoatAccountRepoLive,
+  BoatAccountRepoLayer.layer,
+  BoatAccountRemovalRepoLayer.layer,
+  BoatWalletRepoLayer.layer,
+  BoatObjectWalletRepoLayer.layer,
+  BoatInstallRepoLayer.layer,
   BoatKeyProofRepoLive,
   BoatRunRepoLive,
   ResourceDomainRepoLive,

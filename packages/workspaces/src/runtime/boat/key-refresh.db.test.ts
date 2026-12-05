@@ -9,10 +9,18 @@ import { randomUUID } from "node:crypto";
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   type DB,
   makeSealantDBs,
   SealantDB,
+  BoatAccountRepoLayer,
+  BoatInstallRepoLayer,
+  BoatInstallRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
 } from "@sealant/db";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { Effect, Layer } from "effect";
@@ -61,10 +69,29 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
       });
       await Promise.all([account.start(), install.start()]);
       const db: DB = await databases.open(url);
-      const repo = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
+      const repo = <A, E>(
+        effect: Effect.Effect<
+          A,
+          E,
+          | BoatAccountRepo
+          | BoatAccountRemovalRepo
+          | BoatWalletRepo
+          | BoatObjectWalletRepo
+          | BoatInstallRepo
+          | BoatInstallRepo
+        >,
+      ) =>
         Effect.runPromise(
           effect.pipe(
-            Effect.provide(BoatAccountRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)))),
+            Effect.provide(
+              Layer.mergeAll(
+                BoatAccountRepoLayer.layer,
+                BoatAccountRemovalRepoLayer.layer,
+                BoatWalletRepoLayer.layer,
+                BoatObjectWalletRepoLayer.layer,
+                BoatInstallRepoLayer.layer,
+              ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+            ),
           ),
         );
       try {
@@ -96,7 +123,7 @@ describe.skipIf(databaseUrl === undefined)("the scheduled refresh of Boat key re
             }),
           now: () => clock,
         };
-        const reports = () => repo(Effect.flatMap(BoatAccountRepo, (store) => store.reports()));
+        const reports = () => repo(Effect.flatMap(BoatInstallRepo, (store) => store.reports()));
 
         // No report yet: both keys are checked, and the install's own names its organization.
         expect(await refreshBoatKeyReports(options)).toEqual([

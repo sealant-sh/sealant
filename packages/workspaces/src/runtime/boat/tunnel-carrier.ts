@@ -206,46 +206,45 @@ const startCarrier = <E>(
 /** The live carrier: one per run in this process, closed with the layer. */
 const make: Effect.Effect<BoatTunnelCarrier["Service"], Config.ConfigError, Scope.Scope> =
   Effect.gen(function* () {
-      const timings = yield* BoatTunnelCarrierConfig;
-      // The carriers' socket callbacks log on the context the layer was built in.
-      const context = yield* Effect.context<never>();
-      const resolved = {
-        ...timings,
-        log: (message: string) => {
-          Effect.runForkWith(context)(Effect.logInfo(message));
-        },
-      };
-      const carriers = new Map<string, Carrier>();
-      yield* Effect.addFinalizer(() =>
-        Effect.sync(() => {
-          // A stopped carrier deletes itself; a Map tolerates that while it is iterated.
-          for (const carrier of carriers.values()) carrier.stop();
-          carriers.clear();
-        }),
-      );
-      // A map lookup each, made on every pass over every run: no span of their own.
-      const ensure = <E>(input: BoatTunnelCarrierInput<E>) =>
-        Effect.sync(() => {
-          const existing = carriers.get(input.runId);
-          if (
-            existing !== undefined &&
-            existing.gateway.host === input.gateway.host &&
-            existing.gateway.port === input.gateway.port
-          )
-            return;
-          // The run's gateway moved (a new port): the old carrier must not relay to it any more.
-          existing?.stop();
-          const carrier = startCarrier(input, resolved, () => {
-            if (carriers.get(input.runId) === carrier) carriers.delete(input.runId);
-          });
-          carriers.set(input.runId, carrier);
+    const timings = yield* BoatTunnelCarrierConfig;
+    // The carriers' socket callbacks log on the context the layer was built in.
+    const context = yield* Effect.context<never>();
+    const resolved = {
+      ...timings,
+      log: (message: string) => {
+        Effect.runForkWith(context)(Effect.logInfo(message));
+      },
+    };
+    const carriers = new Map<string, Carrier>();
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        // A stopped carrier deletes itself; a Map tolerates that while it is iterated.
+        for (const carrier of carriers.values()) carrier.stop();
+        carriers.clear();
+      }),
+    );
+    // A map lookup each, made on every pass over every run: no span of their own.
+    const ensure = <E>(input: BoatTunnelCarrierInput<E>) =>
+      Effect.sync(() => {
+        const existing = carriers.get(input.runId);
+        if (
+          existing !== undefined &&
+          existing.gateway.host === input.gateway.host &&
+          existing.gateway.port === input.gateway.port
+        )
+          return;
+        // The run's gateway moved (a new port): the old carrier must not relay to it any more.
+        existing?.stop();
+        const carrier = startCarrier(input, resolved, () => {
+          if (carriers.get(input.runId) === carrier) carriers.delete(input.runId);
         });
-      const release = (runId: string) => Effect.sync(() => carriers.get(runId)?.stop());
-      const attached = (runId: string) =>
-        Effect.sync(() => carriers.get(runId)?.attached() ?? false);
-      const settled = (runId: string) =>
-        Effect.promise(() => carriers.get(runId)?.settled ?? Promise.resolve());
-      return BoatTunnelCarrier.of({ ensure, release, attached, settled });
+        carriers.set(input.runId, carrier);
+      });
+    const release = (runId: string) => Effect.sync(() => carriers.get(runId)?.stop());
+    const attached = (runId: string) => Effect.sync(() => carriers.get(runId)?.attached() ?? false);
+    const settled = (runId: string) =>
+      Effect.promise(() => carriers.get(runId)?.settled ?? Promise.resolve());
+    return BoatTunnelCarrier.of({ ensure, release, attached, settled });
   });
 
 export const layer: Layer.Layer<BoatTunnelCarrier, Config.ConfigError> = Layer.effect(

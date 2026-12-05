@@ -7,7 +7,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
@@ -22,6 +21,15 @@ import {
   workspaceAttempts,
   type BoatObjectRef,
   type DB,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
 } from "@sealant/db";
 import {
   boatRunSeedRows,
@@ -59,6 +67,20 @@ import { describe, expect, it } from "vitest";
 
 import { assembleBoatFor } from "./boat-assembly.fixture.js";
 import type { BoatAssembly, BoatSnapshotBuilderFactory } from "./boat-assembly.js";
+
+/** The repositories the tests read and write directly. */
+type TestRepos =
+  | BoatAccountRepo
+  | BoatAccountRemovalRepo
+  | BoatWalletRepo
+  | BoatObjectWalletRepo
+  | BoatInstallRepo
+  | BoatAccountRemovalRepo
+  | BoatWalletRepo
+  | BoatObjectWalletRepo
+  | BoatInstallRepo
+  | BoatRunRepo
+  | NativePublicationRepo;
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -234,9 +256,7 @@ interface Context {
   readonly builders: MadeBuilder[];
   readonly state: string;
   readonly boat: BoatAssembly;
-  readonly repo: <A, E>(
-    effect: Effect.Effect<A, E, BoatAccountRepo | BoatRunRepo | NativePublicationRepo>,
-  ) => Promise<A>;
+  readonly repo: <A, E>(effect: Effect.Effect<A, E, TestRepos>) => Promise<A>;
   readonly clientFor: BoatClientFactory;
   /** Assembles another worker's Boat on the same database, with these settings beside the cipher. */
   readonly assemble: (env: Record<string, string>) => Promise<BoatAssembly>;
@@ -294,13 +314,19 @@ const withAccounts = async (
           ? { ok: false, error: new BoatApiError("credential", 401, "unauthorized") }
           : HttpBoatApi.create({ credential, baseUrl, timeoutMs: 5_000 });
       };
-      const repo = <A, E>(
-        effect: Effect.Effect<A, E, BoatAccountRepo | BoatRunRepo | NativePublicationRepo>,
-      ) =>
+      const repo = <A, E>(effect: Effect.Effect<A, E, TestRepos>) =>
         Effect.runPromise(
           effect.pipe(
             Effect.provide(
-              Layer.mergeAll(BoatAccountRepoLive, BoatRunRepoLive, NativePublicationRepoLive),
+              Layer.mergeAll(
+                BoatAccountRepoLayer.layer,
+                BoatAccountRemovalRepoLayer.layer,
+                BoatWalletRepoLayer.layer,
+                BoatObjectWalletRepoLayer.layer,
+                BoatInstallRepoLayer.layer,
+                BoatRunRepoLive,
+                NativePublicationRepoLive,
+              ),
             ),
             Effect.provideService(SealantDB, db),
           ),
@@ -653,7 +679,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         });
         const request = () =>
           c.repo(
-            Effect.flatMap(BoatAccountRepo, (accounts) => accounts.requestRemoval(c.accounts.a)),
+            Effect.flatMap(BoatAccountRemovalRepo, (accounts) =>
+              accounts.requestRemoval(c.accounts.a),
+            ),
           );
         expect(await request()).toEqual({ kind: "in-use", liveRuns: 1, buildsInFlight: 0 });
         // Its run ends: Boat no longer has its VM, and the shared stop records it stopped.
@@ -780,7 +808,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         // The API reads what the worker wrote, and gives the worker's answer.
         await c.boat.reportLaunch("worker-stored-only");
         const reports = await c.repo(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatInstallRepo, (repo) =>
             repo.launchReports(BOAT_LAUNCH_REPORT_FRESH_MS),
           ),
         );
@@ -802,7 +830,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         );
         const stale = boatLaunchSupportOf(
           await c.repo(
-            Effect.flatMap(BoatAccountRepo, (repo) =>
+            Effect.flatMap(BoatInstallRepo, (repo) =>
               repo.launchReports(BOAT_LAUNCH_REPORT_FRESH_MS),
             ),
           ),
@@ -817,7 +845,7 @@ describe.skipIf(DATABASE_URL === undefined)(
       withAccounts(async (c) => {
         // The explicit settings were adopted by the install's row when the worker started.
         const stored = await c.repo(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatInstallRepo, (repo) =>
             Effect.all([repo.installDeployment(undefined), repo.installBuilderOwner(undefined)]),
           ),
         );
@@ -864,7 +892,7 @@ describe.skipIf(DATABASE_URL === undefined)(
           expect(c.builders[1]?.owner).toBe(owner);
           // The API's control connections read the same row.
           const names = await c.repo(
-            Effect.flatMap(BoatAccountRepo, (repo) => repo.installDeployment(undefined)),
+            Effect.flatMap(BoatInstallRepo, (repo) => repo.installDeployment(undefined)),
           );
           expect(names).toBe(deployment);
           // No stored account can carry it.
@@ -1129,13 +1157,19 @@ describe.skipIf(DATABASE_URL === undefined)(
             Layer.buildWithScope(makeSealantDBLayer(url), scope),
           );
           const db = Context.get(built, SealantDB);
-          const repo = <A, E>(
-            effect: Effect.Effect<A, E, BoatAccountRepo | BoatRunRepo | NativePublicationRepo>,
-          ) =>
+          const repo = <A, E>(effect: Effect.Effect<A, E, TestRepos>) =>
             Effect.runPromise(
               effect.pipe(
                 Effect.provide(
-                  Layer.mergeAll(BoatAccountRepoLive, BoatRunRepoLive, NativePublicationRepoLive),
+                  Layer.mergeAll(
+                    BoatAccountRepoLayer.layer,
+                    BoatAccountRemovalRepoLayer.layer,
+                    BoatWalletRepoLayer.layer,
+                    BoatObjectWalletRepoLayer.layer,
+                    BoatInstallRepoLayer.layer,
+                    BoatRunRepoLive,
+                    NativePublicationRepoLive,
+                  ),
                 ),
                 Effect.provideService(SealantDB, db),
               ),
@@ -1249,7 +1283,7 @@ describe.skipIf(DATABASE_URL === undefined)(
             },
             change: async (id, from, to) => {
               const changed = await repo(
-                Effect.flatMap(BoatAccountRepo, (accounts) =>
+                Effect.flatMap(BoatWalletRepo, (accounts) =>
                   accounts.changeOrganization(
                     { accountId: id },
                     { organization: to, expected: from },
@@ -1259,12 +1293,12 @@ describe.skipIf(DATABASE_URL === undefined)(
               return changed.kind;
             },
             installWallet: () =>
-              repo(Effect.flatMap(BoatAccountRepo, (accounts) => accounts.installWallet())),
+              repo(Effect.flatMap(BoatWalletRepo, (accounts) => accounts.installWallet())),
             report: async () => {
               const reporter = `worker-${randomUUID()}`;
               await assembled.reportLaunch(reporter);
               const reports = await repo(
-                Effect.flatMap(BoatAccountRepo, (accounts) => accounts.launchReports(60_000)),
+                Effect.flatMap(BoatInstallRepo, (accounts) => accounts.launchReports(60_000)),
               );
               return reports.find((each) => each.worker === reporter);
             },
@@ -1376,13 +1410,15 @@ describe.skipIf(DATABASE_URL === undefined)(
             runOf: (runId) => repo(Effect.flatMap(BoatRunRepo, (runs) => runs.get(runId))),
             objectOf: (accountId, ref) =>
               repo(
-                Effect.flatMap(BoatAccountRepo, (accounts) =>
+                Effect.flatMap(BoatObjectWalletRepo, (accounts) =>
                   accounts.objectWallet({ accountId }, ref),
                 ),
               ),
             unreachable: (accountId) =>
               repo(
-                Effect.flatMap(BoatAccountRepo, (accounts) => accounts.unreachable({ accountId })),
+                Effect.flatMap(BoatObjectWalletRepo, (accounts) =>
+                  accounts.unreachable({ accountId }),
+                ),
               ),
             mark: () => ({
               sent: fake.events.filter((event) => event.kind === "api").length,
@@ -1772,9 +1808,20 @@ describe.skipIf(DATABASE_URL === undefined)(
           const deploymentId = install?.deploymentId ?? "";
           const unreachable = () =>
             Effect.runPromise(
-              Effect.flatMap(BoatAccountRepo, (repo) =>
+              Effect.flatMap(BoatObjectWalletRepo, (repo) =>
                 repo.unreachable({ install: { deploymentId } }),
-              ).pipe(Effect.provide(BoatAccountRepoLive), Effect.provideService(SealantDB, c.db)),
+              ).pipe(
+                Effect.provide(
+                  Layer.mergeAll(
+                    BoatAccountRepoLayer.layer,
+                    BoatAccountRemovalRepoLayer.layer,
+                    BoatWalletRepoLayer.layer,
+                    BoatObjectWalletRepoLayer.layer,
+                    BoatInstallRepoLayer.layer,
+                  ),
+                ),
+                Effect.provideService(SealantDB, c.db),
+              ),
             );
           // What the box showed: eight reported unreachable, six in no state anything acts on.
           expect((await unreachable()).savedImages).toHaveLength(8);

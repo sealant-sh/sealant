@@ -1,7 +1,6 @@
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   BoatAccountRepo,
-  BoatAccountRepoLive,
   SealantDB,
   createBoatWalletOf,
   type BoatAccountRecord,
@@ -10,9 +9,16 @@ import {
   type BoatObjectWallet,
   type BoatWalletOwner,
   type DB,
+  BoatAccountRepoLayer,
+  BoatAccountRemovalRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
 } from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
-import { Effect, Option } from "effect";
+import { Effect, Layer, Option } from "effect";
 
 import { HttpBoatApi, type BoatApi, type BoatDiscovery } from "./api.js";
 import {
@@ -454,10 +460,23 @@ export class BoatAccountDirectory {
     this.#options = options;
   }
 
-  #run<A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>): Promise<A> {
+  #run<A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      BoatAccountRepo | BoatAccountRemovalRepo | BoatWalletRepo | BoatObjectWalletRepo
+    >,
+  ): Promise<A> {
     return runObservedPromise(
       effect.pipe(
-        Effect.provide(BoatAccountRepoLive),
+        Effect.provide(
+          Layer.mergeAll(
+            BoatAccountRepoLayer.layer,
+            BoatAccountRemovalRepoLayer.layer,
+            BoatWalletRepoLayer.layer,
+            BoatObjectWalletRepoLayer.layer,
+          ),
+        ),
         Effect.provideService(SealantDB, this.#options.db),
       ),
     );
@@ -489,7 +508,7 @@ export class BoatAccountDirectory {
 
   /** The accounts whose removal was asked and is not finished. */
   listRemoving(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.listRemoving()));
+    return this.#run(Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.listRemoving()));
   }
 
   /**
@@ -498,7 +517,7 @@ export class BoatAccountDirectory {
    */
   async finishRemoval(accountId: string): Promise<"removed" | "held"> {
     const outcome = await this.#run(
-      Effect.flatMap(BoatAccountRepo, (repo) => repo.finishRemoval(accountId)),
+      Effect.flatMap(BoatAccountRemovalRepo, (repo) => repo.finishRemoval(accountId)),
     );
     if (outcome === "removed") {
       this.#providers.delete(accountId);
@@ -529,7 +548,7 @@ export class BoatAccountDirectory {
 
   /** Accounts the worker resolves: no pin and a personal or unobserved key, or unknown objects. */
   listUnresolved(): Promise<readonly BoatAccountRecord[]> {
-    return this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.listUnresolved()));
+    return this.#run(Effect.flatMap(BoatWalletRepo, (repo) => repo.listUnresolved()));
   }
 
   /** Forgets the account's client: its pin changed, and the next call opens one that names it. */
@@ -580,10 +599,12 @@ export class BoatAccountDirectory {
           : createBoatWalletOf(account.organization, account.keyKind);
       },
       objectOf: (ref) =>
-        this.#run(Effect.flatMap(BoatAccountRepo, (repo) => repo.objectWallet(owner, ref))),
+        this.#run(Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.objectWallet(owner, ref))),
       record: (ref, found) =>
         this.#run(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.recordObjectWallet(owner, ref, found)),
+          Effect.flatMap(BoatObjectWalletRepo, (repo) =>
+            repo.recordObjectWallet(owner, ref, found),
+          ),
         ),
     };
   }
@@ -667,10 +688,23 @@ export const installBuildApi = (
 const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjectRouter => {
   const apis = new Map<string, BoatApi>();
   const owner: BoatWalletOwner = { install: { deploymentId: options.deploymentId } };
-  const repo = <A, E>(effect: Effect.Effect<A, E, BoatAccountRepo>) =>
+  const repo = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      BoatAccountRepo | BoatAccountRemovalRepo | BoatWalletRepo | BoatObjectWalletRepo
+    >,
+  ) =>
     runObservedPromise(
       effect.pipe(
-        Effect.provide(BoatAccountRepoLive),
+        Effect.provide(
+          Layer.mergeAll(
+            BoatAccountRepoLayer.layer,
+            BoatAccountRemovalRepoLayer.layer,
+            BoatWalletRepoLayer.layer,
+            BoatObjectWalletRepoLayer.layer,
+          ),
+        ),
         Effect.provideService(SealantDB, options.db),
       ),
     );
@@ -686,13 +720,15 @@ const installRouter = (options: Parameters<typeof installBoatApi>[0]): BoatObjec
       return Promise.resolve(api);
     },
     createWallet: async () => {
-      const stored = await repo(Effect.flatMap(BoatAccountRepo, (each) => each.installWallet()));
+      const stored = await repo(Effect.flatMap(BoatWalletRepo, (each) => each.installWallet()));
       return createBoatWalletOf(stored?.organization ?? null, stored?.keyKind ?? null);
     },
     objectOf: (ref) =>
-      repo(Effect.flatMap(BoatAccountRepo, (each) => each.objectWallet(owner, ref))),
+      repo(Effect.flatMap(BoatObjectWalletRepo, (each) => each.objectWallet(owner, ref))),
     record: (ref, found) =>
-      repo(Effect.flatMap(BoatAccountRepo, (each) => each.recordObjectWallet(owner, ref, found))),
+      repo(
+        Effect.flatMap(BoatObjectWalletRepo, (each) => each.recordObjectWallet(owner, ref, found)),
+      ),
   };
 };
 

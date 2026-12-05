@@ -39,6 +39,10 @@ import {
   type PersonBinding,
   type WorkspaceEgressPolicy,
   type WorkspaceEgressRevocation,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -297,7 +301,19 @@ const makeLayer = (store: Store) => {
   return Layer.mergeAll(
     Layer.mock(ConnectedAccountRepo, {}),
     // No spec here names a Boat account.
-    Layer.mock(BoatAccountRepo, {}),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.mock(BoatAccountRepo, {}),
+        Layer.mock(BoatAccountRemovalRepo, {}),
+        Layer.mock(BoatWalletRepo, {}),
+        Layer.mock(BoatObjectWalletRepo, {}),
+        Layer.mock(BoatInstallRepo, {}),
+      ),
+      Layer.mock(BoatAccountRemovalRepo, {}),
+      Layer.mock(BoatWalletRepo, {}),
+      Layer.mock(BoatObjectWalletRepo, {}),
+      Layer.mock(BoatInstallRepo, {}),
+    ),
     Layer.mock(GitHubInstallationRepo, {}),
     Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
     Layer.mock(GitHubSourceIntegrationService, {

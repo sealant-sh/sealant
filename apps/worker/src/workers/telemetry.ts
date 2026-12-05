@@ -48,7 +48,6 @@ const IngesterLayer = TelemetryIngesterLive.pipe(
   ),
 );
 
-
 /**
  * Interactive runs settled in the background (`settle-interactive-runs.ts`): a run whose session
  * ended or whose workspace stopped settles without waiting for a client to read it.

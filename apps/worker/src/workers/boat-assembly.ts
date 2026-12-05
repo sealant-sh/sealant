@@ -3,8 +3,6 @@ import { join } from "node:path";
 
 import { CredentialCipher } from "@sealant/credentials";
 import {
-  BoatAccountRepo,
-  BoatAccountRepoLive,
   BoatKeyProofRepo,
   BoatKeyProofRepoLive,
   BoatRunRepo,
@@ -20,6 +18,13 @@ import {
   type BoatWalletResolution,
   type ResourceInstanceRepo,
   type ResourceWorkspaceLink,
+  BoatAccountRepoLayer,
+  BoatWalletRepoLayer,
+  BoatObjectWalletRepoLayer,
+  BoatInstallRepoLayer,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
+  BoatInstallRepo,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -282,7 +287,10 @@ export class BoatAssemblyError extends Schema.TaggedError<BoatAssemblyError>()(
  * over the worker's pool. Each account's Boat owners bring their own.
  */
 const AssemblyRepos = Layer.mergeAll(
-  BoatAccountRepoLive,
+  BoatAccountRepoLayer.layer,
+  BoatWalletRepoLayer.layer,
+  BoatObjectWalletRepoLayer.layer,
+  BoatInstallRepoLayer.layer,
   BoatKeyProofRepoLive,
   BoatRunRepoLive,
   NativePublicationRepoLive,
@@ -697,7 +705,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
   const createWallet = async (accountId: BoatAccountId): Promise<BoatCreateWallet> => {
     if (accountId === null) {
       const stored = await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
+        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
       );
       return createBoatWalletOf(stored?.organization ?? null, stored?.keyKind ?? null);
     }
@@ -1125,7 +1133,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         // Builds not finished in a wallet the account no longer names (a change of wallet, or of
         // the install's setting, then a restart mid-build): each reconciled under its own wallet.
         const builds = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.buildsElsewhere(owner)),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.buildsElsewhere(owner)),
         );
         if (builds.length > 0) {
           const stack = await stackOf(accountId);
@@ -1137,7 +1145,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
             })().catch(() => undefined);
         }
         const elsewhere = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) => repo.imagesElsewhere(owner)),
+          Effect.flatMap(BoatWalletRepo, (repo) => repo.imagesElsewhere(owner)),
         );
         if (elsewhere.length === 0) return undefined;
         const stack = await stackOf(accountId);
@@ -1266,9 +1274,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
       })),
     ];
     const resolve = (owner: BoatWalletOwner, resolution: BoatWalletResolution) =>
-      runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.resolveWallets(owner, resolution)),
-      );
+      runAssembly(Effect.flatMap(BoatWalletRepo, (repo) => repo.resolveWallets(owner, resolution)));
     const nothing = { runs: [], images: [], proofs: [] } as const;
     for (const target of targets) {
       const outcome = await (async () => {
@@ -1282,7 +1288,9 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
           current = { kind: "known", wallet: target.desired };
         }
         const unknownObjects = () =>
-          runAssembly(Effect.flatMap(BoatAccountRepo, (repo) => repo.unknownObjects(target.owner)));
+          runAssembly(
+            Effect.flatMap(BoatObjectWalletRepo, (repo) => repo.unknownObjects(target.owner)),
+          );
         let unknown = await unknownObjects();
         if (
           current.kind === "known" &&
@@ -1464,11 +1472,11 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
     const desired = envAccount?.organization;
     if (desired !== undefined && fallback !== undefined) {
       const applied = await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) => repo.installWallet()),
+        Effect.flatMap(BoatWalletRepo, (repo) => repo.installWallet()),
       );
       if (applied?.organization != null && applied.organization !== desired) {
         const changed = await runAssembly(
-          Effect.flatMap(BoatAccountRepo, (repo) =>
+          Effect.flatMap(BoatWalletRepo, (repo) =>
             repo.changeOrganization(
               { install: { deploymentId: fallback.deploymentId } },
               { organization: desired, expected: applied.organization },
@@ -1709,7 +1717,7 @@ export const makeBoatAssembly = Effect.fnUntraced(function* (input: BoatAssembly
         launchReport.defaultAccount &&
         (await createWallet(null).catch(() => ({ kind: "unresolved" }) as const)).kind === "known";
       await runAssembly(
-        Effect.flatMap(BoatAccountRepo, (repo) =>
+        Effect.flatMap(BoatInstallRepo, (repo) =>
           repo.reportLaunch({
             worker,
             ...launchReport,
@@ -1759,10 +1767,7 @@ export class BoatWorker extends Context.Service<BoatWorker, Option.Option<BoatAs
  * (one carrier per run in this process; it opens nothing until a run with a tunnel asks), over the
  * worker's pool. Released after everything above them.
  */
-const BoatInfrastructure = Layer.mergeAll(
-  AssemblyRepos,
-  BoatTunnelCarrierLayer.layer,
-);
+const BoatInfrastructure = Layer.mergeAll(AssemblyRepos, BoatTunnelCarrierLayer.layer);
 
 /**
  * What a worker's Boat is built from: its settings and resource host in production
@@ -1787,18 +1792,15 @@ export const layerNoDeps: Layer.Layer<
   Effect.gen(function* () {
     const input = yield* BoatAssemblyInputs;
     const settings = yield* makeBoatAccounts(input);
-    return Option.match(
-      settings,
-      {
-        onNone: (): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
-          Layer.succeed(BoatWorker, Option.none()),
-        onSome: (accounts): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
-          Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
-            Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
-            Layer.provide(Layer.succeed(BoatAccounts, accounts)),
-          ),
-      },
-    );
+    return Option.match(settings, {
+      onNone: (): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+        Layer.succeed(BoatWorker, Option.none()),
+      onSome: (accounts): Layer.Layer<BoatWorker, never, AssemblyServices | BoatTunnelCarrier> =>
+        Layer.effect(BoatWorker, Effect.map(makeBoatAssembly(input), Option.some)).pipe(
+          Layer.provide(Layer.mergeAll(BoatAccountOwners.layer, BoatImageCatalogs.layer)),
+          Layer.provide(Layer.succeed(BoatAccounts, accounts)),
+        ),
+    });
   }),
 ).pipe(Layer.provide(BoatInfrastructure));
 

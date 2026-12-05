@@ -1,4 +1,4 @@
-import { BoatAccountRepo } from "@sealant/db";
+import { BoatInstallRepo } from "@sealant/db";
 import { Effect } from "effect";
 
 import type { BoatSecret } from "./config.js";
@@ -58,7 +58,7 @@ export const readBoatInstallNames = Effect.fn("sealant.boat.read_install_names")
   readonly builderOwner?: string | undefined;
   readonly withBuilder: boolean;
 }) {
-  const repo = yield* BoatAccountRepo;
+  const repo = yield* BoatInstallRepo;
   const deploymentId = yield* repo.installDeployment(input.deploymentId);
   const builderOwner = input.withBuilder
     ? yield* repo.installBuilderOwner(input.builderOwner)

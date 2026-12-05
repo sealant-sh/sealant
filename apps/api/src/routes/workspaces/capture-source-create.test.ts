@@ -8,7 +8,6 @@ import {
 } from "@sealant/api-contracts";
 import { CredentialCipher, CredentialCipherUnconfigured } from "@sealant/credentials";
 import {
-  BoatAccountRepo,
   ConnectedAccountRepo,
   DatabaseTransaction,
   GitHubInstallationRepo,
@@ -39,6 +38,11 @@ import {
   WorkspaceRepoUnexpectedError,
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
+  BoatInstallRepo,
+  BoatAccountRepo,
+  BoatAccountRemovalRepo,
+  BoatWalletRepo,
+  BoatObjectWalletRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -431,18 +435,24 @@ const makeRecordingLayer = (
     Layer.mock(ConnectedAccountRepo, {}),
     // No spec here names a Boat account. A worker launches Boat, with the install's own key and
     // the resource gateway, wherever the API is configured for it.
-    Layer.mock(BoatAccountRepo, {
-      launchReports: () =>
-        Effect.succeed([
-          {
-            worker: "worker-test",
-            launches: true,
-            defaultAccount: true,
-            resourceGateway: true,
-            observedAt: new Date(),
-          },
-        ]),
-    }),
+    Layer.mergeAll(
+      Layer.mock(BoatAccountRepo, {}),
+      Layer.mock(BoatAccountRemovalRepo, {}),
+      Layer.mock(BoatWalletRepo, {}),
+      Layer.mock(BoatObjectWalletRepo, {}),
+      Layer.mock(BoatInstallRepo, {
+        launchReports: () =>
+          Effect.succeed([
+            {
+              worker: "worker-test",
+              launches: true,
+              defaultAccount: true,
+              resourceGateway: true,
+              observedAt: new Date(),
+            },
+          ]),
+      }),
+    ),
     Layer.mock(GitHubInstallationRepo, {}),
     Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
     Layer.mock(GitHubSourceIntegrationService, {
@@ -1456,18 +1466,24 @@ const readRuntimes = (configured: boolean, resourceGateway = true) =>
   Effect.runPromise(
     listWorkspaceRuntimes.pipe(
       Effect.provide(
-        Layer.mock(BoatAccountRepo, {
-          launchReports: () =>
-            Effect.succeed([
-              {
-                worker: "worker-test",
-                launches: true,
-                defaultAccount: true,
-                resourceGateway,
-                observedAt: new Date(),
-              },
-            ]),
-        }),
+        Layer.mergeAll(
+          Layer.mock(BoatAccountRepo, {}),
+          Layer.mock(BoatAccountRemovalRepo, {}),
+          Layer.mock(BoatWalletRepo, {}),
+          Layer.mock(BoatObjectWalletRepo, {}),
+          Layer.mock(BoatInstallRepo, {
+            launchReports: () =>
+              Effect.succeed([
+                {
+                  worker: "worker-test",
+                  launches: true,
+                  defaultAccount: true,
+                  resourceGateway,
+                  observedAt: new Date(),
+                },
+              ]),
+          }),
+        ),
       ),
       Effect.provideService(BoatConfigured, configured),
     ),

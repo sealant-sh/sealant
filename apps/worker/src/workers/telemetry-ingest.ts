@@ -31,10 +31,7 @@ import {
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { TelemetryIngester } from "@sealant/telemetry";
-import {
-  sealantTargetForRuntimeInstance,
-  type SealantTarget,
-} from "@sealant/workspaces";
+import { sealantTargetForRuntimeInstance, type SealantTarget } from "@sealant/workspaces";
 import {
   Cause,
   Clock,
