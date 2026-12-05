@@ -16,8 +16,8 @@
  * `Schedule.jittered` schedule and the contract's `isRetryable` / `retryAfter` getters.
  */
 import { isRateLimitedContractError, isTransientContractError } from "@sealant/api-contracts";
-import { Context, Data, Duration, Effect, Option, Schedule } from "effect";
-import { HttpClient, HttpClientError, type HttpClientResponse } from "effect/http";
+import { Context, Duration, Effect, Option, Schedule, Schema } from "effect";
+import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 export interface HttpRetryPolicy {
   /** Max retry attempts after the initial attempt (`0` disables retries). */
@@ -54,7 +54,7 @@ export const NO_HTTP_RETRY_POLICY: HttpRetryPolicy = {
 
 /** Per-fiber HTTP retry policy; providing it never mutates concurrent requests. */
 export const CurrentRetryPolicy = Context.Reference<HttpRetryPolicy>(
-  "@sealant/sdk/CurrentRetryPolicy",
+  "@sealant/sdk/effect/retry-middleware/CurrentRetryPolicy",
   { defaultValue: () => DEFAULT_HTTP_RETRY_POLICY },
 );
 
@@ -82,9 +82,15 @@ const isTransportError = (error: unknown): boolean =>
   HttpClientError.isHttpClientError(error) &&
   error.reason instanceof HttpClientError.TransportError;
 
-class RetryableResponseError extends Data.TaggedError("RetryableResponseError")<{
-  readonly response: HttpClientResponse.HttpClientResponse;
-}> {}
+const HttpClientResponseSchema = Schema.declare(
+  (u): u is HttpClientResponse.HttpClientResponse =>
+    typeof u === "object" && u !== null && HttpClientResponse.TypeId in u,
+);
+
+class RetryableResponseError extends Schema.TaggedError<RetryableResponseError>()(
+  "RetryableResponseError",
+  { response: HttpClientResponseSchema },
+) {}
 
 const retryAfterFromAttemptError = (error: unknown, now: number): Duration.Duration | undefined => {
   if (error instanceof RetryableResponseError) {

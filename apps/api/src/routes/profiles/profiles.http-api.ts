@@ -1,5 +1,6 @@
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import { HttpApiBuilder } from "effect/http-api";
+import { Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import {
   listProfileCredentialBindings,
@@ -22,4 +23,8 @@ export const ProfilesHandlers = HttpApiBuilder.group(ControlPlaneAPI, "profiles"
         payload,
       }),
     );
-});
+}).pipe(
+  // Its requirements are the request services the root provides once (`RequestServices`).
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "profiles">>(),
+  Layer.satisfiesErrorType<never>(),
+);

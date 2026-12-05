@@ -56,4 +56,4 @@ export interface WorkspaceCredentialHomeRepoService {
 export class WorkspaceCredentialHomeRepo extends Context.Service<
   WorkspaceCredentialHomeRepo,
   WorkspaceCredentialHomeRepoService
->()("@sealant/db/WorkspaceCredentialHomeRepo") {}
+>()("@sealant/db/repositories/workspace-credential-homes/WorkspaceCredentialHomeRepo") {}

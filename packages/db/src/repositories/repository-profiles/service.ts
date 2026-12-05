@@ -147,4 +147,4 @@ export interface RepositoryProfileRepoService {
 export class RepositoryProfileRepo extends Context.Service<
   RepositoryProfileRepo,
   RepositoryProfileRepoService
->()("@sealant/db/RepositoryProfileRepo") {}
+>()("@sealant/db/repositories/repository-profiles/RepositoryProfileRepo") {}

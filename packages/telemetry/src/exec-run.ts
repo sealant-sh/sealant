@@ -134,9 +134,12 @@ const launchFailureMessage = (error: ExecLaunchFailedError, what: string) =>
  * How long closing a process's record may wait. The worker waits for it; an exec run in its
  * request bounds it inside its budget.
  */
-const EpochCloseBound = Context.Reference<Duration.Duration>("@sealant/telemetry/EpochCloseBound", {
-  defaultValue: () => Duration.infinity,
-});
+const EpochCloseBound = Context.Reference<Duration.Duration>(
+  "@sealant/telemetry/exec-run/EpochCloseBound",
+  {
+    defaultValue: () => Duration.infinity,
+  },
+);
 
 /**
  * Records one process into its run's record: the run's events, and with `includeUntagged` the

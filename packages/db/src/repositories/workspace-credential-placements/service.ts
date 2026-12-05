@@ -52,4 +52,4 @@ export interface CredentialPlacementRepoService {
 export class CredentialPlacementRepo extends Context.Service<
   CredentialPlacementRepo,
   CredentialPlacementRepoService
->()("@sealant/db/CredentialPlacementRepo") {}
+>()("@sealant/db/repositories/workspace-credential-placements/CredentialPlacementRepo") {}

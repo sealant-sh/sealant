@@ -7,6 +7,24 @@ import { CredentialCipher } from "@sealant/credentials";
 import {
   type SealantDB,
   type ResourceWorkspaceLink,
+  type BoatAccountRemovalRepo,
+  type BoatAccountRepo,
+  type BoatInstallRepo,
+  type BoatKeyProofRepo,
+  type BoatObjectWalletRepo,
+  type BoatRunLaunchRepo,
+  type BoatRunRepo,
+  type BoatWalletRepo,
+  type NativePublicationConsumerRepo,
+  type NativePublicationRepo,
+  type NativePublicationRetentionRepo,
+  type WorkspaceCaptureDeletionRepo,
+  type WorkspaceCaptureDrainRepo,
+  type WorkspaceCaptureObservationRepo,
+  type WorkspaceCaptureRecoveryRepo,
+  type WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeRemainsRepo,
   BoatAccountRepoLayer,
   BoatAccountRemovalRepoLayer,
   BoatWalletRepoLayer,
@@ -261,7 +279,27 @@ export class BoatAssemblyError extends Schema.TaggedError<BoatAssemblyError>()(
  * the install's wallet, the full checks), and the ones each account's adapter reads, built once
  * over the worker's pool. Each account's Boat owners bring their own.
  */
-export const AssemblyRepos = Layer.mergeAll(
+export type AssemblyRepoServices =
+  | BoatAccountRepo
+  | BoatAccountRemovalRepo
+  | BoatWalletRepo
+  | BoatObjectWalletRepo
+  | BoatInstallRepo
+  | BoatKeyProofRepo
+  | BoatRunRepo
+  | BoatRunLaunchRepo
+  | NativePublicationRepo
+  | NativePublicationConsumerRepo
+  | NativePublicationRetentionRepo
+  | WorkspaceCaptureDrainRepo
+  | WorkspaceCaptureObservationRepo
+  | WorkspaceCaptureDeletionRepo
+  | WorkspaceCaptureRecoveryRepo
+  | WorkspaceRuntimeInstanceRepo
+  | WorkspaceRuntimeLaunchRepo
+  | WorkspaceRuntimeRemainsRepo;
+
+export const AssemblyRepos: Layer.Layer<AssemblyRepoServices, never, SealantDB> = Layer.mergeAll(
   BoatAccountRepoLayer.layer,
   // The account directory reads removals too (`BoatAccountRepos`).
   BoatAccountRemovalRepoLayer.layer,

@@ -45,7 +45,7 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { SealantRuntime, type SealantSession } from "@sealant/workspaces";
-import { Cause, Effect, Fiber, Predicate, Schema } from "effect";
+import { Cause, Effect, Fiber, Layer, Predicate, Schema } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { WebSocketServer } from "ws";
@@ -312,4 +312,4 @@ export const WorkspaceForwardRoute = HttpRouter.add(
         Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
       );
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

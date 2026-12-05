@@ -53,5 +53,5 @@ export interface SseClientShape {
 
 /** The SSE client the streaming services share, over the root's `HttpClient`. */
 export class SseClient extends Context.Service<SseClient, SseClientShape>()(
-  "@sealant/sdk/SseClient",
+  "@sealant/sdk/effect/http/SseClient",
 ) {}

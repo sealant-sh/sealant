@@ -85,5 +85,5 @@ export interface UserRepoService {
 }
 
 export class UserRepo extends Context.Service<UserRepo, UserRepoService>()(
-  "@sealant/db/UserRepo",
+  "@sealant/db/repositories/users/UserRepo",
 ) {}

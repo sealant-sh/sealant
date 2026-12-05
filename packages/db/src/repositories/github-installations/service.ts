@@ -126,4 +126,4 @@ export interface GitHubInstallationRepoService {
 export class GitHubInstallationRepo extends Context.Service<
   GitHubInstallationRepo,
   GitHubInstallationRepoService
->()("@sealant/db/GitHubInstallationRepo") {}
+>()("@sealant/db/repositories/github-installations/GitHubInstallationRepo") {}

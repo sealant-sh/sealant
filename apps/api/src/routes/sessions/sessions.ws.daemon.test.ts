@@ -86,7 +86,7 @@ const frame = (index: number): Uint8Array => {
 /** A pipe session on the real daemon that prints the SHA-256 of its first `bytes` of stdin. */
 const openDigestSession = (bytes: number, delay: string) =>
   Effect.runPromise(
-    SealantRuntime.use((runtime) =>
+    Effect.flatMap(SealantRuntime, (runtime) =>
       Effect.flatMap(
         runtime.connect({ kind: "unix-socket", socketPath: daemon.socketPath }),
         (control) =>

@@ -5,7 +5,7 @@ import {
 } from "@sealant/api-contracts";
 import { ResourceInstanceRepo } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
@@ -91,4 +91,4 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
         headers: { "cache-control": "no-store" },
       });
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

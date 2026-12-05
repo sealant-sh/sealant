@@ -1,14 +1,14 @@
-import { Data } from "effect";
+import { Schema } from "effect";
 
 /**
  * Expected, user-facing CLI failure. Rendered by `main.ts` as a clean one-line error (plus an
  * optional dim hint) with exit code 1 — never a stack trace. Anything else that escapes a handler
  * is treated as a bug and reported by the runtime.
  */
-export class CliFailure extends Data.TaggedError("CliFailure")<{
-  readonly message: string;
-  readonly hint?: string;
-}> {}
+export class CliFailure extends Schema.TaggedError<CliFailure>()("CliFailure", {
+  message: Schema.String,
+  hint: Schema.optionalKey(Schema.String),
+}) {}
 
 /** One-line description of an unknown thrown value, for wrapping into `CliFailure` messages. */
 export const describeUnknown = (cause: unknown): string => {

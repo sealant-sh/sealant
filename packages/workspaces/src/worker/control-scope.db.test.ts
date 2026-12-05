@@ -50,7 +50,7 @@ const run = <A, E>(
 describe.skipIf(DATABASE_URL === undefined)("executor control scopes (Postgres)", () => {
   const userId = `user_control_scope_${randomUUID()}`;
   const attempt = (controlScope?: string) =>
-    WorkspaceAttemptRepo.use((attempts) =>
+    Effect.flatMap(WorkspaceAttemptRepo, (attempts) =>
       attempts.createQueuedAttempt({
         id: `run_control_scope_${randomUUID()}`,
         ownerUserId: userId,
@@ -87,7 +87,7 @@ describe.skipIf(DATABASE_URL === undefined)("executor control scopes (Postgres)"
       Effect.gen(function* () {
         const created = yield* run(attempt());
         const row = yield* run(
-          WorkspaceRuntimeInstanceRepo.use((instances) =>
+          Effect.flatMap(WorkspaceRuntimeInstanceRepo, (instances) =>
             instances
               .upsertRuntimeInstance({
                 runId: created.id,

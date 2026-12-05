@@ -68,5 +68,5 @@ export interface AccessTokenRepoService {
 }
 
 export class AccessTokenRepo extends Context.Service<AccessTokenRepo, AccessTokenRepoService>()(
-  "@sealant/db/AccessTokenRepo",
+  "@sealant/db/repositories/access-tokens/AccessTokenRepo",
 ) {}

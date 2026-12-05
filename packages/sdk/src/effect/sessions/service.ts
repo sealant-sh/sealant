@@ -168,4 +168,6 @@ export interface SessionsShape {
   ) => Effect.Effect<AttachedSession, SessionAttachError, Scope.Scope>;
 }
 
-export class Sessions extends Context.Service<Sessions, SessionsShape>()("@sealant/sdk/Sessions") {}
+export class Sessions extends Context.Service<Sessions, SessionsShape>()(
+  "@sealant/sdk/effect/sessions/Sessions",
+) {}

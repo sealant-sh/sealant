@@ -40,5 +40,5 @@ export interface BoatReadinessService {
 
 /** Coordinates the run's current authority, resource custody and authenticated guest readiness. */
 export class BoatReadiness extends Context.Service<BoatReadiness, BoatReadinessService>()(
-  "@sealant/workspaces/boat/BoatReadiness",
+  "@sealant/workspaces/worker/boat-readiness/BoatReadiness",
 ) {}

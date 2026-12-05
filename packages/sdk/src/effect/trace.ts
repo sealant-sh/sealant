@@ -42,13 +42,13 @@ export interface CallerTrace {
 
 /** The `tracestate` a call forwards; set from the captured caller trace. */
 export const CallerTraceState = Context.Reference<string | undefined>(
-  "@sealant/sdk/CallerTraceState",
+  "@sealant/sdk/effect/trace/CallerTraceState",
   { defaultValue: () => undefined },
 );
 
 /** A `traceparent` the request carries as is, set when no exporting tracer makes the SDK's spans. */
 export const DirectTraceparent = Context.Reference<string | undefined>(
-  "@sealant/sdk/DirectTraceparent",
+  "@sealant/sdk/effect/trace/DirectTraceparent",
   { defaultValue: () => undefined },
 );
 

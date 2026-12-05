@@ -24,7 +24,7 @@ import type { RequestPriorityLevel } from "../context.js";
  * `interactive`. Providing it never changes concurrent requests.
  */
 export const CurrentRequestPriority = Context.Reference<RequestPriorityLevel | undefined>(
-  "@sealant/sdk/CurrentRequestPriority",
+  "@sealant/sdk/effect/api-client/CurrentRequestPriority",
   { defaultValue: () => undefined },
 );
 
@@ -33,7 +33,7 @@ export const CurrentRequestPriority = Context.Reference<RequestPriorityLevel | u
  * `requestPriority`, read from its own request context). Read once, when the client is built.
  */
 export const HostRequestPriority = Context.Reference<PublicSealantConfig["requestPriority"]>(
-  "@sealant/sdk/HostRequestPriority",
+  "@sealant/sdk/effect/api-client/HostRequestPriority",
   { defaultValue: () => undefined },
 );
 
@@ -41,5 +41,5 @@ export const HostRequestPriority = Context.Reference<PublicSealantConfig["reques
 export type ControlPlaneClient = HttpApiClient.ForApi<typeof ControlPlaneAPI>;
 
 export class SealantApiClient extends Context.Service<SealantApiClient, ControlPlaneClient>()(
-  "@sealant/sdk/SealantApiClient",
+  "@sealant/sdk/effect/api-client/SealantApiClient",
 ) {}

@@ -64,6 +64,7 @@ import {
   Cause,
   Effect,
   FiberSet,
+  Layer,
   Option,
   Queue,
   Ref,
@@ -416,4 +417,4 @@ export const SessionAttachRoute = HttpRouter.add(
 
       return HttpServerResponse.empty();
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

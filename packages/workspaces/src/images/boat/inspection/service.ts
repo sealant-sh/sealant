@@ -14,7 +14,7 @@ export interface BoatImageInspectionService {
 export class BoatImageInspection extends Context.Service<
   BoatImageInspection,
   BoatImageInspectionService
->()("@sealant/workspaces/BoatImageInspection") {}
+>()("@sealant/workspaces/images/boat/inspection/BoatImageInspection") {}
 
 /**
  * The exact verified runtime bundle inspection plans against. The composition that loaded and

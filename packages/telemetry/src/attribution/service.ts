@@ -65,4 +65,4 @@ export interface ExecutionRunResolverService {
 export class ExecutionRunResolver extends Context.Service<
   ExecutionRunResolver,
   ExecutionRunResolverService
->()("@sealant/telemetry/ExecutionRunResolver") {}
+>()("@sealant/telemetry/attribution/ExecutionRunResolver") {}

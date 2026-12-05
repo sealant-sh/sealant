@@ -1,5 +1,6 @@
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import { HttpApiBuilder } from "effect/http-api";
+import { Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { listWorkspaceRuntimes } from "../../services/runtime-support.js";
 import {
@@ -199,4 +200,8 @@ export const WorkspacesHandlers = HttpApiBuilder.group(
         }),
       );
   },
+).pipe(
+  // Its requirements are the request services the root provides once (`RequestServices`).
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "workspaces">>(),
+  Layer.satisfiesErrorType<never>(),
 );

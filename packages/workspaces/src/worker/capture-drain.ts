@@ -1,3 +1,11 @@
+import {
+  drainLabelsKeptOverProgress,
+  drainLabelsOutranking,
+  nextUnsavedObservations,
+  statusSupersedes,
+  type ExecutorOrigin,
+  type UnsavedObservation,
+} from "@sealant/db";
 /**
  * Drain before stop: a capture-sourced workspace (sealantd ADR-0015) holds work that exists
  * nowhere else until the daemon has saved it — staged captures live on the executor's own disk and
@@ -56,14 +64,6 @@
  * the API reports while a stop is in progress.
  */
 import { logFailure } from "@sealant/observability";
-import {
-  drainLabelsKeptOverProgress,
-  drainLabelsOutranking,
-  nextUnsavedObservations,
-  statusSupersedes,
-  type ExecutorOrigin,
-  type UnsavedObservation,
-} from "@sealant/db";
 import { Cause, Clock, Effect, Exit, Option, Result, Schema } from "effect";
 
 import {

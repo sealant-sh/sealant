@@ -10,4 +10,4 @@ export interface TelemetryProjectorService {
 export class TelemetryProjector extends Context.Service<
   TelemetryProjector,
   TelemetryProjectorService
->()("@sealant/telemetry/TelemetryProjector") {}
+>()("@sealant/telemetry/projector/TelemetryProjector") {}

@@ -1,5 +1,6 @@
 import { ControlPlaneAPI } from "@sealant/api-contracts";
-import { HttpApiBuilder } from "effect/http-api";
+import { Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import {
   archiveSshKey,
@@ -24,4 +25,8 @@ export const SshKeysHandlers = HttpApiBuilder.group(ControlPlaneAPI, "sshKeys", 
         headers,
       }),
     );
-});
+}).pipe(
+  // Its requirements are the request services the root provides once (`RequestServices`).
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "sshKeys">>(),
+  Layer.satisfiesErrorType<never>(),
+);

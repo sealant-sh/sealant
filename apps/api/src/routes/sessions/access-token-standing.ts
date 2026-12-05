@@ -27,7 +27,7 @@ export type TokenLapse = "revoked" | "expired";
 
 /** How often an open connection's token is read again, in case its revocation event was lost. */
 export const AccessTokenRecheckEvery = Context.Reference<Duration.Input>(
-  "@sealant/api/routes/sessions/AccessTokenRecheckEvery",
+  "@sealant/api/routes/sessions/access-token-standing/AccessTokenRecheckEvery",
   { defaultValue: () => "30 seconds" },
 );
 

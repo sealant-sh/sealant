@@ -1,4 +1,3 @@
-import { logFailure } from "@sealant/observability";
 import type { CredentialCipherService } from "@sealant/credentials";
 import {
   WorkspaceAttemptRepo,
@@ -7,6 +6,7 @@ import {
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceStopReason,
 } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { Effect, Schedule } from "effect";
 
 import {
@@ -261,7 +261,9 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
             renew.pipe(
               Effect.delay(renewEveryMs),
               Effect.repeat(Schedule.spaced(renewEveryMs)),
-              logFailure(`Workspace stop of run ${options.runId}: its drain claim renewal stopped.`),
+              logFailure(
+                `Workspace stop of run ${options.runId}: its drain claim renewal stopped.`,
+              ),
             ),
           );
           return yield* effect;

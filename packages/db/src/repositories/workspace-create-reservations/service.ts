@@ -54,4 +54,4 @@ export interface WorkspaceCreateReservationRepoService {
 export class WorkspaceCreateReservationRepo extends Context.Service<
   WorkspaceCreateReservationRepo,
   WorkspaceCreateReservationRepoService
->()("@sealant/db/WorkspaceCreateReservationRepo") {}
+>()("@sealant/db/repositories/workspace-create-reservations/WorkspaceCreateReservationRepo") {}

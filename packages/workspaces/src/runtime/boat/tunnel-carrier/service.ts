@@ -30,7 +30,7 @@ export class BoatTunnelCarrier extends Context.Service<
      */
     readonly settled: (runId: string) => Effect.Effect<void>;
   }
->()("@sealant/workspaces/boat/BoatTunnelCarrier") {}
+>()("@sealant/workspaces/runtime/boat/tunnel-carrier/BoatTunnelCarrier") {}
 
 export interface BoatTunnelCarrierOptions {
   readonly reconnectMinMs: number;

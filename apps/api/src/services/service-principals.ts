@@ -126,7 +126,7 @@ export type RequestPrincipal =
   | { readonly kind: "none" };
 
 export const CurrentPrincipal = Context.Reference<RequestPrincipal>(
-  "@sealant/api/CurrentPrincipal",
+  "@sealant/api/services/service-principals/CurrentPrincipal",
   { defaultValue: () => ({ kind: "none" }) },
 );
 
@@ -179,7 +179,7 @@ export type Admission =
 
 export const ForwardAdmission = Context.Reference<
   (secret: string | undefined, ownerUserId?: string) => Admission
->("@sealant/api/ForwardAdmission", {
+>("@sealant/api/services/service-principals/ForwardAdmission", {
   defaultValue: () => () => ({
     kind: "unauthorized",
     message: "This route is served only behind the authentication gate.",
@@ -205,7 +205,7 @@ export const admitEveryOwner = (): OwnerAdmissionRefusal | undefined => undefine
  */
 export const RequestOwnerAdmission = Context.Reference<
   (ownerUserId: string | undefined) => OwnerAdmissionRefusal | undefined
->("@sealant/api/RequestOwnerAdmission", {
+>("@sealant/api/services/service-principals/RequestOwnerAdmission", {
   defaultValue: () => (): OwnerAdmissionRefusal => ({
     kind: "ungated",
     message: "This route is served only behind the authentication gate.",

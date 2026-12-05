@@ -39,10 +39,10 @@ export interface CredentialCipherService {
 }
 
 export class CredentialCipher extends Context.Service<CredentialCipher, CredentialCipherService>()(
-  "@sealant/credentials/CredentialCipher",
+  "@sealant/credentials/cipher/CredentialCipher",
 ) {}
 
 export class CredentialCipherConfig extends Context.Service<
   CredentialCipherConfig,
   CredentialCipherOptions
->()("@sealant/credentials/CredentialCipherConfig") {}
+>()("@sealant/credentials/cipher/CredentialCipherConfig") {}

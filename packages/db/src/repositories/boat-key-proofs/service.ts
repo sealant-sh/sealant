@@ -83,5 +83,5 @@ export interface BoatKeyProofRepoService {
 }
 
 export class BoatKeyProofRepo extends Context.Service<BoatKeyProofRepo, BoatKeyProofRepoService>()(
-  "@sealant/db/BoatKeyProofRepo",
+  "@sealant/db/repositories/boat-key-proofs/BoatKeyProofRepo",
 ) {}

@@ -44,7 +44,7 @@ const daemonOpening = (boundSessionId: string | undefined) =>
 
 const openOn = (daemon: Duplex, ownerSessionId?: string) =>
   Effect.scoped(
-    SealantRuntime.use((runtime) =>
+    Effect.flatMap(SealantRuntime, (runtime) =>
       runtime
         .openForwardConnection(
           { kind: "unix-socket", socketPath: "/unused" },

@@ -52,4 +52,4 @@ export interface PackageResolutionCacheRepoService {
 export class PackageResolutionCacheRepo extends Context.Service<
   PackageResolutionCacheRepo,
   PackageResolutionCacheRepoService
->()("@sealant/db/PackageResolutionCacheRepo") {}
+>()("@sealant/db/repositories/package-resolution-cache/PackageResolutionCacheRepo") {}

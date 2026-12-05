@@ -128,7 +128,7 @@ export class BoatResources extends Context.Service<
     /** Used only for resource idle accounting. Generic Docker convergence must not own Boat networks. */
     readonly reach: () => Effect.Effect<readonly ResourceWorkspaceLink[], BoatResourcesError>;
   }
->()("@sealant/workspaces/boat/BoatResources") {}
+>()("@sealant/workspaces/worker/boat-resources/BoatResources") {}
 
 /** The Docker host a deployment's resource gateways run on, and where this worker reaches it. */
 export interface BoatGatewayHost {
@@ -155,4 +155,4 @@ export class BoatResourcesHost extends Context.Service<
     readonly deploymentId: string;
     readonly gateway?: BoatGatewayHost;
   }
->()("@sealant/workspaces/boat/BoatResourcesHost") {}
+>()("@sealant/workspaces/worker/boat-resources/BoatResourcesHost") {}

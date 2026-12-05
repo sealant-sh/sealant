@@ -1149,7 +1149,9 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           })
           .pipe(
             Effect.tap((renewed) =>
-              renewed ? Effect.sync(() => (heldUntilMs = nowMs + options.leaseDurationMs)) : Effect.void,
+              renewed
+                ? Effect.sync(() => (heldUntilMs = nowMs + options.leaseDurationMs))
+                : Effect.void,
             ),
             // A failed write leaves the last lease standing: the build goes on while it holds,
             // and stops once it may have run out, since another worker may then take the job.

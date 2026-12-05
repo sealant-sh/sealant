@@ -51,5 +51,5 @@ export interface TelemetrySinkService {
 }
 
 export class TelemetrySink extends Context.Service<TelemetrySink, TelemetrySinkService>()(
-  "@sealant/telemetry/TelemetrySink",
+  "@sealant/telemetry/sink/TelemetrySink",
 ) {}

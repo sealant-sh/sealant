@@ -1,9 +1,10 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import {
   FORWARD_V2_SUBPROTOCOL,
-  type BudgetExceededError,
+  BudgetExceededError,
   type ForwardBinding,
   type ForwardRefusalReason,
+  forwardRefusalReasonSchema,
   SessionNotFoundError,
 } from "@sealant/api-contracts";
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
@@ -19,7 +20,7 @@ import {
   SealantUnexpectedError,
   TransportError,
 } from "@sealant/workspaces";
-import { Cause, Data, Effect, Option, Schema } from "effect";
+import { Cause, Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { WebSocket } from "ws";
 
@@ -42,11 +43,11 @@ import {
   upgradeHeadOf,
 } from "./forward-upgrade.js";
 
-class ForwardRefused extends Data.TaggedError("ForwardRefused")<{
-  readonly budget?: BudgetExceededError;
-  readonly reason: ForwardRefusalReason;
-  readonly message: string;
-}> {}
+class ForwardRefused extends Schema.TaggedError<ForwardRefused>()("ForwardRefused", {
+  budget: Schema.optionalKey(BudgetExceededError),
+  reason: forwardRefusalReasonSchema,
+  message: Schema.String,
+}) {}
 
 const refused = (reason: ForwardRefusalReason, message: string) =>
   new ForwardRefused({ reason, message });
@@ -332,4 +333,4 @@ export const WorkspaceForwardV2Route = HttpRouter.add(
         Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
       );
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

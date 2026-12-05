@@ -89,7 +89,7 @@ export class BoatConvergence extends Context.Service<
       readonly stop: BoatSharedStop;
     }) => Effect.Effect<BoatConvergenceSweep, BoatConvergenceError>;
   }
->()("@sealant/workspaces/boat/BoatConvergence") {}
+>()("@sealant/workspaces/runtime/boat/convergence/BoatConvergence") {}
 
 export { BOAT_KEPT_REPORT_MS } from "../kept-report.js";
 

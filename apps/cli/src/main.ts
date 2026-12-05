@@ -38,7 +38,7 @@ const rootCommand = Command.make("sealant").pipe(
   Command.withGlobalFlags([ApiUrlFlag, OwnerFlag]),
 );
 
-const MainLive = Layer.mergeAll(
+const MainLayer = Layer.mergeAll(
   NodeServices.layer,
   CliConfigStoreLayer.layer,
   ControlPlaneClientLayer.layer,
@@ -76,6 +76,6 @@ const handleFailure = (error: unknown): Effect.Effect<void> =>
 
 Command.run(rootCommand, { version: packageJson.version }).pipe(
   Effect.catch(handleFailure),
-  Effect.provide(MainLive),
+  Effect.provide(MainLayer),
   NodeRuntime.runMain(),
 );

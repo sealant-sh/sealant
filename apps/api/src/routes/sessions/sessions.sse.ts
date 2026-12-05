@@ -43,7 +43,7 @@ import { linkedToRequest, observeCause, requestOpened } from "@sealant/observabi
 import { TelemetryQuery } from "@sealant/telemetry";
 import { SealantRuntime } from "@sealant/workspaces";
 import { captureServices } from "@sealant/workspaces";
-import { Cause, Effect, Exit, References, Stream, Tracer } from "effect";
+import { Cause, Effect, Exit, Layer, References, Stream, Tracer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import type { ApiEnv } from "../../config/service.js";
@@ -206,4 +206,4 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         },
       });
     }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

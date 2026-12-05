@@ -187,7 +187,7 @@ export interface SessionServer {
 export const daemonSessions = async (daemon: LocalDaemon) => {
   const scope = Effect.runSync(Scope.make());
   const control = await Effect.runPromise(
-    SealantRuntime.use((runtime) =>
+    Effect.flatMap(SealantRuntime, (runtime) =>
       runtime.connect({ kind: "unix-socket", socketPath: daemon.socketPath }),
     ).pipe(Effect.provide(runtimeOn(daemon)), Scope.provide(scope)),
   );

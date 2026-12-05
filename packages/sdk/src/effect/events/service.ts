@@ -65,5 +65,5 @@ export interface SealantEventsShape {
 }
 
 export class SealantEvents extends Context.Service<SealantEvents, SealantEventsShape>()(
-  "@sealant/sdk/SealantEvents",
+  "@sealant/sdk/effect/events/SealantEvents",
 ) {}

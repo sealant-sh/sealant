@@ -2120,13 +2120,13 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
               ]),
             )
             .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-                cause,
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
+                  cause,
+                ),
               ),
-            ),
-          );
+            );
 
           return yield* new WorkspaceBadGatewayError({
             message: `Workspace ${workspaceId} was recorded but could not be queued.`,
@@ -4218,13 +4218,13 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
               ]),
             )
             .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(
-                `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
-                cause,
+              Effect.catchCause((cause) =>
+                Effect.logWarning(
+                  `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
+                  cause,
+                ),
               ),
-            ),
-          );
+            );
 
           return yield* new WorkspaceBadGatewayError({
             message: `Workspace ${workspace.id} restart was recorded but could not be queued.`,

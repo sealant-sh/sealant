@@ -24,5 +24,5 @@ export interface ArtifactStoreService {
 }
 
 export class ArtifactStore extends Context.Service<ArtifactStore, ArtifactStoreService>()(
-  "@sealant/telemetry/ArtifactStore",
+  "@sealant/telemetry/artifact-store/ArtifactStore",
 ) {}

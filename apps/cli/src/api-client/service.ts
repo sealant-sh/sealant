@@ -55,7 +55,7 @@ export interface ControlPlaneClient {
 export class ControlPlaneClientService extends Context.Service<
   ControlPlaneClientService,
   ControlPlaneClient
->()("@sealant/cli/ControlPlaneClientService") {}
+>()("@sealant/cli/api-client/ControlPlaneClientService") {}
 
 /** Narrow resolved settings down to what the API client needs. */
 export const toApiSettings = (settings: {

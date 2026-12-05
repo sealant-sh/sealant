@@ -50,7 +50,7 @@ Repository service (`packages/db/src/repositories/github-installations/service.t
 export class GitHubInstallationRepo extends Context.Service<
   GitHubInstallationRepo,
   GitHubInstallationRepoService
->()("@sealant/db/GitHubInstallationRepo") {}
+>()("@sealant/db/repositories/github-installations/GitHubInstallationRepo") {}
 ```
 
 Its layer (`packages/db/src/repositories/github-installations/layer.ts`):

@@ -134,5 +134,5 @@ export interface TelemetryQueryService {
 }
 
 export class TelemetryQuery extends Context.Service<TelemetryQuery, TelemetryQueryService>()(
-  "@sealant/telemetry/TelemetryQuery",
+  "@sealant/telemetry/query/TelemetryQuery",
 ) {}

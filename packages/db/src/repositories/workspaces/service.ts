@@ -186,5 +186,5 @@ export interface WorkspaceRepoService {
 }
 
 export class WorkspaceRepo extends Context.Service<WorkspaceRepo, WorkspaceRepoService>()(
-  "@sealant/db/WorkspaceRepo",
+  "@sealant/db/repositories/workspaces/WorkspaceRepo",
 ) {}

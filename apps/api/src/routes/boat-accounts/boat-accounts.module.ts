@@ -650,7 +650,8 @@ const unseenBy = (
         // holding more of Boat's per-key request budget than a person's own calls would.
         const seen = yield* Effect.forEach(
           wallets ?? [],
-          (each) => Effect.promise(() => ask(each)).pipe(Effect.map((answer) => [each, answer] as const)),
+          (each) =>
+            Effect.promise(() => ask(each)).pipe(Effect.map((answer) => [each, answer] as const)),
           { concurrency: 8 },
         );
         const found = seen.filter(([, answer]) => answer === "found");

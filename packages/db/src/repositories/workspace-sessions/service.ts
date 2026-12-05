@@ -106,4 +106,4 @@ export interface WorkspaceSessionRepoService {
 export class WorkspaceSessionRepo extends Context.Service<
   WorkspaceSessionRepo,
   WorkspaceSessionRepoService
->()("@sealant/db/WorkspaceSessionRepo") {}
+>()("@sealant/db/repositories/workspace-sessions/WorkspaceSessionRepo") {}

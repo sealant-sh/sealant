@@ -149,4 +149,4 @@ export interface RunExecDispatchRepoService {
 export class RunExecDispatchRepo extends Context.Service<
   RunExecDispatchRepo,
   RunExecDispatchRepoService
->()("@sealant/db/RunExecDispatchRepo") {}
+>()("@sealant/db/repositories/run-exec-dispatches/RunExecDispatchRepo") {}
