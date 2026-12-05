@@ -17,7 +17,7 @@ export const requestTargetOptions = Effect.gen(function* () {
   if (Option.isNone(boat)) return targetDerivationOptionsFromEnv(env);
   // Target derivation is Promise code: the read runs on this request's services, span and
   // observers, captured here once.
-  const run = Effect.runPromiseWith(yield* Effect.context<never>());
+  const run = Effect.runPromiseWith(yield* Effect.context());
   return {
     ...targetDerivationOptionsFromEnv(env),
     boatConnectMaterial: boatConnectMaterial(boat.value, run),

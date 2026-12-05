@@ -519,7 +519,7 @@ export const proveBoatAccount = (boatAccountId: string) =>
     const client = yield* openClient(credential, account.organization);
     const proofs = yield* BoatKeyProofRepo;
     // The check is Promise code: its ledger writes run on this request's services and span.
-    const run = Effect.runPromiseWith(yield* Effect.context<never>());
+    const run = Effect.runPromiseWith(yield* Effect.context());
     // Recorded in the wallet the client names, and started only if the account creates there now.
     const proven = yield* Effect.tryPromise({
       try: () =>
