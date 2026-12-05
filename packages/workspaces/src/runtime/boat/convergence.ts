@@ -20,7 +20,6 @@ import { Clock, Context, Effect, Exit, Layer } from "effect";
 import { BoatResourcesHost } from "../../worker/boat-resources.js";
 import type { WorkspaceStopOutcome } from "../../worker/process-workspace-stop.js";
 import { runtimeCall } from "../runtime-call.js";
-import type { BoatExecution } from "./execution.js";
 import { boatKeptReports } from "./kept-report.js";
 import type { BoatAllocationProvider } from "./provider.js";
 import {
@@ -403,11 +402,11 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
 export const boatConvergenceLayerNoDeps: Layer.Layer<BoatConvergence, never, Dependencies> =
   Layer.effect(BoatConvergence, make);
 
-/** Shares the sealed execution owner; owns its repositories and the removal. */
+/** Owns its repositories and the removal. */
 export const boatConvergenceLayer: Layer.Layer<
   BoatConvergence,
   never,
-  SealantDB | BoatExecution | BoatResourcesHost | BoatRemovalProvider | BoatAllocationProvider
+  SealantDB | BoatResourcesHost | BoatRemovalProvider | BoatAllocationProvider
 > = boatConvergenceLayerNoDeps.pipe(
   Layer.provide(
     Layer.mergeAll(

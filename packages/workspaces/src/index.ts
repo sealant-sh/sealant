@@ -37,11 +37,12 @@ export * from "./git/working-tree-changes.js";
 export * from "./worker/reconcile-native-publications.js";
 
 export {
-  boatVmWorkerLayer,
-  boatSealedExecutionLayer,
+  boatGuestBindingWorkerLayer,
+  boatGuestControlWorkerLayer,
+  boatGuestTransportLayer,
   boatReadinessWorkerLayer,
-  boatConvergenceWorkerLayer,
-  boatRemovalWorkerLayer,
+  boatResourcesWorkerLayer,
+  boatVmLaunchWorkerLayer,
   verifyBoatBearers,
 } from "./worker/boat-allocation.js";
 

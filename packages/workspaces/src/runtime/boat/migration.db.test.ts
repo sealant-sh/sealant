@@ -26,7 +26,13 @@ import { describe, expect, it } from "vitest";
 
 import { verifyBoatBearers } from "../../worker/boat-allocation.js";
 import { GuestFixture } from "./allocation.fixture.js";
-import { BoatExecution, BoatGuestTransportService, boatExecutionLayer } from "./execution.js";
+import { BoatGuestBinding } from "./execution/binding/service.js";
+import {
+  boatGuestLayerNoDeps,
+  boatGuestPieces,
+  type BoatGuestPieces,
+} from "./execution/pieces.fixture.js";
+import { BoatGuestTransportService } from "./execution/transport.js";
 
 const databaseUrl = process.env.SEALANT_TEST_DATABASE_URL;
 /** The migration that replaces the three ledgers with `boat_runs`. */
@@ -318,7 +324,7 @@ const upgraded = async <A>(
     readonly launches: BoatRunLaunchRepo["Service"];
     readonly deletions: BoatRunDeletionRepo["Service"];
     readonly tunnels: BoatTunnelRepo["Service"];
-    readonly executor: BoatExecution["Service"];
+    readonly executor: BoatGuestPieces;
   }) => Promise<A>,
 ) =>
   Effect.runPromise(
@@ -328,20 +334,22 @@ const upgraded = async <A>(
       const launches = yield* BoatRunLaunchRepo;
       const deletions = yield* BoatRunDeletionRepo;
       const tunnels = yield* BoatTunnelRepo;
-      const executor = yield* BoatExecution;
+      const executor = yield* boatGuestPieces;
       return yield* Effect.promise(() =>
         run({ repo, creates, launches, deletions, tunnels, executor }),
       );
     }).pipe(
       Effect.provide(
-        Layer.mergeAll(
-          boatExecutionLayer,
-          BoatRunRepoLayer.layer,
-          BoatRunCreateRepoLayer.layer,
-          BoatRunLaunchRepoLayer.layer,
-          BoatRunDeletionRepoLayer.layer,
-          boatTunnelRepoLayer,
-        ).pipe(
+        boatGuestLayerNoDeps.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              BoatRunRepoLayer.layer,
+              BoatRunCreateRepoLayer.layer,
+              BoatRunLaunchRepoLayer.layer,
+              BoatRunDeletionRepoLayer.layer,
+              boatTunnelRepoLayer,
+            ),
+          ),
           Layer.provide(
             Layer.mergeAll(
               makeSealantDBLayer(url),
@@ -459,7 +467,8 @@ describe.runIf(databaseUrl !== undefined)(
         await upgrade();
         await upgraded(url, async ({ repo, tunnels, executor, launches }) => {
           const read = carried(repo);
-          const opens = (seeded: Seeded) => Effect.runPromise(executor.verifyBearer(seeded.runId));
+          const opens = (seeded: Seeded) =>
+            Effect.runPromise(executor.binding.verifyBearer(seeded.runId));
 
           const r = await read(running);
           expect(r).toMatchObject({ vm: "bound", launch: "running" });
@@ -585,7 +594,7 @@ describe.runIf(databaseUrl !== undefined)(
                 Layer.mergeAll(
                   Layer.succeed(BoatRunRepo, repo),
                   Layer.succeed(BoatRunLaunchRepo, launches),
-                  Layer.succeed(BoatExecution, executor),
+                  Layer.succeed(BoatGuestBinding, executor.binding),
                   Logger.layer([Logger.make(({ message }) => void logged.push(String(message)))]),
                 ),
               ),
@@ -901,7 +910,7 @@ describe.runIf(databaseUrl !== undefined)(
                 Layer.mergeAll(
                   Layer.succeed(BoatRunRepo, repo),
                   Layer.succeed(BoatRunLaunchRepo, launches),
-                  Layer.succeed(BoatExecution, executor),
+                  Layer.succeed(BoatGuestBinding, executor.binding),
                 ),
               ),
             ),

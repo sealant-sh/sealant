@@ -12,9 +12,10 @@ import { Context, Effect, Layer, Redacted } from "effect";
 
 import type { WebSocketConnectMaterial } from "../../sealantd/runtime.js";
 import type { SealantTargetDerivationOptions } from "../../sealantd/target.js";
-import { boatSealedExecutionLayer } from "../../worker/boat-allocation.js";
+import { boatGuestControlWorkerLayer } from "../../worker/boat-allocation.js";
 import { boatTargetIsCurrent } from "../../worker/boat-current.js";
-import { BoatExecution, BoatExecutionError } from "./execution.js";
+import { BoatGuestControl } from "./execution/control/service.js";
+import { BoatExecutionError } from "./execution/shared.js";
 import { BoatAllocationProvider } from "./provider.js";
 
 /**
@@ -79,13 +80,13 @@ const executionFailure = (error: unknown) =>
 type Dependencies =
   | BoatRunRepo
   | WorkspaceRuntimeInstanceRepo
-  | BoatExecution
+  | BoatGuestControl
   | BoatAllocationProvider;
 const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> = Effect.gen(
   function* () {
     const runs = yield* BoatRunRepo;
     const instances = yield* WorkspaceRuntimeInstanceRepo;
-    const execution = yield* BoatExecution;
+    const execution = yield* BoatGuestControl;
     const { deploymentId } = yield* BoatAllocationProvider;
     /** The run is ready, not being stopped, on this sandbox, and its row is bound to it. */
     const current = (target: BoatExecutionTarget) =>
@@ -119,7 +120,7 @@ const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> =
       });
     /**
      * Unseals the run's bearer, and uses the hosted cookie Boat gave the run in the last minute, or
-     * checks Boat's labels on the VM and asks Boat for one (`BoatExecution.control`).
+     * checks Boat's labels on the VM and asks Boat for one (`BoatGuestControl.control`).
      */
     const open = (target: BoatExecutionTarget) =>
       Effect.gen(function* () {
@@ -156,12 +157,12 @@ const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> =
   },
 );
 
-/** Open assembly for tests that bring their own execution owner and repositories. */
+/** Open assembly for tests that bring their own guest control and repositories. */
 export const boatControlMaterialLayerNoDeps: Layer.Layer<BoatControlMaterial, never, Dependencies> =
   Layer.effect(BoatControlMaterial, make);
 
 /**
- * The API's and the worker's assembly: the sealed execution owner over Boat's real API, with the
+ * The API's and the worker's assembly: the guest control over Boat's real API, with the
  * repositories it reads. The process root supplies the database, the cipher and the provider.
  */
 export const boatControlMaterialLayer: Layer.Layer<
@@ -171,7 +172,7 @@ export const boatControlMaterialLayer: Layer.Layer<
 > = boatControlMaterialLayerNoDeps.pipe(
   Layer.provide(
     Layer.mergeAll(
-      boatSealedExecutionLayer,
+      boatGuestControlWorkerLayer,
       BoatRunRepoLayer.layer,
       WorkspaceRuntimeInstanceRepoLayer.layer,
     ),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { boatConvergenceObligations } from "./convergence.js";
 import { BOAT_KEPT_REPORT_MS, boatKeptReports } from "./kept-report.js";
-import { boatAllocationObligations } from "./vm.js";
+import { boatAllocationObligations } from "./vm/shared.js";
 
 describe("Boat kept reports", () => {
   it("are due when a run is first asked about, then once a period, each run on its own", () => {

@@ -46,7 +46,8 @@ import {
   type RuntimeAdapterStopInput,
 } from "../runtime-adapter.js";
 import { BOAT_AGENT_CLOSE_UNVERIFIED } from "./agent-contract.js";
-import { BoatExecution, BoatExecutionError } from "./execution.js";
+import { BoatGuestControl } from "./execution/control/service.js";
+import { BoatExecutionError } from "./execution/shared.js";
 import {
   boatLaunchDiagnostic,
   boatLaunchReason,
@@ -54,7 +55,8 @@ import {
   type BoatLaunchDiagnostic,
 } from "./launch-diagnostics.js";
 import { BoatRemoval, BoatRemovalError } from "./removal.js";
-import { BoatVm } from "./vm.js";
+import { BoatVmLaunch } from "./vm/launch/service.js";
+import { BoatVmPresence } from "./vm/presence/service.js";
 
 /**
  * The daemon's own refusal behind a launch failure. A step after ready fails as a
@@ -99,9 +101,10 @@ export class BoatAdapterError extends Error {
 }
 
 export type BoatAdapterServices =
-  | BoatVm
+  | BoatVmLaunch
+  | BoatVmPresence
   | BoatReadiness
-  | BoatExecution
+  | BoatGuestControl
   | BoatRemoval
   | BoatRunRepo
   | BoatRunLaunchRepo
@@ -306,7 +309,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
             return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
           const scope = nativeImageScopeSchema.safeParse(instance.imageScope);
           if (!scope.success) return yield* Effect.fail(new BoatAdapterError("target-mismatch"));
-          return yield* (yield* BoatVm).prepare({
+          return yield* (yield* BoatVmLaunch).prepare({
             deploymentId,
             ...(accountId === undefined ? {} : { accountId }),
             workspaceId,
@@ -335,7 +338,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       step = "control";
       const control = Redacted.value(
         await this.#run(
-          Effect.flatMap(BoatExecution, (execution) => execution.control(target)),
+          Effect.flatMap(BoatGuestControl, (guest) => guest.control(target)),
           signal,
         ),
       );
@@ -551,7 +554,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           return unsupported(
             `the run of Boat VM ${sandboxId} is not stopping; nothing on it is fenced or recovered`,
           );
-        const presence = yield* (yield* BoatVm).observe(run);
+        const presence = yield* (yield* BoatVmPresence).observe(run);
         if (presence.kind === "absent") return { outcome: "missing" } as const;
         // Boat did not answer for the exact owned VM: nothing is concluded, and nothing fenced.
         if (presence.kind !== "present")
@@ -561,7 +564,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
           return nothingToSave(
             `Boat VM ${sandboxId} was never bound: no launch could be pushed to it, so no daemon ran on it`,
           );
-        const execution = yield* BoatExecution;
+        const execution = yield* BoatGuestControl;
         // The durable fence against the push: one statement, which says whether a push was issued
         // before it. Once fenced, no launch is ever pushed.
         const fenced = yield* launches.fence(run.runId);
@@ -700,7 +703,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
         for (const [id, at] of inspected)
           if (now - at >= BOAT_INSPECT_READ_MS) inspected.delete(id);
       inspected.set(sandboxId, now);
-      const presence = yield* (yield* BoatVm).observe(run);
+      const presence = yield* (yield* BoatVmPresence).observe(run);
       if (presence.kind === "absent")
         return presence.basis === "unreachable"
           ? ({ state: "missing", detail: BOAT_VM_UNREACHABLE } as const)
@@ -716,7 +719,7 @@ export class BoatRuntimeAdapter implements RuntimeAdapter<NativePublication> {
       };
       // Never bound: no launch could be pushed. While its launch may still bind it, it is running.
       if (run.target === null) return stopping ? neverConfirmed : running;
-      const daemon = yield* (yield* BoatExecution).daemon(run.target);
+      const daemon = yield* (yield* BoatGuestControl).daemon(run.target);
       switch (daemon.kind) {
         case "exited":
           return {

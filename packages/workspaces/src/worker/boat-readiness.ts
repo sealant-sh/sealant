@@ -4,12 +4,12 @@ import { BoatRunRepo, type SealantDB, BoatRunRepoLayer } from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Clock, Context, Effect, Layer, Redacted, Schedule } from "effect";
 
+import { BoatGuestLaunch } from "../runtime/boat/execution/launch/service.js";
 import {
-  BoatExecution,
   boatExecutionRetryable,
   type BoatLaunchMaterial,
   type BoatReadyReceipt,
-} from "../runtime/boat/execution.js";
+} from "../runtime/boat/execution/shared.js";
 import {
   boatLaunchDiagnostic,
   boatLaunchSummary,
@@ -84,9 +84,9 @@ const readinessRetries = (deadline: number) => ({
 const make: Effect.Effect<
   BoatReadinessService,
   never,
-  BoatRunRepo | BoatExecution | BoatResources
+  BoatRunRepo | BoatGuestLaunch | BoatResources
 > = Effect.gen(function* () {
-  const execution = yield* BoatExecution;
+  const execution = yield* BoatGuestLaunch;
   const resources = yield* BoatResources;
   const runs = yield* BoatRunRepo;
   const isCurrent = (target: BoatExecutionTarget) =>
@@ -166,11 +166,11 @@ const make: Effect.Effect<
 export const boatReadinessLayerNoDeps: Layer.Layer<
   BoatReadiness,
   never,
-  BoatRunRepo | BoatExecution | BoatResources
+  BoatRunRepo | BoatGuestLaunch | BoatResources
 > = Layer.effect(BoatReadiness, make);
-/** Owns its reads of the run; the worker shares its existing execution and resource owners. */
+/** Owns its reads of the run; the worker shares its existing launch and resource owners. */
 export const boatReadinessLayer: Layer.Layer<
   BoatReadiness,
   never,
-  SealantDB | BoatExecution | BoatResources
+  SealantDB | BoatGuestLaunch | BoatResources
 > = boatReadinessLayerNoDeps.pipe(Layer.provide(BoatRunRepoLayer.layer));

@@ -16,7 +16,7 @@ import { runObservedPromise } from "@sealant/observability";
 import { Config, Context, Effect, Layer, Redacted, type Scope } from "effect";
 import { WebSocket } from "ws";
 
-import type { BoatTunnelConnection } from "./execution.js";
+import type { BoatTunnelConnection } from "./execution/shared.js";
 
 /** What one run's carrier connects: the agent (fresh material per connect) and the gateway. */
 export interface BoatTunnelCarrierInput<E = never> {

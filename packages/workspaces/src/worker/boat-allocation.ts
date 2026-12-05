@@ -2,25 +2,37 @@ import type { CredentialCipher } from "@sealant/credentials";
 import { BoatRunRepo, type SealantDB } from "@sealant/db";
 import { Effect, Layer } from "effect";
 
-import { BoatConvergence, boatConvergenceLayer } from "../runtime/boat/convergence.js";
+import * as BoatGuestBindingLayer from "../runtime/boat/execution/binding/layer.js";
+import { BoatGuestBinding } from "../runtime/boat/execution/binding/service.js";
+import * as BoatGuestControlLayer from "../runtime/boat/execution/control/layer.js";
+import type { BoatGuestControl } from "../runtime/boat/execution/control/service.js";
+import * as BoatGuestLaunchLayer from "../runtime/boat/execution/launch/layer.js";
+import * as BoatGuestNetworkLayer from "../runtime/boat/execution/network/layer.js";
 import {
-  BoatExecution,
   BoatGuestTransportService,
-  boatExecutionLayer,
   createBoatGuestTransport,
-} from "../runtime/boat/execution.js";
+} from "../runtime/boat/execution/transport.js";
 import { BoatAllocationProvider } from "../runtime/boat/provider.js";
-import { BoatRemoval, BoatRemovalProvider, boatRemovalLayer } from "../runtime/boat/removal.js";
 import type { BoatTunnelCarrier } from "../runtime/boat/tunnel-carrier.js";
-import { BoatVm, boatVmLayer } from "../runtime/boat/vm.js";
+import * as BoatVmLaunchLayer from "../runtime/boat/vm/launch/layer.js";
+import type { BoatVmLaunch } from "../runtime/boat/vm/launch/service.js";
 import { SealantRuntime, SealantRuntimeControlLive } from "../sealantd/runtime.js";
-import { BoatReadiness, boatReadinessLayer } from "./boat-readiness.js";
-import { BoatResourcesHost, boatResourcesLayer } from "./boat-resources.js";
+import { type BoatReadiness, boatReadinessLayer } from "./boat-readiness.js";
+import {
+  type BoatResources,
+  type BoatResourcesHost,
+  boatResourcesLayer,
+} from "./boat-resources.js";
 
-const TransportLayer: Layer.Layer<
+/**
+ * The authenticated guest transport over Boat's real API and the live control runtime: one per
+ * process graph, shared by every piece of a run's execution built on it, so they share one guest
+ * access (and its hosted answers) too.
+ */
+export const boatGuestTransportLayer: Layer.Layer<
   BoatGuestTransportService,
   never,
-  BoatAllocationProvider | SealantRuntime
+  BoatAllocationProvider
 > = Layer.effect(
   BoatGuestTransportService,
   Effect.gen(function* () {
@@ -28,51 +40,48 @@ const TransportLayer: Layer.Layer<
     const runtime = yield* SealantRuntime;
     return createBoatGuestTransport(provider.api, runtime);
   }),
-);
-/**
- * The sealed execution owner over Boat's real API: one per process graph, shared by every Boat owner
- * built on it (the worker's VM owner, readiness, resources and removal; the API's control access).
- */
-export const boatSealedExecutionLayer: Layer.Layer<
-  BoatExecution,
+).pipe(Layer.provide(SealantRuntimeControlLive));
+
+/** A launch's VM through authenticated held bootstrap, over Boat's real API. */
+export const boatVmLaunchWorkerLayer: Layer.Layer<
+  BoatVmLaunch,
   never,
   SealantDB | CredentialCipher | BoatAllocationProvider
-> = boatExecutionLayer.pipe(
-  Layer.provide(TransportLayer),
-  Layer.provide(SealantRuntimeControlLive),
+> = BoatVmLaunchLayer.layer.pipe(Layer.provide(boatGuestTransportLayer));
+
+/** A run's resource network on its guest, for the resource owner, over Boat's real API. */
+export const boatResourcesWorkerLayer: Layer.Layer<
+  BoatResources,
+  never,
+  SealantDB | CredentialCipher | BoatAllocationProvider | BoatResourcesHost | BoatTunnelCarrier
+> = boatResourcesLayer.pipe(
+  Layer.provide(BoatGuestNetworkLayer.layer),
+  Layer.provide(boatGuestTransportLayer),
 );
 
-/** Worker assembly for a run's VM through authenticated held bootstrap. */
-export const boatVmWorkerLayer: Layer.Layer<
-  BoatVm,
-  never,
-  SealantDB | CredentialCipher | BoatAllocationProvider
-> = boatVmLayer.pipe(Layer.provide(boatSealedExecutionLayer));
-
-const Resources = boatResourcesLayer.pipe(Layer.provide(boatSealedExecutionLayer));
 /** Launch readiness, run by the Boat adapter's launch. No sweep invokes it. */
 export const boatReadinessWorkerLayer: Layer.Layer<
   BoatReadiness,
   never,
   SealantDB | CredentialCipher | BoatAllocationProvider | BoatResourcesHost | BoatTunnelCarrier
-> = boatReadinessLayer.pipe(Layer.provide(Layer.merge(Resources, boatSealedExecutionLayer)));
+> = boatReadinessLayer.pipe(
+  Layer.provide(Layer.merge(boatResourcesWorkerLayer, BoatGuestLaunchLayer.layer)),
+  Layer.provide(boatGuestTransportLayer),
+);
 
-/**
- * Boat's own convergence sweep (the no-VM cases, the cleanup after absence, and the nudge of the
- * shared stop), sharing the original sealed execution.
- */
-export const boatConvergenceWorkerLayer: Layer.Layer<
-  BoatConvergence,
+/** Capture control over a launched run's daemon, its daemon read and its recovery. */
+export const boatGuestControlWorkerLayer: Layer.Layer<
+  BoatGuestControl,
   never,
-  SealantDB | CredentialCipher | BoatAllocationProvider | BoatRemovalProvider | BoatResourcesHost
-> = boatConvergenceLayer.pipe(Layer.provide(boatSealedExecutionLayer));
+  SealantDB | CredentialCipher | BoatAllocationProvider
+> = BoatGuestControlLayer.layer.pipe(Layer.provide(boatGuestTransportLayer));
 
-/** The one deletion of a Boat VM, for the adapter's `stop`, sharing the original sealed execution. */
-export const boatRemovalWorkerLayer: Layer.Layer<
-  BoatRemoval,
+/** The bind exchange's bearers, for the check at worker start. */
+export const boatGuestBindingWorkerLayer: Layer.Layer<
+  BoatGuestBinding,
   never,
-  SealantDB | CredentialCipher | BoatAllocationProvider | BoatRemovalProvider | BoatResourcesHost
-> = boatRemovalLayer.pipe(Layer.provide(boatSealedExecutionLayer));
+  SealantDB | CredentialCipher | BoatAllocationProvider
+> = BoatGuestBindingLayer.layer.pipe(Layer.provide(boatGuestTransportLayer));
 
 /**
  * At worker start: opens the sealed bearer of every run of the deployment that still has one and
@@ -88,11 +97,11 @@ export const verifyBoatBearers = (
 ): Effect.Effect<
   { readonly checked: number; readonly unopened: readonly string[] },
   never,
-  BoatRunRepo | BoatExecution
+  BoatRunRepo | BoatGuestBinding
 > =>
   Effect.gen(function* () {
     const runs = yield* BoatRunRepo;
-    const execution = yield* BoatExecution;
+    const binding = yield* BoatGuestBinding;
     const unopened: string[] = [];
     let checked = 0;
     let after: string | undefined;
@@ -108,7 +117,7 @@ export const verifyBoatBearers = (
         );
       for (const id of ids) {
         checked += 1;
-        yield* execution.verifyBearer(id).pipe(
+        yield* binding.verifyBearer(id).pipe(
           Effect.catch((error) => {
             unopened.push(id);
             return Effect.logError(

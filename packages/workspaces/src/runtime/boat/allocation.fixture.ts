@@ -26,8 +26,8 @@ import {
   BoatExecutionError,
   type BoatAgentReply,
   type BoatAgentRoute,
-  type BoatGuestTransport,
-} from "./execution.js";
+} from "./execution/shared.js";
+import type { BoatGuestTransport } from "./execution/transport.js";
 const secret = (value: string) => {
   const result = BoatSecret.parse(value);
   if (!result.ok) throw result.error;

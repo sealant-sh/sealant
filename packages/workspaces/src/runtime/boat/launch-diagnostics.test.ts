@@ -9,7 +9,7 @@ import {
   boatLaunchReason,
   boatLaunchSummary,
 } from "./launch-diagnostics.js";
-import { BoatAllocationError } from "./vm.js";
+import { BoatAllocationError } from "./vm/shared.js";
 
 describe("Boat launch diagnostics", () => {
   it("preserves the agent operation, fixed route, reason and redacted body across launch wrappers", () => {

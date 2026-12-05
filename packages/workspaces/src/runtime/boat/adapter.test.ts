@@ -66,7 +66,7 @@ describe("a Boat launch its caller gives up", () => {
       resourceGateway: false,
       services: fakeAdapterServices({
         readiness: () => readiness.effect,
-        execution: {
+        control: {
           control: () =>
             Effect.sync(() => {
               controlAsked += 1;
