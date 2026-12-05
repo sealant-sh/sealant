@@ -21,6 +21,10 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -135,25 +139,36 @@ const flushHarness = (
       ),
       Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        markCaptureClaimed: () =>
-          Effect.sync(() => {
-            calls.push("claim");
-          }),
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: "run_1",
-              status: "ready",
-              adapter: "docker",
-              endpoint: "unix:///run/sealant/ws_1.sock",
-              resourceId: "container_1",
-              ...options.runtime,
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          markCaptureClaimed: () =>
+            Effect.sync(() => {
+              calls.push("claim");
             }),
-          ),
-      }),
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: "run_1",
+                status: "ready",
+                adapter: "docker",
+                endpoint: "unix:///run/sealant/ws_1.sock",
+                resourceId: "container_1",
+                ...options.runtime,
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     DaemonConnections.layer.pipe(
       Layer.provideMerge(

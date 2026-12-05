@@ -63,6 +63,8 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -367,17 +369,21 @@ const launchedLayer = (
       ),
       Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: (runId: string) =>
-        Effect.succeed(
-          runtimeInstanceRow({
-            runId,
-            adapter: options.runtime ?? "docker",
-            status: options.status ?? "ready",
-            hostVmRunnerEgress: options.runnerEgress ?? null,
-          }),
-        ),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: (runId: string) =>
+          Effect.succeed(
+            runtimeInstanceRow({
+              runId,
+              adapter: options.runtime ?? "docker",
+              status: options.status ?? "ready",
+              hostVmRunnerEgress: options.runnerEgress ?? null,
+            }),
+          ),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     Layer.succeed(WorkspaceEgressRepo, egress.service),
     Layer.succeed(CredentialCipher, cipher),
   );
@@ -927,7 +933,11 @@ describe("createWorkspace · network policy and brokered secrets", () => {
         Layer.mock(WorkspaceCaptureDeletionRepo, {}),
         Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
       ),
-      Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
+      Layer.mergeAll(
+        Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
+        Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+        Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+      ),
       Layer.mock(WorkspaceCreateReservationRepo, {}),
       Layer.succeed(
         WorkspaceRepo,

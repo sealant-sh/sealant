@@ -17,8 +17,12 @@ import {
   WorkspaceEgressRepo,
   workspaceEgressRepoLayer,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   workspaces,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -52,14 +56,24 @@ describe.skipIf(DATABASE_URL === undefined)("the workspace egress store (Postgre
   });
 
   const run = <A, E>(
-    effect: Effect.Effect<A, E, WorkspaceEgressRepo | WorkspaceRuntimeInstanceRepo>,
+    effect: Effect.Effect<
+      A,
+      E,
+      | WorkspaceEgressRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceRuntimeLaunchRepo
+      | WorkspaceRuntimeRemainsRepo
+    >,
   ) =>
     Effect.runPromise(
       effect.pipe(
         Effect.provide(
-          Layer.mergeAll(workspaceEgressRepoLayer, WorkspaceRuntimeInstanceRepoLive).pipe(
-            Layer.provide(Layer.succeed(SealantDB, db)),
-          ),
+          Layer.mergeAll(
+            workspaceEgressRepoLayer,
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
     );

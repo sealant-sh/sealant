@@ -17,7 +17,6 @@ import {
   type WorkspaceCaptureDeletionRequest,
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceCaptureDrainRepoLayer,
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
@@ -29,6 +28,11 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import * as ledgerWrites from "@sealant/db/testing/capture-ledger-writes";
 import * as review9 from "@sealant/db/testing/review9-capture-drains";
@@ -212,7 +216,9 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
   it("fences an exit behind a stop under way, so the planned stop settles stopped", async () => {
     const runId = await newRun();
     const layer = Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,
@@ -439,7 +445,11 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
           yield* instances.upsertRuntimeInstance({ runId, adapter, status: "failed" });
         }).pipe(
           Effect.provide(
-            WorkspaceRuntimeInstanceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
+            Layer.mergeAll(
+              WorkspaceRuntimeInstanceRepoLayer.layer,
+              WorkspaceRuntimeLaunchRepoLayer.layer,
+              WorkspaceRuntimeRemainsRepoLayer.layer,
+            ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA))),
           ),
         ),
       );
@@ -1215,7 +1225,9 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,
       WorkspaceCaptureRecoveryRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
     ).pipe(Layer.provide(Layer.succeed(SealantDB, dbA)));
     const run = <A, E>(
       effect: Effect.Effect<
@@ -1226,6 +1238,8 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
         | WorkspaceCaptureDeletionRepo
         | WorkspaceCaptureRecoveryRepo
         | WorkspaceRuntimeInstanceRepo
+        | WorkspaceRuntimeLaunchRepo
+        | WorkspaceRuntimeRemainsRepo
       >,
     ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
     const older = await newRun();

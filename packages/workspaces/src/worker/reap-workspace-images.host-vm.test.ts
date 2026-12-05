@@ -6,6 +6,10 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type HostVmBaseImageReference,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
@@ -78,11 +82,25 @@ const sweep = (h: Host) =>
       },
     }).pipe(
       Effect.provide(
-        Layer.succeed(
-          WorkspaceRuntimeInstanceRepo,
-          fakeService<WorkspaceRuntimeInstanceRepoService>({
-            listHostVmBaseImages: () => Effect.succeed(h.rows),
-          }),
+        Layer.mergeAll(
+          Layer.succeed(
+            WorkspaceRuntimeInstanceRepo,
+            fakeService<
+              WorkspaceRuntimeInstanceRepoService &
+                WorkspaceRuntimeLaunchRepoService &
+                WorkspaceRuntimeRemainsRepoService
+            >({}),
+          ),
+          Layer.succeed(
+            WorkspaceRuntimeLaunchRepo,
+            fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+          ),
+          Layer.succeed(
+            WorkspaceRuntimeRemainsRepo,
+            fakeService<WorkspaceRuntimeRemainsRepoService>({
+              listHostVmBaseImages: () => Effect.succeed(h.rows),
+            }),
+          ),
         ),
       ),
     ),

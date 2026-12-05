@@ -3,6 +3,7 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstance,
+  WorkspaceRuntimeLaunchRepo,
 } from "@sealant/db";
 import { Effect } from "effect";
 
@@ -96,6 +97,7 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
 
   return Effect.gen(function* () {
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const launches = yield* WorkspaceRuntimeLaunchRepo;
     const workspaces = yield* WorkspaceRepo;
 
     const live = yield* runtimeInstances.listRunningInstances();
@@ -166,7 +168,7 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
     // kept, not removed (a writer may already have run). Drain it, then stop it, through the same
     // path. The workspace row is left alone: the launch failed, and its stored status is the
     // API's intent anchor.
-    const retained = yield* runtimeInstances.listRetainedLaunches();
+    const retained = yield* launches.listRetainedLaunches();
     for (const instance of retained) {
       if (reaped >= maxReaps) {
         break;

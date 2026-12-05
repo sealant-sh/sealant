@@ -18,6 +18,10 @@ import {
   type WorkspaceRepoService,
   type WorkspaceSession,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -164,21 +168,32 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
         getWorkspaceById: () => Effect.succeed(workspace),
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: "run_1",
-              status: "ready",
-              adapter: "docker",
-              resourceId: "container-1",
-              reference: "container-1",
-              endpoint: null,
-            }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: "run_1",
+                status: "ready",
+                adapter: "docker",
+                resourceId: "container-1",
+                reference: "container-1",
+                endpoint: null,
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(
       WorkspaceAttemptRepo,

@@ -48,6 +48,10 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -406,7 +410,11 @@ const successRegistryClient = (): RegistryClient =>
 
 const provideRepos = (stubs: {
   readonly jobs: Partial<WorkspaceBuildJobRepoService & WorkspaceBuildJobStateRepoService>;
-  readonly runtimeInstances: Partial<WorkspaceRuntimeInstanceRepoService>;
+  readonly runtimeInstances: Partial<
+    WorkspaceRuntimeInstanceRepoService &
+      WorkspaceRuntimeLaunchRepoService &
+      WorkspaceRuntimeRemainsRepoService
+  >;
   readonly attempts: Partial<WorkspaceAttemptRepoService>;
   readonly installations?: Partial<GitHubInstallationRepoService>;
   readonly installationRepositories?: Partial<GitHubInstallationRepositoryCacheRepoService>;
@@ -435,7 +443,15 @@ const provideRepos = (stubs: {
       Layer.succeed(WorkspaceBuildJobRepo, fakeService(stubs.jobs)),
       Layer.succeed(WorkspaceBuildJobStateRepo, fakeService(stubs.jobs)),
     ),
-    Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService(stubs.runtimeInstances)),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceRuntimeInstanceRepo, fakeService(stubs.runtimeInstances)),
+        Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService(stubs.runtimeInstances)),
+        Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService(stubs.runtimeInstances)),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService(stubs.runtimeInstances)),
+      Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService(stubs.runtimeInstances)),
+    ),
     Layer.succeed(
       WorkspaceAttemptRepo,
       // The launch reads its attempt's control scope: by default an attempt that names none.

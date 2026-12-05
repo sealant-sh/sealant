@@ -208,19 +208,29 @@ export {
   LAUNCH_LOST_ERROR_CODE,
   LAUNCH_RETAINED_ERROR_CODE,
   RUNTIME_EXITED_ERROR_CODE,
-  WorkspaceRuntimeInstanceRepo,
   WorkspaceRuntimeInstanceRepoInvariantError,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceRuntimeInstanceRepoUnexpectedError,
-  createWorkspaceRuntimeInstanceRepository,
   type HostVmBaseImageReference,
   type HostVmDiskRecord,
   type MarkWorkspaceRuntimeInstanceExitedInput,
   type WorkspaceRuntimeInstanceRepoError,
-  type WorkspaceRuntimeInstanceRepoService,
-  type WorkspaceRuntimeInstanceRepository,
   type UpsertWorkspaceRuntimeInstanceInput,
-} from "./repositories/workspace-runtime-instances.js";
+} from "./repositories/workspace-runtime-instances/shared.js";
+export {
+  WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+} from "./repositories/workspace-runtime-instances/instance/service.js";
+export * as WorkspaceRuntimeInstanceRepoLayer from "./repositories/workspace-runtime-instances/instance/layer.js";
+export {
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+} from "./repositories/workspace-runtime-instances/launch/service.js";
+export * as WorkspaceRuntimeLaunchRepoLayer from "./repositories/workspace-runtime-instances/launch/layer.js";
+export {
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
+} from "./repositories/workspace-runtime-instances/remains/service.js";
+export * as WorkspaceRuntimeRemainsRepoLayer from "./repositories/workspace-runtime-instances/remains/layer.js";
 
 export {
   WorkspaceCredentialHomeBusyError,

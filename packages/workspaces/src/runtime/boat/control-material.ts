@@ -2,9 +2,9 @@ import type { CredentialCipher } from "@sealant/credentials";
 import {
   BoatRunRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
   BoatRunRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 import type { BoatExecutionTarget } from "@sealant/validators";
@@ -173,7 +173,7 @@ export const boatControlMaterialLayer: Layer.Layer<
     Layer.mergeAll(
       boatSealedExecutionLayer,
       BoatRunRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
     ),
   ),
 );

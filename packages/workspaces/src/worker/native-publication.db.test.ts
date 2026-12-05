@@ -18,7 +18,6 @@ import {
   WorkspaceRepo,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
@@ -29,6 +28,9 @@ import {
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import {
@@ -138,7 +140,9 @@ const setup = async (
     CredentialPlacementRepoLive,
     WorkspaceBuildJobRepoLayer.layer,
     WorkspaceBuildJobStateRepoLayer.layer,
-    WorkspaceRuntimeInstanceRepoLive,
+    WorkspaceRuntimeInstanceRepoLayer.layer,
+    WorkspaceRuntimeLaunchRepoLayer.layer,
+    WorkspaceRuntimeRemainsRepoLayer.layer,
     WorkspaceRepoLive,
     WorkspaceCredentialHomeRepoLive,
     WorkspaceCaptureDrainRepoLayer.layer,
@@ -711,7 +715,9 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
         ),
     };
     const layer = Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       Layer.succeed(WorkspaceBuildJobRepo, s.jobs),
       Layer.succeed(WorkspaceBuildJobStateRepo, lost),
     ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));

@@ -14,10 +14,12 @@ import {
   SealantDB,
   user,
   WorkspaceCredentialHomeRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { persistClaudeCredentialsIfNewer, persistCodexAuthJsonIfNewer } from "@sealant/workspaces";
 import { Effect, Layer } from "effect";
@@ -55,7 +57,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         ConnectedAccountRepoLayer.layer,
         ConnectedAccountSyncRepoLayer.layer,
         ConnectedAccountBindingRepoLayer.layer,
-        WorkspaceRuntimeInstanceRepoLive,
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceRuntimeLaunchRepoLayer.layer,
+        WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceCredentialHomeRepoLive,
         CredentialPlacementRepoLive,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));

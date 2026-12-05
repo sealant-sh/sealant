@@ -30,6 +30,10 @@ import {
   type ConnectedAccountBindingRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import {
   makeInMemoryCredentialHomes,
@@ -399,13 +403,24 @@ const newWorld = (
       ),
       Layer.succeed(WorkspaceBuildJobStateRepo, fakeService<WorkspaceBuildJobStateRepoService>({})),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        listRunningInstances: () => Effect.succeed([state.instance]),
-        getRuntimeInstanceByRunId: (runId: string) =>
-          Effect.succeed(state.instance.runId === runId ? state.instance : undefined),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          listRunningInstances: () => Effect.succeed([state.instance]),
+          getRuntimeInstanceByRunId: (runId: string) =>
+            Effect.succeed(state.instance.runId === runId ? state.instance : undefined),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
   );
 

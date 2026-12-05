@@ -6,8 +6,10 @@
 import {
   SealantDB,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type DB,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeRemainsRepo,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { runObservedPromise } from "@sealant/observability";
 import { Effect, Layer } from "effect";
@@ -15,11 +17,14 @@ import { Effect, Layer } from "effect";
 import type { HostVmDiskRecords } from "../runtime/host-vm-runtime-adapter.js";
 
 export const databaseHostVmDiskRecords = (db: DB): HostVmDiskRecords => {
-  const layer = WorkspaceRuntimeInstanceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db)));
+  const layer = Layer.mergeAll(
+    WorkspaceRuntimeInstanceRepoLayer.layer,
+    WorkspaceRuntimeRemainsRepoLayer.layer,
+  ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
   return {
     record: (input) =>
       runObservedPromise(
-        WorkspaceRuntimeInstanceRepo.use((repo) => repo.recordHostVmDisk(input)).pipe(
+        WorkspaceRuntimeRemainsRepo.use((repo) => repo.recordHostVmDisk(input)).pipe(
           Effect.provide(layer),
         ),
       ),

@@ -16,7 +16,6 @@ import {
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceSessionRepoLive,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
@@ -30,6 +29,9 @@ import {
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { InlineByteaArtifactStoreLive, PostgresTelemetrySinkLive } from "@sealant/telemetry";
 import { SealantRuntimeControlLive } from "@sealant/workspaces";
@@ -59,7 +61,9 @@ const Repositories = Layer.mergeAll(
   WorkspaceCredentialHomeRepoLive,
   workspaceEgressRepoLayer,
   WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer.layer,
+  WorkspaceRuntimeLaunchRepoLayer.layer,
+  WorkspaceRuntimeRemainsRepoLayer.layer,
   WorkspaceSessionRepoLive,
 );
 

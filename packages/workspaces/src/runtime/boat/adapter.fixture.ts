@@ -14,6 +14,11 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow } from "@sealant/db/testing/rows";
@@ -164,20 +169,31 @@ export const fakeAdapterServices = (
 ): Context.Context<BoatAdapterServices> => {
   const logged = fakes.logged;
   const layer = Layer.mergeAll(
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepo["Service"]>({
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: RUN_ID,
-              adapter: "boat",
-              publicationId: publication.publicationId,
-              stopReason: null,
-              imageScope: { kind: "owner", ownerUserId: "user_1" },
-            }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: RUN_ID,
+                adapter: "boat",
+                publicationId: publication.publicationId,
+                stopReason: null,
+                imageScope: { kind: "owner", ownerUserId: "user_1" },
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(
       BoatVm,

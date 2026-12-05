@@ -20,6 +20,10 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -147,7 +151,11 @@ const harness = (input: {
   const markStopped = vi.fn((request: { runId: string; stopReason: string }) =>
     Effect.succeed(instance({ runId: request.runId, status: "stopped" })),
   );
-  const instances = fakeService<WorkspaceRuntimeInstanceRepoService>({
+  const instances = fakeService<
+    WorkspaceRuntimeInstanceRepoService &
+      WorkspaceRuntimeLaunchRepoService &
+      WorkspaceRuntimeRemainsRepoService
+  >({
     getRuntimeInstanceByRunId: () =>
       Effect.succeed(instance({ adapter: input.adapterId ?? "docker", ...input.instance })),
     markStopped,
@@ -236,7 +244,15 @@ const harness = (input: {
               Layer.succeed(WorkspaceCaptureDeletionRepo, drains),
               Layer.succeed(WorkspaceCaptureRecoveryRepo, drains),
             ),
-            Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+            Layer.mergeAll(
+              Layer.mergeAll(
+                Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+                Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+                Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+              ),
+              Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+              Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+            ),
             daemon.layer,
             blueprintPayload === undefined
               ? Layer.empty
@@ -1128,22 +1144,36 @@ describe("recovery attempts are independent, bounded and ordered by deadline (re
           }),
         ),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          getRuntimeInstanceByRunId: (runId: string) =>
-            Effect.succeed(
-              instance({
-                runId,
-                resourceId: runId,
-                adapter: "microvm",
-                runtimeDeadlineAt: new Date(NOW + (deadlines[runId] ?? 3_600_000)),
-              }),
-            ),
-          markStopped: (input) =>
-            Effect.succeed(runtimeInstanceRow({ runId: input.runId, status: "stopped" })),
-          markRemoved: () => Effect.void,
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: (runId: string) =>
+              Effect.succeed(
+                instance({
+                  runId,
+                  resourceId: runId,
+                  adapter: "microvm",
+                  runtimeDeadlineAt: new Date(NOW + (deadlines[runId] ?? 3_600_000)),
+                }),
+              ),
+            markStopped: (input) =>
+              Effect.succeed(runtimeInstanceRow({ runId: input.runId, status: "stopped" })),
+            markRemoved: () => Effect.void,
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       fakeCaptureDaemon([savedStatus()]).layer,
     );

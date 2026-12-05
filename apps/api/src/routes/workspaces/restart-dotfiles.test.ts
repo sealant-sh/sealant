@@ -50,6 +50,8 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
@@ -363,9 +365,13 @@ const makeLayer = (store: Store) => {
         ),
     }),
     // The restart reads the previous executor's row only to link to its launch.
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: () => Effect.succeed(undefined),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: () => Effect.succeed(undefined),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     // No idempotency key in these creates: no reservation; the transaction passes through.
     Layer.mock(WorkspaceCreateReservationRepo, {}),
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),

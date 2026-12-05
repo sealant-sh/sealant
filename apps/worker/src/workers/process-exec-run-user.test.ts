@@ -17,6 +17,11 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -201,20 +206,34 @@ describe("a run as a user that reaches another executor than the API checked", (
             Effect.succeed(workspaceRow({ id: "ws_1", latestRunId: "run_new" })),
         }),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService({
-          getRuntimeInstanceByRunId: () =>
-            Effect.succeed(
-              runtimeInstanceRow({
-                runId: "run_new",
-                adapter: "docker",
-                resourceId: "container-new",
-                endpoint: null,
-                launchCredentialInjections: [],
-              }),
-            ),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: () =>
+              Effect.succeed(
+                runtimeInstanceRow({
+                  runId: "run_new",
+                  adapter: "docker",
+                  resourceId: "container-new",
+                  endpoint: null,
+                  launchCredentialInjections: [],
+                }),
+              ),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(WorkspaceAttemptRepo, fakeService({})),
       Layer.mergeAll(

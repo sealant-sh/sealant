@@ -21,7 +21,6 @@ import {
   workspaceAttempts,
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceCaptureDrainRepoLayer,
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
@@ -29,6 +28,11 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -64,6 +68,8 @@ describe.skipIf(DATABASE_URL === undefined)(
         A,
         E,
         | WorkspaceRuntimeInstanceRepo
+        | WorkspaceRuntimeLaunchRepo
+        | WorkspaceRuntimeRemainsRepo
         | WorkspaceCaptureDrainRepo
         | WorkspaceCaptureObservationRepo
         | WorkspaceCaptureDeletionRepo
@@ -75,7 +81,9 @@ describe.skipIf(DATABASE_URL === undefined)(
         effect.pipe(
           Effect.provide(
             Layer.mergeAll(
-              WorkspaceRuntimeInstanceRepoLive,
+              WorkspaceRuntimeInstanceRepoLayer.layer,
+              WorkspaceRuntimeLaunchRepoLayer.layer,
+              WorkspaceRuntimeRemainsRepoLayer.layer,
               WorkspaceCaptureDrainRepoLayer.layer,
               WorkspaceCaptureObservationRepoLayer.layer,
               WorkspaceCaptureDeletionRepoLayer.layer,

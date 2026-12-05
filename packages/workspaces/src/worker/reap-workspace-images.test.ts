@@ -7,8 +7,8 @@ import {
   type WorkspaceRuntimeInstanceRepo,
   type WorkspaceBuildJob,
   WorkspaceRepoLive,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceBuildJobRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { Effect, Layer } from "effect";
@@ -98,13 +98,16 @@ vi.mock("@sealant/db", async (importOriginal) => {
         },
       }),
     ),
-    WorkspaceRuntimeInstanceRepoLive: effect.Layer.succeed(
-      actual.WorkspaceRuntimeInstanceRepo,
-      fake({
-        listRunningInstances: () =>
-          effect.Effect.succeed([runtimeInstanceRow({ runId: "run-running", status: "ready" })]),
-      }),
-    ),
+    WorkspaceRuntimeInstanceRepoLayer: {
+      ...actual.WorkspaceRuntimeInstanceRepoLayer,
+      layer: effect.Layer.succeed(
+        actual.WorkspaceRuntimeInstanceRepo,
+        fake({
+          listRunningInstances: () =>
+            effect.Effect.succeed([runtimeInstanceRow({ runId: "run-running", status: "ready" })]),
+        }),
+      ),
+    },
     WorkspaceBuildJobRepoLayer: {
       ...actual.WorkspaceBuildJobRepoLayer,
       layer: effect.Layer.succeed(
@@ -142,7 +145,7 @@ const reapWorkspaceImages = (options: ReapWorkspaceImagesOptions) =>
       Effect.provide(
         Layer.mergeAll(
           WorkspaceRepoLive,
-          WorkspaceRuntimeInstanceRepoLive,
+          WorkspaceRuntimeInstanceRepoLayer.layer,
           WorkspaceBuildJobRepoLayer.layer,
         ).pipe(
           // The mocked repositories read nothing of it.

@@ -20,7 +20,6 @@ import {
   SealantDB,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceAttemptRepoLive,
   makeSealantDBLayer,
   user,
@@ -56,6 +55,14 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import {
   backdateBoatCreate,
@@ -200,6 +207,22 @@ import {
 } from "./removal.js";
 import { BoatTunnelCarrier, type BoatTunnelCarrierInput } from "./tunnel-carrier.js";
 import { BoatAllocationError, BoatVm, boatVmLayer, boatVmLayerNoDeps } from "./vm.js";
+
+/** The 3 repositories that replaced `WorkspaceRuntimeInstanceRepo`, as one handle for the tests below. */
+type RuntimeInstances = WorkspaceRuntimeInstanceRepoService &
+  WorkspaceRuntimeLaunchRepoService &
+  WorkspaceRuntimeRemainsRepoService;
+const RuntimeInstances: Effect.Effect<
+  RuntimeInstances,
+  never,
+  WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeLaunchRepo | WorkspaceRuntimeRemainsRepo
+> = Effect.gen(function* () {
+  return {
+    ...(yield* WorkspaceRuntimeInstanceRepo),
+    ...(yield* WorkspaceRuntimeLaunchRepo),
+    ...(yield* WorkspaceRuntimeRemainsRepo),
+  };
+});
 
 /** The 4 repositories that replaced `WorkspaceCaptureDrainRepo`, as one handle for the tests below. */
 type CaptureLedger = WorkspaceCaptureDrainRepoService &
@@ -377,7 +400,7 @@ const sharedPaths = (input: {
   readonly convergence: BoatConvergence["Service"];
   readonly control: BoatControlMaterial["Service"];
   readonly canonical: CaptureLedger;
-  readonly runtimes: WorkspaceRuntimeInstanceRepo["Service"];
+  readonly runtimes: RuntimeInstances;
 }) =>
   Effect.gen(function* () {
     const { db, adapter, clock, daemon, canonical, runtimes } = input;
@@ -482,6 +505,8 @@ const sharedPaths = (input: {
       Layer.mergeAll(
         WorkspaceRepoLive,
         WorkspaceAttemptRepoLive,
+        WorkspaceRuntimeLaunchRepoLayer.layer,
+        WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceCaptureDrainRepoLayer.layer,
         WorkspaceCaptureObservationRepoLayer.layer,
         WorkspaceCaptureDeletionRepoLayer.layer,
@@ -651,7 +676,7 @@ const test = async (
     deletions: BoatRunDeletionRepo["Service"];
     catalog: NativePublicationRepo["Service"];
     consumers: NativePublicationConsumerRepo["Service"];
-    runtimes: WorkspaceRuntimeInstanceRepo["Service"];
+    runtimes: RuntimeInstances;
     provider: ProviderFixture;
     guest: GuestFixture;
   }) => Promise<void>,
@@ -672,7 +697,9 @@ const test = async (
       BoatRunCreateRepoLayer.layer,
       BoatRunLaunchRepoLayer.layer,
       BoatRunDeletionRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       boatTunnelRepoLayer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
@@ -688,7 +715,7 @@ const test = async (
         const creates = yield* BoatRunCreateRepo;
         const launches = yield* BoatRunLaunchRepo;
         const deletions = yield* BoatRunDeletionRepo;
-        const runtimes = yield* WorkspaceRuntimeInstanceRepo;
+        const runtimes = yield* RuntimeInstances;
         const tunnels = yield* BoatTunnelRepo;
         const captureRepo = yield* CaptureLedger;
         const seeded = yield* seed(db, catalog);
@@ -900,7 +927,11 @@ const test = async (
                     Layer.succeed(WorkspaceCaptureDeletionRepo, captureRepo),
                     Layer.succeed(WorkspaceCaptureRecoveryRepo, captureRepo),
                   ),
-                  Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
+                  Layer.mergeAll(
+                    Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
+                    Layer.succeed(WorkspaceRuntimeLaunchRepo, runtimes),
+                    Layer.succeed(WorkspaceRuntimeRemainsRepo, runtimes),
+                  ),
                   Layer.succeed(BoatExecution, executor),
                   Layer.succeed(SealantDB, db),
                   pathsHost,
@@ -938,7 +969,11 @@ const test = async (
                       Layer.succeed(WorkspaceCaptureDeletionRepo, captureRepo),
                       Layer.succeed(WorkspaceCaptureRecoveryRepo, captureRepo),
                     ),
-                    Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
+                    Layer.mergeAll(
+                      Layer.succeed(WorkspaceRuntimeInstanceRepo, runtimes),
+                      Layer.succeed(WorkspaceRuntimeLaunchRepo, runtimes),
+                      Layer.succeed(WorkspaceRuntimeRemainsRepo, runtimes),
+                    ),
                   ),
                 );
                 yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));
@@ -3645,9 +3680,14 @@ describe.runIf(databaseUrl !== undefined)(
       test(async (s) => {
         const target = await execute(s.allocations.prepare(s.input));
         const Infra = Layer.succeed(SealantDB, s.db);
-        const Repos = Layer.merge(WorkspaceRuntimeInstanceRepoLive, WorkspaceAttemptRepoLive).pipe(
-          Layer.provide(Infra),
-        );
+        const Repos = Layer.merge(
+          Layer.mergeAll(
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ),
+          WorkspaceAttemptRepoLive,
+        ).pipe(Layer.provide(Infra));
         expect(
           await execute(
             adoptStrandedLaunchesEffect({
@@ -9106,9 +9146,14 @@ describe.runIf(databaseUrl !== undefined)("Boat adapter locate", () => {
         const runId = s.input.consumer.runId;
         const reserved = await execute(s.creates.reserve(s.input, AGENT_MANIFEST_DIGEST));
         await execute(s.creates.issueCreate(reserved.runId));
-        const Repos = Layer.merge(WorkspaceRuntimeInstanceRepoLive, WorkspaceAttemptRepoLive).pipe(
-          Layer.provide(Layer.succeed(SealantDB, s.db)),
-        );
+        const Repos = Layer.merge(
+          Layer.mergeAll(
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ),
+          WorkspaceAttemptRepoLive,
+        ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
         expect(
           await execute(
             adoptStrandedLaunchesEffect({

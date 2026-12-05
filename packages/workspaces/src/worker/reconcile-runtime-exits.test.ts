@@ -12,6 +12,10 @@ import {
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, sourceSpec } from "@sealant/db/testing/rows";
@@ -78,7 +82,13 @@ interface Harness {
   readonly markStopped: ReturnType<typeof vi.fn>;
   readonly markRemoved: ReturnType<typeof vi.fn>;
   readonly listStoppedWithRemains: ReturnType<typeof vi.fn>;
-  readonly layer: Layer.Layer<WorkspaceRuntimeInstanceRepo | WorkspaceAttemptRepo | SealantRuntime>;
+  readonly layer: Layer.Layer<
+    | WorkspaceRuntimeInstanceRepo
+    | WorkspaceRuntimeLaunchRepo
+    | WorkspaceRuntimeRemainsRepo
+    | WorkspaceAttemptRepo
+    | SealantRuntime
+  >;
 }
 
 /** What dialling a daemon that is not there fails with. */
@@ -115,7 +125,9 @@ const makeHarness = (input: {
     (_request: { adapters: readonly string[]; olderThanMs: number; limit: number }) =>
       Effect.succeed(input.stoppedWithRemains ?? []),
   );
-  const repo: WorkspaceRuntimeInstanceRepoService = {
+  const repo: WorkspaceRuntimeInstanceRepoService &
+    WorkspaceRuntimeLaunchRepoService &
+    WorkspaceRuntimeRemainsRepoService = {
     upsertRuntimeInstance: () => Effect.die("unused"),
     markExited,
     markStopped,
@@ -156,7 +168,11 @@ const makeHarness = (input: {
     markRemoved,
     listStoppedWithRemains,
     layer: Layer.mergeAll(
-      Layer.succeed(WorkspaceRuntimeInstanceRepo, repo),
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceRuntimeInstanceRepo, repo),
+        Layer.succeed(WorkspaceRuntimeLaunchRepo, repo),
+        Layer.succeed(WorkspaceRuntimeRemainsRepo, repo),
+      ),
       Layer.succeed(WorkspaceAttemptRepo, attempts),
       // No daemon answers: a dial fails as an unreachable one does.
       input.daemon ??

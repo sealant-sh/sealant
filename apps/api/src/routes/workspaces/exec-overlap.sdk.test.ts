@@ -35,6 +35,8 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -338,9 +340,13 @@ describe.skipIf(DATABASE_URL === undefined)("two overlapping execs in one worksp
             Layer.mock(WorkspaceCaptureDeletionRepo, {}),
             Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
           ),
-          Layer.mock(WorkspaceRuntimeInstanceRepo, {
-            getRuntimeInstanceByRunId: () => Effect.succeed(instance),
-          }),
+          Layer.mergeAll(
+            Layer.mock(WorkspaceRuntimeInstanceRepo, {
+              getRuntimeInstanceByRunId: () => Effect.succeed(instance),
+            }),
+            Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+            Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+          ),
         ),
         groups: ["workspaces", "runs"],
       }),

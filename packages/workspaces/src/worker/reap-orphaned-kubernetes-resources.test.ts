@@ -6,6 +6,10 @@ import {
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
   type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, sourceSpec } from "@sealant/db/testing/rows";
@@ -53,7 +57,11 @@ const harness = (input: {
     }),
     stop,
   });
-  const instances = fakeService<WorkspaceRuntimeInstanceRepoService>({
+  const instances = fakeService<
+    WorkspaceRuntimeInstanceRepoService &
+      WorkspaceRuntimeLaunchRepoService &
+      WorkspaceRuntimeRemainsRepoService
+  >({
     listRuntimeInstancesByRunIds: (ids: readonly string[]) =>
       Effect.succeed(
         new Map(
@@ -89,7 +97,15 @@ const harness = (input: {
       }).pipe(
         Effect.provide(
           Layer.mergeAll(
-            Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+            Layer.mergeAll(
+              Layer.mergeAll(
+                Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+                Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+                Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+              ),
+              Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+              Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+            ),
             Layer.succeed(WorkspaceAttemptRepo, attempts),
           ),
         ),

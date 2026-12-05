@@ -11,6 +11,11 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -132,21 +137,32 @@ export const liveDaemonServices = (
           ),
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService({
-        getRuntimeInstanceByRunId: (runId: string) =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId,
-              status: "ready",
-              adapter: "docker",
-              resourceId: "ctr_live",
-              reference: "ctr",
-              endpoint: null,
-            }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: (runId: string) =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId,
+                status: "ready",
+                adapter: "docker",
+                resourceId: "ctr_live",
+                reference: "ctr",
+                endpoint: null,
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     // A service-key caller presents no access token, so nothing here reads one.
     Layer.succeed(AccessTokenRepo, fakeService({})),

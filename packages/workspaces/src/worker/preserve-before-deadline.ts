@@ -63,6 +63,8 @@ import {
   type WorkspaceCaptureDrain,
   type WorkspaceRuntimeInstance,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
@@ -266,11 +268,12 @@ interface DuePreservation {
 export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_due_captures")(
   function* (options: PreserveBeforeDeadlineOptions) {
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const remains = yield* WorkspaceRuntimeRemainsRepo;
     const now = options.now ?? Date.now;
     // Every runtime with a deadline that may still hold work: `ready`, a launch in progress or
     // stranded (`pending` with an executor), and a retained one (`failed` with an executor whose
     // machine may still be up — a retained launch, or a daemon that exited on a VM that runs on).
-    const capped = (yield* runtimeInstances.listPreservationCandidates()).filter(
+    const capped = (yield* remains.listPreservationCandidates()).filter(
       (instance) => instance.runtimeDeadlineAt !== null,
     );
 
@@ -856,7 +859,7 @@ const driveOne = (
       // platform's cap. The launch is taken from its worker (`preemptLaunch`: every later write of
       // that worker is fenced, and it abandons the launch) and becomes a retained launch, and the
       // executor it created gets its FINAL drain now, like any other.
-      const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+      const runtimeInstances = yield* WorkspaceRuntimeLaunchRepo;
       const preempted = yield* runtimeInstances.preemptLaunch({
         runId: instance.runId,
         errorMessage: `The runtime ends at ${new Date(plan.deadlineMs).toISOString()} (its own deadline) and its launch had not settled when its preservation had to start; the launch was taken from its worker and the executor kept as a retained launch, drained before it is stopped.`,

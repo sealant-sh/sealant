@@ -31,6 +31,10 @@ import {
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountSyncRepo,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -108,11 +112,25 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
     return Layer.mergeAll(
       ConnectedAccountRepoLayer.layer,
       ConnectedAccountSyncRepoLayer.layer,
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          listRunningInstances: () => Effect.succeed(running),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            listRunningInstances: () => Effect.succeed(running),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
       Layer.succeed(CredentialPlacementRepo, homes.placements),

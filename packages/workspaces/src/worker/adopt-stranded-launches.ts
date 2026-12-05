@@ -31,8 +31,8 @@ import {
   DEFAULT_UNOWNED_LAUNCH_GRACE_MS,
   LAUNCH_LOST_ERROR_CODE,
   WorkspaceAttemptRepo,
-  WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstance,
+  WorkspaceRuntimeLaunchRepo,
 } from "@sealant/db";
 import { Effect } from "effect";
 
@@ -73,7 +73,7 @@ const identifyUnrecordedExecutors = (
   unownedGraceMs: number,
 ) =>
   Effect.gen(function* () {
-    const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const runtimeInstances = yield* WorkspaceRuntimeLaunchRepo;
     const attempts = yield* WorkspaceAttemptRepo;
     const lostGraceMs = options.lostLaunchGraceMs ?? DEFAULT_UNOWNED_LAUNCH_GRACE_MS;
     const unrecorded = yield* runtimeInstances.listUnidentifiedStrandedLaunches({
@@ -172,7 +172,7 @@ const identifyUnrecordedExecutors = (
  */
 export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stranded_launches")(
   function* (options: AdoptStrandedLaunchesOptions) {
-    const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const runtimeInstances = yield* WorkspaceRuntimeLaunchRepo;
     const attempts = yield* WorkspaceAttemptRepo;
     const unownedGraceMs = options.unownedGraceMs ?? DEFAULT_UNOWNED_LAUNCH_GRACE_MS;
     const wanted = options.resourceIds === undefined ? undefined : new Set(options.resourceIds);

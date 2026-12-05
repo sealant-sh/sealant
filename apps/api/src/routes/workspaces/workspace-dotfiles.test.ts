@@ -22,6 +22,11 @@ import {
   WorkspaceCredentialHomeRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
@@ -134,12 +139,23 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
           Effect.succeed(id === workspace.id ? workspace : undefined),
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService({
-        getRuntimeInstanceByRunId: (runId: string) =>
-          Effect.succeed(runId === instance.runId ? instance : undefined),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: (runId: string) =>
+            Effect.succeed(runId === instance.runId ? instance : undefined),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(
       RunRepo,

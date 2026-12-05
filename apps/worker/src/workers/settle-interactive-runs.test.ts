@@ -16,6 +16,11 @@ import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -101,17 +106,28 @@ const layerFor = (world: World) => {
         getWorkspaceById: (id) => Effect.succeed(workspaceRow({ id, latestRunId: `att_${id}` })),
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepo["Service"]>({
-        getRuntimeInstanceByRunId: (attemptId) =>
-          Effect.succeed(
-            runtimeInstanceRow({
-              runId: attemptId,
-              status: world.ready.has(attemptId.replace(/^att_/, "")) ? "ready" : "stopped",
-            }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: (attemptId) =>
+            Effect.succeed(
+              runtimeInstanceRow({
+                runId: attemptId,
+                status: world.ready.has(attemptId.replace(/^att_/, "")) ? "ready" : "stopped",
+              }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),
     Layer.succeed(

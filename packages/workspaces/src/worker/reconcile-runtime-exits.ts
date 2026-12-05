@@ -61,6 +61,7 @@ import {
   WorkspaceRuntimeInstanceRepo,
   type DatabaseTransactionError,
   type WorkspaceRuntimeInstance,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { Cause, Duration, Effect, FiberSet, Option, Schema } from "effect";
 
@@ -477,14 +478,15 @@ const REMAINS_PER_SWEEP = 20;
 const removeStoppedRemains = (
   options: ReconcileRuntimeExitsEffectOptions,
   stager: LaunchMaterialStager,
-): Effect.Effect<void, never, WorkspaceRuntimeInstanceRepo> =>
+): Effect.Effect<void, never, WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeRemainsRepo> =>
   Effect.gen(function* () {
     const adapters = options.runtimeAdapters.filter((adapter) => adapter.keepsRemains === true);
     if (adapters.length === 0) {
       return;
     }
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
-    const stopped = yield* runtimeInstances.listStoppedWithRemains({
+    const remains = yield* WorkspaceRuntimeRemainsRepo;
+    const stopped = yield* remains.listStoppedWithRemains({
       adapters: adapters.map((adapter) => adapter.id),
       olderThanMs: REMAINS_GRACE_MS,
       limit: REMAINS_PER_SWEEP,
@@ -597,7 +599,7 @@ const settleUnsettledExecutors = (
   ) => Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
-    const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
+    const runtimeInstances = yield* WorkspaceRuntimeRemainsRepo;
     const unsettled = yield* runtimeInstances.listUnsettledCaptureExecutors({
       limit: UNSETTLED_PER_SWEEP,
       ...(options.resourceIds === undefined ? {} : { resourceIds: options.resourceIds }),

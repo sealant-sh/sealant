@@ -8,7 +8,6 @@ import {
   boatTunnelRepoLayer,
   NativePublicationRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
   BoatRunRepoLayer,
   BoatRunLaunchRepoLayer,
@@ -18,6 +17,7 @@ import {
   NativePublicationRepoLayer,
   NativePublicationConsumerRepoLayer,
   NativePublicationConsumerRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer, Ref, Result } from "effect";
@@ -700,7 +700,7 @@ export const boatRemovalLayer: Layer.Layer<
       boatTunnelRepoLayer,
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
     ),
   ),
 );

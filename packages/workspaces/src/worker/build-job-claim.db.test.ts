@@ -20,10 +20,14 @@ import {
   workspaceAttempts,
   WorkspaceBuildJobRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   WorkspaceBuildJobRepoLayer,
   WorkspaceBuildJobStateRepoLayer,
   WorkspaceBuildJobStateRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { Effect, Layer } from "effect";
@@ -139,7 +143,9 @@ describe.skipIf(DATABASE_URL === undefined)(
       const layer = Layer.mergeAll(
         WorkspaceBuildJobRepoLayer.layer,
         WorkspaceBuildJobStateRepoLayer.layer,
-        WorkspaceRuntimeInstanceRepoLive,
+        WorkspaceRuntimeInstanceRepoLayer.layer,
+        WorkspaceRuntimeLaunchRepoLayer.layer,
+        WorkspaceRuntimeRemainsRepoLayer.layer,
         WorkspaceAttemptRepoLive,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, db)));
       const run = <A, E>(
@@ -149,6 +155,8 @@ describe.skipIf(DATABASE_URL === undefined)(
           | WorkspaceBuildJobRepo
           | WorkspaceBuildJobStateRepo
           | WorkspaceRuntimeInstanceRepo
+          | WorkspaceRuntimeLaunchRepo
+          | WorkspaceRuntimeRemainsRepo
           | WorkspaceAttemptRepo
         >,
       ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));

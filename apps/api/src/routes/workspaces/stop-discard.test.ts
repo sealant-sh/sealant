@@ -26,6 +26,10 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -128,23 +132,34 @@ const harness = (
         },
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService<WorkspaceRuntimeInstanceRepoService>({
-        getRuntimeInstanceByRunId: () =>
-          Effect.succeed(
-            options.launching !== undefined
-              ? undefined
-              : runtimeInstanceRow({
-                  runId: "run_1",
-                  status: "ready",
-                  adapter: "docker",
-                  resourceId: "container-1",
-                  reference: "sealant-run-1",
-                  ...options.runtime,
-                }),
-          ),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: () =>
+            Effect.succeed(
+              options.launching !== undefined
+                ? undefined
+                : runtimeInstanceRow({
+                    runId: "run_1",
+                    status: "ready",
+                    adapter: "docker",
+                    resourceId: "container-1",
+                    reference: "sealant-run-1",
+                    ...options.runtime,
+                  }),
+            ),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.mergeAll(
       Layer.succeed(

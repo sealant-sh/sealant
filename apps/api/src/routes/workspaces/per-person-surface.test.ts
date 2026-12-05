@@ -33,6 +33,10 @@ import {
   type ConnectedAccountBindingRepoService,
   WorkspaceBuildJobStateRepo,
   type WorkspaceBuildJobStateRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -274,16 +278,30 @@ describe("a process as a Linux user", () => {
             Effect.succeed(id === workspace.id ? workspace : undefined),
         }),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          getRuntimeInstanceByRunId: () =>
-            Effect.succeed(
-              options.ready === false
-                ? undefined
-                : { ...instance, adapter: options.adapter ?? instance.adapter },
-            ),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: () =>
+              Effect.succeed(
+                options.ready === false
+                  ? undefined
+                  : { ...instance, adapter: options.adapter ?? instance.adapter },
+              ),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(
         RunRepo,
@@ -535,21 +553,35 @@ describe("a session as a user, on the connection that opens it", () => {
           getWorkspaceById: () => Effect.succeed(workspace),
         }),
       ),
-      Layer.succeed(
-        WorkspaceRuntimeInstanceRepo,
-        fakeService<WorkspaceRuntimeInstanceRepoService>({
-          getRuntimeInstanceByRunId: () =>
-            Effect.succeed(
-              runtimeInstanceRow({
-                runId: "run_1",
-                status: "ready",
-                adapter: "docker",
-                resourceId: "container-1",
-                reference: "container-1",
-                endpoint: null,
-              }),
-            ),
-        }),
+      Layer.mergeAll(
+        Layer.succeed(
+          WorkspaceRuntimeInstanceRepo,
+          fakeService<
+            WorkspaceRuntimeInstanceRepoService &
+              WorkspaceRuntimeLaunchRepoService &
+              WorkspaceRuntimeRemainsRepoService
+          >({
+            getRuntimeInstanceByRunId: () =>
+              Effect.succeed(
+                runtimeInstanceRow({
+                  runId: "run_1",
+                  status: "ready",
+                  adapter: "docker",
+                  resourceId: "container-1",
+                  reference: "container-1",
+                  endpoint: null,
+                }),
+              ),
+          }),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeLaunchRepo,
+          fakeService<WorkspaceRuntimeLaunchRepoService>({}),
+        ),
+        Layer.succeed(
+          WorkspaceRuntimeRemainsRepo,
+          fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+        ),
       ),
       Layer.succeed(
         WorkspaceAttemptRepo,

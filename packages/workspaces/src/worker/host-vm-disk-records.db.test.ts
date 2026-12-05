@@ -15,12 +15,35 @@ import {
   user,
   workspaceAttempts,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { databaseHostVmDiskRecords } from "./host-vm-disk-records.js";
+
+/** The 3 repositories that replaced `WorkspaceRuntimeInstanceRepo`, as one handle for the tests below. */
+type RuntimeInstances = WorkspaceRuntimeInstanceRepoService &
+  WorkspaceRuntimeLaunchRepoService &
+  WorkspaceRuntimeRemainsRepoService;
+const RuntimeInstances: Effect.Effect<
+  RuntimeInstances,
+  never,
+  WorkspaceRuntimeInstanceRepo | WorkspaceRuntimeLaunchRepo | WorkspaceRuntimeRemainsRepo
+> = Effect.gen(function* () {
+  return {
+    ...(yield* WorkspaceRuntimeInstanceRepo),
+    ...(yield* WorkspaceRuntimeLaunchRepo),
+    ...(yield* WorkspaceRuntimeRemainsRepo),
+  };
+});
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -33,11 +56,15 @@ describe.skipIf(DATABASE_URL === undefined)("host VM disk records (Postgres)", (
   let db: DB;
   const userId = `user_host_vm_${randomUUID()}`;
 
-  const repo = <A, E>(f: (repo: WorkspaceRuntimeInstanceRepo["Service"]) => Effect.Effect<A, E>) =>
+  const repo = <A, E>(f: (repo: RuntimeInstances) => Effect.Effect<A, E>) =>
     Effect.runPromise(
-      WorkspaceRuntimeInstanceRepo.use(f).pipe(
+      Effect.flatMap(RuntimeInstances, f).pipe(
         Effect.provide(
-          WorkspaceRuntimeInstanceRepoLive.pipe(Layer.provide(Layer.succeed(SealantDB, db))),
+          Layer.mergeAll(
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
+          ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),
       ),
     );

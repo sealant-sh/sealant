@@ -14,6 +14,10 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import {
   makeInMemoryCredentialHomes,
@@ -73,11 +77,19 @@ const running = [
 ];
 
 const instancesRepo = (instances: readonly WorkspaceRuntimeInstance[]) =>
-  Layer.succeed(
-    WorkspaceRuntimeInstanceRepo,
-    fakeService<WorkspaceRuntimeInstanceRepoService>({
-      listRunningInstances: () => Effect.succeed(instances),
-    }),
+  Layer.mergeAll(
+    Layer.succeed(
+      WorkspaceRuntimeInstanceRepo,
+      fakeService<
+        WorkspaceRuntimeInstanceRepoService &
+          WorkspaceRuntimeLaunchRepoService &
+          WorkspaceRuntimeRemainsRepoService
+      >({
+        listRunningInstances: () => Effect.succeed(instances),
+      }),
+    ),
+    Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+    Layer.succeed(WorkspaceRuntimeRemainsRepo, fakeService<WorkspaceRuntimeRemainsRepoService>({})),
   );
 
 const noHomes = makeInMemoryCredentialHomes(() => running);

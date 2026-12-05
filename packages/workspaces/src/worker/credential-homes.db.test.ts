@@ -23,7 +23,11 @@ import {
   WorkspaceCredentialHomeRepoLive,
   workspaceCredentialPlacements,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { ConfigProvider, Deferred, Effect, Fiber, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -52,7 +56,11 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
     effect: Effect.Effect<
       A,
       E,
-      WorkspaceCredentialHomeRepo | WorkspaceRuntimeInstanceRepo | CredentialPlacementRepo
+      | WorkspaceCredentialHomeRepo
+      | WorkspaceRuntimeInstanceRepo
+      | WorkspaceRuntimeLaunchRepo
+      | WorkspaceRuntimeRemainsRepo
+      | CredentialPlacementRepo
     >,
   ) =>
     Effect.runPromise(
@@ -60,7 +68,9 @@ describe.skipIf(DATABASE_URL === undefined)("credential homes (Postgres)", () =>
         Effect.provide(
           Layer.mergeAll(
             WorkspaceCredentialHomeRepoLive,
-            WorkspaceRuntimeInstanceRepoLive,
+            WorkspaceRuntimeInstanceRepoLayer.layer,
+            WorkspaceRuntimeLaunchRepoLayer.layer,
+            WorkspaceRuntimeRemainsRepoLayer.layer,
             CredentialPlacementRepoLive,
           ).pipe(Layer.provide(Layer.succeed(SealantDB, db))),
         ),

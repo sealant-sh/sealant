@@ -27,7 +27,6 @@ import {
   WorkspaceCaptureDrainRepo,
   WorkspaceRepoLive,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
@@ -35,6 +34,9 @@ import {
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { runMigrations } from "@sealant/db/migrate";
 import { Effect, Layer } from "effect";
@@ -102,7 +104,9 @@ describe.skipIf(DATABASE_URL === undefined)("a worker lost mid-launch (Postgres)
 
   const repos = () =>
     Layer.mergeAll(
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,

@@ -4,7 +4,6 @@ import { credentialCipherLayer } from "@sealant/credentials";
 import {
   BoatRunRepo,
   SealantDB,
-  WorkspaceRuntimeInstanceRepoLive,
   makeSealantDBLayer,
   schema,
   user,
@@ -21,6 +20,9 @@ import {
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import { boatRunSeedRows } from "@sealant/db/testing/boat-runs";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
@@ -263,7 +265,9 @@ const test = async (
       NativePublicationRepoLayer.layer,
       NativePublicationConsumerRepoLayer.layer,
       NativePublicationRetentionRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
+      WorkspaceRuntimeLaunchRepoLayer.layer,
+      WorkspaceRuntimeRemainsRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
       WorkspaceCaptureDeletionRepoLayer.layer,

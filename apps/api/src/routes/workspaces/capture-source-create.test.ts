@@ -50,6 +50,8 @@ import {
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { buildJobRow } from "@sealant/db/testing/rows";
 import {
@@ -492,9 +494,13 @@ const makeRecordingLayer = (
     ),
     // No spec here has a network policy or brokered secrets: nothing is stored for egress.
     Layer.mock(WorkspaceEgressRepo, {}),
-    Layer.mock(WorkspaceRuntimeInstanceRepo, {
-      getRuntimeInstanceByRunId: () => Effect.succeed(state.runtime),
-    }),
+    Layer.mergeAll(
+      Layer.mock(WorkspaceRuntimeInstanceRepo, {
+        getRuntimeInstanceByRunId: () => Effect.succeed(state.runtime),
+      }),
+      Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+      Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    ),
     Layer.succeed(WorkspaceCreateReservationRepo, reservationRepo(state)),
     Layer.mock(ResourceDomainRepo, {
       canUseImages: () =>

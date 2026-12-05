@@ -8,7 +8,6 @@ import {
   BoatRunRepo,
   NativePublicationRepo,
   SealantDB,
-  WorkspaceRuntimeInstanceRepoLive,
   createBoatWalletOf,
   type BoatCreateWallet,
   type BoatWalletOwner,
@@ -33,6 +32,9 @@ import {
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureDeletionRepoLayer,
   WorkspaceCaptureRecoveryRepoLayer,
+  WorkspaceRuntimeInstanceRepoLayer,
+  WorkspaceRuntimeLaunchRepoLayer,
+  WorkspaceRuntimeRemainsRepoLayer,
 } from "@sealant/db";
 import type { WorkerEnv } from "@sealant/validators/env";
 import {
@@ -310,7 +312,9 @@ const AssemblyRepos = Layer.mergeAll(
   WorkspaceCaptureObservationRepoLayer.layer,
   WorkspaceCaptureDeletionRepoLayer.layer,
   WorkspaceCaptureRecoveryRepoLayer.layer,
-  WorkspaceRuntimeInstanceRepoLive,
+  WorkspaceRuntimeInstanceRepoLayer.layer,
+  WorkspaceRuntimeLaunchRepoLayer.layer,
+  WorkspaceRuntimeRemainsRepoLayer.layer,
 );
 
 /** What the assembly runs its own reads on. */

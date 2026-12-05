@@ -33,6 +33,8 @@ import {
   type WorkspaceCaptureDeletionRepoService,
   WorkspaceCaptureRecoveryRepo,
   type WorkspaceCaptureRecoveryRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -216,10 +218,14 @@ describe.skipIf(DATABASE_URL === undefined)(
           }),
           Layer.mock(WorkspaceBuildJobStateRepo, {}),
         ),
-        Layer.mock(WorkspaceRuntimeInstanceRepo, {
-          getRuntimeInstanceByRunId: () => Effect.succeed(instance),
-          markStopRequested: () => Effect.void,
-        }),
+        Layer.mergeAll(
+          Layer.mock(WorkspaceRuntimeInstanceRepo, {
+            getRuntimeInstanceByRunId: () => Effect.succeed(instance),
+            markStopRequested: () => Effect.void,
+          }),
+          Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+          Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+        ),
         Layer.mergeAll(
           WorkspaceCaptureDrainRepoLayer.layer,
           WorkspaceCaptureObservationRepoLayer.layer,

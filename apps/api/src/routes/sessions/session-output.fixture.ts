@@ -18,6 +18,11 @@ import {
   type AccessToken,
   type AccessTokenScope,
   type WorkspaceSession,
+  type WorkspaceRuntimeInstanceRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -295,12 +300,23 @@ export const sessionOutputServices = (served: Served) =>
           ),
       }),
     ),
-    Layer.succeed(
-      WorkspaceRuntimeInstanceRepo,
-      fakeService({
-        getRuntimeInstanceByRunId: (runId: string) =>
-          Effect.succeed(runtimeInstanceRow({ runId, status: "ready", adapter: "docker" })),
-      }),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRuntimeInstanceRepo,
+        fakeService<
+          WorkspaceRuntimeInstanceRepoService &
+            WorkspaceRuntimeLaunchRepoService &
+            WorkspaceRuntimeRemainsRepoService
+        >({
+          getRuntimeInstanceByRunId: (runId: string) =>
+            Effect.succeed(runtimeInstanceRow({ runId, status: "ready", adapter: "docker" })),
+        }),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, fakeService<WorkspaceRuntimeLaunchRepoService>({})),
+      Layer.succeed(
+        WorkspaceRuntimeRemainsRepo,
+        fakeService<WorkspaceRuntimeRemainsRepoService>({}),
+      ),
     ),
     Layer.succeed(RunRepo, fakeService({})),
     Layer.succeed(DatabaseTransaction, { run: (effect) => effect }),

@@ -3,7 +3,6 @@ import {
   NativePublicationRepo,
   WorkspaceCaptureDrainRepo,
   WorkspaceRuntimeInstanceRepo,
-  WorkspaceRuntimeInstanceRepoLive,
   type SealantDB,
   type WorkspaceRuntimeInstanceStopReason,
   BoatRunRepoLayer,
@@ -15,6 +14,7 @@ import {
   WorkspaceCaptureDrainRepoLayer,
   WorkspaceCaptureObservationRepoLayer,
   WorkspaceCaptureObservationRepo,
+  WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
 import { Clock, Context, Effect, Exit, Layer } from "effect";
@@ -421,7 +421,7 @@ export const boatConvergenceLayer: Layer.Layer<
       NativePublicationConsumerRepoLayer.layer,
       WorkspaceCaptureDrainRepoLayer.layer,
       WorkspaceCaptureObservationRepoLayer.layer,
-      WorkspaceRuntimeInstanceRepoLive,
+      WorkspaceRuntimeInstanceRepoLayer.layer,
     ),
   ),
 );

@@ -28,6 +28,10 @@ import {
   type ConnectedAccountSyncRepoService,
   ConnectedAccountBindingRepo,
   type ConnectedAccountBindingRepoService,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceRuntimeLaunchRepoService,
+  type WorkspaceRuntimeRemainsRepoService,
 } from "@sealant/db";
 import { StreamKind } from "@sealant/runtime-client";
 import {
@@ -511,7 +515,9 @@ export const fakeWorkspaceRepos = (
     setWorkspaceStatus: unscripted("setWorkspaceStatus"),
   };
 
-  const instances: WorkspaceRuntimeInstanceRepoService = {
+  const instances: WorkspaceRuntimeInstanceRepoService &
+    WorkspaceRuntimeLaunchRepoService &
+    WorkspaceRuntimeRemainsRepoService = {
     upsertRuntimeInstance: unscripted("upsertRuntimeInstance"),
     markExited: unscripted("markExited"),
     markStopRequested: unscripted("markStopRequested"),
@@ -537,6 +543,14 @@ export const fakeWorkspaceRepos = (
   };
   return Layer.mergeAll(
     Layer.succeed(WorkspaceRepo, workspaces),
-    Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+    Layer.mergeAll(
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceRuntimeInstanceRepo, instances),
+        Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+        Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+      ),
+      Layer.succeed(WorkspaceRuntimeLaunchRepo, instances),
+      Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
+    ),
   );
 };
