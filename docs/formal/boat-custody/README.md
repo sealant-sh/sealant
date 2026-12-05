@@ -108,7 +108,14 @@ files decode with Effect `Schema` instead of zod, one call for one call (`parse`
 `Schema.decodeUnknownSync`, `safeParse` becomes `Schema.decodeUnknownResult`), over the same shapes
 and with the same branch taken on a refusal; a Boat launch diagnostic names a refused decode
 `SchemaError`. No statement, call, guard or order changed; no model change. `sync` moves to
-`d427780b`.
+`d427780b`. Read again at `1840c7ed` (SLNT-1531, 2026-12-05): the Boat adapter's calls, the full
+check (`proveBoatKey`, `sweepBoatKeyProofs`), the account directory's reads and the worker's key
+checks and removals are effects instead of Promises run through a captured runner, each statement
+and Boat call in its order. The full check's cleanup runs after its body however the body ends
+(`onExit`), interruption included; an interruption stops the body only where a failed or unanswered
+step already could, so the cleanup and the sweep see nothing new. The API's route runs the check on
+a detached fiber it joins, so a dropped request still lets the check finish, as the Promise did. No
+statement, call, guard or order changed; no model change. `sync` moves to `1840c7ed`.
 
 ## The two promises
 
