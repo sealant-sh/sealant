@@ -93,12 +93,16 @@ export const iterateOn = <A, E, R>(
 ): AsyncIterable<A> => ({
   [Symbol.asyncIterator]: () => {
     let iterator: AsyncIterator<A> | undefined;
+    // Set by `return`, even before the stream has started: a closed iterator never yields again.
+    let closed = false;
+    const ended = (): IteratorResult<A> => ({ done: true, value: undefined });
     const started = async (): Promise<AsyncIterator<A> | undefined> => {
+      if (closed) return undefined;
       if (iterator !== undefined) return iterator;
       if (open?.closing() === true) return undefined;
       const resolved = await context();
-      // Closed while the runtime was building: nothing to start.
-      if (open?.closing() === true) return undefined;
+      // Closed, by `return` or the owner, while the runtime was building: nothing to start.
+      if (closed || open?.closing() === true) return undefined;
       iterator ??= Stream.toAsyncIterableWith(
         stream.pipe(Stream.mapError(toSealantError)),
         resolved,
@@ -113,20 +117,21 @@ export const iterateOn = <A, E, R>(
     return {
       next: async () => {
         const current = await started();
-        if (current === undefined) return { done: true, value: undefined };
+        if (current === undefined) return ended();
         try {
-          return finished(await current.next());
+          const result = await current.next();
+          // `return` landed while this pull was waiting: it reported done, so this pull does too.
+          return closed ? ended() : finished(result);
         } catch (error) {
           open?.delete(current);
           throw error;
         }
       },
       return: async () => {
-        if (iterator === undefined) return { done: true, value: undefined };
+        closed = true;
+        if (iterator === undefined) return ended();
         open?.delete(iterator);
-        return iterator.return === undefined
-          ? { done: true, value: undefined }
-          : iterator.return(undefined);
+        return iterator.return === undefined ? ended() : iterator.return(undefined);
       },
     };
   },

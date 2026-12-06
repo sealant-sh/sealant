@@ -10,6 +10,7 @@
  */
 import {
   bundledRelease,
+  captureServices,
   describeSetting,
   makeProcessErrors,
   observabilitySettingConfig,
@@ -147,8 +148,9 @@ const listen = (
     );
 
     // The server's ssh2 callbacks are Promise code; what they run as effects (a control target's
-    // `prepare`) runs on these services, under the gateway's logger and tracer.
-    const context = yield* Effect.context();
+    // `prepare`) runs on these services, under the gateway's logger and tracer, but not in this
+    // layer's scope, span or log annotations (`captureServices`).
+    const context = yield* captureServices<never>();
     const runPrepare: PrepareRunner = (effect, signal) =>
       Effect.runPromiseWith(context)(effect, { signal });
 

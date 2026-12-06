@@ -95,8 +95,8 @@ const runOn = <A, E>(
 
 /**
  * A separate operator process, without a queue consumer or a guest-launch capability. Each read is
- * an effect on {@link boatProofServices}; the process runs it on its one runtime
- * (`ManagedRuntime`, the host of the Promise-shaped proof harness).
+ * an effect on {@link boatProofServices}; the process provides that layer once, under
+ * `NodeRuntime.runMain`, and runs each read on its services for the Promise-shaped proof harness.
  */
 export const makeBoatProofCore = (input: BoatProofInput) => {
   const publication = (publicationId: string) =>

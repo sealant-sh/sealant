@@ -8,14 +8,14 @@ import type { PgBoss } from "pg-boss";
 import { makeWithBoss } from "./layer.js";
 import { JobQueue, type JobQueueOptions, type JobQueueStartError } from "./service.js";
 
-/** The pg-boss under the queue {@link layerTest} builds, started on first use. */
+/** The pg-boss under the queue {@link layerTestWith} builds, started on first use. */
 export class JobQueueBoss extends Context.Service<
   JobQueueBoss,
   Effect.Effect<PgBoss, JobQueueStartError>
 >()("@sealant/jobs/testing/JobQueueBoss") {}
 
 /** The queue over `options`, as `JobQueueLayer.layer` builds it, beside its pg-boss. */
-export const layerTest = (options: JobQueueOptions): Layer.Layer<JobQueue | JobQueueBoss> =>
+export const layerTestWith = (options: JobQueueOptions): Layer.Layer<JobQueue | JobQueueBoss> =>
   Layer.effectContext(
     Effect.map(makeWithBoss(options), ({ queue, boss }) =>
       Context.make(JobQueue, queue).pipe(Context.add(JobQueueBoss, boss)),

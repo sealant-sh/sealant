@@ -8,7 +8,7 @@
 import { randomUUID } from "node:crypto";
 
 import { JobQueue, jobQueueSchemaName } from "@sealant/jobs";
-import { JobQueueBoss, layerTest } from "@sealant/jobs/testing";
+import { JobQueueBoss, layerTestWith } from "@sealant/jobs/testing";
 import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -24,7 +24,7 @@ const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
 describe.skipIf(databaseUrl === undefined)("the run-exec job sweep (pg-boss)", () => {
   const scope = Effect.runSync(Scope.make());
   const built = Effect.runPromise(
-    Layer.buildWithScope(layerTest({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
+    Layer.buildWithScope(layerTestWith({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
   );
   const run = async <A, E>(effect: Effect.Effect<A, E, JobQueue | JobQueueBoss>) =>
     Effect.runPromise(effect.pipe(Effect.provideContext(await built)));

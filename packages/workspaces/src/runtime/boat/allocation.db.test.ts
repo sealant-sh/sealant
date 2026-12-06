@@ -84,7 +84,7 @@ import {
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
 import { JobQueue } from "@sealant/jobs";
-import { JobQueueBoss, layerTest as jobQueueLayerTest } from "@sealant/jobs/testing";
+import { JobQueueBoss, layerTestWith as jobQueueLayerTestWith } from "@sealant/jobs/testing";
 import {
   boatRunInputSchema,
   boatRunLaunchPhase,
@@ -6376,7 +6376,7 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
       try {
         const queueContext = await execute(
           Layer.buildWithScope(
-            jobQueueLayerTest({ databaseUrl: Redacted.make(s.databaseUrl) }),
+            jobQueueLayerTestWith({ databaseUrl: Redacted.make(s.databaseUrl) }),
             queueScope,
           ),
         );

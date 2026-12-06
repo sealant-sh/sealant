@@ -21,7 +21,7 @@ import {
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { JobQueue, JobQueuePublishError } from "@sealant/jobs";
-import { JobQueueBoss, layerTest as jobQueueLayerTest } from "@sealant/jobs/testing";
+import { JobQueueBoss, layerTestWith as jobQueueLayerTestWith } from "@sealant/jobs/testing";
 import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
@@ -158,7 +158,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   const queueScope = Effect.runSync(Scope.make());
   const queueContext = Effect.runPromise(
     Layer.buildWithScope(
-      jobQueueLayerTest({ databaseUrl: Redacted.make(DATABASE_URL ?? "") }),
+      jobQueueLayerTestWith({ databaseUrl: Redacted.make(DATABASE_URL ?? "") }),
       queueScope,
     ),
   );
