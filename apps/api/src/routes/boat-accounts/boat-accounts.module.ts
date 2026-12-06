@@ -211,10 +211,23 @@ const openClient = (credential: BoatSecret, organization: string | null) =>
     return opened.value;
   });
 
+/** A key check threw instead of answering. */
+class BoatKeyCheckFailed extends Schema.TaggedError<BoatKeyCheckFailed>()("BoatKeyCheckFailed", {
+  cause: Schema.Defect(),
+}) {}
+
 /** Boat's answer on a key; a check that throws is one Boat did not answer. */
 const runCheck = (client: BoatKeyClient, organization: string | null, previous?: unknown) =>
-  Effect.tryPromise(() => checkBoatKey(client, { organization, previous })).pipe(
-    Effect.orElseSucceed((): BoatKeyCheck => ({ kind: "unverified" })),
+  Effect.tryPromise({
+    try: () => checkBoatKey(client, { organization, previous }),
+    catch: (cause) => new BoatKeyCheckFailed({ cause }),
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "Checking a Boat key failed; it reads as unverified.",
+        Cause.fail(error),
+      ).pipe(Effect.as<BoatKeyCheck>({ kind: "unverified" })),
+    ),
   );
 
 const unverified = (failure: BoatFailure | undefined, outcome: string) =>

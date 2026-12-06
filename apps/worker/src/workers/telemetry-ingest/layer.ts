@@ -156,12 +156,14 @@ export const make: Effect.Effect<
         yield* Effect.raceFirst(ingest(run), holdLease(run.id));
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause)
-          : Effect.logWarning("stopped recording a run").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-            ),
+      // The supervision boundary of one run's recording fiber: whatever ends it is logged here,
+      // since nothing joins the fiber.
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterrupts(cause),
+        (cause) =>
+          Effect.logWarning("stopped recording a run").pipe(
+            Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+          ),
       ),
       Effect.annotateLogs({ runId: run.id }),
     );

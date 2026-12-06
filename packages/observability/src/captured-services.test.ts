@@ -4,7 +4,7 @@ import { Context, Effect, Exit, Layer, References, Scope } from "effect";
 import { captureServices } from "./captured-services.js";
 
 class Store extends Context.Service<Store, { readonly name: string }>()(
-  "@sealant/workspaces/captured-services/test/Store",
+  "@sealant/observability/captured-services/Store/Test",
 ) {}
 
 const StoreLayer = Layer.succeed(Store, { name: "store" });

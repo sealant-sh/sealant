@@ -73,8 +73,11 @@ export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.re
         yield* attempts
           .markAttemptFailed({ id: job.runId })
           .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(`Reaper: failing the run of build job ${job.id} failed.`, cause),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `Reaper: failing the run of build job ${job.id} failed.`,
+                Cause.fail(error),
+              ),
             ),
           );
       }
@@ -97,12 +100,11 @@ export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.re
       for (const job of candidates) {
         const ok = yield* redrive(job.id).pipe(
           Effect.as(true),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning(`Reaper: re-queueing build job ${job.id} failed.`, cause).pipe(
-                  Effect.as(false),
-                ),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `Reaper: re-queueing build job ${job.id} failed.`,
+              Cause.fail(error),
+            ).pipe(Effect.as(false)),
           ),
         );
         if (ok) sent += 1;
@@ -120,8 +122,10 @@ export const reapStaleWorkspaceBuildJobsEffect = Effect.fn("sealant.workspace.re
               .pipe(Effect.orElseSucceed(() => undefined));
       const ok = yield* processWorkspaceBuildJobEffect({ ...effectBase, jobId: job.id }).pipe(
         Effect.as(true),
+        // Reprocessing runs the whole job, as the queue's consumer does: like it, this is the
+        // job's supervision boundary, so one job's defect is logged and the reaper goes on.
         Effect.catchCauseIf(
-          (cause) => !Cause.hasInterruptsOnly(cause),
+          (cause) => !Cause.hasInterrupts(cause),
           (cause) =>
             Effect.logWarning(`Reaper: reprocessing build job ${job.id} failed.`, cause).pipe(
               Effect.as(false),

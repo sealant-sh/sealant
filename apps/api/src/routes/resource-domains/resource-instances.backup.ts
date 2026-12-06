@@ -73,11 +73,16 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
           yield* Effect.forkScoped(
             copy.pipe(
               logFailure("stopped-volume backup failed"),
-              Effect.catchCause(() =>
+              // However the copy ends short (a failure, a defect, the client gone), the stream
+              // the response reads ends with an error rather than looking complete.
+              Effect.onError(() =>
                 Effect.promise(() =>
-                  channel.writable.abort(new Error("The stopped-volume backup failed.")),
-                ).pipe(Effect.ignore),
+                  channel.writable
+                    .abort(new Error("The stopped-volume backup failed."))
+                    .catch(() => {}),
+                ),
               ),
+              Effect.ignoreCause,
             ),
           );
           return Stream.fromReadableStream({

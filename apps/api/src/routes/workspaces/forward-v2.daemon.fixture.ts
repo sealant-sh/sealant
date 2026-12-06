@@ -106,7 +106,15 @@ const runtimeOn = (daemon: LocalDaemon) =>
 export const liveDaemonServices = (
   daemon: LocalDaemon,
   sessions: ReadonlyMap<string, LiveSession> = new Map(),
-) =>
+): Layer.Layer<
+  | AccessTokenRepo
+  | SealantRuntime
+  | WorkspaceRepo
+  | WorkspaceRuntimeInstanceRepo
+  | WorkspaceRuntimeLaunchRepo
+  | WorkspaceRuntimeRemainsRepo
+  | WorkspaceSessionRepo
+> =>
   Layer.mergeAll(
     Layer.succeed(
       WorkspaceSessionRepo,

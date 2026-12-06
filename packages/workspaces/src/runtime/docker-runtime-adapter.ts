@@ -3670,44 +3670,48 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
         ),
         Effect.forkChild,
       );
-      // The reach and the guard start their first commands before anything else of the launch.
-      yield* Effect.yieldNow;
-      yield* reportStartedLaunch(hooks, executor.identity);
+      // A launch that fails before both settle stops them: neither attaches networks to, nor
+      // guards, a container its cleanup is about to remove.
+      yield* Effect.gen({ self: this }, function* () {
+        // The reach and the guard start their first commands before anything else of the launch.
+        yield* Effect.yieldNow;
+        yield* reportStartedLaunch(hooks, executor.identity);
 
-      // Interrupting the wait (the launch given up, or a failed guard below) stops it.
-      const ready = this.verifyRunning
-        ? launchStep(() => this.assertContainerRunning(containerId, containerName)).pipe(
-            // Don't report a launch as done until the daemon's control socket is actually
-            // accepting — otherwise the control plane reports "ready" before the socket binds
-            // (the readiness TOCTOU that surfaced as intermittent "connection closed" in
-            // harness.run()).
-            Effect.andThen(
-              adapterTry((signal) =>
-                this.awaitControlSocketReady(
-                  containerId,
-                  containerName,
-                  controlScope ?? containerName,
-                  signal,
+        // Interrupting the wait (the launch given up, or a failed guard below) stops it.
+        const ready = this.verifyRunning
+          ? launchStep(() => this.assertContainerRunning(containerId, containerName)).pipe(
+              // Don't report a launch as done until the daemon's control socket is actually
+              // accepting — otherwise the control plane reports "ready" before the socket binds
+              // (the readiness TOCTOU that surfaced as intermittent "connection closed" in
+              // harness.run()).
+              Effect.andThen(
+                adapterTry((signal) =>
+                  this.awaitControlSocketReady(
+                    containerId,
+                    containerName,
+                    controlScope ?? containerName,
+                    signal,
+                  ),
                 ),
               ),
-            ),
-          )
-        : Effect.void;
-      if (gate === undefined) {
-        // Both settle; the readiness wait's own failure first, then the guard's.
-        const readiness = yield* Effect.result(ready);
-        const guard = yield* Effect.result(Fiber.join(guarded));
-        if (Result.isFailure(readiness)) return yield* Effect.fail(readiness.failure);
-        if (Result.isFailure(guard)) return yield* Effect.fail(guard.failure);
-      } else {
-        // Behind the gate nothing answers until the guard has run: a guard that fails ends the
-        // launch with its own error at once, rather than after the readiness timeout as a socket
-        // that never answered.
-        const readiness = yield* Effect.forkChild(ready);
-        yield* Fiber.join(guarded).pipe(Effect.onError(() => Fiber.interrupt(readiness)));
-        yield* Fiber.join(readiness);
-      }
-      yield* Fiber.join(reached);
+            )
+          : Effect.void;
+        if (gate === undefined) {
+          // Both settle; the readiness wait's own failure first, then the guard's.
+          const readiness = yield* Effect.result(ready);
+          const guard = yield* Effect.result(Fiber.join(guarded));
+          if (Result.isFailure(readiness)) return yield* Effect.fail(readiness.failure);
+          if (Result.isFailure(guard)) return yield* Effect.fail(guard.failure);
+        } else {
+          // Behind the gate nothing answers until the guard has run: a guard that fails ends the
+          // launch with its own error at once, rather than after the readiness timeout as a socket
+          // that never answered.
+          const readiness = yield* Effect.forkChild(ready);
+          yield* Fiber.join(guarded).pipe(Effect.onError(() => Fiber.interrupt(readiness)));
+          yield* Fiber.join(readiness);
+        }
+        yield* Fiber.join(reached);
+      }).pipe(Effect.onError(() => Fiber.interruptAll([reached, guarded])));
 
       // The endpoint is the daemon control target used by every control-plane session,
       // independent of whether the workspace also allows SSH access. Persisting it is what lets

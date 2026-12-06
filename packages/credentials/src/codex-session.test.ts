@@ -11,23 +11,23 @@ describe("codex home provisioning", () => {
     last_refresh: "2026-08-01T00:00:00.000Z",
   });
 
-  it("materializes a private dir (0700) with a private file (0600) and reads it back", () => {
+  it("materializes a private dir (0700) with a private file (0600) and reads it back", async () => {
     const provisioned = provisionCodexHome({ authJson });
     try {
       expect(provisioned.codexHome.startsWith(tmpdir())).toBe(true);
       expect(statSync(provisioned.codexHome).mode & 0o777).toBe(0o700);
       expect(statSync(provisioned.authJsonPath).mode & 0o777).toBe(0o600);
-      expect(readCodexHomeAuthJson(provisioned.codexHome)).toBe(authJson);
+      expect(await readCodexHomeAuthJson(provisioned.codexHome)).toBe(authJson);
     } finally {
-      removeCodexHome(provisioned.codexHome);
+      await removeCodexHome(provisioned.codexHome);
     }
   });
 
-  it("returns undefined for a missing file and removal is idempotent", () => {
+  it("returns undefined for a missing file and removal is idempotent", async () => {
     const provisioned = provisionCodexHome({ authJson });
-    removeCodexHome(provisioned.codexHome);
-    expect(readCodexHomeAuthJson(provisioned.codexHome)).toBeUndefined();
+    await removeCodexHome(provisioned.codexHome);
+    expect(await readCodexHomeAuthJson(provisioned.codexHome)).toBeUndefined();
     // Removing an already-removed dir must not throw.
-    removeCodexHome(provisioned.codexHome);
+    await removeCodexHome(provisioned.codexHome);
   });
 });

@@ -37,7 +37,7 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { captureDrainRow, runtimeInstanceRow, workspaceRow } from "@sealant/db/testing/rows";
-import { Effect, Layer, Logger } from "effect";
+import { Effect, Layer, Logger, Scope } from "effect";
 
 import {
   type PromiseRecover,
@@ -1039,7 +1039,7 @@ describe("no all-plans barrier before a due FINAL (review 6 #11)", () => {
             },
             deadline: { leadMs: 15 * MIN, watchWindowMs: 60 * MIN },
             now: () => Date.now(),
-          }).pipe(Effect.provide(serviceLayer)),
+          }).pipe(Effect.provide(serviceLayer), Effect.scoped),
         );
         yield* Effect.promise(() => run(finalAt, result));
       }).pipe(
@@ -1311,6 +1311,7 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
           },
         }),
       };
+      const workerScope = yield* Effect.scope;
       try {
         const result: { doneAtMs: number | undefined; driven: number } = {
           doneAtMs: undefined,
@@ -1340,6 +1341,8 @@ describe("every due runtime gets its first FINAL before its cap (review 7 #6)", 
                 ? serviceLayer
                 : Layer.merge(serviceLayer, fakeCaptureDaemon(["unreachable"]).layer),
             ),
+            // The worker's scope outlives a sweep: a removal goes on after the sweep returns.
+            Effect.provideService(Scope.Scope, workerScope),
           ),
         ).then((count) => {
           result.driven = count;

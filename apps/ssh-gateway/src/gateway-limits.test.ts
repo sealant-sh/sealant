@@ -1,3 +1,7 @@
+import { createServer, type Server } from "node:http";
+import { connect, createServer as createNetServer, type Socket } from "node:net";
+
+import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
 /**
  * The gateway before and after login, against a stand-in API (no daemon): what an outsider can
  * cost before logging in, and what a connection can still open once its key is removed.
@@ -5,10 +9,7 @@
  * Every connection here comes from a loopback address of its own (127.0.0.x), so the per-source
  * limits of one test never touch another's.
  */
-import { createServer, type Server } from "node:http";
-import { connect, createServer as createNetServer, type Socket } from "node:net";
-
-import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
+import { Effect } from "effect";
 import ssh2 from "ssh2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -143,6 +144,7 @@ beforeAll(async () => {
 
   gatewayPort = await freePort();
   gateway = await startSshGatewayServer({
+    runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
     host: "127.0.0.1",
     port: gatewayPort,
     hostKey: generateEd25519KeyPair().private,

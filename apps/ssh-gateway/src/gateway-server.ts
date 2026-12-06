@@ -13,6 +13,7 @@ import {
   SESSION_PACE_OUTPUT_CAPABILITY,
 } from "@sealant/runtime-client";
 import { computeSshPublicKeyFingerprint } from "@sealant/validators/ssh-public-key";
+import type { PrepareRunner } from "@sealant/workspaces";
 
 import {
   createAdmission,
@@ -76,6 +77,11 @@ export interface SshGatewayServerConfig {
   readonly lookupPrincipal: PrincipalLookup;
   /** How this gateway reaches each runtime family (client TLS for Kubernetes `wss://`). */
   readonly controlTargetOptions?: ControlTargetOptions;
+  /**
+   * Runs a control target's `prepare` (a MicroVM's endpoint token) on the services the gateway's
+   * layer captured, so its logs and spans stay the gateway's and a closed connection interrupts it.
+   */
+  readonly runPrepare: PrepareRunner;
   /** What a connection is held to before it logs in (`admission.ts`); sshd-like defaults. */
   readonly limits?: AdmissionLimits;
   /**
@@ -373,6 +379,7 @@ const bindClientConnection = (
         await runRegistered;
         const client = ControlClient.open(
           toControlTarget(target, config.controlTargetOptions ?? {}),
+          { runPrepare: config.runPrepare },
         );
         controlClient = client;
         daemonSupports = undefined;

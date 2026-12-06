@@ -139,12 +139,12 @@ export const make: Effect.Effect<SealantEvents["Service"], never, SseClient | Se
         Effect.catchTag("SealantStreamRefusedError", () => unpushed),
         // Anything else that ends the follower (a defect) leaves the waits on their `poll` too,
         // never on a push channel that is gone. Logged, since nothing else will say so.
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("Sealant event push stopped; waits read on their poll", cause).pipe(
-                Effect.andThen(unpushed),
-              ),
+        Effect.catchCauseIf(
+          (cause) => !Cause.hasInterrupts(cause),
+          (cause) =>
+            Effect.logWarning("Sealant event push stopped; waits read on their poll", cause).pipe(
+              Effect.andThen(unpushed),
+            ),
         ),
         Effect.forkScoped,
       );

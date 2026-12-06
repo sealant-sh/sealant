@@ -517,6 +517,21 @@ describe("endpointHost", () => {
   });
 });
 
+/** An endpoint whose launch POSTs never answer; each request's signal is kept. */
+const hangingEndpoint = () => {
+  const signals: AbortSignal[] = [];
+  const firstPost = Promise.withResolvers<void>();
+  const fetchImpl: typeof fetch = (_input, init) => {
+    const signal = init?.signal ?? undefined;
+    if (signal !== undefined) signals.push(signal);
+    firstPost.resolve();
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  };
+  return { signals, firstPost: firstPost.promise, fetchImpl };
+};
+
 describe("MicrovmRuntimeAdapter.launch", () => {
   const tempDirs: string[] = [];
   afterEach(async () => {
@@ -1048,6 +1063,62 @@ describe("MicrovmRuntimeAdapter.launch", () => {
     expect(failure).toBeInstanceOf(LaunchRetainedError);
     expect(failure).toMatchObject({ identity: { adapter: "microvm", resourceId: "microvm-1" } });
     expect(api.terminates).toEqual([]);
+  });
+
+  /** Launch, interrupt the launch while its launch-material POST is in flight, then settle. */
+  const interruptMidPush = async (launch: MicrovmLaunchInput) => {
+    const api = new FakeMicrovmApi();
+    const endpoint = hangingEndpoint();
+    const adapter = microvmAdapter({
+      config,
+      api,
+      fetchImpl: endpoint.fetchImpl,
+      controlChannel: testControlChannel,
+      pollIntervalMs: 1,
+    });
+    const fiber = Effect.runFork(adapter.launch(launch));
+    await endpoint.firstPost;
+    await Effect.runPromise(Fiber.interrupt(fiber));
+    const exit = await Effect.runPromise(Effect.exit(Fiber.join(fiber)));
+    // Long enough for a retry loop that survived the interruption to post again.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    return { api, endpoint, exit };
+  };
+
+  it("aborts the in-flight launch POST when the launch is interrupted, posts no other, and terminates a git VM", async () => {
+    const { api, endpoint, exit } = await interruptMidPush(cases.gitSource);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(endpoint.signals).toHaveLength(1);
+    expect(endpoint.signals[0]?.aborted).toBe(true);
+    expect(api.terminates).toEqual(["microvm-1"]);
+  });
+
+  it("keeps a capture VM whose launch is interrupted mid-push: the retention policy runs on interruption", async () => {
+    const { api, endpoint, exit } = await interruptMidPush(captureLaunch);
+    expect(Exit.hasInterrupts(exit)).toBe(true);
+    expect(endpoint.signals).toHaveLength(1);
+    expect(endpoint.signals[0]?.aborted).toBe(true);
+    expect(api.terminates).toEqual([]);
+  });
+
+  it("bounds a launch POST that never answers by the readiness deadline, aborting it", async () => {
+    const api = new FakeMicrovmApi();
+    const endpoint = hangingEndpoint();
+    const adapter = promisedAdapter(
+      microvmAdapter({
+        config: { ...config, readinessTimeoutMs: 200 },
+        api,
+        fetchImpl: endpoint.fetchImpl,
+        controlChannel: testControlChannel,
+        pollIntervalMs: 1,
+      }),
+    );
+    await expect(adapter.launch(cases.gitSource)).rejects.toThrow(
+      /did not accept its launch material within 200 ms/,
+    );
+    expect(endpoint.signals).toHaveLength(1);
+    expect(endpoint.signals[0]?.aborted).toBe(true);
+    expect(api.terminates).toEqual(["microvm-1"]);
   });
 
   it("refuses launches it cannot serve before touching the platform", async () => {

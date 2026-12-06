@@ -67,23 +67,20 @@ export const workspaceBuildJobProcessingError = (input: {
   });
 
 /**
- * Run a best-effort state update: never propagate its failure (so it cannot mask the originating
- * error), but log it, a typed failure at warning and a defect at error, so a failed status update
- * is still observable instead of silent. An interruption is never swallowed: it propagates.
- * Shared by the build-job and lifecycle pipelines; `pipelineName` prefixes the log line.
+ * Run a best-effort state update: a typed failure never propagates (so it cannot mask the
+ * originating error) but is logged at warning, so a failed status update is still observable. A
+ * defect (a bug, or an outage behind an `orDie`) is not an outcome to carry on from: it propagates,
+ * logged at error, to the pass or attempt around it, as an interruption does. Shared by the
+ * build-job and lifecycle pipelines; `pipelineName` prefixes the log line.
  */
 export const swallowingFailure =
   (pipelineName: string, operation: string) =>
-  <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<void> =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<void, never, R> =>
     effect.pipe(
       Effect.asVoid,
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.interrupt
-          : (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)(
-              `${pipelineName} ${operation} failed; continuing.`,
-              cause,
-            ),
+      Effect.tapDefect(() => Effect.logError(`${pipelineName} ${operation} failed with a defect.`)),
+      Effect.catch((error) =>
+        Effect.logWarning(`${pipelineName} ${operation} failed; continuing.`, Cause.fail(error)),
       ),
     );
 

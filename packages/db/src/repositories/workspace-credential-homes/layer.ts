@@ -1,5 +1,5 @@
 import { and, eq, sql } from "drizzle-orm";
-import { Config, Effect, Layer } from "effect";
+import { Cause, Config, Effect, Layer } from "effect";
 import { SqlError } from "effect/sql/SqlError";
 
 import { SealantDB } from "../../client/service.js";
@@ -79,18 +79,47 @@ const make: Effect.Effect<WorkspaceCredentialHomeRepoService, Config.ConfigError
           const connection = yield* db.$client.reserve;
           const execute = (statement: string, params: readonly unknown[] = []) =>
             withRepoError("withLockedHome", connection.execute(statement, params, undefined));
+          // A finalizer's statement fails when the connection is already broken; the pool then
+          // drops it, and the lock and the setting go with its session. Nothing to do but say so.
+          const bestEffort = (
+            what: string,
+            statement: Effect.Effect<unknown, WorkspaceCredentialHomeRepoError>,
+          ) =>
+            statement.pipe(
+              Effect.asVoid,
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  `Credential home ${input.home}: ${what} failed.`,
+                  Cause.fail(error),
+                ),
+              ),
+            );
           // The connection goes back to the pool without the wait, even when the lock timed out.
-          yield* Effect.addFinalizer(() => execute("set lock_timeout = 0").pipe(Effect.orDie));
-          yield* Effect.acquireRelease(
-            execute(`set lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`).pipe(
+          yield* Effect.addFinalizer(() =>
+            bestEffort("resetting the lock wait", execute("set lock_timeout = 0")),
+          );
+          // The wait for another writer is interruptible (a shutdown, a caller giving up). The
+          // unlock is registered before it starts, so it runs however the scope closes: after a
+          // lock that was granted, and after a wait that was interrupted, where it queues behind
+          // the wait on this connection and so releases a lock granted as the interruption landed.
+          // Unlocking a lock this session does not hold changes nothing.
+          yield* Effect.uninterruptibleMask((restore) =>
+            Effect.addFinalizer(() =>
+              bestEffort(
+                "releasing the lock",
+                execute("select pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]),
+              ),
+            ).pipe(
               Effect.andThen(
-                execute("select pg_advisory_lock(hashtextextended($1, 0))", [lockKey]),
+                restore(
+                  execute(`set lock_timeout = '${Math.max(1, Math.round(lockTimeoutMs))}ms'`).pipe(
+                    Effect.andThen(
+                      execute("select pg_advisory_lock(hashtextextended($1, 0))", [lockKey]),
+                    ),
+                  ),
+                ),
               ),
             ),
-            () =>
-              execute("select pg_advisory_unlock(hashtextextended($1, 0))", [lockKey]).pipe(
-                Effect.orDie,
-              ),
           );
           return yield* Effect.gen(function* () {
             const [held] = yield* withRepoError(

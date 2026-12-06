@@ -23,7 +23,7 @@
 import { chmod, chown, mkdir } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import { cidr, formatCidr, parseCidr } from "./cidr.js";
 import { mirrorConnectArgv, type WorkspaceMirrorContainer } from "./docker-egress.js";
@@ -96,6 +96,9 @@ export const proxyEgressNetworkName = (workspaceContainer: string): string =>
 export type EgressProxySubnets = DockerWorkspaceSubnets;
 
 /** `docker network create` failed and no concurrent launch made the network meanwhile. */
+/** How long an interrupted create's cleanup spends finding out whether its network exists. */
+const RELEASE_CHECK_BOUND = "10 seconds";
+
 class NetworkCreateFailed extends Error {
   public constructor(name: string, cause: unknown) {
     super(`Could not create the network '${name}'.`, { cause });
@@ -396,6 +399,30 @@ export class EgressProxyOrchestrator {
             )
           : Effect.fail(error),
       ),
+      // An interrupted (or broken) create leaves it unknown whether the network was made: its
+      // subnet is freed only once the network is seen absent, so one that was made keeps it.
+      Effect.onError((cause) =>
+        Cause.hasFails(cause) ? Effect.void : this.#releaseIfAbsent(name),
+      ),
+    );
+  }
+
+  /** Frees `name`'s subnet when no such network exists; best effort and bounded. */
+  #releaseIfAbsent(name: string): Effect.Effect<void> {
+    return adapterTry(() =>
+      this.#run("docker", ["network", "inspect", "--format", "{{.Id}}", name]).then(
+        (result) => result.stdout.trim().length > 0,
+        (error: unknown) => {
+          if (isNoSuch(error)) return false;
+          throw error;
+        },
+      ),
+    ).pipe(
+      Effect.flatMap((exists) =>
+        exists ? Effect.void : Effect.ignore(this.#subnets.release(name)),
+      ),
+      Effect.timeout(RELEASE_CHECK_BOUND),
+      Effect.ignore,
     );
   }
 

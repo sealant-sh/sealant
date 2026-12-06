@@ -5,7 +5,7 @@ import {
 } from "@sealant/credentials";
 import { WorkspaceAttemptRepo, type WorkspaceLaunchCredentialInjection } from "@sealant/db";
 import { newWorkspaceSchema } from "@sealant/validators";
-import { Effect, Redacted, Result, Schedule, Schema } from "effect";
+import { Cause, Effect, Redacted, Result, Schedule, Schema } from "effect";
 
 import type { SealantTarget } from "../sealantd/runtime/service.js";
 import { readWorkspaceFileUnredacted } from "../sealantd/target.js";
@@ -34,8 +34,8 @@ const READ_RETRY = { schedule: Schedule.spaced("400 millis"), times: 5 };
  */
 const isolatedSyncBack = <E, R>(label: string, sync: Effect.Effect<void, E, R>) =>
   sync.pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${label} sync-back crashed; continuing.`, cause),
+    Effect.catch((error) =>
+      Effect.logWarning(`${label} sync-back crashed; continuing.`, Cause.fail(error)),
     ),
     Effect.asVoid,
   );
@@ -124,7 +124,9 @@ export const syncBackWorkspaceCredentials = Effect.fn("sealant.credential.sync_b
       }),
     );
   },
-  Effect.catchCause((cause) =>
-    Effect.logWarning("Credential sync-back failed; continuing.", cause).pipe(Effect.asVoid),
+  Effect.catch((error) =>
+    Effect.logWarning("Credential sync-back failed; continuing.", Cause.fail(error)).pipe(
+      Effect.asVoid,
+    ),
   ),
 );

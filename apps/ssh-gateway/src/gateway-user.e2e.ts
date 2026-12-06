@@ -1,3 +1,14 @@
+import { execFile, spawn } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer, type Server } from "node:http";
+import { createConnection, createServer as createNetServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "@sealant/workspaces";
+import { promisedAdapter } from "@sealant/workspaces/testing/runtime-adapter";
 /**
  * A workspace's SSH sessions as its user (Mend ADR 0016: VS Code Remote-SSH runs as the launcher's
  * Linux user), end to end: OpenSSH's own client, this gateway, and a real daemon in a per-person
@@ -24,17 +35,7 @@
  * `sealant-workspace-fedora:latest`. Run with:
  *   pnpm --filter @sealant/ssh-gateway test:e2e
  */
-import { execFile, spawn } from "node:child_process";
-import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer, type Server } from "node:http";
-import { createConnection, createServer as createNetServer } from "node:net";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { promisify } from "node:util";
-
-import { DockerRuntimeAdapter, parseRuntimeAdapterLaunchInput } from "@sealant/workspaces";
-import { promisedAdapter } from "@sealant/workspaces/testing/runtime-adapter";
+import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startSshGatewayServer } from "./gateway-server.js";
@@ -298,6 +299,7 @@ beforeAll(async () => {
   gatewayPort = await freePort();
   const hostKey = generateEd25519KeyPair();
   gateway = await startSshGatewayServer({
+    runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
     host: "127.0.0.1",
     port: gatewayPort,
     hostKey: hostKey.private,

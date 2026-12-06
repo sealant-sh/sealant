@@ -13,6 +13,7 @@ import {
 import {
   openControlTransport,
   type ControlTransport,
+  type ControlTransportOptions,
   type DaemonProcessId,
   type DaemonSessionId,
   type DaemonSignal,
@@ -126,8 +127,8 @@ export class ControlClient {
   }
 
   /** Open the transport for `target` and build a control client over its framed stream. */
-  static open(target: SealantTarget): ControlClient {
-    const transport = openControlTransport(target);
+  static open(target: SealantTarget, options: ControlTransportOptions): ControlClient {
+    const transport = openControlTransport(target, options);
     const client = SealantClient.fromStream(transport.stream, clientOptions);
     return new ControlClient(transport, client);
   }

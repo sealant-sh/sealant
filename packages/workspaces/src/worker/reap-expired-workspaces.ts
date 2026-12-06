@@ -5,7 +5,7 @@ import {
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeLaunchRepo,
 } from "@sealant/db";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
 import type { SealantTargetDerivationOptions } from "../sealantd/target.js";
@@ -151,10 +151,10 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
         }).pipe(reapTrace(instance, expired ? "expired" : superseded ? "superseded" : "stranded"));
         return countsAsReaped(outcome);
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Expiry reaper: stopping workspace runtime for run ${instance.runId} failed.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(false)),
         ),
       );
@@ -183,10 +183,10 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
       }).pipe(
         reapTrace(instance, "retained"),
         Effect.map(countsAsReaped),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Expiry reaper: releasing the retained launch of run ${instance.runId} failed.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(false)),
         ),
       );

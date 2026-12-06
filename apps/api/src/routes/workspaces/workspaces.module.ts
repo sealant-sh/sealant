@@ -105,6 +105,8 @@ import {
   WorkspaceBuildJobStateRepo,
   WorkspaceCaptureObservationRepo,
   WorkspaceCaptureRecoveryRepo,
+  WorkspaceForeignKeyViolationError,
+  WorkspaceUniqueViolationError,
 } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
@@ -292,66 +294,6 @@ const latestDate = (first: Date, ...rest: Array<Date | undefined>): Date => {
   }
 
   return latest;
-};
-
-const isObjectWithCause = (value: unknown): value is { readonly cause: unknown } => {
-  return typeof value === "object" && value !== null && "cause" in value;
-};
-
-const errorIncludes = (error: unknown, token: string): boolean => {
-  if (error instanceof Error && error.message.includes(token)) {
-    return true;
-  }
-
-  if (isObjectWithCause(error)) {
-    return errorIncludes(error.cause, token);
-  }
-
-  return false;
-};
-
-/**
- * Every error the chain holds: each `cause`, and each failure and defect of an Effect `Cause` on
- * the way (a Drizzle query error carries the driver's error inside one).
- */
-const errorChain = (error: unknown, depth = 0): readonly unknown[] => {
-  if (depth > 12 || typeof error !== "object" || error === null) {
-    return [error];
-  }
-  const nested: unknown[] = [];
-  if (Cause.isCause(error)) {
-    for (const reason of error.reasons) {
-      if (Cause.isFailReason(reason)) nested.push(reason.error);
-      if (Cause.isDieReason(reason)) nested.push(reason.defect);
-    }
-  } else if (isObjectWithCause(error)) {
-    nested.push(error.cause);
-  }
-  return [error, ...nested.flatMap((next) => errorChain(next, depth + 1))];
-};
-
-/** Whether a Postgres error with this SQLSTATE is anywhere in the cause chain. */
-const errorHasSqlState = (error: unknown, code: string): boolean =>
-  errorChain(error).some(
-    (entry) =>
-      typeof entry === "object" && entry !== null && "code" in entry && entry.code === code,
-  );
-
-const isForeignKeyConstraintError = (error: unknown): boolean => {
-  return (
-    errorHasSqlState(error, "23503") ||
-    errorIncludes(error, "FOREIGN KEY constraint failed") ||
-    errorIncludes(error, "violates foreign key constraint")
-  );
-};
-
-/** A unique index refused the write: Postgres `23505`, or SQLite's wording. */
-export const isUniqueConstraintError = (error: unknown): boolean => {
-  return (
-    errorHasSqlState(error, "23505") ||
-    errorIncludes(error, "UNIQUE constraint failed") ||
-    errorIncludes(error, "duplicate key value violates unique constraint")
-  );
 };
 
 /** The runtime an image's per-person capability is answered for, and its ACL support. */
@@ -2072,7 +2014,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
       }
     }
 
-    if (isForeignKeyConstraintError(persistenceError)) {
+    if (persistenceError instanceof WorkspaceForeignKeyViolationError) {
       return yield* new WorkspaceNotFoundError({
         message: `Unknown owner user: ${body.ownerUserId}`,
       });
@@ -2085,7 +2027,7 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
       });
     }
 
-    if (idempotencyKey !== undefined && isUniqueConstraintError(persistenceError)) {
+    if (idempotencyKey !== undefined && persistenceError instanceof WorkspaceUniqueViolationError) {
       const existing = yield* maybeReturnExistingIdempotentWorkspace(
         idempotencyKey,
         body.ownerUserId,
@@ -2132,10 +2074,10 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
               ]),
             )
             .pipe(
-              Effect.catchCause((cause) =>
+              Effect.catch((failure) =>
                 Effect.logWarning(
                   `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-                  cause,
+                  Cause.fail(failure),
                 ),
               ),
             );
@@ -4235,10 +4177,10 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
               ]),
             )
             .pipe(
-              Effect.catchCause((cause) =>
+              Effect.catch((failure) =>
                 Effect.logWarning(
                   `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
-                  cause,
+                  Cause.fail(failure),
                 ),
               ),
             );

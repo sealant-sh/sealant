@@ -484,10 +484,10 @@ const recordLaunchLoginsOrWarn = (input: {
       )
       .pipe(Effect.retry({ times: 3, schedule: Schedule.spaced("200 millis") }));
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `Launch ${input.runId}: recording the logins in ${input.home} failed; refreshes do not reach them until they are put again.`,
-        cause,
+        Cause.fail(error),
       ),
     ),
   );
@@ -676,10 +676,10 @@ const attemptPlanHashReuse = (input: {
       },
     };
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logDebug(
         "Workspace build job plan-hash reuse check failed; falling through to a full build.",
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as(null)),
     ),
   );
@@ -774,20 +774,20 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   // are written only when it did — atomically with it where the worker has a transaction. A
   // claimant whose lease expired and was taken over writes nothing: the job, its attempt and
   // its runtime belong to the claim that holds it now (review 6 #8). Never masks the error.
-  const buildFailureCleanup = (error: WorkspaceBuildJobProcessingError) =>
+  const buildFailureCleanup = (jobError: WorkspaceBuildJobProcessingError) =>
     Effect.gen(function* () {
       const writes = Effect.gen(function* () {
         const failed = yield* jobStates.markJobFailed({
           id: job.id,
           claim,
-          errorMessage: error.message,
-          ...(error.errorCode === undefined ? {} : { errorCode: error.errorCode }),
+          errorMessage: jobError.message,
+          ...(jobError.errorCode === undefined ? {} : { errorCode: jobError.errorCode }),
         });
         if (failed === null) {
           return false;
         }
         if (job.runId !== null) {
-          yield* failedRuntimeRow(job.runId, error);
+          yield* failedRuntimeRow(job.runId, jobError);
           yield* attempts.markAttemptFailed({ id: job.runId });
         }
         return true;
@@ -796,16 +796,16 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       const owned = yield* (
         Option.isSome(transaction) ? transaction.value.run(writes) : writes
       ).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((failure) =>
           Effect.logWarning(
             `Workspace build job ${job.id}: recording its failure failed; the job stays with its claim, whose lease lapses and is claimed again.`,
-            cause,
+            Cause.fail(failure),
           ).pipe(Effect.as(true)),
         ),
       );
       if (!owned) {
         yield* Effect.logWarning(
-          `Workspace build job ${job.id} failed after this worker's claim (${claim.workerId}, claim ${String(claim.attemptCount)}) was taken over: ${error.message}. Nothing is recorded over the claim that holds it now.`,
+          `Workspace build job ${job.id} failed after this worker's claim (${claim.workerId}, claim ${String(claim.attemptCount)}) was taken over: ${jobError.message}. Nothing is recorded over the claim that holds it now.`,
         );
       }
     });
@@ -814,13 +814,13 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   // while this worker still owns the launch, and the attempt only when that write landed: an
   // adopted or preempted launch is its adopter's (review 6 #8). Every step swallows its own
   // failure so the originating error is the one that propagates.
-  const launchFailureCleanup = (error: WorkspaceBuildJobProcessingError) =>
+  const launchFailureCleanup = (jobError: WorkspaceBuildJobProcessingError) =>
     Effect.gen(function* () {
       if (job.runId === null) {
         return;
       }
       const runId = job.runId;
-      const written = yield* failedRuntimeRow(runId, error).pipe(
+      const written = yield* failedRuntimeRow(runId, jobError).pipe(
         Effect.as("written" as const),
         Effect.catchIf(
           (failure) =>
@@ -828,17 +828,17 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
             failure.message === LAUNCH_OWNERSHIP_LOST_MESSAGE,
           () => Effect.succeed("ownership-lost" as const),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catch((failure) =>
           Effect.logWarning(
             "Workspace build job failed runtime-instance update failed; continuing.",
-            cause,
+            Cause.fail(failure),
           ).pipe(Effect.as("failed" as const)),
         ),
       );
       if (written === "ownership-lost") {
         launchOwnership.lost = true;
         yield* Effect.logWarning(
-          `Launch of run ${runId} failed after its launch ownership was taken over (${error.message}); the launch is left as its adopter recorded it.`,
+          `Launch of run ${runId} failed after its launch ownership was taken over (${jobError.message}); the launch is left as its adopter recorded it.`,
         );
         return;
       }
@@ -847,7 +847,7 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
         .pipe(swallowingFailure("mark-attempt-failed update"));
       // The executor was kept and its record written: whoever stops retained launches is told.
       const retained =
-        error.cause instanceof LaunchRetainedError ? error.cause.identity : undefined;
+        jobError.cause instanceof LaunchRetainedError ? jobError.cause.identity : undefined;
       const onLaunchRetained = options.onLaunchRetained;
       if (written === "written" && retained !== undefined && onLaunchRetained !== undefined) {
         yield* Effect.sync(() => onLaunchRetained(runId, retained.adapter)).pipe(
@@ -1101,10 +1101,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                 tag: coordinates.tag,
               }) ?? Promise.resolve(null),
           ).pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logDebug(
                 "Workspace build job: looking for the plan's image in the store failed; building it.",
-                cause,
+                Cause.fail(error),
               ).pipe(Effect.as(null)),
             ),
           );

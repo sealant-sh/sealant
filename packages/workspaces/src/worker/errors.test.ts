@@ -61,15 +61,15 @@ describe("swallowingFailure", () => {
     }),
   );
 
-  it.effect("carries on past a defect, logged at error", () =>
+  it.effect("lets a defect through, logged at error, instead of carrying on", () =>
     Effect.gen(function* () {
       const { exit, lines } = yield* runLogged(
         Effect.die(new TypeError("a bug")).pipe(
           swallowingFailure("Workspace stop", "status update"),
         ),
       );
-      expect(exit).toEqual(Exit.void);
-      expect(lines).toEqual(["Error Workspace stop status update failed; continuing."]);
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      expect(lines).toEqual(["Error Workspace stop status update failed with a defect."]);
     }),
   );
 

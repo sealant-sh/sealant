@@ -67,7 +67,7 @@ import {
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
-import { Deferred, Effect, Exit, Fiber, Option, Semaphore } from "effect";
+import { Cause, Deferred, Effect, Exit, Fiber, Option, type Scope, Semaphore } from "effect";
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
@@ -269,6 +269,9 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
   function* (options: PreserveBeforeDeadlineOptions) {
     const runtimeInstances = yield* WorkspaceRuntimeInstanceRepo;
     const remains = yield* WorkspaceRuntimeRemainsRepo;
+    // The worker's scope (the sweep's): drives and urgent recoveries that outlive this sweep run
+    // in it, so the worker's shutdown interrupts them instead of leaving them detached.
+    const workerScope = yield* Effect.scope;
     const now = options.now ?? Date.now;
     // Every runtime with a deadline that may still hold work: `ready`, a launch in progress or
     // stranded (`pending` with an executor), and a retained one (`failed` with an executor whose
@@ -283,10 +286,10 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
       capped,
       (instance) =>
         prepareOne(options, instance, now).pipe(
-          Effect.catchCause((cause) =>
+          Effect.catch((error) =>
             Effect.logWarning(
               `Deadline preservation: run ${instance.runId} could not be planned this sweep.`,
-              cause,
+              Cause.fail(error),
             ).pipe(Effect.as(undefined)),
           ),
         ),
@@ -348,10 +351,10 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
           return yield* Effect.gen(function* () {
             const guarded = <E, R>(effect: Effect.Effect<DriveOutcome, E, R>) =>
               effect.pipe(
-                Effect.catchCause((cause) =>
+                Effect.catch((error) =>
                   Effect.logWarning(
                     `Deadline preservation: run ${plan.instance.runId} could not be driven this sweep.`,
-                    cause,
+                    Cause.fail(error),
                   ).pipe(Effect.as("not-driven" as const)),
                 ),
               );
@@ -366,13 +369,19 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
             if (!candidate.finalAnswered) {
               const lifetimeLeftMs = Math.max(plan.deadlineMs - now(), roundTripMs);
               const initiated = yield* driveReleasingPermit({
+                scope: workerScope,
                 permits: initiations,
                 waitMs: lifetimeLeftMs,
                 joinUntilMs: sweepEndsAtMs,
                 now,
                 drive: (onPhase) =>
                   guarded(
-                    driveOne(options, plan, { budgetMs: 0, opensWithStatus: false, onPhase }),
+                    driveOne(options, plan, {
+                      budgetMs: 0,
+                      opensWithStatus: false,
+                      onPhase,
+                      scope: workerScope,
+                    }),
                   ),
               });
               outcome = yield* reportInitiation(plan, initiated);
@@ -400,6 +409,7 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
               ? plan
               : { ...plan, instance: current, firstStart: false };
             const polled = yield* driveReleasingPermit({
+              scope: workerScope,
               permits: drives,
               // The drain's own budget ends with the sweep; the bound adds the one round trip it
               // may be in when its budget runs out.
@@ -416,6 +426,7 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
                           budgetMs: remainingMs,
                           opensWithStatus: true,
                           onPhase,
+                          scope: workerScope,
                         }),
                       );
                 }),
@@ -435,10 +446,10 @@ export const preserveBeforeDeadlineEffect = Effect.fn("sealant.runtime.preserve_
             }),
           );
         }).pipe(
-          Effect.catchCause((cause) =>
+          Effect.catch((error) =>
             Effect.logWarning(
               `Deadline preservation: run ${candidate.instance.runId} could not be planned this sweep.`,
-              cause,
+              Cause.fail(error),
             ).pipe(Effect.as(false)),
           ),
         ),
@@ -497,6 +508,8 @@ type DrainEnded = Extract<WorkspaceStopPhase, { readonly kind: "drain-ended" }>[
  * its own: a later sweep finds its run claimed and leaves it to it.
  */
 const driveReleasingPermit = <R>(input: {
+  /** Where a drive that outlives the sweep runs on: the worker's scope. */
+  readonly scope: Scope.Scope;
   readonly permits: Semaphore.Semaphore;
   readonly waitMs: number;
   readonly joinUntilMs: number;
@@ -526,14 +539,13 @@ const driveReleasingPermit = <R>(input: {
           const atMs = input.now();
           // Joined below while the sweep waits; a drive that outlives the join is left running,
           // so its failure is logged here, where it is seen whoever is still waiting.
-          const fiber = yield* Effect.forkDetach(
-            input
-              .drive(passed)
-              .pipe(
-                logFailure("Deadline preservation: a final drive failed"),
-                Effect.ensuring(Deferred.succeed(signal, { kind: "ended" })),
-              ),
-          );
+          const fiber = yield* input
+            .drive(passed)
+            .pipe(
+              logFailure("Deadline preservation: a final drive failed"),
+              Effect.ensuring(Deferred.succeed(signal, { kind: "ended" })),
+              Effect.forkIn(input.scope),
+            );
           started = { fiber, atMs };
           return yield* Deferred.await(signal);
         }),
@@ -849,6 +861,8 @@ const driveOne = (
     readonly opensWithStatus: boolean;
     /** Told when the drain returns and when the removal begins (review 8 #6). */
     readonly onPhase?: (phase: WorkspaceStopPhase) => Effect.Effect<void>;
+    /** Where an urgent recovery started here runs on: the worker's scope. */
+    readonly scope: Scope.Scope;
   },
 ) =>
   Effect.gen(function* () {
@@ -871,10 +885,10 @@ const driveOne = (
       yield* (yield* WorkspaceAttemptRepo)
         .markAttemptFailed({ id: instance.runId })
         .pipe(
-          Effect.catchCause((cause) =>
+          Effect.catch((error) =>
             Effect.logWarning(
               `Deadline preservation: marking run ${instance.runId}'s attempt failed failed.`,
-              cause,
+              Cause.fail(error),
             ),
           ),
         );
@@ -894,31 +908,33 @@ const driveOne = (
       // Started here, not left due behind a recovery sweep that may be busy with another executor
       // (review 9 #8): its own attempt, under the same per-executor claim as the sweep's (one
       // already under way is left to it), in its own fiber — it holds no permit of this sweep.
-      yield* Effect.forkDetach(
-        recoverRetainedExecutorsEffect({
-          runtimeAdapters: options.runtimeAdapters,
-          ...(options.targetOptions === undefined ? {} : { targetOptions: options.targetOptions }),
-          captureDrain: {
-            ledger: options.captureDrain.ledger,
-            settings: options.captureDrain.settings,
-          },
-          ...(options.credentialCipher === undefined
-            ? {}
-            : { credentialCipher: options.credentialCipher }),
-          ...(options.launchMaterialStager === undefined
-            ? {}
-            : { launchMaterialStager: options.launchMaterialStager }),
-          ...(options.recoveryBounds === undefined ? {} : { bounds: options.recoveryBounds }),
-          runIds: [instance.runId],
-          ...(options.now === undefined ? {} : { now: options.now }),
-        }).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(
-              `Deadline preservation: run ${instance.runId}'s urgent recovery could not be started; the recovery sweep takes it (it is due).`,
-              cause,
-            ),
+      yield* recoverRetainedExecutorsEffect({
+        runtimeAdapters: options.runtimeAdapters,
+        ...(options.targetOptions === undefined ? {} : { targetOptions: options.targetOptions }),
+        captureDrain: {
+          ledger: options.captureDrain.ledger,
+          settings: options.captureDrain.settings,
+        },
+        ...(options.credentialCipher === undefined
+          ? {}
+          : { credentialCipher: options.credentialCipher }),
+        ...(options.launchMaterialStager === undefined
+          ? {}
+          : { launchMaterialStager: options.launchMaterialStager }),
+        ...(options.recoveryBounds === undefined ? {} : { bounds: options.recoveryBounds }),
+        runIds: [instance.runId],
+        ...(options.now === undefined ? {} : { now: options.now }),
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `Deadline preservation: run ${instance.runId}'s urgent recovery could not be started; the recovery sweep takes it (it is due).`,
+            Cause.fail(error),
           ),
         ),
+        // Its own fiber: nothing joins it, so whatever ends it other than a typed failure (handled
+        // above) or the worker's shutdown is logged here.
+        logFailure("Deadline preservation: an urgent recovery failed"),
+        Effect.forkIn(drive.scope),
       );
       return "recovery-due" as const;
     }

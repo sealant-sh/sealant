@@ -214,8 +214,11 @@ export const produceDotfilesRun = (
         yield* stageChannel
           .run(target, buildDotfilesCleanupScript(runId))
           .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(`Run ${runId}: the staged dotfiles were not removed.`, cause),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `Run ${runId}: the staged dotfiles were not removed.`,
+                Cause.fail(error),
+              ),
             ),
           );
       }

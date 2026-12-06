@@ -34,7 +34,7 @@ import {
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeLaunchRepo,
 } from "@sealant/db";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import type { RuntimeLaunchIdentity } from "../runtime/launch-retention.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
@@ -95,10 +95,10 @@ const identifyUnrecordedExecutors = (
             locate.call(adapter, { runId }),
           ).pipe(
             Effect.map((identity) => ({ read: true as const, identity })),
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `Stranded launch: asking ${adapter.id} for run ${runId}'s executor failed; the next sweep asks again.`,
-                cause,
+                Cause.fail(error),
               ).pipe(Effect.as({ read: false as const, identity: undefined })),
             ),
           );
@@ -143,10 +143,10 @@ const identifyUnrecordedExecutors = (
         yield* attempts
           .markAttemptFailed({ id: runId })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `Stranded launch: marking run ${runId}'s attempt failed failed.`,
-                cause,
+                Cause.fail(error),
               ),
             ),
           );
@@ -154,10 +154,10 @@ const identifyUnrecordedExecutors = (
           `Stranded launch: run ${runId}'s worker was lost before any executor of it started (no runtime knows one); recorded failed (${LAUNCH_LOST_ERROR_CODE}).`,
         );
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Stranded launch: looking for run ${runId}'s unrecorded executor failed; the next sweep retries.`,
-            cause,
+            Cause.fail(error),
           ),
         ),
         asLaunchFollowUp("sealant.workspace.find_stranded_executor", instance, {
@@ -205,10 +205,10 @@ export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stra
         yield* attempts
           .markAttemptFailed({ id: runId })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `Stranded launch: marking run ${runId}'s attempt failed failed.`,
-                cause,
+                Cause.fail(error),
               ),
             ),
           );
@@ -247,10 +247,10 @@ export const adoptStrandedLaunchesEffect = Effect.fn("sealant.runtime.adopt_stra
         }
         return true;
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Stranded launch: adopting run ${runId} failed; the next sweep retries.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(false)),
         ),
         asLaunchFollowUp("sealant.workspace.adopt_stranded_launch", instance, {

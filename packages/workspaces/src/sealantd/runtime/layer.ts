@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import type { IncomingMessage } from "node:http";
 import { createConnection } from "node:net";
 import { Duplex } from "node:stream";
@@ -277,9 +277,32 @@ const openDockerExec = (target: Extract<SealantTarget, { readonly kind: "docker-
  * (callback-style) transport so the two openers cannot drift on auth. Throws on an
  * unauthenticated target.
  */
+/** A websocket target's client TLS material, read from the files it names. */
+export interface ControlTlsFiles {
+  readonly ca: Buffer;
+  readonly cert: Buffer;
+  readonly key: Buffer;
+}
+
+/** Reads the target's client TLS files, without blocking the event loop; none without TLS. */
+export const readControlTls = async (
+  target: Extract<SealantTarget, { readonly kind: "websocket" }>,
+): Promise<ControlTlsFiles | undefined> => {
+  const tls = target.tls;
+  if (tls === undefined) return undefined;
+  const [ca, cert, key] = await Promise.all([
+    readFile(tls.caPath),
+    readFile(tls.certPath),
+    readFile(tls.keyPath),
+  ]);
+  return { ca, cert, key };
+};
+
 export const createControlWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
   material: WebSocketConnectMaterial | undefined,
+  /** The target's TLS files (`readControlTls`), read before the connection opens. */
+  tlsFiles: ControlTlsFiles | undefined,
 ): WebSocket => {
   const auth = material?.auth ?? target.auth;
   if (target.tls === undefined && auth === undefined) {
@@ -288,6 +311,9 @@ export const createControlWebSocket = (
     );
   }
   const tls = target.tls;
+  if (tls !== undefined && tlsFiles === undefined) {
+    throw new Error("The websocket target's TLS files were not read before connecting.");
+  }
   const headers = {
     ...material?.headers,
     ...(auth === undefined ? {} : { authorization: `Bearer ${auth.bearerToken}` }),
@@ -297,9 +323,7 @@ export const createControlWebSocket = (
     ...(tls === undefined
       ? {}
       : {
-          ca: readFileSync(tls.caPath),
-          cert: readFileSync(tls.certPath),
-          key: readFileSync(tls.keyPath),
+          ...tlsFiles,
           ...(tls.servername === undefined ? {} : { servername: tls.servername }),
         }),
     ...(Object.keys(headers).length === 0 ? {} : { headers }),
@@ -324,17 +348,27 @@ const openWebSocket = (target: Extract<SealantTarget, { readonly kind: "websocke
                 }),
             ),
           );
-    return yield* connectWebSocket(target, material);
+    const tlsFiles = yield* Effect.tryPromise({
+      try: () => readControlTls(target),
+      catch: (cause) =>
+        new TransportError({
+          operation: "open",
+          message: `reading the websocket connection's TLS files failed: ${cause instanceof Error ? cause.message : String(cause)}`,
+          cause,
+        }),
+    });
+    return yield* connectWebSocket(target, material, tlsFiles);
   });
 
 const connectWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
   material: WebSocketConnectMaterial | undefined,
+  tlsFiles: ControlTlsFiles | undefined,
 ) =>
   Effect.callback<OpenTransport, TransportError>((resume) => {
     let socket: WebSocket;
     try {
-      socket = createControlWebSocket(target, material);
+      socket = createControlWebSocket(target, material, tlsFiles);
     } catch (cause) {
       resume(
         Effect.fail(

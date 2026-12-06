@@ -2,6 +2,7 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
 import { SealantDB } from "../../client/service.js";
+import { constraintViolationOf } from "../../constraint-violation.js";
 import {
   workspaceRunLinks,
   workspaces,
@@ -15,6 +16,8 @@ import {
   workspaceRepoOperationSchema,
   type WorkspaceRepoService,
   WorkspaceRepoUnexpectedError,
+  WorkspaceForeignKeyViolationError,
+  WorkspaceUniqueViolationError,
 } from "./service.js";
 
 type WorkspaceRepoOperation = typeof workspaceRepoOperationSchema.Type;
@@ -50,43 +53,64 @@ export const make: Effect.Effect<WorkspaceRepo["Service"], never, SealantDB> = E
 
     return {
       createWorkspace: (input) =>
-        withWorkspaceRepoError(
-          "createWorkspace",
-          Effect.gen(function* () {
-            const [workspace] = yield* db
-              .insert(workspaces)
-              .values({
-                id: input.id,
-                name: input.name,
-                ownerUserId: input.ownerUserId,
-                ...(input.repositoryId === undefined ? {} : { repositoryId: input.repositoryId }),
-                ...(input.repositoryProfileRevisionId === undefined
-                  ? {}
-                  : { repositoryProfileRevisionId: input.repositoryProfileRevisionId }),
-                ...(input.profileRevisionId === undefined
-                  ? {}
-                  : { profileRevisionId: input.profileRevisionId }),
-                ...(input.requestedByUserId === undefined
-                  ? {}
-                  : { requestedByUserId: input.requestedByUserId }),
-                ...(input.status === undefined ? {} : { status: input.status }),
-                ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
-                ...(input.idempotencyKey === undefined
-                  ? {}
-                  : { idempotencyKey: input.idempotencyKey }),
-                ...(input.sshUser === undefined ? {} : { sshUser: input.sshUser }),
-              } satisfies NewWorkspace)
-              .returning();
+        Effect.gen(function* () {
+          const [workspace] = yield* db
+            .insert(workspaces)
+            .values({
+              id: input.id,
+              name: input.name,
+              ownerUserId: input.ownerUserId,
+              ...(input.repositoryId === undefined ? {} : { repositoryId: input.repositoryId }),
+              ...(input.repositoryProfileRevisionId === undefined
+                ? {}
+                : { repositoryProfileRevisionId: input.repositoryProfileRevisionId }),
+              ...(input.profileRevisionId === undefined
+                ? {}
+                : { profileRevisionId: input.profileRevisionId }),
+              ...(input.requestedByUserId === undefined
+                ? {}
+                : { requestedByUserId: input.requestedByUserId }),
+              ...(input.status === undefined ? {} : { status: input.status }),
+              ...(input.expiresAt === undefined ? {} : { expiresAt: input.expiresAt }),
+              ...(input.idempotencyKey === undefined
+                ? {}
+                : { idempotencyKey: input.idempotencyKey }),
+              ...(input.sshUser === undefined ? {} : { sshUser: input.sshUser }),
+            } satisfies NewWorkspace)
+            .returning()
+            .pipe(
+              Effect.mapError((error) => {
+                switch (constraintViolationOf(error)) {
+                  case "unique":
+                    return new WorkspaceUniqueViolationError({
+                      message: "Another workspace of this owner holds the same key.",
+                    });
+                  case "foreign-key":
+                    return new WorkspaceForeignKeyViolationError({
+                      message:
+                        "The workspace names an owner, requester or repository that does not exist.",
+                    });
+                  case undefined:
+                    return error;
+                }
+              }),
+            );
 
-            if (workspace === undefined) {
-              return yield* new WorkspaceRepoInvariantError({
-                operation: "createWorkspace",
-                message: "Failed to create workspace.",
-              });
-            }
+          if (workspace === undefined) {
+            return yield* new WorkspaceRepoInvariantError({
+              operation: "createWorkspace",
+              message: "Failed to create workspace.",
+            });
+          }
 
-            return workspace;
-          }),
+          return workspace;
+        }).pipe(
+          Effect.mapError((cause) =>
+            cause instanceof WorkspaceUniqueViolationError ||
+            cause instanceof WorkspaceForeignKeyViolationError
+              ? cause
+              : mapWorkspaceRepoError("createWorkspace", cause),
+          ),
         ),
 
       getWorkspaceByAttemptId: (attemptId) =>

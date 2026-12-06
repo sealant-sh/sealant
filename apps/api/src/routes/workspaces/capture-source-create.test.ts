@@ -34,7 +34,7 @@ import {
   WorkspaceEgressRepo,
   WorkspaceRepo,
   type WorkspaceRepoService,
-  WorkspaceRepoUnexpectedError,
+  WorkspaceUniqueViolationError,
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
   BoatInstallRepo,
@@ -229,15 +229,8 @@ const makeRecordingLayer = (
       state.raceOnCreate === true
         ? Effect.fail(
             // What the live repo fails with when Postgres refuses the insert (SQLSTATE 23505).
-            new WorkspaceRepoUnexpectedError({
-              operation: "createWorkspace",
-              message: "insert into workspaces failed",
-              cause: Object.assign(
-                new Error(
-                  'duplicate key value violates unique constraint "workspaces_owner_idempotency_key_idx"',
-                ),
-                { code: "23505" },
-              ),
+            new WorkspaceUniqueViolationError({
+              message: "Another workspace of this owner holds the same key.",
             }),
           )
         : Effect.sync(() => {

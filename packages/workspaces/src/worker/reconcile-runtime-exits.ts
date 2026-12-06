@@ -150,8 +150,11 @@ const describeExit = (instance: WorkspaceRuntimeInstance, end: RuntimeEnd): stri
 const INSPECT_CONCURRENCY = 16;
 
 const swallowingFailure = (operation: string, runId: string) =>
-  Effect.catchCause((cause) =>
-    Effect.logWarning(`Runtime exit reconciler: ${operation} for run ${runId} failed.`, cause),
+  Effect.catch((error) =>
+    Effect.logWarning(
+      `Runtime exit reconciler: ${operation} for run ${runId} failed.`,
+      Cause.fail(error),
+    ),
   );
 
 /**
@@ -172,8 +175,11 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
     ...(options.resourceIds === undefined ? {} : { resourceIds: options.resourceIds }),
     ...(options.captureDrain === undefined ? {} : { ledger: options.captureDrain.ledger }),
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning("Runtime exit reconciler: the stranded-launch sweep failed.", cause),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "Runtime exit reconciler: the stranded-launch sweep failed.",
+        Cause.fail(error),
+      ),
     ),
   );
 
@@ -220,10 +226,10 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
             `Runtime exit reconciler: the ${adapter.id} runtime accepted the removal of run ${instance.runId}'s ended executor and has not finished it; the next sweep asks again.`,
           ).pipe(Effect.as(false)),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Runtime exit reconciler: removing the exited runtime for run ${instance.runId} failed.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(false)),
         ),
       );
@@ -348,14 +354,14 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
           Effect.suspend(() => runtimeInstances.markStopped({ runId: instance.runId, stopReason })),
         ).pipe(
           Effect.as(true),
-          Effect.catchCause((cause) =>
+          Effect.catch((error) =>
             Effect.logError(
               `Runtime exit reconciler: recording the planned stop of run ${instance.runId} failed${
                 verdict === "record-keep-remains"
                   ? " (with its retention: neither was written)"
                   : ""
               }; the runtime is left as it was for the next sweep.`,
-              cause,
+              Cause.fail(error),
             ).pipe(Effect.as(false)),
           ),
         );
@@ -388,12 +394,12 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
           }),
         ),
       ).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logError(
             `Runtime exit reconciler: recording the exit of run ${instance.runId} failed${
               verdict === "record-keep-remains" ? " (with its retention: neither was written)" : ""
             }; the runtime is left \`ready\` for the next sweep.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(undefined)),
         ),
       );
@@ -429,10 +435,10 @@ export const reconcileRuntimeExitsEffect = Effect.fn("sealant.runtime.record_exi
   // is recorded.
   if (options.captureDrain !== undefined) {
     yield* settleUnsettledExecutors(options, options.captureDrain.ledger, removeRemains).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           "Runtime exit reconciler: the sweep of ended capture executors failed.",
-          cause,
+          Cause.fail(error),
         ),
       ),
     );
@@ -519,19 +525,19 @@ const removeStoppedRemains = (
             stager.removeAll(instance.runId),
           ).pipe(swallowingFailure("removing staged launch material", instance.runId)),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Runtime exit reconciler: removing the remains of ${where} failed; the next sweep tries again.`,
-            cause,
+            Cause.fail(error),
           ),
         ),
       );
     }
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         "Runtime exit reconciler: the sweep of stopped executors' remains failed.",
-        cause,
+        Cause.fail(error),
       ),
     ),
   );
@@ -675,10 +681,10 @@ const settleUnsettledExecutors = (
           );
         }
       }).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Runtime exit reconciler: looking at the ended capture executor of run ${runId} failed; the next sweep asks again.`,
-            cause,
+            Cause.fail(error),
           ),
         ),
       );
@@ -821,10 +827,10 @@ const drainBeforeRecording = (
     const drained = yield* decide(true);
     return drained.verdict === "record" ? drained : { verdict: "leave" as const };
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `Runtime exit reconciler: checking the capture queue of run ${instance.runId} failed; leaving it for the next sweep.`,
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as({ verdict: "leave" as const })),
     ),
   );

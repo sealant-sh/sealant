@@ -13,7 +13,7 @@ import {
   ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { sealPlacedLogin } from "@sealant/workspaces";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Layer } from "effect";
 
 import { revealed } from "../config/secrets.js";
 import { ApiEnv } from "../config/service.js";
@@ -90,10 +90,10 @@ export const convertLegacyCodexApiKeys = Effect.gen(function* () {
   let converted = 0;
   for (const row of rows) {
     const outcome = yield* convertOne(row).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `[api] connected accounts: Codex account ${row.id} was not checked for a key`,
-          cause,
+          Cause.fail(error),
         ).pipe(Effect.as("failed" as const)),
       ),
     );
@@ -121,8 +121,11 @@ export const CodexApiKeyConversionLayer: Layer.Layer<
       );
     }
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning("[api] connected accounts: the Codex API key conversion failed", cause),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        "[api] connected accounts: the Codex API key conversion failed",
+        Cause.fail(error),
+      ),
     ),
     // A startup task: a trace of its own, named, rather than lone queries.
     Effect.withSpan("sealant.credential.convert_codex_api_keys", { root: true }),

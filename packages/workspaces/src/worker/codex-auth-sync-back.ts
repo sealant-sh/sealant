@@ -10,7 +10,7 @@ import {
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import type { NewWorkspace } from "@sealant/validators";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import { readStoredCodexLastRefresh } from "./connected-account-resolver.js";
 
@@ -208,10 +208,11 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
     );
     return "synced" as const;
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${describe} failed: persisting the auth.json crashed.`, cause).pipe(
-        Effect.as("failed" as const),
-      ),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        `${describe} failed: persisting the auth.json crashed.`,
+        Cause.fail(error),
+      ).pipe(Effect.as("failed" as const)),
     ),
   );
 

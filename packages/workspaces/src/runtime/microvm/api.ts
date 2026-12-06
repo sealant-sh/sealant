@@ -91,7 +91,14 @@ export interface MicrovmCallOptions {
 }
 
 export interface MicrovmApi {
-  readonly runMicrovm: (input: MicrovmRunInput) => Promise<MicrovmDescription>;
+  /**
+   * Idempotent on the run's client token, so a call given up (`options.signal`) and asked again
+   * answers with the same VM.
+   */
+  readonly runMicrovm: (
+    input: MicrovmRunInput,
+    options?: MicrovmCallOptions,
+  ) => Promise<MicrovmDescription>;
   /** Undefined when the platform no longer knows the id (ResourceNotFoundException). */
   readonly getMicrovm: (
     microvmId: string,
@@ -202,7 +209,7 @@ export const createLiveMicrovmApi = (options: LiveMicrovmApiOptions): MicrovmApi
   const terminateClient =
     options.client ?? new LambdaMicrovmsClient({ region: options.region, maxAttempts: 1 });
   return {
-    runMicrovm: async (input) => {
+    runMicrovm: async (input, call) => {
       const request: RunMicrovmCommandInput = {
         imageIdentifier: input.imageIdentifier,
         ...(input.imageVersion === undefined ? {} : { imageVersion: input.imageVersion }),
@@ -220,7 +227,12 @@ export const createLiveMicrovmApi = (options: LiveMicrovmApiOptions): MicrovmApi
         runHookPayload: input.runHookPayload,
         clientToken: input.clientToken,
       };
-      return toDescription(await client.send(new RunMicrovmCommand(request)));
+      return toDescription(
+        await client.send(
+          new RunMicrovmCommand(request),
+          call?.signal === undefined ? {} : { abortSignal: call.signal },
+        ),
+      );
     },
     getMicrovm: async (microvmId, call) => {
       try {

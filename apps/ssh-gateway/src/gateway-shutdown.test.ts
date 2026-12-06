@@ -1,11 +1,12 @@
+import { createServer as createHttpServer } from "node:http";
+import { connect, createServer as createNetServer } from "node:net";
+
 /**
  * Stopping the gateway, as a deploy does: it stops accepting at once and closes connections still
  * open at its deadline, rather than waiting until every session ends and the process is killed,
  * and it returns only once each closed connection's run is marked completed.
  */
-import { createServer as createHttpServer } from "node:http";
-import { connect, createServer as createNetServer } from "node:net";
-
+import { Effect } from "effect";
 import ssh2 from "ssh2";
 import { describe, expect, it } from "vitest";
 
@@ -35,6 +36,7 @@ describe("stopping the gateway", () => {
   it("closes a connection still open at its deadline, and stops within it", async () => {
     const port = await freePort();
     const gateway = await startSshGatewayServer({
+      runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
       host: "127.0.0.1",
       port,
       hostKey: generateEd25519KeyPair().private,
@@ -125,6 +127,7 @@ describe("stopping the gateway with a person's SSH connection open", () => {
     const person = generateEd25519KeyPair();
     const port = await freePort();
     const gateway = await startSshGatewayServer({
+      runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
       host: "127.0.0.1",
       port,
       hostKey: generateEd25519KeyPair().private,

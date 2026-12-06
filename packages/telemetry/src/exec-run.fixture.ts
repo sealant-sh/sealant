@@ -444,7 +444,12 @@ export const FAKE_WORKSPACE_ID = "wks_1";
 export const fakeWorkspaceRepos = (
   ownerUserId: string,
   options: { readonly ready?: boolean; readonly answers?: boolean } = {},
-) => {
+): Layer.Layer<
+  | WorkspaceRepo
+  | WorkspaceRuntimeInstanceRepo
+  | WorkspaceRuntimeLaunchRepo
+  | WorkspaceRuntimeRemainsRepo
+> => {
   const workspace: Workspace = {
     id: FAKE_WORKSPACE_ID,
     name: "",

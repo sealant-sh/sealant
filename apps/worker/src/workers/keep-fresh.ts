@@ -17,7 +17,7 @@ import {
   type CredentialPushProvider,
   type PushCredentialCopyInput,
 } from "@sealant/workspaces";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 /**
  * - `refreshed`: the CLI refreshed, the store has the new login, running workspaces got the copy.
@@ -65,18 +65,22 @@ export const pushRefreshedCopy = (input: {
       copyJson: input.copyJson,
     }).pipe(
       Effect.map((summary) => summary.failed > 0),
-      Effect.catchCause((cause) =>
-        Effect.logWarning(`${input.describe}: pushing the refreshed copy failed.`, cause).pipe(
-          Effect.as(true),
-        ),
+      Effect.catch((error) =>
+        Effect.logWarning(
+          `${input.describe}: pushing the refreshed copy failed.`,
+          Cause.fail(error),
+        ).pipe(Effect.as(true)),
       ),
     );
     if (incomplete === pushWasIncomplete(input.account)) return;
     yield* (yield* ConnectedAccountSyncRepo)
       .updateSyncState({ id: input.account.id, metadataPatch: { [PUSH_INCOMPLETE]: incomplete } })
       .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning(`${input.describe}: could not record how the push went.`, cause),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `${input.describe}: could not record how the push went.`,
+            Cause.fail(error),
+          ),
         ),
       );
   });

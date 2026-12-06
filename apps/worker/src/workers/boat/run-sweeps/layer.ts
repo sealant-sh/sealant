@@ -4,6 +4,13 @@ import { BoatAccounts } from "../accounts/service.js";
 import { BoatStacks } from "../stacks/service.js";
 import { BoatRunSweeps, type BoatRunSweepsService } from "./service.js";
 
+/**
+ * Accounts swept at once. Each account's sweep holds requests to Boat in flight under its own key
+ * and reads the worker's database; 8 keeps a sweep over many accounts inside the worker's database
+ * pool (postgres.js's default of 10 connections) without queueing behind it.
+ */
+const ACCOUNTS_AT_ONCE = 8;
+
 export const make: Effect.Effect<BoatRunSweepsService, never, BoatAccounts | BoatStacks> =
   Effect.gen(function* () {
     const { gateway, allocationsOnly } = yield* BoatAccounts;
@@ -17,7 +24,7 @@ export const make: Effect.Effect<BoatRunSweepsService, never, BoatAccounts | Boa
               stacks.swept().pipe(
                 Effect.flatMap((swept) =>
                   Effect.forEach(swept, (stack) => stack.reach?.() ?? Effect.succeed([]), {
-                    concurrency: "unbounded",
+                    concurrency: ACCOUNTS_AT_ONCE,
                   }),
                 ),
                 Effect.map((links) => links.flat()),
@@ -31,7 +38,7 @@ export const make: Effect.Effect<BoatRunSweepsService, never, BoatAccounts | Boa
                   Effect.forEach(
                     swept,
                     (stack) => stack.reopenCarriers?.() ?? Effect.succeed({ runIds: [] }),
-                    { concurrency: "unbounded" },
+                    { concurrency: ACCOUNTS_AT_ONCE },
                   ),
                 ),
                 Effect.map((reopened) => ({ runIds: reopened.flatMap((each) => each.runIds) })),
@@ -45,7 +52,7 @@ export const make: Effect.Effect<BoatRunSweepsService, never, BoatAccounts | Boa
                   swept,
                   (stack) =>
                     stack.verifyBearers?.() ?? Effect.succeed({ checked: 0, unopened: [] }),
-                  { concurrency: "unbounded" },
+                  { concurrency: ACCOUNTS_AT_ONCE },
                 ),
               ),
               Effect.map((results) => ({

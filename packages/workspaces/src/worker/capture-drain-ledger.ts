@@ -15,10 +15,10 @@ import {
   WorkspaceCaptureDeletionRepo,
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
+import { captureServices } from "@sealant/observability";
 import { NonEmpty } from "@sealant/validators/schema";
 import { Effect, Result, Schema } from "effect";
 
-import { captureServices } from "../captured-services.js";
 import type { CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
   claimLeaseOwner,

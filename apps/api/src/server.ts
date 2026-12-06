@@ -15,6 +15,7 @@ import {
   SealantDBLayer,
   type WorkspaceEgressRepo,
   WorkspaceEgressRepoLayer,
+  type BoatAccountStoreError,
 } from "@sealant/db";
 import { JobQueueLayer } from "@sealant/jobs";
 import {
@@ -46,6 +47,7 @@ import {
   DaemonConnectionsLayer,
   type SealantRuntime,
   SealantRuntimeLayer,
+  type BoatConfigError,
 } from "@sealant/workspaces";
 import {
   Config,
@@ -266,9 +268,10 @@ const credentialCipher = Layer.unwrap(
  * reaches its stored accounts' runs.
  */
 const boatControlLayer = Layer.unwrap(
-  Effect.map(ApiEnv, (env) => {
+  Effect.gen(function* () {
+    const env = yield* ApiEnv;
     if (env.SEALANT_CREDENTIALS_KEY === undefined) return Layer.empty;
-    const boatProvider = boatProviderFromEnv(env);
+    const boatProvider = yield* boatProviderFromEnv(env);
     return BoatRunControlLayer.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
@@ -326,7 +329,9 @@ export type RequestServicesError =
   | Config.ConfigError
   | SqlError
   | CredentialCipherError
-  | ApiConfigError;
+  | ApiConfigError
+  | BoatConfigError
+  | BoatAccountStoreError;
 
 /**
  * Every service the handlers and raw routes yield per request, built once per process. It needs
@@ -611,6 +616,8 @@ const StartupLogLayer = Layer.effectDiscard(
 export type ServerStartupError =
   | ApiConfigError
   | ApiStartupError
+  | BoatAccountStoreError
+  | BoatConfigError
   | Config.ConfigError
   | CredentialCipherError
   | HttpServerError.ServeError
@@ -625,7 +632,7 @@ export type ServerStartupError =
  */
 export const ServedAppLayer: Layer.Layer<
   never,
-  ApiConfigError | Config.ConfigError | CredentialCipherError | SqlError,
+  RequestServicesError,
   | HttpServer.HttpServer
   | HttpPlatform.HttpPlatform
   | Etag.Generator
@@ -649,19 +656,40 @@ const HttpServerLayer = Layer.unwrap(
   ),
 );
 
-export const ServerLayer: Layer.Layer<never, ServerStartupError> = ServedAppLayer.pipe(
-  Layer.provide(HttpServerLayer),
-  Layer.provide(ConnectedAccountDefaultsBackfillLayer.pipe(Layer.provide(databaseLayer))),
-  Layer.provide(
-    CodexApiKeyConversionLayer.pipe(
-      Layer.provide(
-        Layer.mergeAll(databaseLayer, credentialCipher).pipe(Layer.provideMerge(ApiEnvLayer.layer)),
+/** What the served routes run over: the HTTP listener and the platform services it brings. */
+export type ApiListener =
+  | HttpServer.HttpServer
+  | HttpPlatform.HttpPlatform
+  | Etag.Generator
+  | FileSystem.FileSystem
+  | Path.Path;
+
+/**
+ * The whole API over `listener`, in production order: observability first, then the startup
+ * checks and log, the probes, the startup jobs, and last the served routes over the listener, which
+ * starts listening only once everything beneath it has built. `ServerLayer` is this over the real
+ * listener; the root's build test gives it a test one.
+ */
+export const serverOver = <E>(
+  listener: Layer.Layer<ApiListener, E>,
+): Layer.Layer<never, ServerStartupError | E> =>
+  ServedAppLayer.pipe(
+    Layer.provide(listener),
+    Layer.provide(ConnectedAccountDefaultsBackfillLayer.pipe(Layer.provide(databaseLayer))),
+    Layer.provide(
+      CodexApiKeyConversionLayer.pipe(
+        Layer.provide(
+          Layer.mergeAll(databaseLayer, credentialCipher).pipe(
+            Layer.provideMerge(ApiEnvLayer.layer),
+          ),
+        ),
       ),
     ),
-  ),
-  // Health and readiness polls start no trace of their own (one would land in Sentry per poll).
-  Layer.provide(UntracedProbesLayer),
-  Layer.provide(StartupLogLayer),
-  Layer.provide(StartupChecksLayer),
-  Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, ProcessObservedLayer))),
-);
+    // Health and readiness polls start no trace of their own (one would land in Sentry per poll).
+    Layer.provide(UntracedProbesLayer),
+    Layer.provide(StartupLogLayer),
+    Layer.provide(StartupChecksLayer),
+    Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, ProcessObservedLayer))),
+  );
+
+export const ServerLayer: Layer.Layer<never, ServerStartupError> = serverOver(HttpServerLayer);

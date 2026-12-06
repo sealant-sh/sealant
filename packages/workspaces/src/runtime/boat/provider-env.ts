@@ -1,5 +1,5 @@
 import { BoatInstallRepo } from "@sealant/db";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 import type { BoatSecret } from "./config.js";
 import { loadBoatCredential } from "./credential.js";
@@ -26,25 +26,37 @@ export interface BoatEnvAccount {
   readonly organization: string | undefined;
 }
 
+/** The process's Boat key settings are refused; the message names neither the key nor its file. */
+export class BoatConfigError extends Schema.TaggedError<BoatConfigError>()("BoatConfigError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
 /**
  * This process's default Boat key (the env key), or `undefined` when none is configured. The key
- * is read once (from the value or the root-owned file); a refused key throws an error that names
- * neither the key nor its file. Its client is `installBoatApi`, which names the install's wallet.
+ * is read once (from the value or the root-owned file); a refused key fails with
+ * {@link BoatConfigError}. Its client is `installBoatApi`, which names the install's wallet.
  */
-export const boatProviderFromEnv = (env: BoatProviderEnvLike): BoatEnvAccount | undefined => {
-  if (env.SEALANT_BOAT_API_KEY === undefined && env.SEALANT_BOAT_API_KEY_FILE === undefined)
-    return undefined;
-  const credential = loadBoatCredential({
-    value: env.SEALANT_BOAT_API_KEY,
-    file: env.SEALANT_BOAT_API_KEY_FILE,
+export const boatProviderFromEnv = (
+  env: BoatProviderEnvLike,
+): Effect.Effect<BoatEnvAccount | undefined, BoatConfigError> =>
+  Effect.suspend(() => {
+    if (env.SEALANT_BOAT_API_KEY === undefined && env.SEALANT_BOAT_API_KEY_FILE === undefined)
+      return Effect.succeed(undefined);
+    const credential = loadBoatCredential({
+      value: env.SEALANT_BOAT_API_KEY,
+      file: env.SEALANT_BOAT_API_KEY_FILE,
+    });
+    if (!credential.ok)
+      return Effect.fail(
+        new BoatConfigError({ message: credential.error.message, cause: credential.error }),
+      );
+    return Effect.succeed({
+      credential: credential.value,
+      deploymentId: env.SEALANT_BOAT_DEPLOYMENT_ID,
+      organization: env.SEALANT_BOAT_ORGANIZATION,
+    });
   });
-  if (!credential.ok) throw credential.error;
-  return {
-    credential: credential.value,
-    deploymentId: env.SEALANT_BOAT_DEPLOYMENT_ID,
-    organization: env.SEALANT_BOAT_ORGANIZATION,
-  };
-};
 
 /**
  * The names of the install's own Boat account: the operator's settings where they are set, else

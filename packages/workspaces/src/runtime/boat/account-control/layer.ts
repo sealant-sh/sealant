@@ -1,6 +1,7 @@
 import { CredentialCipher } from "@sealant/credentials";
 import {
   BoatAccountRemovalRepoLayer,
+  type BoatAccountStoreError,
   BoatAccountRepoLayer,
   type BoatInstallRepo,
   BoatInstallRepoLayer,
@@ -10,9 +11,9 @@ import {
   BoatWalletRepoLayer,
   type SealantDB,
 } from "@sealant/db";
-import { Context, Effect, Layer, RcMap, type Scope } from "effect";
+import { captureServices } from "@sealant/observability";
+import { Context, Effect, Layer, LayerMap, type Scope } from "effect";
 
-import { captureServices } from "../../../captured-services.js";
 import { boatAccountControl } from "../account-router.js";
 import {
   BoatAccountDirectory,
@@ -36,9 +37,15 @@ const ACCOUNT_IDLE_TTL = "30 minutes";
 /** Logged at debug level when an account's control is released, idle or with the layer. */
 export const BOAT_ACCOUNT_CONTROL_RELEASED = "Boat account control released";
 
+/** One account's control, or none for an account the directory does not know (any longer). */
+class AccountControl extends Context.Service<
+  AccountControl,
+  { readonly control: BoatControlMaterial["Service"] | undefined }
+>()("@sealant/workspaces/runtime/boat/account-control/AccountControl") {}
+
 const make: Effect.Effect<
   BoatRunControl["Service"],
-  never,
+  BoatAccountStoreError,
   | SealantDB
   | CredentialCipher
   | BoatRunRepo
@@ -53,14 +60,14 @@ const make: Effect.Effect<
   const repos = yield* captureServices<BoatAccountRepos>();
   const runs = yield* BoatRunRepo;
   const fallback = options.defaultAccount;
-  // A store that cannot say the install's name fails the process's build, as it always has.
+  // A store that cannot say the install's name fails the process's build with its own error.
   const fallbackDeployment =
     fallback === undefined
       ? undefined
       : (yield* readBoatInstallNames({
           deploymentId: fallback.deploymentId,
           withBuilder: false,
-        }).pipe(Effect.orDie)).deploymentId;
+        })).deploymentId;
   const defaultAccount =
     fallback === undefined || fallbackDeployment === undefined
       ? undefined
@@ -81,38 +88,42 @@ const make: Effect.Effect<
   });
 
   /**
-   * One account's control, built in the scope the map gives its entry. The map runs the lookup on
-   * this layer's services with the entry's own scope, so the subgraph is released when the entry
-   * is (SLNT-1547: re-providing a context captured here swapped that scope for the process's, and
-   * an idle account's control was never released).
+   * One account's control: its guest control and repositories over the account's own provider (a
+   * value the directory computed), released with the map's entry, idle or with this layer.
    */
-  const buildControl = Effect.fnUntraced(function* (accountId: BoatAccountId) {
-    const provider = yield* directory.provider(accountId);
-    if (provider === undefined) return undefined;
-    const built = yield* Layer.build(
-      Layer.merge(
-        BoatControlMaterialLayer.layer.pipe(
-          Layer.provide(
-            Layer.succeed(BoatAllocationProvider, {
-              deploymentId: provider.deploymentId,
-              ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
-              api: provider.api,
-            }),
-          ),
-        ),
-        Layer.effectDiscard(
-          Effect.addFinalizer(() =>
-            Effect.logDebug(BOAT_ACCOUNT_CONTROL_RELEASED).pipe(
-              Effect.annotateLogs({ accountId: provider.accountId ?? "env" }),
+  const accountControl = (accountId: BoatAccountId) =>
+    Layer.unwrap(
+      Effect.map(directory.provider(accountId), (provider) =>
+        provider === undefined
+          ? Layer.succeed(AccountControl, { control: undefined })
+          : Layer.merge(
+              Layer.effect(
+                AccountControl,
+                Effect.map(BoatControlMaterial, (control) => ({ control })),
+              ).pipe(
+                Layer.provide(
+                  BoatControlMaterialLayer.layer.pipe(
+                    Layer.provide(
+                      Layer.succeed(BoatAllocationProvider, {
+                        deploymentId: provider.deploymentId,
+                        ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
+                        api: provider.api,
+                      }),
+                    ),
+                  ),
+                ),
+              ),
+              Layer.effectDiscard(
+                Effect.addFinalizer(() =>
+                  Effect.logDebug(BOAT_ACCOUNT_CONTROL_RELEASED).pipe(
+                    Effect.annotateLogs({ accountId: provider.accountId ?? "env" }),
+                  ),
+                ),
+              ),
             ),
-          ),
-        ),
       ),
     );
-    return Context.get(built, BoatControlMaterial);
-  });
-  const controls = yield* RcMap.make({
-    lookup: buildControl,
+  const controls = yield* LayerMap.make(accountControl, {
     idleTimeToLive: options.idleTimeToLive ?? ACCOUNT_IDLE_TTL,
   });
 
@@ -121,11 +132,12 @@ const make: Effect.Effect<
    * or a store that failed) is dropped from the map at once, so the next call asks again.
    */
   const controlOf = (accountId: BoatAccountId) =>
-    RcMap.get(controls, accountId).pipe(
+    controls.contextEffect(accountId).pipe(
+      Effect.map((context) => Context.get(context, AccountControl).control),
       Effect.tap((control) =>
-        control === undefined ? RcMap.invalidate(controls, accountId) : Effect.void,
+        control === undefined ? controls.invalidate(accountId) : Effect.void,
       ),
-      Effect.onError(() => RcMap.invalidate(controls, accountId)),
+      Effect.onError(() => controls.invalidate(accountId)),
     );
 
   return boatAccountControl((runId) =>
@@ -139,7 +151,7 @@ const make: Effect.Effect<
 
 export const layerNoDeps: Layer.Layer<
   BoatRunControl,
-  never,
+  BoatAccountStoreError,
   | SealantDB
   | CredentialCipher
   | BoatRunRepo
@@ -150,7 +162,7 @@ export const layerNoDeps: Layer.Layer<
 
 export const layer: Layer.Layer<
   BoatRunControl,
-  never,
+  BoatAccountStoreError,
   SealantDB | CredentialCipher | BoatRunControlSettings
 > = layerNoDeps.pipe(
   Layer.provide(

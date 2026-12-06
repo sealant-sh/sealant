@@ -7,7 +7,7 @@ import {
   type WorkspaceRuntimeInstanceStopReason,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
-import { Effect, Schedule, Schema } from "effect";
+import { Cause, Effect, Schedule, Schema } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -157,10 +157,10 @@ const runtimeState = (
   }
   return adapterCall("inspecting the runtime", inspect.call(adapter, { resourceId })).pipe(
     Effect.map((result) => result.state),
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `Workspace stop: inspecting runtime ${resourceId} failed; treating it as running.`,
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as("running" as const)),
     ),
   );

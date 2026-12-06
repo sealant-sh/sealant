@@ -23,7 +23,7 @@ import {
   WorkspaceAttemptRepo,
   WorkspaceRuntimeInstanceRepo,
 } from "@sealant/db";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import {
   decideExecutorDeletion,
@@ -109,10 +109,10 @@ export const reapOrphanedKubernetesResourcesEffect = Effect.fn(
       ),
     }).pipe(
       Effect.map((removal) => removal.removed),
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Kubernetes reconciler: removing orphaned resources for run ${runId} failed.`,
-          cause,
+          Cause.fail(error),
         ).pipe(Effect.as(false)),
       ),
     );
@@ -203,10 +203,10 @@ const podMayGo = (
     }
     return false as const;
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `Kubernetes reconciler: deciding whether run ${instance.runId}'s Pod may go failed; it is kept this sweep.`,
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as(false as const)),
     ),
   );
@@ -249,10 +249,10 @@ const recordUnrecordedPod = (adapter: KubernetesRuntimeAdapter, runId: string) =
           ),
         ),
         Effect.as("recorded" as const),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logError(
             `Kubernetes reconciler: run ${runId} has a running Pod, no runtime row, and ${kind === undefined ? "no readable source" : "a capture source"}; recording it failed, so it is kept (not saved · kept). Remove it by hand only once its work is saved.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as("kept" as const)),
         ),
       );
