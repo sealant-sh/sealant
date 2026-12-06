@@ -275,6 +275,14 @@ describe("describeSpanName", () => {
     ["sealant.daemon.open_session", "sealant.daemon", "call daemon: open session"],
     ["sealant.daemon.exec", "sealant.daemon", "call daemon: exec"],
     ["sealant.daemon.close_session", "sealant.daemon", "call daemon: close session"],
+    ["sealant.events.end", "sealant.events", "close event stream"],
+    ["sealant.run.reap_stranded", "sealant.run", "reap stranded runs"],
+    [
+      "sealant.credential.claude_refresh_sweep",
+      "sealant.credential",
+      "sweep claude login refreshes",
+    ],
+    ["sealant.workspace.image_retention", "sealant.workspace", "reap old workspace images"],
     ["sealant.sdk.workspaces.create_workspace", "sealant.sdk", "create workspace"],
     ["sealant.sdk.sessions.create_session", "sealant.sdk", "create session"],
     ["sealant.sdk.sessions.get_session_output", "sealant.sdk", "get session output"],
@@ -362,6 +370,47 @@ describe("sentryShapedTracer", () => {
       const spans = yield* ended(Effect.void.pipe(Effect.withSpan("PgDrizzle.make")));
       expect(spans.map((span) => [span.name, span.sampled])).toEqual([["PgDrizzle.make", false]]);
     }),
+  );
+
+  it.effect(
+    "passes SealantRuntimeClient and SealantRuntimeEvents wrappers through to their parent",
+    () =>
+      Effect.gen(function* () {
+        let observedParentId: string | undefined;
+        let observedTraceId: string | undefined;
+        const spans = yield* ended(
+          Effect.gen(function* () {
+            const current = yield* Effect.currentSpan.pipe(Effect.orDie);
+            observedParentId = current.spanId;
+            observedTraceId = current.traceId;
+          }).pipe(
+            Effect.withSpan("SealantRuntimeClient.exec"),
+            Effect.withSpan("sealant.daemon.exec", { kind: "client" }),
+          ),
+        );
+        expect(spans.map((span) => span.name)).toEqual(["sealant.daemon.exec"]);
+        expect(observedParentId).toBe(spans[0]?.spanId);
+        expect(observedTraceId).toBe(spans[0]?.traceId);
+
+        const eventSpans = yield* ended(
+          Effect.void.pipe(
+            Effect.withSpan("SealantRuntimeEvents.ackLiveEvents"),
+            Effect.withSpan("sealant.daemon.ack_live_events", { kind: "client" }),
+          ),
+        );
+        expect(eventSpans.map((span) => span.name)).toEqual(["sealant.daemon.ack_live_events"]);
+
+        const standalone = yield* ended(
+          Effect.all([
+            Effect.void.pipe(Effect.withSpan("SealantRuntimeClient.health")),
+            Effect.void.pipe(Effect.withSpan("SealantRuntimeEvents.claimSpooledEvents")),
+          ]),
+        );
+        expect(standalone.map((span) => [span.name, span.sampled])).toEqual([
+          ["SealantRuntimeClient.health", false],
+          ["SealantRuntimeEvents.claimSpooledEvents", false],
+        ]);
+      }),
   );
 
   it.effect("puts the release and environment on every span", () =>
