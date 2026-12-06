@@ -1,4 +1,5 @@
 import { ResourceNetworkRepo } from "@sealant/db";
+import { captureServices } from "@sealant/observability";
 import {
   DockerResourceRuntime,
   hostBridge,
@@ -28,8 +29,9 @@ const make: Effect.Effect<
     return Option.none();
   const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
   // The resource runtimes are Promise code over the `docker` CLI and the Kubernetes client: the
-  // subnet reads and the cipher they need run on this graph's context (`hostBridge`).
-  const context = yield* Effect.context();
+  // subnet reads and the cipher they need run on this graph's services (`hostBridge`), without
+  // the layer build's scope, span or log annotations (`captureServices`).
+  const context = yield* captureServices<never>();
   const run = hostBridge(context);
   const openSecrets =
     credentialCipher === undefined

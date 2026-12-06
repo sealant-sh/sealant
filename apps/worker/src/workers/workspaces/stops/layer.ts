@@ -6,6 +6,7 @@ import type {
   ResourceLinkRepo,
   ResourceNetworkRepo,
 } from "@sealant/db";
+import { servicesOf } from "@sealant/observability";
 import {
   databaseCaptureDrainLedger,
   notifyingRetention,
@@ -98,9 +99,13 @@ export const make: Effect.Effect<
   // A Boat launch that failed after its VM was created is stopped at once, by the same stop the
   // retained-launch sweep would make on its next tick: a paid VM does not wait a minute for a
   // decision that needs none. Every other runtime keeps the sweep's tick. The stops run in this
-  // scope, made after Boat's, so they are interrupted before the Boat runtimes go.
+  // scope, made after Boat's, so they are interrupted before the Boat runtimes go. The runner
+  // forks on this graph's services but not on the layer build's scope, span or log annotations
+  // (`servicesOf`): `FiberSet.runtime` captures the whole context of the fiber it runs on.
   const retainedStops = yield* FiberSet.make();
-  const runRetainedStop = yield* FiberSet.runtime(retainedStops)<WorkerServices>();
+  const runRetainedStop = yield* FiberSet.runtime(retainedStops)<WorkerServices>().pipe(
+    Effect.updateContext(servicesOf<WorkerServices>),
+  );
   const onLaunchRetained = (runId: string, adapter: RuntimeAdapterId): void => {
     if (adapter !== "boat") return;
     runRetainedStop(

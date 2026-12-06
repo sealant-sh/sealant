@@ -57,7 +57,7 @@ import {
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
 import type { NewWorkspace } from "@sealant/validators";
 import { planWorkspaceImageBuild, type PackageStandardizer } from "@sealant/workspaces";
-import { Effect, Layer, Result } from "effect";
+import { Effect, Exit, Layer, Result } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import {
@@ -123,6 +123,11 @@ interface Store {
   /** The workspace's pinned network policy ("Apply updated policy"), and its revocations. */
   egressPolicy?: WorkspaceEgressPolicy;
   readonly revocations: WorkspaceEgressRevocation[];
+  /** What publishing a build job does; succeeds unless a test swaps it. */
+  publishBuild?: Effect.Effect<void>;
+  /** The build jobs and attempts marked failed, by id. */
+  readonly failedJobs: string[];
+  readonly failedAttempts: string[];
 }
 
 const newStore = (): Store => ({
@@ -131,6 +136,8 @@ const newStore = (): Store => ({
   jobs: new Map(),
   stops: [],
   revocations: [],
+  failedJobs: [],
+  failedAttempts: [],
 });
 
 const makeLayer = (store: Store) => {
@@ -243,7 +250,10 @@ const makeLayer = (store: Store) => {
     },
     markAttemptRunning: () => Effect.die("unused"),
     markAttemptSucceeded: () => Effect.die("unused"),
-    markAttemptFailed: () => Effect.die("unused"),
+    markAttemptFailed: (input) => {
+      store.failedAttempts.push(input.id);
+      return Effect.succeed(null);
+    },
     markAttemptCancelled: () => Effect.die("unused"),
     listAttempts: () => Effect.die("unused"),
   };
@@ -299,7 +309,10 @@ const makeLayer = (store: Store) => {
     markJobSucceeded: () => Effect.die("unused"),
     recordJobProgress: () => Effect.die("unused"),
     cancelUnbuiltJob: () => Effect.die("unused"),
-    markJobFailed: () => Effect.die("unused"),
+    markJobFailed: (input) => {
+      store.failedJobs.push(input.id);
+      return Effect.succeed(null);
+    },
     clearSecretEnv: () => Effect.die("unused"),
     listPublishedImages: () => Effect.die("unused"),
   };
@@ -383,7 +396,7 @@ const makeLayer = (store: Store) => {
       decrypt: () => Effect.die("unused"),
     }),
     Layer.succeed(WorkspaceBuildJobPublisherService, {
-      publishRequested: () => Effect.void,
+      publishRequested: () => Effect.suspend(() => store.publishBuild ?? Effect.void),
     }),
     Layer.succeed(WorkspaceLifecyclePublisherService, {
       publishStopRequested: ({ runId }) => {
@@ -788,4 +801,35 @@ describe("restartWorkspace · the workspace's pinned network policy", () => {
         expect(newJobs).toBe(1);
       }),
   );
+});
+
+describe("restartWorkspace · a build publish that never finishes", () => {
+  for (const [ending, publish] of [
+    ["a defect", Effect.die(new Error("publisher crashed"))],
+    ["an interruption", Effect.interrupt],
+  ] as const) {
+    it.effect(`marks the restart failed when ${ending} ends the publish`, () =>
+      Effect.gen(function* () {
+        const store = newStore();
+        yield* Effect.gen(function* () {
+          const owner = "usr_restart_publish";
+          const created = yield* createWorkspace({ payload: dotfilesPayload(owner), headers: {} });
+          settle(store, store.workspace?.latestRunId ?? "");
+
+          store.publishBuild = publish;
+          const exit = yield* Effect.exit(
+            restartWorkspace({ workspaceId: created.workspaceId, payload: { ownerUserId: owner } }),
+          );
+          expect(Exit.isFailure(exit)).toBe(true);
+
+          const restartRunId = store.workspace?.latestRunId ?? "";
+          const restartJob = store.jobs.get(restartRunId);
+          expect(restartJob).toBeDefined();
+          expect(store.failedJobs).toEqual([restartJob?.id]);
+          expect(store.failedAttempts).toEqual([restartRunId]);
+          expect(store.workspace?.status).toBe("failed");
+        }).pipe(Effect.provide(makeLayer(store)));
+      }),
+    );
+  }
 });

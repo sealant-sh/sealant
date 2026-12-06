@@ -2,8 +2,8 @@ import { createServer, type Server } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { ControlPlaneAPI, type RequestRefusal, type RequestBudget } from "@sealant/api-contracts";
-import { Effect, Exit, Layer, Scope, Tracer } from "effect";
-import { HttpRouter, HttpServer } from "effect/http";
+import { Effect, Exit, type FileSystem, Layer, type Path, Scope, Tracer } from "effect";
+import { type Etag, type HttpPlatform, HttpRouter, HttpServer } from "effect/http";
 import { type HttpApi, HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { testApiEnv } from "../config/api-env.fixture.js";
@@ -38,9 +38,30 @@ interface ControlPlaneOptions<Tested extends ControlPlaneGroupName, Provided> {
   readonly reached?: (endpoint: string) => void;
 }
 
+/** What a Node HTTP server layer provides the routes it serves. */
+type NodeServed = Layer.Success<ReturnType<typeof NodeHttpServer.layer>>;
+
+/**
+ * The routes `controlPlane` builds: what `HttpApiBuilder.layer` needs from its server, less the
+ * per-request services `provides` and the test settings supply.
+ */
+type ControlPlaneRoutes<Provided> = Layer.Layer<
+  never,
+  unknown,
+  Exclude<
+    | Etag.Generator
+    | HttpRouter.HttpRouter
+    | FileSystem.FileSystem
+    | HttpPlatform.HttpPlatform
+    | Path.Path
+    | HttpRouter.Request.From<"Requires", Provided | ApiEnv>,
+    HttpRouter.Request.From<"Requires", Provided | ApiEnv>
+  >
+>;
+
 const controlPlane = <Tested extends ControlPlaneGroupName, Provided>(
   options: ControlPlaneOptions<Tested, Provided>,
-) => {
+): ControlPlaneRoutes<Provided> => {
   const tested: ReadonlyArray<string> = options.groups ?? [];
   const spies = Object.values(ControlPlaneAPI.groups)
     .filter((group) => !tested.includes(group.identifier))
@@ -95,9 +116,6 @@ export const serveControlPlane = <Tested extends ControlPlaneGroupName = never, 
         Effect.provideService(RequestOwnerAdmission, admitEveryOwner),
       ),
   });
-
-/** What a Node HTTP server layer provides the routes it serves. */
-type NodeServed = Layer.Success<ReturnType<typeof NodeHttpServer.layer>>;
 
 /** The routes `serveControlPlane` serves, to put behind a gate of a test's own. */
 export const controlPlaneRoutes = controlPlane;

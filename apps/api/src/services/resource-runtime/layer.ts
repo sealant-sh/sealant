@@ -1,5 +1,6 @@
 import { CredentialCipher } from "@sealant/credentials";
 import { ResourceNetworkRepo } from "@sealant/db";
+import { captureServices } from "@sealant/observability";
 import {
   DockerResourceRuntime,
   hostBridge,
@@ -21,8 +22,9 @@ export const make: Effect.Effect<
   const env = yield* ApiEnv;
   const cipher = yield* CredentialCipher;
   // The resource runtime is Promise code: its database and cipher calls run on this graph's
-  // services and observers (a host bridge; see `hostBridge`).
-  const context = yield* Effect.context();
+  // services and observers (a host bridge; see `hostBridge`), without the layer build's scope,
+  // span or log annotations (`captureServices`).
+  const context = yield* captureServices<never>();
   const run = hostBridge(context);
   const openSecrets = (sealed: string) => run(cipher.decrypt(sealed));
   const callers = parseResourceCallers(env.SEALANT_RESOURCE_CALLERS);

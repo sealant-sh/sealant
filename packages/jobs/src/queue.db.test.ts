@@ -18,7 +18,7 @@ import {
 import { afterAll, describe, expect, it, vi } from "vitest";
 
 import { type ConsumeJobsOptions, JobQueue, type PublishJobInput } from "./service.js";
-import { JobQueueBoss, layerTest } from "./testing.js";
+import { JobQueueBoss, layerTestWith } from "./testing.js";
 import { defineJobQueue } from "./topology.js";
 
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
@@ -28,7 +28,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
   const suffix = Date.now().toString(36);
   const scope = Effect.runSync(Scope.make());
   const built = Effect.runPromise(
-    Layer.buildWithScope(layerTest({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
+    Layer.buildWithScope(layerTestWith({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
   );
   const jobQueue = built.then((context) => Context.get(context, JobQueue));
   /** The suite's queue, in the shapes the tests below call it with. */

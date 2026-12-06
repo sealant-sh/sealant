@@ -1,8 +1,8 @@
-import { Effect, Stream } from "effect";
+import { Context, Effect, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { resolveInternalConfig } from "../internal/config.js";
-import { makeSdkRuntime } from "./runtime.js";
+import { iterateOn, makeSdkRuntime } from "./runtime.js";
 
 const config = resolveInternalConfig({
   baseUrl: "http://127.0.0.1:1",
@@ -32,5 +32,20 @@ describe("the SDK runtime's dispose", () => {
     const iterable = runtime.iterate(Stream.never);
     await runtime.dispose();
     expect(await iterable[Symbol.asyncIterator]().next()).toEqual({ done: true, value: undefined });
+  });
+});
+
+describe("a stream iterator's return", () => {
+  it("ends a pull still waiting on the runtime, and every pull after it", async () => {
+    const building = Promise.withResolvers<Context.Context<never>>();
+    const iterator = iterateOn(() => building.promise, Stream.make(1, 2, 3))[
+      Symbol.asyncIterator
+    ]();
+    // The first pull waits on the runtime, then the caller breaks out of its loop.
+    const pending = iterator.next();
+    expect(await iterator.return?.()).toEqual({ done: true, value: undefined });
+    building.resolve(Context.empty());
+    expect(await pending).toEqual({ done: true, value: undefined });
+    expect(await iterator.next()).toEqual({ done: true, value: undefined });
   });
 });
