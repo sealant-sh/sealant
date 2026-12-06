@@ -2,6 +2,7 @@ import dgram from "node:dgram";
 
 import { describe, expect, it } from "@effect/vitest";
 import { ConfigProvider, Duration, Effect, Exit, Layer, Redacted, Schedule, Scope } from "effect";
+import { TestClock } from "effect/testing";
 import { afterEach } from "vitest";
 import { WebSocketServer, type WebSocket } from "ws";
 
@@ -99,6 +100,9 @@ const untilEffect = <R>(check: Effect.Effect<boolean, never, R>) =>
     Effect.orDie,
   );
 const pause = (ms: number) => Effect.sleep(Duration.millis(ms));
+/** Waits on the real clock, for a test that runs on the test clock. */
+const realPause = (ms: number) =>
+  Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, ms)));
 
 const ensure = (runId: string, url: string, port: number) =>
   Effect.flatMap(BoatTunnelCarrier, (carrier) =>
@@ -198,7 +202,8 @@ describe("Boat tunnel carrier", () => {
       }).pipe(Effect.provide(carrierLayer(3))),
   );
 
-  it.live(
+  // On the test clock: the hold-off passes only when the test moves the clock past it.
+  it.effect(
     "settles on its first attempt, and neither restarts nor waits on a carrier holding off after a 1012",
     () =>
       Effect.gen(function* () {
@@ -215,21 +220,21 @@ describe("Boat tunnel carrier", () => {
         yield* until(() => agent.sockets.length === 1);
         agent.sockets[0]?.close(1012);
         yield* until(() => agent.sockets[0]?.readyState === 3);
-        yield* pause(50);
-        const started = Date.now();
+        yield* realPause(50);
         yield* ensure("run-1", agent.url, gateway.port);
         yield* settled("run-1");
-        expect(Date.now() - started).toBeLessThan(200);
-        yield* pause(300);
+        yield* TestClock.adjust(Duration.minutes(4));
+        yield* realPause(200);
         expect(agent.headers).toHaveLength(1);
         // After its hold-off it tries again, on its own.
+        yield* TestClock.adjust(Duration.minutes(1));
         yield* until(() => agent.headers.length === 2);
         // Refused: settled too, whatever the answer.
         agent.refuseWith(409);
         yield* ensure("run-2", agent.url, gateway.port);
         yield* settled("run-2");
         expect(yield* attached("run-2")).toBe(false);
-      }).pipe(Effect.provide(carrierLayer(3, 1_000))),
+      }).pipe(Effect.provide(carrierLayer(3, 300_000))),
   );
 
   it.live("closes every carrier with its layer", () =>

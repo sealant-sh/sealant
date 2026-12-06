@@ -83,7 +83,8 @@ import {
 } from "@sealant/db/testing/boat-tunnels";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
 import { withWorkspaceJobTestDatabase } from "@sealant/db/testing/workspace-publications";
-import { JobQueue, JobQueueLayer } from "@sealant/jobs";
+import { JobQueue } from "@sealant/jobs";
+import { JobQueueBoss, layerTest as jobQueueLayerTest } from "@sealant/jobs/testing";
 import {
   boatRunInputSchema,
   boatRunLaunchPhase,
@@ -6373,20 +6374,18 @@ describe.runIf(databaseUrl !== undefined)("Boat resource links applied at once (
       const queueScope = await execute(Scope.make());
       const consumerScope = await execute(Scope.make());
       try {
-        const jobs = Context.get(
-          await execute(
-            Layer.buildWithScope(
-              JobQueueLayer.layer({ databaseUrl: Redacted.make(s.databaseUrl) }),
-              queueScope,
-            ),
+        const queueContext = await execute(
+          Layer.buildWithScope(
+            jobQueueLayerTest({ databaseUrl: Redacted.make(s.databaseUrl) }),
+            queueScope,
           ),
-          JobQueue,
         );
+        const jobs = Context.get(queueContext, JobQueue);
         const onQueue = <A, E>(effect: Effect.Effect<A, E, JobQueue>) =>
           execute(effect.pipe(Effect.provideService(JobQueue, jobs)));
         // The link route's message, five times over: one waits in the queue.
         for (let i = 0; i < 5; i += 1) await onQueue(publishBoatResourceLinkChanged(message));
-        const boss = await execute(jobs.boss);
+        const boss = await execute(Context.get(queueContext, JobQueueBoss));
         const waiting = async () =>
           (await boss.findJobs(boatResourceLinkQueue.name)).filter(
             (job) => job.state === "created",

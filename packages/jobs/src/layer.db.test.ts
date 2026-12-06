@@ -8,6 +8,7 @@ import { Context, Effect, Exit, Layer, Redacted, Scope } from "effect";
 
 import * as JobQueueLayer from "./layer.js";
 import { JobQueue } from "./service.js";
+import { JobQueueBoss, layerTest } from "./testing.js";
 import { defineJobQueue } from "./topology.js";
 
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
@@ -21,12 +22,9 @@ describe.skipIf(databaseUrl === undefined)("job queue ownership (pg-boss)", () =
         activeTimeoutSeconds: 60,
       });
       const scope = yield* Scope.make();
-      const jobs = Context.get(
-        yield* Layer.buildWithScope(JobQueueLayer.layer(options), scope),
-        JobQueue,
-      );
-      yield* jobs.publish({ queue, message: { id: "one" } });
-      const boss = yield* jobs.boss;
+      const built = yield* Layer.buildWithScope(layerTest(options), scope);
+      yield* Context.get(built, JobQueue).publish({ queue, message: { id: "one" } });
+      const boss = yield* Context.get(built, JobQueueBoss);
 
       yield* Scope.close(scope, Exit.void);
       const refused = yield* Effect.exit(

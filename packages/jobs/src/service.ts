@@ -1,6 +1,5 @@
 import type { TraceCarrier } from "@sealant/observability";
 import { Context, type Effect, type Redacted, Schema, type Scope, type Tracer } from "effect";
-import type { PgBoss } from "pg-boss";
 
 import type { JobQueueDefinition } from "./topology.js";
 
@@ -82,9 +81,10 @@ export interface JobQueueShape {
   readonly publish: (input: PublishJobInput) => Effect.Effect<void, JobQueuePublishError>;
   /**
    * Consumes `options.queue` for the caller's scope. Each delivery is handled as its own fiber on
-   * the services of the fiber that started the consumer. On release the consumer stops fetching
-   * and waits for the delivery in hand, at most `CONSUMER_DRAIN_BOUND`. A database that is not up
-   * yet is waited for, each failed start logged.
+   * the services of the fiber that started the consumer, without that fiber's scope, span or log
+   * context, in a scope of its own that closes when the delivery ends. On release the consumer
+   * stops fetching and waits for the delivery in hand, at most `CONSUMER_DRAIN_BOUND`. A database
+   * that is not up yet is waited for, each failed start logged.
    */
   readonly consume: <TMessage, R>(
     options: ConsumeJobsOptions<TMessage, R>,
@@ -96,8 +96,6 @@ export interface JobQueueShape {
     text: string,
     values: ReadonlyArray<unknown>,
   ) => Effect.Effect<ReadonlyArray<unknown>, JobQueueSqlError>;
-  /** The started pg-boss, for a test that inspects the queue's rows. */
-  readonly boss: Effect.Effect<PgBoss, JobQueueStartError>;
 }
 
 /**
