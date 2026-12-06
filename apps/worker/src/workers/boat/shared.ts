@@ -5,6 +5,7 @@
  */
 import { CredentialCipher } from "@sealant/credentials";
 import {
+  NativeCatalogStoreError,
   type SealantDB,
   type ResourceWorkspaceLink,
   type BoatAccountRemovalRepo,
@@ -401,6 +402,22 @@ export const catalogKey = (accountId: BoatAccountId, wallet: string | null): str
 /** A catalog whose owners could not be built, as its callers' catalog failure. */
 export const catalogUnavailable = (error: BoatOwnersUnavailable) =>
   Effect.fail(new NativeCatalogError({ code: "mechanism-failed", detail: error.message }));
+
+/**
+ * A catalog pin's write refused because the account's owners cannot be built: the store's own
+ * `account-unavailable`, which its callers retry. The owners' reason is logged here, since the
+ * store error carries only its code.
+ */
+export const catalogStoreUnavailable =
+  (operation: "markConsumer" | "release") => (error: BoatOwnersUnavailable) =>
+    Effect.logWarning(
+      `Boat catalog ${operation}: the account's owners are unavailable`,
+      error,
+    ).pipe(
+      Effect.andThen(
+        Effect.fail(new NativeCatalogStoreError({ operation, code: "account-unavailable" })),
+      ),
+    );
 
 /** The error a check reports when a test's process has no client for it. */
 export const missingCheckClient = new BoatApiError({

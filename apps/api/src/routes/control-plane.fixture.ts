@@ -136,7 +136,8 @@ export const gateControlPlane = async (
   const served = HttpRouter.serve(routes, {
     middleware: servicePrincipalMiddleware(makeServicePrincipals(serviceKey)),
   }).pipe(
-    Layer.provideMerge(
+    // Only built for its server: nothing reads the context it builds.
+    Layer.provide(
       NodeHttpServer.layer(() => (server = createServer()), { port: 0, host: "127.0.0.1" }),
     ),
   );
