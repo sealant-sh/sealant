@@ -640,9 +640,9 @@ export const linkResourceWorkspaceOp = (
     Effect.all([
       SealantApiClient,
       Effect.try(() => ResourceWorktreeKey.make(worktreeKey)),
-      Effect.try(() =>
-        aliases === undefined ? undefined : Schema.decodeUnknownSync(ResourceReachAliases)(aliases),
-      ),
+      aliases === undefined
+        ? Effect.succeed(undefined)
+        : Schema.decodeUnknownEffect(ResourceReachAliases)(aliases),
     ]),
     ([client, checked, reach]) =>
       client.resourceInstances.linkResourceWorkspace({

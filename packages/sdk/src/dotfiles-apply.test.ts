@@ -87,7 +87,7 @@ const makeStub = (script: {
     },
   } as unknown as ControlPlaneClient;
   const ctx: SdkContext = {
-    runtime: stubRuntime(client),
+    runtime: stubRuntime(client, { ownerUserId: "usr_owner" }),
     config: resolveInternalConfig({ baseUrl: "http://stub.invalid", ownerUserId: "usr_owner" }),
   };
   const workspace = makeWorkspace(ctx, { id: "ws_1", name: "t", status: "ready" });

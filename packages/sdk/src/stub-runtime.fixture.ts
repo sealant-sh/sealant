@@ -15,9 +15,6 @@ import { WebSocketConstructorLayer } from "./effect/websocket.js";
 import { resolveInternalConfig } from "./internal/config.js";
 import { toSealantError } from "./internal/map-error.js";
 
-const config = SealantApiClientLayer.sealantConfigFrom(
-  resolveInternalConfig({ baseUrl: "http://stub.invalid" }),
-);
 
 /** Effect's default clock reads `process.hrtime` captured at import, which fake timers never move. */
 const monotonicTimeNanosUnsafe = () => BigInt(Math.round(performance.now() * 1_000_000));
@@ -34,11 +31,23 @@ const processClock = Effect.map(Clock.Clock, (clock): Clock.Clock => {
   };
 });
 
-export const stubRuntime = (client: ControlPlaneClient): SdkRuntime => {
+/**
+ * `options.ownerUserId` is the configured owner the runtime's effects act for, as a real runtime
+ * takes it from the facade's own config; default the SDK's.
+ */
+export const stubRuntime = (
+  client: ControlPlaneClient,
+  options: { readonly ownerUserId?: string } = {},
+): SdkRuntime => {
   const services: Layer.Layer<SdkServices> = Layer.mergeAll(
     Layer.succeed(SealantApiClient, client),
     layerPolling,
-    config,
+    SealantApiClientLayer.sealantConfigFrom(
+      resolveInternalConfig({
+        baseUrl: "http://stub.invalid",
+        ...(options.ownerUserId === undefined ? {} : { ownerUserId: options.ownerUserId }),
+      }),
+    ),
     WebSocketConstructorLayer,
   );
   const provide = <A, E>(effect: Effect.Effect<A, E, SdkServices>) =>

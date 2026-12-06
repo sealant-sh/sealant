@@ -27,7 +27,9 @@
  *     `Effect.catchTag`.
  *
  * Below the services: `SealantApiClient`, the client derived from `@sealant/api-contracts`, and
- * one operation effect per contract endpoint (`createWorkspaceOp`, …), in wire types.
+ * one operation effect per contract endpoint (`createWorkspaceOp`, …), in wire types. A person's
+ * logins and dotfiles in a workspace have effects in the facade's public types too
+ * (`putWorkspaceCredentials`, `applyWorkspaceDotfiles`, …).
  */
 
 // Configuration and per-fiber context.
@@ -109,6 +111,20 @@ export type { HttpRetryPolicy, RetryTransientEffectOptions } from "./retry-middl
 
 // One operation effect per contract endpoint (wire types in, wire types out).
 export * from "./operations.js";
+
+// A person's logins and dotfiles in a workspace, in the facade's public types, acting for
+// `ActingOwner` with the caller's `RequestPriority`.
+export {
+  listWorkspaceCredentials,
+  pruneWorkspaceCredentials,
+  putWorkspaceCredentials,
+  releaseWorkspaceCredentials,
+} from "./workspace-credentials.js";
+export {
+  applyWorkspaceDotfiles,
+  waitWorkspaceDotfilesBootstrap,
+} from "./apply-dotfiles.js";
+export type { WorkspaceDotfilesApplyResult } from "./apply-dotfiles.js";
 
 // The managed runtime the Promise facade runs on.
 export { makeSdkRuntime, sdkLayer } from "./runtime.js";

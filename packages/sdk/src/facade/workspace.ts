@@ -12,7 +12,6 @@ import type {
   CaptureExecutorOrigin,
   WorkspaceCaptureStatus as WireWorkspaceCaptureStatus,
   WorkspaceDetails,
-  WorkspaceCredentialHome as WireWorkspaceCredentialHome,
   WorkspaceDetails as WireWorkspaceDetails,
 } from "@sealant/api-contracts";
 import { sessionArgvIssue } from "@sealant/api-contracts";
@@ -39,13 +38,15 @@ import {
   replanWorkspaceCaptureOp,
   recoverWorkspaceOp,
   restartWorkspaceOp,
-  listWorkspaceCredentialsOp,
-  putWorkspaceCredentialsOp,
-  pruneWorkspaceCredentialsOp,
-  releaseWorkspaceCredentialsOp,
   stopWorkspaceOp,
 } from "../effect/operations.js";
 import { withCallerTrace } from "../effect/trace.js";
+import {
+  listWorkspaceCredentials,
+  pruneWorkspaceCredentials,
+  putWorkspaceCredentials,
+  releaseWorkspaceCredentials,
+} from "../effect/workspace-credentials.js";
 import { awaitReady, awaitStopped, workspaceChanges } from "../effect/workspaces/wait.js";
 import {
   SealantApiError,
@@ -55,9 +56,7 @@ import {
   SealantNotImplementedError,
 } from "../errors.js";
 import { specHarnessId } from "../internal/blueprint.js";
-import { mapAccountRef } from "../internal/credentials.js";
 import { parseTtlSeconds } from "../internal/duration.js";
-import { requireCredentialPlacements } from "../internal/features.js";
 import { requireValidNetworkPolicy } from "../internal/network-policy.js";
 import { requireProcessUser } from "../internal/process-user.js";
 import {
@@ -69,7 +68,6 @@ import {
   toWorkspacePhase,
 } from "../internal/workspace-phase.js";
 import type {
-  CredentialPlacementLogin,
   Harness,
   HarnessRunner,
   InteractiveSession,
@@ -82,8 +80,6 @@ import type {
   WorkspaceForwardOptions,
   WorkspaceLaunch,
   WorkspaceRuntimeInfo,
-  WorkspaceCredentialHome,
-  WorkspaceCredentialsAccountChoice,
   WorkspaceImage,
   WorkspacePhase,
   WorkspaceReadyOptions,
@@ -262,47 +258,6 @@ export const toWorkspaceImage = (image: WirePublishedImage): WorkspaceImage => (
         },
       }),
 });
-
-const toPlacementLogin = (
-  login: NonNullable<WireWorkspaceCredentialHome["placements"]>[number]["login"],
-): CredentialPlacementLogin =>
-  login.kind === "subscription"
-    ? login
-    : {
-        kind: "api-key",
-        suffix: login.suffix,
-        ...(login.keyPath === undefined ? {} : { keyPath: login.keyPath }),
-        ...(login.baseUrl === undefined ? {} : { baseUrl: login.baseUrl }),
-      };
-
-/** Wire → public credential home. */
-const toCredentialHome = (home: WireWorkspaceCredentialHome): WorkspaceCredentialHome => ({
-  ...(home.placements === undefined
-    ? {}
-    : {
-        placements: home.placements.map((receipt) => ({
-          ...receipt,
-          login: toPlacementLogin(receipt.login),
-        })),
-      }),
-  home: home.home,
-  onBehalfOf: home.onBehalfOfUserId,
-  accounts: {
-    ...(home.accounts.claude === undefined ? {} : { claude: { ...home.accounts.claude } }),
-    ...(home.accounts.codex === undefined ? {} : { codex: { ...home.accounts.codex } }),
-    ...(home.accounts.github === undefined ? {} : { github: { ...home.accounts.github } }),
-    ...(home.accounts.antigravity === undefined
-      ? {}
-      : { antigravity: { ...home.accounts.antigravity } }),
-    ...(home.accounts.pi === undefined ? {} : { pi: { ...home.accounts.pi } }),
-    ...(home.accounts.opencode === undefined ? {} : { opencode: { ...home.accounts.opencode } }),
-  },
-});
-
-/** A provider's choice → its wire value: `null` removes, `false`/absent leaves it out. */
-const accountChoice = (
-  choice: WorkspaceCredentialsAccountChoice | undefined,
-): string | null | undefined => (choice === null ? null : mapAccountRef(choice));
 
 /** Wire → public drain observation. */
 const toCaptureDrain = (drain: WireWorkspaceCaptureDrain): WorkspaceCaptureDrain => ({
@@ -968,74 +923,10 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
 
     // People's logins, one person per home; the workspace stays the client owner's.
     credentials: {
-      put: async (options) => {
-        const trace = captureTrace(ctx);
-        if (options.live !== undefined) {
-          await withCallerTrace(trace, () => requireCredentialPlacements(ctx));
-        }
-        const choices = {
-          claude: accountChoice(options.claude),
-          codex: accountChoice(options.codex),
-          github: accountChoice(options.github),
-          antigravity: accountChoice(options.antigravity),
-          pi: accountChoice(options.pi),
-          opencode: accountChoice(options.opencode),
-        };
-        const answered = await ctx.runtime.run(
-          putWorkspaceCredentialsOp(init.id, {
-            ownerUserId: ctx.config.hostLocal.ownerUserId,
-            onBehalfOfUserId: options.onBehalfOf,
-            home: options.home,
-            ...(options.uid === undefined ? {} : { uid: options.uid }),
-            ...(options.gid === undefined ? {} : { gid: options.gid }),
-            ...(choices.claude === undefined ? {} : { claude: choices.claude }),
-            ...(choices.codex === undefined ? {} : { codex: choices.codex }),
-            ...(choices.github === undefined ? {} : { github: choices.github }),
-            ...(choices.antigravity === undefined ? {} : { antigravity: choices.antigravity }),
-            ...(choices.pi === undefined ? {} : { pi: choices.pi }),
-            ...(choices.opencode === undefined ? {} : { opencode: choices.opencode }),
-            ...(options.partial === true ? { partial: true } : {}),
-            ...(options.live === undefined ? {} : { live: options.live }),
-          }),
-          trace,
-        );
-        return {
-          ...toCredentialHome(answered.home),
-          skipped: (answered.skipped ?? []).map((skip) => ({
-            provider: skip.provider,
-            reason: skip.code,
-            message: skip.message,
-          })),
-        };
-      },
-      prune: async (home, live) => {
-        const trace = captureTrace(ctx);
-        await withCallerTrace(trace, () => requireCredentialPlacements(ctx));
-        const answered = await ctx.runtime.run(
-          pruneWorkspaceCredentialsOp(init.id, {
-            ownerUserId: ctx.config.hostLocal.ownerUserId,
-            home,
-            live,
-          }),
-          trace,
-        );
-        return answered.home === undefined ? undefined : toCredentialHome(answered.home);
-      },
-      release: async (home) => {
-        const answered = await ctx.runtime.run(
-          releaseWorkspaceCredentialsOp(init.id, {
-            ownerUserId: ctx.config.hostLocal.ownerUserId,
-            home,
-          }),
-        );
-        return { released: answered.released };
-      },
-      list: async () => {
-        const answered = await ctx.runtime.run(
-          listWorkspaceCredentialsOp(init.id, { ownerUserId: ctx.config.hostLocal.ownerUserId }),
-        );
-        return answered.homes.map(toCredentialHome);
-      },
+      put: (options) => ctx.runtime.run(putWorkspaceCredentials(init.id, options)),
+      prune: (home, live) => ctx.runtime.run(pruneWorkspaceCredentials(init.id, home, live)),
+      release: (home) => ctx.runtime.run(releaseWorkspaceCredentials(init.id, home)),
+      list: async () => [...(await ctx.runtime.run(listWorkspaceCredentials(init.id)))],
     },
 
     // A person's dotfiles, applied as their user into their home.

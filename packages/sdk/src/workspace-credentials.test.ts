@@ -92,7 +92,7 @@ const makeStub = (
 };
 
 const makeCtx = (client: ControlPlaneClient): SdkContext => ({
-  runtime: stubRuntime(client),
+  runtime: stubRuntime(client, { ownerUserId: "usr_owner" }),
   config: resolveInternalConfig({ baseUrl: "http://stub.invalid", ownerUserId: "usr_owner" }),
 });
 
