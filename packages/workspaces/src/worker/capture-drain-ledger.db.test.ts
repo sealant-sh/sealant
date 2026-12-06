@@ -35,9 +35,9 @@ import {
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
 import * as ledgerWrites from "@sealant/db/testing/capture-ledger-writes";
+import * as review9 from "@sealant/db/testing/drain-repo-v9";
+import * as review11 from "@sealant/db/testing/drain-repo-v11";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
-import * as review9 from "@sealant/db/testing/review9-capture-drains";
-import * as review11 from "@sealant/db/testing/review11-capture-drains";
 import { Deferred, Effect, Exit, Layer } from "effect";
 
 import { removalRefused } from "../runtime/runtime-adapter.js";
@@ -1460,7 +1460,7 @@ describe.skipIf(DATABASE_URL === undefined)("capture drain ledger (Postgres, two
 
     // Review 10, decision 32: a rolling deploy runs a sealant process from before the current
     // invariants beside current ones, on the current schema. The old writer here is the ninth
-    // review's repository, verbatim (`@sealant/db/testing/review9-capture-drains`); the database
+    // review's repository, verbatim (`@sealant/db/testing/drain-repo-v9`); the database
     // keeps the invariants for it.
     describe("a writer from before the invariants, on the current schema (rolling deploy)", () => {
       const withOld = <A>(

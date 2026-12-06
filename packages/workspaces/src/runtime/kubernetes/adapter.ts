@@ -29,7 +29,7 @@ import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { StreamKind } from "@sealant/runtime-client";
-import { Effect, Result, Schedule } from "effect";
+import { Effect, Result, Schedule, type Scope } from "effect";
 
 import {
   SealantRuntime,
@@ -56,6 +56,7 @@ import {
   type CredentialFileInjection,
   type RuntimeAdapter,
   type RuntimeAdapterExitEvent,
+  scopedExitWatch,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -584,7 +585,11 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
    * on `DELETED` — unless its exit was already reported. A Pod being deleted within its grace
    * period is not an exit here either; the poll (`inspect`) is what notices one that gets stuck.
    */
-  watchExits(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
+  watchExits(input: RuntimeAdapterExitWatchInput): Effect.Effect<void, never, Scope.Scope> {
+    return scopedExitWatch(() => this.#openExitWatch(input));
+  }
+
+  #openExitWatch(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
     const wanted = input.resourceIds === undefined ? undefined : new Set(input.resourceIds);
     const reported = new Set<string>();
     let closed = false;

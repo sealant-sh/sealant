@@ -14,7 +14,7 @@ import {
 } from "@sealant/api-contracts/control-scope";
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import { wantsExecutorSockets } from "@sealant/validators";
-import { Effect, Fiber, Result, Schema } from "effect";
+import { Effect, Fiber, Result, Schema, type Scope } from "effect";
 
 import { childProcessEnv } from "../child-process-env.js";
 import { getHarnessIntegration } from "../harness/integrations.js";
@@ -106,6 +106,7 @@ import {
   type WorkspaceCloneAuth,
   type RuntimeAdapterSupportInput,
   type RuntimeAdapter,
+  scopedExitWatch,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -3174,7 +3175,11 @@ export class DockerRuntimeAdapter implements RuntimeAdapter {
    * given), reconnected with backoff when it drops (a daemon restart ends it). Exits announced
    * while the stream is down are not replayed — the reconciler's poll covers them.
    */
-  public watchExits(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
+  public watchExits(input: RuntimeAdapterExitWatchInput): Effect.Effect<void, never, Scope.Scope> {
+    return scopedExitWatch(() => this.#openExitWatch(input));
+  }
+
+  #openExitWatch(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
     const args = [
       "events",
       "--filter",

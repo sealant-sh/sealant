@@ -38,7 +38,7 @@ import {
 import { Duration, Effect, Result } from "effect";
 
 import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
-import { CurrentPrincipal } from "../../services/service-principals.js";
+import { requireServiceKeyOr } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { mapRun } from "../runs/runs.module.js";
 import { loadInstance, notRunning, targetFor } from "./workspace-credentials.js";
@@ -55,18 +55,16 @@ const { withInternalError } = internalErrors(
 
 /**
  * Applying a person's dotfiles names a Linux user and the person they are for: only a service key
- * acts for any person. The SSH gateway's secret and a user access token are refused here, as on the
- * credentials routes, so a change to the transport's gate cannot widen them.
+ * acts for any person. The SSH gateway's secret, a user access token and a request no gate admitted
+ * are refused here, as on the credentials routes, so a change to the transport's gate cannot widen them.
  */
-const requireServiceKey = Effect.gen(function* () {
-  const principal = yield* CurrentPrincipal;
-  if (principal.kind === "gateway" || principal.kind === "bearer") {
-    return yield* new WorkspaceForbiddenError({
+const requireServiceKey = requireServiceKeyOr(
+  () =>
+    new WorkspaceForbiddenError({
       message:
         "Applying a person's dotfiles names the person they are for; only a service key may.",
-    });
-  }
-});
+    }),
+);
 
 /** Why a repository URL may not be cloned; `undefined` when it may. */
 const repositoryUrlProblem = (url: string): string | undefined => {

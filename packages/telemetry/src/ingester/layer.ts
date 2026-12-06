@@ -1,3 +1,4 @@
+import type { SealantDB } from "@sealant/db";
 import { RuntimeState } from "@sealant/runtime-client";
 import type { EventEnvelope } from "@sealant/runtime-protocol";
 import {
@@ -7,6 +8,7 @@ import {
   type SealantSession,
   SPOOL_ACK_CAPABILITY,
   SPOOL_REPLAY_CAPABILITY,
+  SealantRuntimeLayer,
 } from "@sealant/workspaces";
 import {
   Cause,
@@ -20,6 +22,8 @@ import {
   SubscriptionRef,
 } from "effect";
 
+import * as ArtifactStoreLayer from "../artifact-store/layer.js";
+import * as ExecutionRunResolverLayer from "../attribution/layer.js";
 import {
   attributeBatch,
   collectExecutionIds,
@@ -29,6 +33,7 @@ import {
 import { TelemetrySinkConflictError, withTelemetryIngesterError } from "../errors.js";
 import { advanceSequence, markerLossSpan, normalizeEnvelope } from "../normalize.js";
 import { applyOutputBudget, makeOutputBudgetState } from "../output-budget.js";
+import * as TelemetrySinkLayer from "../sink/layer.js";
 import { TelemetrySink, type TelemetrySinkService } from "../sink/service.js";
 import type { GapDetectionState, LossSpanInput } from "../types.js";
 import { TelemetryIngester, type TelemetryIngesterService } from "./service.js";
@@ -361,8 +366,21 @@ export const make: Effect.Effect<
   return makeTelemetryIngester(runtime, sink, resolver, runOutputBudgetBytes);
 });
 
-export const layer: Layer.Layer<
+/** The ingester with every dependency open, for tests that hand it a fake runtime or sink. */
+export const layerNoDeps: Layer.Layer<
   TelemetryIngester,
   Config.ConfigError,
   SealantRuntime | TelemetrySink | ExecutionRunResolver
 > = Layer.effect(TelemetryIngester, make);
+
+/** The ingester over the sealantd runtime, the telemetry sink and the run resolver it owns. */
+export const layer: Layer.Layer<TelemetryIngester, Config.ConfigError, SealantDB> =
+  layerNoDeps.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        SealantRuntimeLayer.layer,
+        TelemetrySinkLayer.layer.pipe(Layer.provide(ArtifactStoreLayer.layer)),
+        ExecutionRunResolverLayer.layer,
+      ),
+    ),
+  );

@@ -32,7 +32,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { createLiveKubernetesApi } from "../runtime/kubernetes/api.js";
 import { kubernetesRuntimeConfigSchema } from "../runtime/kubernetes/config.js";
-import { promisedAdapter, type PromisedAdapter } from "../runtime/runtime-adapter.fixture.js";
+import {
+  openExitWatch,
+  promisedAdapter,
+  type PromisedAdapter,
+} from "../runtime/runtime-adapter.fixture.js";
 import type { PublishedImage, RuntimeAdapterLaunchInput } from "../runtime/runtime-adapter.js";
 import * as SealantRuntimeLayer from "../sealantd/runtime/layer.js";
 import { SealantRuntime, type SealantTarget } from "../sealantd/runtime/service.js";
@@ -347,14 +351,16 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes cross-node workspace", () => {
     // The relaunch above left a ready Pod; the watch opens on the current state.
     const exits: Array<{ resourceId: string; state: string }> = [];
     const observed = new Promise<void>((resolve) => {
-      const watch = adapter.watchExits({
-        resourceIds: [podName],
-        onExit: (event) => {
-          exits.push({ resourceId: event.resourceId, state: event.result.state });
-          watch.close();
-          resolve();
-        },
-      });
+      const watch = openExitWatch(
+        adapter.watchExits({
+          resourceIds: [podName],
+          onExit: (event) => {
+            exits.push({ resourceId: event.resourceId, state: event.result.state });
+            watch.close();
+            resolve();
+          },
+        }),
+      );
     });
     // What the cluster proof did by hand: the API object is gone immediately, whatever the
     // kubelet is still doing.

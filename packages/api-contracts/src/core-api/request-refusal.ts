@@ -34,7 +34,7 @@ export class RequestRefusedError extends Schema.TaggedError<RequestRefusedError>
 
 /** Applied to every endpoint of `ControlPlaneAPI`: see the module comment. */
 export class RequestRefusal extends HttpApiMiddleware.Service<RequestRefusal>()(
-  "@sealant/api-contracts/RequestRefusal",
+  "@sealant/api-contracts/core-api/request-refusal/RequestRefusal",
   { error: RequestRefusedError },
 ) {}
 

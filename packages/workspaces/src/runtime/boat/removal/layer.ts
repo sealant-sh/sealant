@@ -18,7 +18,7 @@ import {
   BoatTunnelRepoLayer,
 } from "@sealant/db";
 import { boatRunVmPhase, nativeArtifactConsumerSchema, type BoatRun } from "@sealant/validators";
-import { Clock, Effect, Exit, Layer, Ref, Result, Schema } from "effect";
+import { Cause, Clock, Effect, Layer, Ref, Result, Schema } from "effect";
 
 import { BoatResourcesHost } from "../../../worker/boat-resources/service.js";
 import type { BoatDeletion } from "../api.js";
@@ -505,15 +505,17 @@ const make: Effect.Effect<BoatRemoval["Service"], never, Dependencies> = Effect.
       Effect.gen(function* () {
         const run = yield* stored(given);
         if (run.absentAt === null) return "present" as const;
+        // Only a typed failure is "not settled yet": a defect or an interruption is not an
+        // outcome to retry on the next pass, and propagates to the pass around it.
         const settle = <A, E>(obligation: "tunnel" | "publication", effect: Effect.Effect<A, E>) =>
-          Effect.exit(effect).pipe(
+          Effect.result(effect).pipe(
             Effect.flatMap(
-              (exit): Effect.Effect<A | "unsettled"> =>
-                Exit.isSuccess(exit)
-                  ? Effect.succeed(exit.value)
+              (result): Effect.Effect<A | "unsettled"> =>
+                Result.isSuccess(result)
+                  ? Effect.succeed(result.success)
                   : Effect.logWarning(
                       `Boat discharge · run ${run.runId}: ${obligation} is not settled yet; retried on the next pass.`,
-                      exit.cause,
+                      Cause.fail(result.failure),
                     ).pipe(Effect.as("unsettled" as const)),
             ),
           );

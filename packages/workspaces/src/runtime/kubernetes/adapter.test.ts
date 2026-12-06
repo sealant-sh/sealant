@@ -10,7 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
 import { cases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
-import { effectHooks, promisedAdapter } from "../runtime-adapter.fixture.js";
+import { effectHooks, openExitWatch, promisedAdapter } from "../runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput } from "../runtime-adapter.js";
 import { KubernetesRuntimeAdapter, supportForKubernetes } from "./adapter.js";
 import { kubernetesRuntimeConfigSchema, type KubernetesRuntimeConfig } from "./config.js";
@@ -819,7 +819,9 @@ describe("KubernetesRuntimeAdapter.watchExits", () => {
     const cluster = fakeCluster();
     const adapter = adapterFor(cluster, controlChannel());
     const onExit = vi.fn();
-    const watch = adapter.watchExits({ onExit, resourceIds: ["pod-a", "pod-b", "pod-c"] });
+    const watch = openExitWatch(
+      adapter.watchExits({ onExit, resourceIds: ["pod-a", "pod-b", "pod-c"] }),
+    );
 
     expect(cluster.watches).toHaveLength(1);
     const stream = cluster.watches[0];
@@ -891,7 +893,7 @@ describe("KubernetesRuntimeAdapter.watchExits", () => {
       const adapter = adapterFor(cluster, controlChannel());
       const onExit = vi.fn();
       const onError = vi.fn();
-      const watch = adapter.watchExits({ onExit, onError });
+      const watch = openExitWatch(adapter.watchExits({ onExit, onError }));
 
       // The apiserver's own timeout: a clean end, reopened after the minimum delay, no error.
       cluster.watches[0]?.handlers.onEnd(undefined);

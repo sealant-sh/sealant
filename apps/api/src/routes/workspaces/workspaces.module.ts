@@ -2044,50 +2044,56 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
   const workspaceBuildJobPublisher = yield* WorkspaceBuildJobPublisherService;
   const requestTrace = yield* currentTraceCarrier;
 
-  yield* workspaceBuildJobPublisher
-    .publishRequested({ jobId, trace: requestTrace })
-    .pipe(Effect.mapError((cause) => buildJobPublishError(cause)))
-    .pipe(
-      Effect.catch((error) =>
-        Effect.gen(function* () {
-          // The job, its attempt and the workspace fail together or not at all: one
-          // transaction, its writes in order on its one connection.
-          yield* transaction
-            .run(
-              Effect.all([
-                jobStates.markJobFailed({
-                  id: jobId,
-                  errorCode: "queue_publish_failed",
-                  errorMessage: toErrorMessage(error, "Failed to enqueue workspace build job."),
-                }),
-                workspaceAttempts.markAttemptFailed({
-                  id: runId,
-                }),
-                // Only the queued workspace this attempt made: a stop or a restart since keeps
-                // its status.
-                workspaces.setWorkspaceStatus({
-                  id: workspaceId,
-                  status: "failed",
-                  ifLatestRunId: runId,
-                  ifStatusIn: ["queued"],
-                }),
-              ]),
-            )
-            .pipe(
-              Effect.catch((failure) =>
-                Effect.logWarning(
-                  `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-                  Cause.fail(failure),
+  yield* workspaceBuildJobPublisher.publishRequested({ jobId, trace: requestTrace }).pipe(
+    Effect.mapError((cause) => buildJobPublishError(cause)),
+    // Whatever ends the publish without it, a failure, a defect or an interruption, marks the
+    // workspace failed, so none is left `queued` for a job no queue holds.
+    Effect.onError((cause) =>
+      Effect.gen(function* () {
+        // The job, its attempt and the workspace fail together or not at all: one
+        // transaction, its writes in order on its one connection.
+        yield* transaction
+          .run(
+            Effect.all([
+              jobStates.markJobFailed({
+                id: jobId,
+                errorCode: "queue_publish_failed",
+                errorMessage: toErrorMessage(
+                  Cause.squash(cause),
+                  "Failed to enqueue workspace build job.",
                 ),
+              }),
+              workspaceAttempts.markAttemptFailed({
+                id: runId,
+              }),
+              // Only the queued workspace this attempt made: a stop or a restart since keeps
+              // its status.
+              workspaces.setWorkspaceStatus({
+                id: workspaceId,
+                status: "failed",
+                ifLatestRunId: runId,
+                ifStatusIn: ["queued"],
+              }),
+            ]),
+          )
+          .pipe(
+            Effect.catch((failure) =>
+              Effect.logWarning(
+                `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
+                Cause.fail(failure),
               ),
-            );
-
-          return yield* new WorkspaceBadGatewayError({
-            message: `Workspace ${workspaceId} was recorded but could not be queued.`,
-          });
+            ),
+          );
+      }),
+    ),
+    Effect.catch(() =>
+      Effect.fail(
+        new WorkspaceBadGatewayError({
+          message: `Workspace ${workspaceId} was recorded but could not be queued.`,
         }),
       ),
-    );
+    ),
+  );
 
   return {
     ...acceptedWorkspaceResponse(workspaceId, workspaceName, {

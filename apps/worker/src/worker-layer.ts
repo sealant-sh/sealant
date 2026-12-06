@@ -94,6 +94,9 @@ const StartupLog = Layer.effectDiscard(
   }),
 );
 
+/** What `R` still requires once a layer providing `ROut`, itself requiring `RIn`, is provided. */
+type ProvidedBy<R, ROut, RIn> = RIn | Exclude<R, ROut>;
+
 /**
  * The root's shape, for its build test: each tier provided to everything above it, so each is
  * released only after everything that depends on it. Production calls it once, below.
@@ -105,7 +108,11 @@ export const composeWorker = <EW, RW, A, EA, RA, B, EB, RB, D, ED, RD, I, EI, RI
   readonly dataAccess: Layer.Layer<D, ED, RD>;
   readonly infrastructure: Layer.Layer<I, EI, RI>;
   readonly observability: Layer.Layer<never, EO>;
-}) =>
+}): Layer.Layer<
+  never,
+  EW | EA | EB | ED | EI | EO,
+  ProvidedBy<ProvidedBy<ProvidedBy<ProvidedBy<RW, A, RA>, B, RB>, D, RD>, I, RI>
+> =>
   parts.workers.pipe(
     Layer.provide(parts.assembly),
     Layer.provide(parts.boat),

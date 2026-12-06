@@ -461,11 +461,15 @@ describe("applyWorkspaceDotfiles", () => {
   );
 
   it.effect(
-    "refuses a gateway or user-token principal: only a service key applies a person's dotfiles",
+    "refuses a gateway, user-token or unadmitted principal: only a service key applies a person's dotfiles",
     () =>
       Effect.gen(function* () {
         const world = newWorld();
-        const principals: readonly RequestPrincipal[] = [{ kind: "gateway" }, { kind: "bearer" }];
+        const principals: readonly RequestPrincipal[] = [
+          { kind: "gateway" },
+          { kind: "bearer" },
+          { kind: "none" },
+        ];
         for (const principal of principals) {
           expect(
             failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }, principal)),

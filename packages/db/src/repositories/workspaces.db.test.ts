@@ -22,8 +22,9 @@ import { WorkspaceRepo } from "./workspaces/service.js";
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
 const TestLayer = Layer.mergeAll(WorkspaceRepoLayer.layer, WorkspaceAttemptRepoLayer.layer).pipe(
+  // The test yields `SealantDB`, so it is merged; nothing yields the Pg client under it.
   Layer.provideMerge(SealantDBLayer.layer),
-  Layer.provideMerge(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
+  Layer.provide(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
 );
 
 describe.skipIf(DATABASE_URL === undefined)("a workspace's status write (Postgres)", () => {

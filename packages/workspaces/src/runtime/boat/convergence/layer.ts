@@ -15,7 +15,7 @@ import {
   WorkspaceRuntimeInstanceRepoLayer,
 } from "@sealant/db";
 import type { BoatRun } from "@sealant/validators";
-import { Clock, Effect, Exit, Layer } from "effect";
+import { Cause, Clock, Effect, Layer, Result } from "effect";
 
 import { BoatResourcesHost } from "../../../worker/boat-resources/service.js";
 import { boatKeptReports } from "../kept-report.js";
@@ -104,11 +104,13 @@ const make: Effect.Effect<BoatConvergence["Service"], never, Dependencies> = Eff
         .pipe(Effect.orElseSucceed(() => []));
       for (const { consumer, publicationId } of ended) {
         // The guarded release keeps the catalog's lock order and refuses anything still pinned.
-        const result = yield* Effect.exit(catalog.release(consumer, publicationId));
-        if (!Exit.isSuccess(result))
+        // Only a typed failure is retried on the next pass; a defect or an interruption
+        // propagates to the pass.
+        const result = yield* Effect.result(catalog.release(consumer, publicationId));
+        if (Result.isFailure(result))
           yield* Effect.logWarning(
             `Boat discharge · run ${consumer.runId}: its ended, unallocated publication pin was not released; retried on the next pass.`,
-            result.cause,
+            Cause.fail(result.failure),
           );
       }
     });

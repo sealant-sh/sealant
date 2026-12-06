@@ -54,7 +54,7 @@ import { Effect } from "effect";
 
 import { BoatResourceLinkPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
-import { CurrentPrincipal } from "../../services/service-principals.js";
+import { requireServiceKeyOr } from "../../services/service-principals.js";
 
 const internal = (message: string) => () => new ResourceDomainInternalServerError({ message });
 const canonicalEnv = (env: Readonly<Record<string, string>>): string =>
@@ -62,14 +62,12 @@ const canonicalEnv = (env: Readonly<Record<string, string>>): string =>
     Object.fromEntries(Object.entries(env).toSorted(([a], [b]) => a.localeCompare(b))),
   );
 
-const requireServiceKey = Effect.gen(function* () {
-  const principal = yield* CurrentPrincipal;
-  if (principal.kind !== "service" && principal.kind !== "open") {
-    return yield* new ResourceDomainForbiddenError({
+const requireServiceKey = requireServiceKeyOr(
+  () =>
+    new ResourceDomainForbiddenError({
       message: "A service key is required to manage resource instances.",
-    });
-  }
-});
+    }),
+);
 
 /** The instance runtime, or a refusal naming this deployment's unsupported provider. */
 export const requireDockerRuntime = Effect.gen(function* () {

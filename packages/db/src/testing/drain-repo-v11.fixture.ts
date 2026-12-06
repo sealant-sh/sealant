@@ -410,7 +410,7 @@ export interface WorkspaceCaptureDrainRepoService {
 export class WorkspaceCaptureDrainRepo extends Context.Service<
   WorkspaceCaptureDrainRepo,
   WorkspaceCaptureDrainRepoService
->()("@sealant/db/testing/Review11WorkspaceCaptureDrainRepo") {}
+>()("@sealant/db/testing/drain-repo-v11/WorkspaceCaptureDrainRepo") {}
 
 const leaseExpiry = (leaseMs: number) =>
   sql`now() + (${Math.max(0, Math.round(leaseMs))} * interval '1 millisecond')`;

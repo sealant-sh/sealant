@@ -39,6 +39,6 @@ export class BudgetExceededError extends Schema.TaggedError<BudgetExceededError>
 
 /** Declares request admission failures on every control-plane endpoint. */
 export class RequestBudget extends HttpApiMiddleware.Service<RequestBudget>()(
-  "@sealant/api-contracts/RequestBudget",
+  "@sealant/api-contracts/core-api/budgets/RequestBudget",
   { error: BudgetExceededError },
 ) {}

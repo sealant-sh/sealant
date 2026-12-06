@@ -2206,7 +2206,7 @@ const controlMaterial = async (s: AllocationFixture, deploymentId: string) => {
             Layer.succeed(SealantDB, s.db),
             CredentialCipherLayer.layerFromOptions({
               key: Buffer.alloc(32, 7).toString("base64"),
-            }).pipe(Layer.orDie),
+            }),
             Layer.succeed(BoatAllocationProvider, { deploymentId, api: s.api }),
           ),
         ),

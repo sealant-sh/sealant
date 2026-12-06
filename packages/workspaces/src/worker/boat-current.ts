@@ -1,16 +1,15 @@
 import { isDeepStrictEqual } from "node:util";
 
-import { BoatRunRepo } from "@sealant/db";
+import type { BoatRunRepo } from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
 import { Effect } from "effect";
 
 /**
  * A target is current while its run's row is bound to exactly it, nothing has claimed or recorded
- * the VM's deletion, and its run is still active.
+ * the VM's deletion, and its run is still active. `runs` is the repo its caller captured in `make`.
  */
-export const boatTargetIsCurrent = (target: BoatExecutionTarget) =>
+export const boatTargetIsCurrent = (runs: BoatRunRepo["Service"], target: BoatExecutionTarget) =>
   Effect.gen(function* () {
-    const runs = yield* BoatRunRepo;
     const run = yield* runs.get(target.runId);
     return (
       run !== undefined &&

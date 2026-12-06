@@ -9,7 +9,11 @@ import { Effect, Layer, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
-import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
+import {
+  actsForAnyOwner,
+  admitRawRequest,
+  CurrentPrincipal,
+} from "../../services/service-principals.js";
 
 const refuse = (status: number, message: string) =>
   HttpServerResponse.jsonUnsafe(
@@ -26,7 +30,7 @@ export const ResourceInstanceBackupRoute = HttpRouter.add(
       const budgetRefusal = yield* admitRawRequest(undefined);
       if (budgetRefusal !== undefined) return budgetRefusal;
       const principal = yield* CurrentPrincipal;
-      if (principal.kind !== "service" && principal.kind !== "open")
+      if (!actsForAnyOwner(principal))
         return refuse(403, "A service key is required to back up an instance volume.");
       const params = yield* HttpRouter.params;
       const domain = params["resourceDomainId"];

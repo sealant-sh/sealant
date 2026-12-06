@@ -219,7 +219,7 @@ const buildTestLayer = (db: NonNullable<typeof dbLayer>, runtime: SealantRuntime
     sinkLayer,
     TelemetryProjectorLayer.layer.pipe(Layer.provide(db)),
     TelemetryQueryLayer.layer.pipe(Layer.provide(Layer.mergeAll(db, artifactLayer))),
-    TelemetryIngesterLayer.layer.pipe(
+    TelemetryIngesterLayer.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(runtimeLayer, sinkLayer, resolverLayer)),
     ),
   );

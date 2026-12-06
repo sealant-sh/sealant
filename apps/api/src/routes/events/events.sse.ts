@@ -26,7 +26,11 @@ import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { Cause, Effect, Exit, type Layer, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
-import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
+import {
+  actsForAnyOwner,
+  admitRawRequest,
+  CurrentPrincipal,
+} from "../../services/service-principals.js";
 
 const PING_EVERY = "15 seconds";
 
@@ -55,7 +59,7 @@ export const ControlPlaneEventsRoute: Layer.Layer<
         // The gate lets only these through to a route outside the session surface; a stream of
         // every owner's changes is held to them here too.
         const principal = yield* CurrentPrincipal;
-        if (principal.kind !== "service" && principal.kind !== "open") {
+        if (!actsForAnyOwner(principal)) {
           return HttpServerResponse.text("Present a service key as a bearer token.", {
             status: 401,
           });
