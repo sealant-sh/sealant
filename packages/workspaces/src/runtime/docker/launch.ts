@@ -5,7 +5,7 @@
 
 import { needsEgressProxy } from "@sealant/api-contracts/network-policy";
 import { wantsExecutorSockets } from "@sealant/validators";
-import { Effect, Fiber, Result } from "effect";
+import { Cause, Effect, Fiber, Result } from "effect";
 
 import { withLaunchTelemetry } from "../daemon-telemetry.js";
 import { egressProxyGateArgs } from "../docker-egress-proxy.js";
@@ -13,6 +13,7 @@ import { networkGateArgs } from "../docker-egress.js";
 import {
   type RuntimeAdapterLaunchHooks,
   type RuntimeLaunchIdentity,
+  abandonLaunch,
   completeReadyLaunch,
   failLaunch,
   launchHoldsCaptures,
@@ -96,6 +97,17 @@ export const launchExecutor = (
       proxyLaunched: false,
       executor: undefined,
     };
+    // Read when the launch ends, so it removes what the launch had made by then.
+    const cleanup = Effect.suspend(() =>
+      cleanupFailedLaunch(
+        ctx,
+        containerName,
+        state.acquisition,
+        state.dockerService,
+        state.egressNetworkName,
+        state.proxyLaunched,
+      ),
+    );
     return yield* launchContainer(ctx, parsed, hooks, containerName, controlScope, state).pipe(
       // The one preservation policy decides: a capture executor that exists (created, adopted,
       // or found ended) is kept with its sidecar — it may hold the only copy of work; anything
@@ -106,15 +118,20 @@ export const launchExecutor = (
           identity: state.executor?.identity,
           runtime: state.executor?.ended === true ? "exited" : "running",
           error,
-          cleanup: cleanupFailedLaunch(
-            ctx,
-            containerName,
-            state.acquisition,
-            state.dockerService,
-            state.egressNetworkName,
-            state.proxyLaunched,
-          ),
+          cleanup,
         }),
+      ),
+      // A launch ended by a defect or an interruption (a shutdown, the job given up) gets the
+      // same policy, so it leaves no container, sidecar or network behind that it would delete.
+      Effect.onError((cause) =>
+        Cause.hasFails(cause)
+          ? Effect.void
+          : abandonLaunch({
+              blueprint: parsed.blueprint,
+              identity: state.executor?.identity,
+              runtime: state.executor?.ended === true ? "exited" : "running",
+              cleanup,
+            }),
       ),
     );
   });

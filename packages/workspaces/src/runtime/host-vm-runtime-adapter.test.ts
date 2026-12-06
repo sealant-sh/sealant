@@ -457,6 +457,20 @@ describe("HostVmRuntimeAdapter · staged secrets (review R1)", () => {
     expect(await exists(bootEnv)).toBe(false);
   });
 
+  it("removes the runner and disk of a git launch interrupted while its VM boots", async () => {
+    const h = await make();
+    const name = "sealant-vm-run-golden-1";
+    h.neverReady = true;
+    const launch = Effect.runFork(h.runtimeAdapter.launch(onHostVm(cases.gitSource)));
+    await expect.poll(() => h.stagedAtRun.length, { timeout: 5_000, interval: 10 }).toBe(1);
+    expect(h.containers.has(name)).toBe(true);
+    await Effect.runPromise(Fiber.interrupt(launch));
+    // Nothing of its work is kept: the interrupted launch removes what it made, as a failed one does.
+    expect(h.containers.has(name)).toBe(false);
+    expect(h.proxy.removed).toEqual([name]);
+    expect(await exists(joinPath(h.dataDir, name))).toBe(false);
+  });
+
   it("takes the capture token back off disk when a recovery runner never starts", async () => {
     const h = await make();
     await h.adapter.launch(onHostVm(cases.capture));

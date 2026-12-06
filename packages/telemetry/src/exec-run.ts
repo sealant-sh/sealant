@@ -582,7 +582,7 @@ export const executeExecRun = (input: {
         ),
       ),
       Effect.tapCause((cause) =>
-        Effect.logError(`An exec run was not created (${causeTags(cause)}); nothing ran.`),
+        Effect.logError(`An exec run was not created (${causeTags(cause)}); nothing ran.`, cause),
       ),
       Effect.mapError(() => new ExecRunNotCreatedError()),
     );
@@ -615,9 +615,15 @@ export const executeExecRun = (input: {
                 Effect.andThen(
                   Cause.hasInterrupts(cause)
                     ? Effect.interrupt
-                    : Effect.logWarning(
-                        `Run ${id} failed before completion (${causeTags(cause)}).`,
-                      ),
+                    : Cause.hasDies(cause)
+                      ? // A defect is a bug: log all of it, its stack included.
+                        Effect.logError(
+                          `Run ${id} failed before completion (${causeTags(cause)}).`,
+                          cause,
+                        )
+                      : Effect.logWarning(
+                          `Run ${id} failed before completion (${causeTags(cause)}).`,
+                        ),
                 ),
               ),
             ),

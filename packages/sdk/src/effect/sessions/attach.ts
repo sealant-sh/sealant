@@ -366,6 +366,8 @@ export const attachSession = (
         sessionId,
         reason: "defect",
         message: `The attachment to session ${sessionId} failed unexpectedly; attach again.`,
+        // The defect itself, so whoever reports this error still sees what went wrong.
+        cause: Cause.squash(cause),
       });
       return Effect.andThen(Deferred.fail(opened, error), failWith(error));
     };

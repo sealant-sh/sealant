@@ -43,7 +43,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
-import { Effect, Result, Schema, type Scope } from "effect";
+import { Cause, Effect, Result, Schema, type Scope } from "effect";
 
 import {
   hostVmBaseImageKey,
@@ -81,6 +81,7 @@ import {
 import type { EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
 import type { ControlChannel } from "./kubernetes/adapter.js";
 import {
+  abandonLaunch,
   completeReadyLaunch,
   failLaunch,
   launchHoldsCaptures,
@@ -1039,6 +1040,22 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         executor: undefined,
         owned: { container: false, proxy: false, disk: false },
       };
+      // Removes what the launch owns when it ends: the runner, the proxy and the disks.
+      const cleanup = Effect.gen({ self: this }, function* () {
+        const owned = state.owned;
+        if (owned.container)
+          yield* adapterTry(() => this.#run("docker", ["rm", "-f", name])).pipe(Effect.ignore);
+        if (owned.proxy) yield* egressProxy.proxies.remove(name).pipe(Effect.ignore);
+        // The caller's sockets stay bound for the next launch of this executor.
+        if (owned.disk) {
+          yield* adapterTry(() =>
+            this.#storage.removeExecutor(name, {
+              controlScope: scope,
+              keepCallerSockets: true,
+            }),
+          ).pipe(Effect.ignore);
+        }
+      });
       return yield* this.#launchRunner(parsed, hooks, {
         egressProxy,
         runId,
@@ -1058,24 +1075,20 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
             identity: state.executor === undefined ? undefined : identity,
             runtime: state.executor?.ended === true ? "exited" : "running",
             error,
-            cleanup: Effect.gen({ self: this }, function* () {
-              const owned = state.owned;
-              if (owned.container)
-                yield* adapterTry(() => this.#run("docker", ["rm", "-f", name])).pipe(
-                  Effect.ignore,
-                );
-              if (owned.proxy) yield* egressProxy.proxies.remove(name).pipe(Effect.ignore);
-              // The caller's sockets stay bound for the next launch of this executor.
-              if (owned.disk) {
-                yield* adapterTry(() =>
-                  this.#storage.removeExecutor(name, {
-                    controlScope: scope,
-                    keepCallerSockets: true,
-                  }),
-                ).pipe(Effect.ignore);
-              }
-            }),
+            cleanup,
           }),
+        ),
+        // A launch ended by a defect or an interruption (a shutdown, the job given up) gets the
+        // same policy, so it leaves no runner, proxy or disk behind that it would delete.
+        Effect.onError((cause) =>
+          Cause.hasFails(cause)
+            ? Effect.void
+            : abandonLaunch({
+                blueprint: parsed.blueprint,
+                identity: state.executor === undefined ? undefined : identity,
+                runtime: state.executor?.ended === true ? "exited" : "running",
+                cleanup,
+              }),
         ),
       );
     });

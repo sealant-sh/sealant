@@ -48,7 +48,7 @@ export const toGitUrl = (repository: string): string => {
 
 export const buildCreateWorkspaceRequest = (
   options: CreateOptions,
-  config: SealantInternalConfig,
+  config: Pick<SealantInternalConfig, "hostLocal">,
 ) => {
   if (
     options.runtime !== undefined &&

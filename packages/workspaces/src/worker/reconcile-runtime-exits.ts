@@ -63,6 +63,7 @@ import {
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
+import { servicesOf } from "@sealant/observability";
 import { Cause, Duration, Effect, FiberSet, Option, Schema } from "effect";
 
 import {
@@ -953,8 +954,12 @@ export const watchRuntimeExitsEffect = Effect.fnUntraced(function* (
 ) {
   const { exitGraceMs, ...reconcileOptions } = options;
   const grace = Duration.millis(exitGraceMs ?? DEFAULT_EXIT_GRACE_MS);
-  // The adapters call back from outside any fiber: each callback forks onto this scope.
-  const run = yield* FiberSet.makeRuntime<ReconcileServices>();
+  // The adapters call back from outside any fiber: each callback forks onto this scope's set,
+  // with the sweep's services only, not this fiber's scope, span or log annotations.
+  const checks = yield* FiberSet.make();
+  const run = yield* FiberSet.runtime(checks)<ReconcileServices>().pipe(
+    Effect.updateContext(servicesOf<ReconcileServices>),
+  );
   const reconcile = (resourceId: string) =>
     Effect.sleep(grace).pipe(
       Effect.andThen(

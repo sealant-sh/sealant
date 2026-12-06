@@ -20,6 +20,11 @@ describe("@sealant/sdk/effect subpath", () => {
     expect(typeof effectSubpath.stopWorkspaceOp).toBe("function");
     expect(typeof effectSubpath.restartWorkspaceOp).toBe("function");
     expect(typeof effectSubpath.expireWorkspaceOp).toBe("function");
+    expect(typeof effectSubpath.createWorkspace).toBe("function");
+    expect(typeof effectSubpath.stopWorkspace).toBe("function");
+    expect(typeof effectSubpath.runRecordCommands).toBe("function");
+    expect(typeof effectSubpath.runRecordTranscript).toBe("function");
+    expect(typeof effectSubpath.runRecordLoss).toBe("function");
   });
 
   it("exposes the services, their layers, the context references and the SDK's errors", () => {

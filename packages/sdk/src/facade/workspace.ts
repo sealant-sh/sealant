@@ -7,10 +7,6 @@
  */
 import type {
   WorkspaceRuntime as WireWorkspaceRuntime,
-  WorkspaceCaptureDrain as WireWorkspaceCaptureDrain,
-  CaptureClassSnaps as WireCaptureClassSnaps,
-  CaptureExecutorOrigin,
-  WorkspaceCaptureStatus as WireWorkspaceCaptureStatus,
   WorkspaceDetails,
   WorkspaceDetails as WireWorkspaceDetails,
 } from "@sealant/api-contracts";
@@ -47,15 +43,16 @@ import {
   putWorkspaceCredentials,
   releaseWorkspaceCredentials,
 } from "../effect/workspace-credentials.js";
-import { awaitReady, awaitStopped, workspaceChanges } from "../effect/workspaces/wait.js";
+import { stopWorkspace } from "../effect/workspace-lifecycle.js";
+import { awaitReady, workspaceChanges } from "../effect/workspaces/wait.js";
 import {
   SealantApiError,
   SealantBoatError,
-  SealantBudgetExceededError,
   SealantError,
   SealantNotImplementedError,
 } from "../errors.js";
 import { specHarnessId } from "../internal/blueprint.js";
+import { toCaptureDrain, toCaptureStatus } from "../internal/capture.js";
 import { parseTtlSeconds } from "../internal/duration.js";
 import { requireValidNetworkPolicy } from "../internal/network-policy.js";
 import { requireProcessUser } from "../internal/process-user.js";
@@ -64,7 +61,6 @@ import {
   READY_TIMEOUT_MS,
   readyFailureCode,
   samePhaseStep,
-  STOP_TIMEOUT_MS,
   toWorkspacePhase,
 } from "../internal/workspace-phase.js";
 import type {
@@ -84,9 +80,6 @@ import type {
   WorkspacePhase,
   WorkspaceReadyOptions,
   WorkspaceSessions,
-  WorkspaceCaptureDrain,
-  WorkspaceCaptureClassSnaps,
-  WorkspaceCaptureOrigin,
   WorkspaceCaptureStatus,
   WorkspaceStatus,
   WorkspaceStopOptions,
@@ -168,76 +161,6 @@ const BUILTIN_LAUNCH_COMMANDS: Record<string, string> = {
   antigravity: "agy",
 };
 
-/** Wire → public snaps of one capture class. */
-const toClassSnaps = (snaps: WireCaptureClassSnaps): WorkspaceCaptureClassSnaps => ({
-  class: snaps.class,
-  snapsFailed: snaps.snapsFailed,
-  ...(snaps.lastSnapError === undefined ? {} : { lastSnapError: snaps.lastSnapError }),
-  ...(snaps.snapFailingSinceUnixMs === undefined
-    ? {}
-    : { snapFailingSinceUnixMs: snaps.snapFailingSinceUnixMs }),
-});
-
-/**
- * Wire → public capture status; `refused` is empty from a control plane that predates it, and
- * every other field the control plane does not send stays absent.
- */
-const toCaptureStatus = (status: WireWorkspaceCaptureStatus): WorkspaceCaptureStatus => ({
-  epoch: status.epoch,
-  worktreeId: status.worktreeId,
-  ...(status.headN === undefined ? {} : { headN: status.headN }),
-  pending: status.pending,
-  stagedBytes: status.stagedBytes,
-  uploadedObjects: status.uploadedObjects,
-  uploadedBytes: status.uploadedBytes,
-  registered: status.registered,
-  fenced: status.fenced,
-  paused: status.paused,
-  ...(status.lastSnapUnixMs === undefined ? {} : { lastSnapUnixMs: status.lastSnapUnixMs }),
-  refused: status.refused ?? [],
-  ...(status.pendingBytes === undefined ? {} : { pendingBytes: status.pendingBytes }),
-  ...(status.pendingBulk === undefined ? {} : { pendingBulk: status.pendingBulk }),
-  ...(status.complete === undefined ? {} : { complete: status.complete }),
-  ...(status.incompleteReason === undefined ? {} : { incompleteReason: status.incompleteReason }),
-  ...(status.unreadable === undefined ? {} : { unreadable: status.unreadable }),
-  ...(status.carried === undefined ? {} : { carried: status.carried }),
-  ...(status.unreadablePaths === undefined ? {} : { unreadablePaths: status.unreadablePaths }),
-  ...(status.registerRefused === undefined ? {} : { registerRefused: status.registerRefused }),
-  ...(status.registerRefusedN === undefined ? {} : { registerRefusedN: status.registerRefusedN }),
-  ...(status.registerMissing === undefined ? {} : { registerMissing: status.registerMissing }),
-  ...(status.registerRefusals === undefined ? {} : { registerRefusals: status.registerRefusals }),
-  ...(status.repairing === undefined ? {} : { repairing: status.repairing }),
-  ...(status.bulkBuilding === undefined ? {} : { bulkBuilding: status.bulkBuilding }),
-  ...(status.snaps === undefined ? {} : { snaps: status.snaps.map(toClassSnaps) }),
-  ...(status.lastSnapError === undefined ? {} : { lastSnapError: status.lastSnapError }),
-  ...(status.snapFailingSinceUnixMs === undefined
-    ? {}
-    : { snapFailingSinceUnixMs: status.snapFailingSinceUnixMs }),
-  ...(status.snapsFailed === undefined ? {} : { snapsFailed: status.snapsFailed }),
-  ...(status.origin === undefined ? {} : { origin: toCaptureOrigin(status.origin) }),
-  ...(status.overdue === undefined
-    ? {}
-    : {
-        overdue: {
-          step: status.overdue.step,
-          startedUnixMs: status.overdue.startedUnixMs,
-          runningMs: status.overdue.runningMs,
-          boundMs: status.overdue.boundMs,
-        },
-      }),
-  ...(status.ownerMap === undefined ? {} : { ownerMap: status.ownerMap }),
-});
-
-/** Wire → public executor-origin position. */
-const toCaptureOrigin = (origin: CaptureExecutorOrigin): WorkspaceCaptureOrigin => ({
-  epoch: origin.epoch,
-  launch: origin.launch,
-  bootId: origin.bootId,
-  bootGeneration: origin.bootGeneration,
-  observation: origin.observation,
-  ...(origin.headN === undefined ? {} : { headN: origin.headN }),
-});
-
 /** The wire's launch phase. */
 
 /** The wire's published image. */
@@ -255,69 +178,6 @@ export const toWorkspaceImage = (image: WirePublishedImage): WorkspaceImage => (
           ...image.personLayout,
           missing: [...image.personLayout.missing],
           unknown: [...image.personLayout.unknown],
-        },
-      }),
-});
-
-/** Wire → public drain observation. */
-const toCaptureDrain = (drain: WireWorkspaceCaptureDrain): WorkspaceCaptureDrain => ({
-  state: drain.state,
-  ...(drain.executor === undefined
-    ? {}
-    : {
-        executor: {
-          runId: drain.executor.runId,
-          kind: drain.executor.adapter,
-          resourceId: drain.executor.resourceId,
-          ...(drain.executor.reference === undefined
-            ? {}
-            : { reference: drain.executor.reference }),
-          ...(drain.executor.launchId === undefined ? {} : { launchId: drain.executor.launchId }),
-        },
-      }),
-  ...(drain.detail === undefined ? {} : { detail: drain.detail }),
-  ...(drain.observedAt === undefined ? {} : { observedAt: drain.observedAt }),
-  ...(drain.preservationStartsAt === undefined
-    ? {}
-    : { preservationStartsAt: drain.preservationStartsAt }),
-  ...(drain.discard === undefined
-    ? {}
-    : {
-        discard: { requestedBy: drain.discard.requestedBy, requestedAt: drain.discard.requestedAt },
-      }),
-  ...(drain.retained === undefined
-    ? {}
-    : {
-        retained: {
-          since: drain.retained.since,
-          reason: drain.retained.reason,
-          recoverable: drain.retained.recoverable,
-          recoveryAttempts: drain.retained.recoveryAttempts,
-          ...(drain.retained.nextRecoveryAt === undefined
-            ? {}
-            : { nextRecoveryAt: drain.retained.nextRecoveryAt }),
-          ...(drain.retained.lastRecoveryError === undefined
-            ? {}
-            : { lastRecoveryError: drain.retained.lastRecoveryError }),
-        },
-      }),
-  ...(drain.completion === undefined
-    ? {}
-    : {
-        completion: {
-          executorId: drain.completion.executorId,
-          epoch: drain.completion.epoch,
-          captureN: drain.completion.captureN,
-          attestedAt: drain.completion.attestedAt,
-          ...(drain.completion.launchId === undefined
-            ? {}
-            : { launchId: drain.completion.launchId }),
-          ...(drain.completion.sealedAt === undefined
-            ? {}
-            : { sealedAt: drain.completion.sealedAt }),
-          ...(drain.completion.origin === undefined
-            ? {}
-            : { origin: toCaptureOrigin(drain.completion.origin) }),
         },
       }),
 });
@@ -791,98 +651,8 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
     // what the control plane last OBSERVED of the drain (`captureDrain`: draining or kept), and
     // otherwise that the stop was requested. A reachable capture queue is not an observation of
     // a drain (a refused or abandoned drain answers too), so it never decides the state.
-    stop: async (options?: WorkspaceStopOptions): Promise<WorkspaceStopResult> => {
-      const ownerUserId = ctx.config.hostLocal.ownerUserId;
-      const trace = captureTrace(ctx);
-      const accepted = await ctx.runtime.run(
-        stopWorkspaceOp(init.id, {
-          ownerUserId,
-          ...(options?.discardUnsaved === true ? { discardUnsaved: true } : {}),
-          ...(options?.completion === undefined
-            ? {}
-            : {
-                completion: {
-                  captureN: options.completion.captureN,
-                  epoch: options.completion.epoch,
-                  executorId: options.completion.executorId,
-                  ...(options.completion.launchId === undefined
-                    ? {}
-                    : { launchId: options.completion.launchId }),
-                  ...(options.completion.sealedAt === undefined
-                    ? {}
-                    : { sealedAt: options.completion.sealedAt }),
-                  ...(options.completion.origin === undefined
-                    ? {}
-                    : { origin: toCaptureOrigin(options.completion.origin) }),
-                },
-              }),
-        }),
-      );
-      const completion =
-        accepted.completion === undefined
-          ? {}
-          : {
-              completion: {
-                outcome: accepted.completion.outcome,
-                ...(accepted.completion.detail === undefined
-                  ? {}
-                  : { detail: accepted.completion.detail }),
-              },
-            };
-
-      const keptForRecovery = (details: WorkspaceDetails): boolean =>
-        details.status === "retained" &&
-        options?.discardUnsaved !== true &&
-        accepted.completion?.outcome !== "accepted" &&
-        details.captureDrain !== undefined;
-      const observed = await ctx.runtime
-        .run(
-          Effect.scoped(
-            Effect.gen(function* () {
-              const events = yield* SealantEvents;
-              const wakeups = yield* events.watch({ ownerUserId, workspaceId: init.id });
-              return yield* awaitStopped(wakeups, {
-                workspaceId: init.id,
-                ownerUserId,
-                timeoutMs: STOP_TIMEOUT_MS,
-                kept: keptForRecovery,
-              });
-            }),
-          ),
-          trace,
-        )
-        .catch((error: unknown) => {
-          if (error instanceof SealantBudgetExceededError) {
-            throw new SealantError(
-              `A stop for workspace ${init.id} was accepted, but a follow-up request reached its budget. Read the workspace again to observe its status.`,
-              { code: "workspace_stop_observation_refused", cause: error },
-            );
-          }
-          throw error;
-        });
-      // `cancelled`: a stop before the image was built cancelled the launch; `failed` with no
-      // runtime: the build failed. Either way no runtime ever ran.
-      if (observed.kind === "stopped") return { state: "stopped", ...completion };
-      const { details } = observed;
-      const capture = await withCallerTrace(trace, readCaptureStatus).catch(() => undefined);
-      if (observed.kind === "kept" && details.captureDrain !== undefined) {
-        // Observed: the executor ended and is kept for recovery; this stop does not remove it
-        // (only a discard or an accepted completion would), so there is nothing to wait for.
-        return {
-          state: "kept",
-          drain: toCaptureDrain(details.captureDrain),
-          ...(capture === undefined ? {} : { capture }),
-          ...completion,
-        };
-      }
-      const drain =
-        details.captureDrain === undefined ? undefined : toCaptureDrain(details.captureDrain);
-      const extras = { ...(capture === undefined ? {} : { capture }), ...completion };
-      if (drain !== undefined && (drain.state === "draining" || drain.state === "kept")) {
-        return { state: drain.state, drain, ...extras };
-      }
-      return { state: "requested", ...(drain === undefined ? {} : { drain }), ...extras };
-    },
+    stop: (options?: WorkspaceStopOptions): Promise<WorkspaceStopResult> =>
+      ctx.runtime.run(stopWorkspace(init.id, options), captureTrace(ctx)),
 
     // The drain and retention as last observed, from the workspace read: nothing is stopped.
     captureDrain: async () => {

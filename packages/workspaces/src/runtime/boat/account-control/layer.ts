@@ -12,13 +12,14 @@ import {
   type SealantDB,
 } from "@sealant/db";
 import { captureServices } from "@sealant/observability";
-import { Context, Effect, Layer, LayerMap, type Scope } from "effect";
+import { Context, type Duration, Effect, Layer, LayerMap, type Scope } from "effect";
 
 import { boatAccountControl } from "../account-router.js";
 import {
   BoatAccountDirectory,
   installBoatApi,
   type BoatAccountId,
+  type BoatAccountProvider,
   type BoatAccountRepos,
 } from "../accounts.js";
 import * as BoatControlMaterialLayer from "../control-material/layer.js";
@@ -42,6 +43,87 @@ class AccountControl extends Context.Service<
   AccountControl,
   { readonly control: BoatControlMaterial["Service"] | undefined }
 >()("@sealant/workspaces/runtime/boat/account-control/AccountControl") {}
+
+/**
+ * Each account's control, kept in a `LayerMap` by account, and the lookup that holds one for the
+ * caller's scope. `material` is the one-account assembly over the account's provider; an account
+ * with no provider (unknown, or removed) has no control.
+ *
+ * Every key is built `Layer.fresh`: `LayerMap.make` builds all its keys in one memo map, so the
+ * `material` layer (one value shared by every key) would be built once, over the first account's
+ * provider, and handed to every account looked up while that one is resident: the second account
+ * would open its runs with the first one's deployment and Boat client. The worker's
+ * `BoatAccountOwners` guards the same trap.
+ */
+export const accountControls = <E, R, RM>(options: {
+  readonly providerOf: (
+    accountId: BoatAccountId,
+  ) => Effect.Effect<BoatAccountProvider | undefined, E, R>;
+  readonly material: Layer.Layer<BoatControlMaterial, never, BoatAllocationProvider | RM>;
+  readonly idleTimeToLive: Duration.Input;
+}): Effect.Effect<
+  (
+    accountId: BoatAccountId,
+  ) => Effect.Effect<BoatControlMaterial["Service"] | undefined, E, Scope.Scope>,
+  never,
+  Scope.Scope | R | Exclude<RM, BoatAllocationProvider>
+> =>
+  Effect.gen(function* () {
+    /** One account's control, released with the map's entry, idle or with the caller's scope. */
+    const accountControl = (accountId: BoatAccountId) =>
+      Layer.fresh(
+        Layer.unwrap(
+          Effect.map(options.providerOf(accountId), (provider) =>
+            provider === undefined
+              ? Layer.succeed(AccountControl, { control: undefined })
+              : Layer.merge(
+                  Layer.effect(
+                    AccountControl,
+                    Effect.map(BoatControlMaterial, (control) => ({ control })),
+                  ).pipe(
+                    Layer.provide(
+                      options.material.pipe(
+                        Layer.provide(
+                          Layer.succeed(BoatAllocationProvider, {
+                            deploymentId: provider.deploymentId,
+                            ...(provider.accountId === null
+                              ? {}
+                              : { accountId: provider.accountId }),
+                            api: provider.api,
+                          }),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Layer.effectDiscard(
+                    Effect.addFinalizer(() =>
+                      Effect.logDebug(BOAT_ACCOUNT_CONTROL_RELEASED).pipe(
+                        Effect.annotateLogs({
+                          accountId: provider.accountId ?? "env",
+                        }),
+                      ),
+                    ),
+                  ),
+                ),
+          ),
+        ),
+      );
+    const controls = yield* LayerMap.make(accountControl, {
+      idleTimeToLive: options.idleTimeToLive,
+    });
+    /**
+     * The account's control, held for the caller's scope. An account with no control (unknown,
+     * or a store that failed) is dropped from the map at once, so the next call asks again.
+     */
+    return (accountId: BoatAccountId) =>
+      controls.contextEffect(accountId).pipe(
+        Effect.map((context) => Context.get(context, AccountControl).control),
+        Effect.tap((control) =>
+          control === undefined ? controls.invalidate(accountId) : Effect.void,
+        ),
+        Effect.onError(() => controls.invalidate(accountId)),
+      );
+  });
 
 const make: Effect.Effect<
   BoatRunControl["Service"],
@@ -87,58 +169,11 @@ const make: Effect.Effect<
     ...(options.clientFor === undefined ? {} : { clientFor: options.clientFor }),
   });
 
-  /**
-   * One account's control: its guest control and repositories over the account's own provider (a
-   * value the directory computed), released with the map's entry, idle or with this layer.
-   */
-  const accountControl = (accountId: BoatAccountId) =>
-    Layer.unwrap(
-      Effect.map(directory.provider(accountId), (provider) =>
-        provider === undefined
-          ? Layer.succeed(AccountControl, { control: undefined })
-          : Layer.merge(
-              Layer.effect(
-                AccountControl,
-                Effect.map(BoatControlMaterial, (control) => ({ control })),
-              ).pipe(
-                Layer.provide(
-                  BoatControlMaterialLayer.layer.pipe(
-                    Layer.provide(
-                      Layer.succeed(BoatAllocationProvider, {
-                        deploymentId: provider.deploymentId,
-                        ...(provider.accountId === null ? {} : { accountId: provider.accountId }),
-                        api: provider.api,
-                      }),
-                    ),
-                  ),
-                ),
-              ),
-              Layer.effectDiscard(
-                Effect.addFinalizer(() =>
-                  Effect.logDebug(BOAT_ACCOUNT_CONTROL_RELEASED).pipe(
-                    Effect.annotateLogs({ accountId: provider.accountId ?? "env" }),
-                  ),
-                ),
-              ),
-            ),
-      ),
-    );
-  const controls = yield* LayerMap.make(accountControl, {
+  const controlOf = yield* accountControls({
+    providerOf: (accountId) => directory.provider(accountId),
+    material: BoatControlMaterialLayer.layer,
     idleTimeToLive: options.idleTimeToLive ?? ACCOUNT_IDLE_TTL,
   });
-
-  /**
-   * The account's control, held for the caller's scope. An account with no control (unknown,
-   * or a store that failed) is dropped from the map at once, so the next call asks again.
-   */
-  const controlOf = (accountId: BoatAccountId) =>
-    controls.contextEffect(accountId).pipe(
-      Effect.map((context) => Context.get(context, AccountControl).control),
-      Effect.tap((control) =>
-        control === undefined ? controls.invalidate(accountId) : Effect.void,
-      ),
-      Effect.onError(() => controls.invalidate(accountId)),
-    );
 
   return boatAccountControl((runId) =>
     runs

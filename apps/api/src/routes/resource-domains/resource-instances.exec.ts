@@ -12,7 +12,7 @@ import {
   type ResourceInstanceExecResult,
 } from "@sealant/api-contracts";
 import { ResourceInstanceRepo } from "@sealant/db";
-import { Effect, Layer, Result, Schema, Stream } from "effect";
+import { DateTime, Effect, Layer, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
@@ -150,12 +150,12 @@ export const ResourceInstanceExecRoute = HttpRouter.add(
         user: frame.success.user,
         timeoutMs: frame.success.timeoutMs ?? RESOURCE_INSTANCE_EXEC.defaultTimeoutMs,
       };
-      yield* repo.touchReached([instance.id], new Date()).pipe(Effect.orDie);
+      yield* repo.touchReached([instance.id], yield* DateTime.nowAsDate).pipe(Effect.orDie);
       const result = yield* Effect.tryPromise({
         try: () => host.runtime.exec(instance, command, body.stdin),
         catch: (cause) => new ResourceInstanceExecError({ cause }),
       }).pipe(Effect.result);
-      yield* repo.touchReached([instance.id], new Date()).pipe(Effect.orDie);
+      yield* repo.touchReached([instance.id], yield* DateTime.nowAsDate).pipe(Effect.orDie);
       if (Result.isFailure(result)) {
         return refuse(
           500,

@@ -96,6 +96,8 @@ export const SPAN_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "sealant.runtime.preserve_due_captures": "preserve captures before deadline",
   "sealant.runtime.reap_orphaned_kubernetes": "reap orphaned kubernetes resources",
   "sealant.runtime.record_exits": "record exited runtimes",
+  "sealant.sdk.create_workspace": "send workspace create request",
+  "sealant.sdk.stop_workspace": "stop workspace and await it",
   "sealant.session.end_output": "end session output stream",
   "sealant.session.get_output": "get session output",
   "sealant.session.send_input": "send session input",
