@@ -36,7 +36,22 @@ afterEach(async () => {
 const respond = (r: http.ServerResponse, value: unknown, status = 200) =>
   r.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 
-const fixture = async (cleanupTimeoutMs = 1000) => {
+const cleanupTimeoutMs = 1000;
+
+const fixture = async () => {
+  // The cleanup deadline belongs to the test. A real one fires whenever a loaded machine stalls a
+  // journal fsync (SLNT-1538), so only a test that aborts this one can interrupt a cleanup.
+  let cleanupDeadline = new AbortController();
+  const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) =>
+      ms === cleanupTimeoutMs ? cleanupDeadline.signal : nativeTimeout(ms),
+    );
+  resources.push(async () => {
+    cleanupDeadline.abort();
+    timeout.mockRestore();
+  });
   const directory = await mkdtemp(join(tmpdir(), "boat-builder-test-"));
   resources.push(async () => {
     await readdir(directory);
@@ -244,6 +259,12 @@ const fixture = async (cleanupTimeoutMs = 1000) => {
       delayDelete = false;
       finishDelete?.();
     },
+    /** Ends the cleanup that holds the current deadline; the next cleanup takes a fresh one. */
+    expireCleanup: () => {
+      cleanupDeadline.abort();
+      cleanupDeadline = new AbortController();
+    },
+    cleanupDeadlines: () => timeout.mock.calls.filter(([ms]) => ms === cleanupTimeoutMs).length,
     write: async (data: unknown) => writeFile(path, JSON.stringify(data), { mode: 0o600 }),
     read: async (): Promise<unknown> => JSON.parse(await readFile(path, "utf8")),
   };
@@ -371,20 +392,11 @@ describe("attempt-owned durable native cleanup", () => {
   });
 
   it("bounds a lost deletion response and leaves an exact retryable obligation", async () => {
-    const f = await fixture(40);
-    const nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
-    let cleanupDeadline = new AbortController();
-    const timeout = vi
-      .spyOn(AbortSignal, "timeout")
-      .mockImplementation((ms) => (ms === 40 ? cleanupDeadline.signal : nativeTimeout(ms)));
-    resources.push(async () => {
-      cleanupDeadline.abort();
-      timeout.mockRestore();
-    });
+    const f = await fixture();
     f.holdDelete();
     const cleanup = f.builder.cleanup(f.path);
     await f.deletionReceived;
-    cleanupDeadline.abort();
+    f.expireCleanup();
     expect(await cleanup).toMatchObject({
       ok: false,
       error: { code: "native-interrupted" },
@@ -393,7 +405,6 @@ describe("attempt-owned durable native cleanup", () => {
       phase: "running",
       allocation: { state: "deleting", id },
     });
-    cleanupDeadline = new AbortController();
     f.releaseDelete();
     expect(await f.builder.cleanup(f.path)).toEqual({ ok: true, value: undefined });
     expect(await f.read()).toMatchObject({
@@ -402,7 +413,7 @@ describe("attempt-owned durable native cleanup", () => {
     });
     expect(f.requests.filter((r) => r.method === "GET" && r.path.endsWith(id))).toHaveLength(1);
     expect(f.requests.filter((r) => r.method === "DELETE" && r.path.endsWith(id))).toHaveLength(2);
-    expect(timeout.mock.calls.filter(([ms]) => ms === 40)).toHaveLength(2);
+    expect(f.cleanupDeadlines()).toBe(2);
   });
 
   it("reconciles a lost allocation response with exactly the recorded key and confirms deletion", async () => {
@@ -660,8 +671,7 @@ describe("attempt-owned durable native cleanup", () => {
     const f = await fixture();
     f.holdDelete();
     const first = f.builder.cleanup(f.path);
-    for (let i = 0; i < 100 && !f.requests.some((r) => r.method === "DELETE"); i++)
-      await new Promise((done) => setTimeout(done, 2));
+    await f.deletionReceived;
     expect(await f.builder.cleanup(f.path)).toMatchObject({
       ok: false,
       error: { code: "native-attempt-busy" },
