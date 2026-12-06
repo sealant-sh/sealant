@@ -126,7 +126,7 @@ export const putWorkspaceCredentials: (
   WorkspaceCredentialsPutResult,
   EndpointError<"workspaces", "putWorkspaceCredentials"> | SealantError,
   SealantApiClient | SealantConfig
-> = Effect.fn("sealant.sdk.put_workspace_credentials")(function* (
+> = Effect.fnUntraced(function* (
   workspaceId: string,
   options: WorkspaceCredentialsPutOptions,
 ) {
@@ -176,7 +176,7 @@ export const pruneWorkspaceCredentials: (
   WorkspaceCredentialHome | undefined,
   EndpointError<"workspaces", "pruneWorkspaceCredentials"> | SealantError,
   SealantApiClient | SealantConfig
-> = Effect.fn("sealant.sdk.prune_workspace_credentials")(function* (
+> = Effect.fnUntraced(function* (
   workspaceId: string,
   home: string,
   live: readonly string[],
@@ -198,7 +198,7 @@ export const releaseWorkspaceCredentials: (
   { readonly released: boolean },
   EndpointError<"workspaces", "releaseWorkspaceCredentials">,
   SealantApiClient | SealantConfig
-> = Effect.fn("sealant.sdk.release_workspace_credentials")(function* (
+> = Effect.fnUntraced(function* (
   workspaceId: string,
   home: string,
 ) {
@@ -216,7 +216,7 @@ export const listWorkspaceCredentials: (
   ReadonlyArray<WorkspaceCredentialHome>,
   EndpointError<"workspaces", "listWorkspaceCredentials">,
   SealantApiClient | SealantConfig
-> = Effect.fn("sealant.sdk.list_workspace_credentials")(function* (workspaceId: string) {
+> = Effect.fnUntraced(function* (workspaceId: string) {
   const answered = yield* listWorkspaceCredentialsOp(workspaceId, {
     ownerUserId: yield* currentOwner,
   }).pipe(transported("Workspaces.listCredentials"));
