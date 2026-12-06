@@ -3,7 +3,7 @@ import {
   LAUNCH_RETAINED_ERROR_CODE,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { Effect, Option } from "effect";
+import { Effect } from "effect";
 
 /**
  * A Boat VM kept because its capture is not confirmed saved reads as a retained launch for as long
@@ -12,10 +12,8 @@ import { Effect, Option } from "effect";
 export const currentWorkspaceRuntime = (instance: WorkspaceRuntimeInstance | undefined) =>
   Effect.gen(function* () {
     if (instance?.adapter !== "boat") return instance;
-    const selected = yield* Effect.serviceOption(WorkspaceCaptureDrainRepo);
-    if (Option.isNone(selected))
-      return yield* Effect.fail(new Error("The Boat capture ledger is unavailable"));
-    const root = yield* selected.value.getByRunId(instance.runId);
+    const drains = yield* WorkspaceCaptureDrainRepo;
+    const root = yield* drains.getByRunId(instance.runId);
     return root?.retainedAt == null || instance.removedAt !== null
       ? instance
       : { ...instance, status: "failed" as const, errorCode: LAUNCH_RETAINED_ERROR_CODE };

@@ -238,8 +238,8 @@ const recoveryCredentialNotKept = (why: string) =>
 /**
  * Store a capture launch's recovery credential — its capture token, sealed — beside its drain
  * record, or fail: a capture executor is admitted only once the credential that can recover it
- * is durable (review 5 #4). Fails when there is no run, no token, no cipher or no drain
- * repository to keep it with, or when the write still fails after the retries.
+ * is durable (review 5 #4). Fails when there is no run, no token or no cipher to keep it with,
+ * or when the write still fails after the retries.
  */
 const keepRecoveryCredential = (input: {
   readonly runId: string | null;
@@ -248,7 +248,7 @@ const keepRecoveryCredential = (input: {
   readonly retry: RecoveryCredentialRetry;
 }) =>
   Effect.gen(function* () {
-    const drains = yield* Effect.serviceOption(WorkspaceCaptureDrainRepo);
+    const drains = yield* WorkspaceCaptureDrainRepo;
     if (input.runId === null) {
       return yield* recoveryCredentialNotKept("the launch names no run");
     }
@@ -258,14 +258,11 @@ const keepRecoveryCredential = (input: {
     if (input.cipher === undefined) {
       return yield* recoveryCredentialNotKept("no credentials key is configured to seal it");
     }
-    if (Option.isNone(drains)) {
-      return yield* recoveryCredentialNotKept("this worker has no drain record to keep it with");
-    }
     const runId = input.runId;
     const captureToken = input.captureToken;
     const cipher = input.cipher;
     yield* cipher.encrypt(JSON.stringify({ [CAPTURE_TOKEN_SECRET_ENV_NAME]: captureToken })).pipe(
-      Effect.flatMap((sealed) => drains.value.storeCaptureToken({ runId, sealed: sealed.sealed })),
+      Effect.flatMap((sealed) => drains.storeCaptureToken({ runId, sealed: sealed.sealed })),
       Effect.tapError((cause) =>
         Effect.logWarning(
           `Launch of run ${runId}: keeping its sealed capture token for recovery failed; retrying before the launch.`,
@@ -421,13 +418,13 @@ const recordLaunchLoginsOrWarn = (input: {
   readonly generation: string;
   readonly ownerUserId: string | undefined;
   readonly injections: readonly WorkspaceLaunchCredentialInjection[];
-}): Effect.Effect<void> =>
+}): Effect.Effect<void, never, WorkspaceCredentialHomeRepo | CredentialPlacementRepo> =>
   Effect.gen(function* () {
-    const homes = yield* Effect.serviceOption(WorkspaceCredentialHomeRepo);
-    const placements = yield* Effect.serviceOption(CredentialPlacementRepo);
-    if (Option.isNone(homes) || Option.isNone(placements) || input.ownerUserId === undefined) {
+    const homes = yield* WorkspaceCredentialHomeRepo;
+    const placements = yield* CredentialPlacementRepo;
+    if (input.ownerUserId === undefined) {
       return yield* Effect.logWarning(
-        `Launch ${input.runId}: the logins written into ${input.home} are not recorded (${Option.isNone(homes) || Option.isNone(placements) ? "no home repository" : "no owner"}); refreshes do not reach them until they are put again.`,
+        `Launch ${input.runId}: the logins written into ${input.home} are not recorded (no owner); refreshes do not reach them until they are put again.`,
       );
     }
     const onBehalfOfUserId = input.ownerUserId;
@@ -450,10 +447,10 @@ const recordLaunchLoginsOrWarn = (input: {
     });
     // Only into a home nobody holds: never over a record someone else made. Retried briefly: a
     // home left unrecorded would get no refreshes until it is put again.
-    yield* homes.value
+    yield* homes
       .withLockedHome(key, (held) =>
         held === undefined
-          ? placements.value
+          ? placements
               .transact(
                 key,
                 logins.map((login) => login.accountId),
@@ -875,13 +872,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
           : yield* attempts
               .getAttemptById(job.runId)
               .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
-      const domains = yield* Effect.serviceOption(ResourceDomainRepo);
+      const domains = yield* ResourceDomainRepo;
       if (
         attempt === undefined ||
         (scope.kind === "owner"
           ? scope.ownerUserId !== attempt.ownerUserId
-          : Option.isNone(domains) ||
-            !(yield* domains.value
+          : !(yield* domains
               .canUseImages(scope.domainId, attempt.ownerUserId)
               .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError))))
       ) {
@@ -1399,20 +1395,18 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     }
 
     // Labels only (workspace id, owner): lets Kubernetes resources be reconciled per workspace.
-    // Best-effort and optional — the WorkspaceRepo is consulted only when present in context.
+    // Best effort: a failed read launches without them.
     const attemptIdentity =
       job.runId === null
         ? undefined
         : yield* Effect.suspend(() => attempts.getAttemptById(job.runId ?? "")).pipe(
             fallingBackTo(`Launch of run ${job.runId}: reading its attempt for labels`, undefined),
           );
-    const workspaceRepo = yield* Effect.serviceOption(WorkspaceRepo);
+    const workspaceRepo = yield* WorkspaceRepo;
     const workspaceRow =
-      job.runId === null || Option.isNone(workspaceRepo)
+      job.runId === null
         ? undefined
-        : yield* Effect.suspend(() =>
-            workspaceRepo.value.getWorkspaceByAttemptId(job.runId ?? ""),
-          ).pipe(
+        : yield* Effect.suspend(() => workspaceRepo.getWorkspaceByAttemptId(job.runId ?? "")).pipe(
             fallingBackTo(
               `Launch of run ${job.runId}: reading its workspace for labels`,
               undefined,
@@ -1807,22 +1801,22 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
 /** The workspace's pinned network policy, when the run belongs to one that has a stored row. */
 const pinnedEgressPolicy = (runId: string | null) =>
   Effect.gen(function* () {
-    const egress = yield* Effect.serviceOption(WorkspaceEgressRepo);
-    const workspaces = yield* Effect.serviceOption(WorkspaceRepo);
-    if (runId === null || Option.isNone(egress) || Option.isNone(workspaces)) return undefined;
-    const workspace = yield* workspaces.value
+    const egress = yield* WorkspaceEgressRepo;
+    const workspaces = yield* WorkspaceRepo;
+    if (runId === null) return undefined;
+    const workspace = yield* workspaces
       .getWorkspaceByAttemptId(runId)
       .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
     if (workspace === undefined || workspace === null) return undefined;
-    return yield* egress.value
+    return yield* egress
       .getPolicy(workspace.id)
       .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
   });
 
 /**
  * The launch's egress proxy hook. A workspace that needs a proxy and cannot have one here (no
- * run, workspace, credential key or egress store) fails before anything starts: it never launches
- * without its proxy.
+ * run, workspace or credential key) fails before anything starts: it never launches without its
+ * proxy.
  */
 const egressProxyLaunchFor = (input: {
   readonly runId: string | null;
@@ -1831,34 +1825,29 @@ const egressProxyLaunchFor = (input: {
   readonly whenUnstored: "refuse" | "standard";
 }) =>
   Effect.gen(function* () {
-    const egress = yield* Effect.serviceOption(WorkspaceEgressRepo);
-    if (
-      input.runId === null ||
-      input.workspaceId === undefined ||
-      input.cipher === undefined ||
-      Option.isNone(egress)
-    ) {
+    const egress = yield* WorkspaceEgressRepo;
+    if (input.runId === null || input.workspaceId === undefined || input.cipher === undefined) {
       return yield* toWorkspaceBuildJobProcessingError(
         new Error(
-          "This workspace runs behind its own egress proxy, and this worker cannot give it one (it needs the run's workspace, SEALANT_CREDENTIALS_KEY and the egress store).",
+          "This workspace runs behind its own egress proxy, and this worker cannot give it one (it needs the run's workspace and SEALANT_CREDENTIALS_KEY).",
         ),
       );
     }
     return egressProxyLaunch({
       runId: input.runId,
       workspaceId: input.workspaceId,
-      repo: egress.value,
+      repo: egress,
       cipher: input.cipher,
       whenUnstored: input.whenUnstored,
     });
   });
 
-/** The hosts the workspace holds a durable revocation of; none without the egress store. */
+/** The hosts the workspace holds a durable revocation of; none without a workspace. */
 const storedRevokedHosts = (workspaceId: string | undefined) =>
   Effect.gen(function* () {
-    const egress = yield* Effect.serviceOption(WorkspaceEgressRepo);
-    if (workspaceId === undefined || Option.isNone(egress)) return [];
-    const tombstones = yield* egress.value
+    const egress = yield* WorkspaceEgressRepo;
+    if (workspaceId === undefined) return [];
+    const tombstones = yield* egress
       .tombstones(workspaceId)
       .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
     return tombstones.revokedHosts;

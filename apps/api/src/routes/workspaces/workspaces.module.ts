@@ -1671,11 +1671,8 @@ const authorizeImageScope = (input: {
     if (scope.kind === "resource-domain") {
       const authorized = yield* withInternalError(
         Effect.gen(function* () {
-          const domains = yield* Effect.serviceOption(ResourceDomainRepo);
-          return (
-            Option.isSome(domains) &&
-            (yield* domains.value.canUseImages(scope.domainId, input.ownerUserId))
-          );
+          const domains = yield* ResourceDomainRepo;
+          return yield* domains.canUseImages(scope.domainId, input.ownerUserId);
         }),
         "Failed to authorize image scope.",
       );

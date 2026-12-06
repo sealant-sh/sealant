@@ -35,6 +35,7 @@ import {
   DatabaseTransaction,
   ControlPlaneEventBus,
   RunRepo,
+  WorkspaceCaptureDrainRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
@@ -115,6 +116,7 @@ export const SessionOutputStreamRoute = HttpRouter.add(
         | TelemetryQuery
         | SealantRuntime
         | RunRepo
+        | WorkspaceCaptureDrainRepo
         | WorkspaceRepo
         | WorkspaceRuntimeInstanceRepo
         | WorkspaceSessionRepo

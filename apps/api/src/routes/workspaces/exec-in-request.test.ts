@@ -10,6 +10,8 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "@effect/vitest";
 import { WorkspacesGroup } from "@sealant/api-contracts";
 import { CredentialCipherLayer } from "@sealant/credentials";
+import { WorkspaceCaptureDrainRepo } from "@sealant/db";
+import { fakeService } from "@sealant/db/testing/fake-service";
 import {
   FAKE_WORKSPACE_ID,
   fakeExecWorld,
@@ -44,6 +46,7 @@ const world = (
   const exec = fakeExecWorld(options);
   const services = Layer.mergeAll(
     exec.layer,
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     CredentialCipherLayer.layerFromOptions({ key: KEY }),
     fakeWorkspaceRepos(OWNER, {
       ...(options.ready === undefined ? {} : { ready: options.ready }),

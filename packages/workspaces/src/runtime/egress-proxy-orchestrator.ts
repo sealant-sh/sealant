@@ -23,7 +23,7 @@
 import { chmod, chown, mkdir } from "node:fs/promises";
 import { join as joinPath } from "node:path";
 
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Option } from "effect";
 
 import { cidr, formatCidr, parseCidr } from "./cidr.js";
 import { mirrorConnectArgv, type WorkspaceMirrorContainer } from "./docker-egress.js";
@@ -41,7 +41,6 @@ import {
   type ProxyRevokeRequest,
 } from "./proxy-admin-client.js";
 import {
-  adapterFail,
   adapterTry,
   type RuntimeAdapterError,
   runtimeAdapterError,
@@ -95,10 +94,10 @@ export const proxyEgressNetworkName = (workspaceContainer: string): string =>
 /** sealant's subnet pool, by network name (the same pool per-workspace egress networks use). */
 export type EgressProxySubnets = DockerWorkspaceSubnets;
 
-/** `docker network create` failed and no concurrent launch made the network meanwhile. */
-/** How long an interrupted create's cleanup spends finding out whether its network exists. */
+/** How long a failed create's cleanup spends finding out whether its network exists. */
 const RELEASE_CHECK_BOUND = "10 seconds";
 
+/** `docker network create` failed and no concurrent launch made the network meanwhile. */
 class NetworkCreateFailed extends Error {
   public constructor(name: string, cause: unknown) {
     super(`Could not create the network '${name}'.`, { cause });
@@ -384,25 +383,27 @@ export class EgressProxyOrchestrator {
     createArgv: Array<string>,
   ): Effect.Effect<void, RuntimeAdapterError> {
     return adapterTry(() => this.#createNetwork(name, createArgv)).pipe(
-      // Neither created nor made meanwhile: its subnet is freed, and the launch fails.
-      Effect.catch((error) =>
+      // The subnet is freed on every failure, typed, defect or interruption, unless the network
+      // may have been made. A create that failed with the network seen absent frees it at once.
+      // Anything else (its existence could not be told, a defect, an interrupted create) frees it
+      // only once the network is seen absent, so one that was made keeps its subnet.
+      Effect.onError((cause) =>
+        Option.exists(
+          Cause.findErrorOption(cause),
+          (error) => error.cause instanceof NetworkCreateFailed,
+        )
+          ? Effect.ignore(this.#subnets.release(name))
+          : this.#releaseIfAbsent(name),
+      ),
+      Effect.mapError((error) =>
         error.cause instanceof NetworkCreateFailed
-          ? Effect.ignore(this.#subnets.release(name)).pipe(
-              Effect.andThen(
-                adapterFail(
-                  new Error(
-                    `Could not create the network '${name}' on ${subnet}: ${failureText(error.cause.cause)}`,
-                    { cause: error.cause.cause },
-                  ),
-                ),
+          ? runtimeAdapterError(
+              new Error(
+                `Could not create the network '${name}' on ${subnet}: ${failureText(error.cause.cause)}`,
+                { cause: error.cause.cause },
               ),
             )
-          : Effect.fail(error),
-      ),
-      // An interrupted (or broken) create leaves it unknown whether the network was made: its
-      // subnet is freed only once the network is seen absent, so one that was made keeps it.
-      Effect.onError((cause) =>
-        Cause.hasFails(cause) ? Effect.void : this.#releaseIfAbsent(name),
+          : error,
       ),
     );
   }

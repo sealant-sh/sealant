@@ -10,7 +10,9 @@ import {
   type WorkspaceSessionRepo,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
+  WorkspaceCaptureDrainRepo,
 } from "@sealant/db";
+import { fakeService } from "@sealant/db/testing/fake-service";
 import type { ForwardEndpoint } from "@sealant/sdk/internal/forward";
 import type { SealantRuntime } from "@sealant/workspaces";
 import { type Duration, Effect, Exit, Layer, Scope } from "effect";
@@ -96,6 +98,7 @@ export const serveForwardRoutes = async (options: {
     HttpRouter.provideRequest(
       Layer.mergeAll(
         testApiServices({ SEALANT_SERVICE_KEYS: FORWARD_SERVICE_KEY }),
+        Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
         options.services,
         options.bus ?? ControlPlaneEventBusLayer.layerMemory,
         liveness,

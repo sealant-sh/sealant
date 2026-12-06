@@ -24,6 +24,7 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  WorkspaceCaptureDrainRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runtimeInstanceRow, sshKeyRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -60,6 +61,7 @@ const harness = (sshUser: string | null) => {
   };
   const keys = new Map<string, string>([[ALICE_KEY, OWNER]]);
   const serviceLayer = Layer.mergeAll(
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     testApiEnv({ WORKSPACE_SSH_GATEWAY_TOKEN: "gateway-test-token" }),
     Layer.succeed(
       SshKeyRepo,

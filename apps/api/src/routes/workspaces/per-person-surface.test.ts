@@ -38,6 +38,8 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  ResourceDomainRepo,
+  WorkspaceCaptureDrainRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -282,6 +284,7 @@ describe("a process as a Linux user", () => {
     // One set of kept answers per world, as one API process has.
     const serviceLayer = Layer.mergeAll(
       Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
+      Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
       testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
       Layer.succeed(
         WorkspaceRepo,
@@ -589,6 +592,7 @@ describe("a session as a user, on the connection that opens it", () => {
       });
       const serviceLayer = Layer.mergeAll(
         Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make)),
+        Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
         testApiServices({ SEALANT_SERVICE_KEYS: "svc-test" }),
         Layer.succeed(
           WorkspaceRepo,
@@ -742,6 +746,7 @@ describe("inspectWorkspaceImage", () => {
           Effect.provide(
             Layer.mergeAll(
               testApiEnv(),
+              Layer.mock(ResourceDomainRepo, {}),
               Layer.mergeAll(
                 Layer.mock(WorkspaceBuildJobRepo, {
                   getLatestSucceededJobByPlanHash: (input) =>
@@ -804,6 +809,7 @@ describe("inspectWorkspaceImage", () => {
         Effect.provide(
           Layer.mergeAll(
             testApiEnv(),
+            Layer.mock(ResourceDomainRepo, {}),
             Layer.mergeAll(
               Layer.succeed(
                 WorkspaceBuildJobRepo,
@@ -945,6 +951,7 @@ describe("inspectWorkspaceImage", () => {
             Effect.provide(
               Layer.mergeAll(
                 testApiEnv(),
+                Layer.mock(ResourceDomainRepo, {}),
                 Layer.succeed(BoatImageInspection, {
                   plan: (blueprint) => {
                     planned.push(blueprint);

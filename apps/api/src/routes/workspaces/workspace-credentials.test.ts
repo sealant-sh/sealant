@@ -35,6 +35,7 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  WorkspaceCaptureDrainRepo,
 } from "@sealant/db";
 import {
   makeInMemoryCredentialHomes,
@@ -333,6 +334,7 @@ const newWorld = (
   };
   const serviceLayer = Layer.mergeAll(
     testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     Layer.succeed(CredentialCipher, fakeCipher),
     // The tests' own home channel stands in for the live one: no daemon is reached.
     Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),

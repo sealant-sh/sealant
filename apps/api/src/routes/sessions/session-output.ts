@@ -21,6 +21,7 @@ import type { SessionEnded } from "@sealant/api-contracts";
 import type {
   DatabaseTransaction,
   RunRepo,
+  WorkspaceCaptureDrainRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSession,
@@ -59,12 +60,16 @@ export class SessionOutputCut extends Schema.TaggedError<SessionOutputCut>()("Se
   reason: Schema.String,
 }) {}
 
-/** What reading a session's output needs: its record, and the rows that say whether it settled. */
+/**
+ * What reading a session's output needs: its record, and the rows that say whether it settled
+ * (a Boat runtime's capture ledger among them).
+ */
 export type SessionOutputServices =
   | ApiEnv
   | DatabaseTransaction
   | TelemetryQuery
   | RunRepo
+  | WorkspaceCaptureDrainRepo
   | WorkspaceRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceSessionRepo;

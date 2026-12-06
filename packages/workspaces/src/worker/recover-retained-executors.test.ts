@@ -254,16 +254,22 @@ const harness = (input: {
             Layer.succeed(WorkspaceRuntimeRemainsRepo, instances),
           ),
           daemon.layer,
-          blueprintPayload === undefined
-            ? Layer.empty
-            : Layer.succeed(
-                WorkspaceAttemptRepo,
-                fakeService<WorkspaceAttemptRepoService>({
-                  getAttemptSnapshotByRunId: () =>
-                    Effect.succeed(attemptSnapshotRow({ blueprintPayload })),
-                  getAttemptById: () => Effect.succeed(attemptRow({ launchId })),
-                }),
-              ),
+          Layer.succeed(
+            WorkspaceAttemptRepo,
+            // Without a blueprint the run has no launch on record.
+            fakeService<WorkspaceAttemptRepoService>(
+              blueprintPayload === undefined
+                ? {
+                    getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
+                    getAttemptById: () => Effect.succeed(undefined),
+                  }
+                : {
+                    getAttemptSnapshotByRunId: () =>
+                      Effect.succeed(attemptSnapshotRow({ blueprintPayload })),
+                    getAttemptById: () => Effect.succeed(attemptRow({ launchId })),
+                  },
+            ),
+          ),
         ),
       ),
     );
@@ -1212,6 +1218,13 @@ describe("recovery attempts are independent, bounded and ordered by deadline (re
   const layerFor = (rows: readonly WorkspaceCaptureDrain[], deadlines: Record<string, number>) => {
     const attempts: Array<{ runId: string; error: string | null }> = [];
     const serviceLayer = Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceAttemptRepo,
+        fakeService<WorkspaceAttemptRepoService>({
+          getAttemptSnapshotByRunId: () => Effect.succeed(undefined),
+          getAttemptById: () => Effect.succeed(undefined),
+        }),
+      ),
       Layer.mergeAll(
         Layer.succeed(
           WorkspaceCaptureDrainRepo,
