@@ -11,7 +11,7 @@ describe("codex home provisioning", () => {
     last_refresh: "2026-08-01T00:00:00.000Z",
   });
 
-  it("materializes a private dir (0700) with a private file (0600) and reads it back", () => {
+  it("materializes a private dir (0700) with a private file (0600) and reads it back", async () => {
     const provisioned = provisionCodexHome({ authJson });
     try {
       expect(provisioned.codexHome.startsWith(tmpdir())).toBe(true);
@@ -23,7 +23,7 @@ describe("codex home provisioning", () => {
     }
   });
 
-  it("returns undefined for a missing file and removal is idempotent", () => {
+  it("returns undefined for a missing file and removal is idempotent", async () => {
     const provisioned = provisionCodexHome({ authJson });
     await removeCodexHome(provisioned.codexHome);
     expect(await readCodexHomeAuthJson(provisioned.codexHome)).toBeUndefined();
