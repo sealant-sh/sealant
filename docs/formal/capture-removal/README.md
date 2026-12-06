@@ -85,6 +85,10 @@ reconciler and the recovery sweep recover from typed failures only (`Effect.catc
 of choosing the same fallback, which is a crash at that step and already in the model; the recovery
 claim is still released by its `ensuring`. `capture-drain-ledger.ts` only imports `captureServices`
 from its new home. No ledger transaction, runtime call, guard or order changed; no model change.
+Read again at `ffa00af1` (SLNT-1567, 2026-12-06): the exit reconciler's watch now yields each
+adapter's scoped `watchExits` instead of opening a callback watch under `acquireRelease`; the watch
+still lives as long as the reconciler's scope and each exit still forks the same check. No ledger
+transaction, runtime call, guard or order changed; no model change. `sync` moves to `ffa00af1`.
 
 ## The promise
 
