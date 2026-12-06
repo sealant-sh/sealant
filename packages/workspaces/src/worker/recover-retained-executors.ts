@@ -56,7 +56,7 @@ import {
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { NonEmpty } from "@sealant/validators/schema";
-import { Effect, Option, Result, Schema } from "effect";
+import { Cause, Effect, Option, Result, Schema } from "effect";
 
 import {
   executorClaimEvidence,
@@ -321,10 +321,10 @@ const recoveryAttempt = (options: RecoverRetainedExecutorsOptions, row: Workspac
             `Executor recovery · run ${row.runId}: not saved · retained · the recovery attempt did not finish within ${String(Math.round(bounds.attemptMs / 1000))} s; it is kept and the next attempt follows the backoff.`,
           ).pipe(Effect.andThen(failed("the recovery attempt did not finish in time"))),
       }),
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logError(
           `Executor recovery: run ${row.runId}'s retained executor could not be handled this sweep; it stays retained.`,
-          cause,
+          Cause.fail(error),
         ).pipe(Effect.andThen(failed("the recovery attempt failed"))),
       ),
       Effect.ensuring(ledger.releaseRecovery(row.runId, claim)),
@@ -449,8 +449,11 @@ const recoverOne = (
         yield* runtimeInstances
           .markRemoved({ runId, resourceId })
           .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning(`${prefix}: recording the executor's removal failed.`, cause),
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `${prefix}: recording the executor's removal failed.`,
+                Cause.fail(error),
+              ),
             ),
           );
         const detail = `the retained executor was removed: ${describeDeletionBasis(basis)}${
@@ -498,10 +501,10 @@ const recoverOne = (
                 `${prefix}: the retained executor ended; stopped ${parked.stopped.join(", ")} beside it while it waits for its recovery (its disk is kept).`,
               ),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `${prefix}: stopping what runs beside the ended executor failed; the next attempt tries again.`,
-            cause,
+            Cause.fail(error),
           ),
         ),
       );

@@ -163,12 +163,14 @@ interface LiveSession {
   readonly onSessionEnd: (() => Promise<void>) | undefined;
 }
 
-/** Fire-and-forget: the exchange result never waits on, or fails because of, the hook. */
-const runSessionEnd = (onSessionEnd: (() => Promise<void>) | undefined): void => {
-  void onSessionEnd?.().catch((error: unknown) => {
+/** The exchange result never waits on, or fails because of, the hook; it never rejects. */
+const runSessionEnd = (onSessionEnd: (() => Promise<void>) | undefined): Promise<void> =>
+  (onSessionEnd?.() ?? Promise.resolve()).catch((error: unknown) => {
     console.warn("Inference onSessionEnd hook failed", { error });
   });
-};
+
+/** How long closing the engine waits for its sessions' CLIs to exit and their hooks to finish. */
+const SHUTDOWN_WAIT_MS = 10_000;
 
 export const ClaudeEngineDriver = Context.Reference<ClaudeEngineDriverShape>(
   "@sealant/api/routes/inference/claude-engine/ClaudeEngineDriver",
@@ -202,6 +204,13 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
     const runQuery = options.query;
     const { turnTimeoutMs, sessionIdleTtlMs, sweepIntervalMs } = yield* ClaudeEngineConfig;
     const sessions = new Map<string, LiveSession>();
+    // Each dropped session's end, its CLI's exit then its hook, until it settles: closing the
+    // engine waits for them.
+    const ending = new Set<Promise<void>>();
+    const track = (end: Promise<void>): void => {
+      ending.add(end);
+      void end.finally(() => ending.delete(end));
+    };
 
     const dropSession = (id: string): void => {
       const session = sessions.get(id);
@@ -210,7 +219,7 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
         session.close();
         // The CLI writes its transcript into the config dir while it shuts down (observed on
         // 2.1.201), so a hook that removes the dir waits for the process to exit.
-        void session.exited().then(() => runSessionEnd(session.onSessionEnd));
+        track(session.exited().then(() => runSessionEnd(session.onSessionEnd)));
       }
     };
 
@@ -235,14 +244,24 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
       Effect.forkScoped,
     );
 
-    // Closing the engine ends every exchange it still holds, as idle expiry would.
+    // Closing the engine ends every exchange it still holds, as idle expiry would, and waits a
+    // bounded time for each CLI to exit and its hook (which removes its private dir) to finish.
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         for (const [id, session] of sessions) {
           session.state.expire("Inference engine shut down.");
           dropSession(id);
         }
-      }),
+      }).pipe(
+        Effect.andThen(Effect.promise(() => Promise.all(ending))),
+        Effect.timeoutOrElse({
+          duration: Duration.millis(SHUTDOWN_WAIT_MS),
+          orElse: () =>
+            Effect.logWarning(
+              `Inference engine closed before ${String(ending.size)} session(s) finished ending.`,
+            ),
+        }),
+      ),
     );
 
     const startExchange = async (
@@ -316,7 +335,7 @@ const make: Effect.Effect<InferenceEngineService, Config.ConfigError, Scope.Scop
           },
         });
       } catch (error) {
-        runSessionEnd(input.onSessionEnd);
+        track(runSessionEnd(input.onSessionEnd));
         throw toEngineError(error, input.exchange.redact);
       }
 

@@ -14,7 +14,7 @@ import {
   type PublishedWorkspaceImage,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 import { hostVmDigestOfKey } from "../images/host-vm-disk.js";
 import type { MicrovmImageApi } from "../images/microvm/image-api.js";
@@ -200,10 +200,10 @@ export const reapWorkspaceImagesEffect = (
       const outcome = yield* runtimeCall("deleting the image from the registry", () =>
         options.registryClient.deleteImage({ repository, digest: identity(image) }),
       ).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Image retention: deleting ${identity(image)} (${repository}) failed.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as("failed" as const)),
         ),
       );
@@ -242,10 +242,11 @@ export const reapWorkspaceImagesEffect = (
       const listed = yield* runtimeCall("listing the MicroVM images", () =>
         api.listImages(namePrefix),
       ).pipe(
-        Effect.catchCause((cause) =>
-          Effect.logWarning("Image retention: listing MicroVM images failed.", cause).pipe(
-            Effect.as([] as Awaited<ReturnType<MicrovmImageApi["listImages"]>>),
-          ),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            "Image retention: listing MicroVM images failed.",
+            Cause.fail(error),
+          ).pipe(Effect.as([] as Awaited<ReturnType<MicrovmImageApi["listImages"]>>)),
         ),
       );
       for (const image of listed) {
@@ -270,10 +271,11 @@ export const reapWorkspaceImagesEffect = (
 
 const deleteMicrovmImage = (api: Pick<MicrovmImageApi, "deleteImage">, name: string) =>
   runtimeCall("deleting the MicroVM image", () => api.deleteImage(name)).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`Image retention: deleting the MicroVM image ${name} failed.`, cause).pipe(
-        Effect.as("failed" as const),
-      ),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        `Image retention: deleting the MicroVM image ${name} failed.`,
+        Cause.fail(error),
+      ).pipe(Effect.as("failed" as const)),
     ),
   );
 
@@ -406,10 +408,11 @@ export const reapHostVmBaseImagesEffect = (options: HostVmBaseImageReapOptions) 
           ),
       ).pipe(
         Effect.as(true),
-        Effect.catchCause((cause) =>
-          Effect.logWarning(`Host VM base disk retention: deleting ${key} failed.`, cause).pipe(
-            Effect.as(false),
-          ),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `Host VM base disk retention: deleting ${key} failed.`,
+            Cause.fail(error),
+          ).pipe(Effect.as(false)),
         ),
       );
       if (removed) deleted += 1;

@@ -269,7 +269,7 @@ afterEach(async () => {
  * response header, as an operator could, so a case shows the redaction holds there too.
  */
 const serve = (
-  app: Layer.Layer<never, never, HttpRouter.HttpRouter>,
+  app: Layer.Layer<never, unknown, HttpRouter.HttpRouter>,
   redacted: boolean,
   options?: { readonly headers?: boolean },
 ) => {

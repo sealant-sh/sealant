@@ -41,6 +41,8 @@ import {
 import { type Context, type Duration, Effect, Layer, Option, Queue, Stream } from "effect";
 
 import { testApiServices } from "../../config/api-env.fixture.js";
+import type { ApiConfigError, ApiEnv } from "../../config/service.js";
+import type { ServiceAuth } from "../../services/service-auth/service.js";
 import {
   PING_EVERY,
   SEND_HIGH_WATER_BYTES,
@@ -283,7 +285,25 @@ export interface Served {
 
 /** The services the session output routes read, answering as `served` says. */
 /** What the session output routes need, with the API's settings naming `serviceKey` when given. */
-export const sessionOutputServices = (served: Served, serviceKey?: string) =>
+export const sessionOutputServices = (
+  served: Served,
+  serviceKey?: string,
+): Layer.Layer<
+  | AccessTokenRepo
+  | ApiEnv
+  | ControlPlaneEventBus
+  | DatabaseTransaction
+  | RunRepo
+  | SealantRuntime
+  | ServiceAuth
+  | TelemetryQuery
+  | WorkspaceRepo
+  | WorkspaceRuntimeInstanceRepo
+  | WorkspaceRuntimeLaunchRepo
+  | WorkspaceRuntimeRemainsRepo
+  | WorkspaceSessionRepo,
+  ApiConfigError
+> =>
   Layer.mergeAll(
     testApiServices(serviceKey === undefined ? {} : { SEALANT_SERVICE_KEYS: serviceKey }),
     Layer.succeed(

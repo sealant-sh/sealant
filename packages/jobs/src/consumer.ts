@@ -11,6 +11,12 @@ class JobHandlerError extends Schema.TaggedError<JobHandlerError>()("JobHandlerE
   cause: Schema.Defect(),
 }) {}
 
+/** Deleting a delivery at pickup failed; the delivery goes on and the row is left for the sweep. */
+class JobPickupDeleteError extends Schema.TaggedError<JobPickupDeleteError>()(
+  "JobPickupDeleteError",
+  { queue: Schema.String, cause: Schema.Defect() },
+) {}
+
 /** The span name every delivery's handling runs under; the queue is an attribute. */
 export const JOB_PROCESS_SPAN = "sealant.job.process";
 
@@ -71,7 +77,10 @@ const deliver = <TMessage, R>(
       // transient database error) must not fail the delivery, which would copy its data to the
       // dead-letter queue and leave the work undone: the work goes on, and the row is left for
       // the queue owner's sweep.
-      yield* Effect.tryPromise(() => boss.deleteJob(queue, job.id)).pipe(
+      yield* Effect.tryPromise({
+        try: () => boss.deleteJob(queue, job.id),
+        catch: (cause) => new JobPickupDeleteError({ queue, cause }),
+      }).pipe(
         Effect.catch((error) =>
           Effect.logError("Could not delete a delivery at pickup; left for the sweep", error).pipe(
             Effect.annotateLogs({ queue, jobId: job.id }),

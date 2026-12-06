@@ -100,8 +100,9 @@ const openUnixSocket = (target: { readonly socketPath: string }): ControlTranspo
 const connectWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
   material: WebSocketConnectMaterial | undefined,
+  tlsFiles: SealantRuntimeLayer.ControlTlsFiles | undefined,
 ): ControlTransport => {
-  const socket = SealantRuntimeLayer.createControlWebSocket(target, material);
+  const socket = SealantRuntimeLayer.createControlWebSocket(target, material, tlsFiles);
   const stream = createWebSocketStream(socket, { allowHalfOpen: false });
   let closed = false;
   const close = () => {
@@ -118,9 +119,12 @@ const connectWebSocket = (
 /**
  * A transport whose inner connection arrives later (after `prepare` resolves). Writes queue in
  * order until then; reads, end, errors and close propagate from the inner stream once it exists.
- * A close before the inner connection arrives discards it on arrival.
+ * A close before the inner connection arrives abandons its preparation and discards it on arrival.
  */
-const deferredTransport = (pending: Promise<ControlTransport>): ControlTransport => {
+const deferredTransport = (
+  pending: Promise<ControlTransport>,
+  abandon: () => void,
+): ControlTransport => {
   let inner: ControlTransport | undefined;
   let closed = false;
   const queuedWrites: Array<{ chunk: Buffer; callback: (error?: Error | null) => void }> = [];
@@ -146,6 +150,7 @@ const deferredTransport = (pending: Promise<ControlTransport>): ControlTransport
     },
     destroy(error, callback) {
       closed = true;
+      if (inner === undefined) abandon();
       inner?.close();
       callback(error);
     },
@@ -184,30 +189,51 @@ const deferredTransport = (pending: Promise<ControlTransport>): ControlTransport
   return { stream, close: () => stream.destroy() };
 };
 
+/**
+ * Runs a target's `prepare` for a callback host, on the services that host captured once from its
+ * Effect owner (`hostBridge`: its logger, tracer and spans), until `signal` aborts it.
+ */
+export type PrepareRunner = <A, E>(effect: Effect.Effect<A, E>, signal: AbortSignal) => Promise<A>;
+
+/** What a callback host hands the opener. */
+export interface ControlTransportOptions {
+  readonly runPrepare: PrepareRunner;
+}
+
 const openWebSocket = (
   target: Extract<SealantTarget, { readonly kind: "websocket" }>,
+  options: ControlTransportOptions,
 ): ControlTransport => {
   const prepare = target.prepare;
-  if (prepare === undefined) {
-    return connectWebSocket(target, undefined);
+  if (prepare === undefined && target.tls === undefined) {
+    return connectWebSocket(target, undefined, undefined);
   }
   // The runtime owner may refresh explicit daemon authority. The shared opener validates it
-  // after preparation and still refuses headers alone before any socket is created. This opener
-  // serves callback hosts (the SSH gateway's ssh2 server), so it runs the material's effect itself:
-  // a host bridge, the one place a target's `prepare` runs outside its caller's fiber.
+  // after preparation and still refuses headers alone before any socket is created. The material's
+  // effect runs on the host's captured services, and closing the transport before it arrives
+  // interrupts it.
+  // The TLS files are read without blocking the event loop, beside the preparation.
+  const preparing = new AbortController();
   return deferredTransport(
-    Effect.runPromise(prepare).then((material) => connectWebSocket(target, material)),
+    Promise.all([
+      prepare === undefined ? undefined : options.runPrepare(prepare, preparing.signal),
+      SealantRuntimeLayer.readControlTls(target),
+    ]).then(([material, tlsFiles]) => connectWebSocket(target, material, tlsFiles)),
+    () => preparing.abort(),
   );
 };
 
 /** Open the control transport for a resolved target, preferring the bind-mounted fast path. */
-export const openControlTransport = (target: SealantTarget): ControlTransport => {
+export const openControlTransport = (
+  target: SealantTarget,
+  options: ControlTransportOptions,
+): ControlTransport => {
   switch (target.kind) {
     case "unix-socket":
       return openUnixSocket(target);
     case "docker-exec":
       return openDockerExec(target);
     case "websocket":
-      return openWebSocket(target);
+      return openWebSocket(target, options);
   }
 };

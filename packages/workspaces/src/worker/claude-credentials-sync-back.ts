@@ -12,7 +12,7 @@ import {
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import type { NewWorkspace } from "@sealant/validators";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 /*
 Claude .credentials.json sync-back, sibling of codex-auth-sync-back.ts. When a claude connected
@@ -220,10 +220,11 @@ export const persistClaudeCredentialsIfNewer = Effect.fn(
     );
     return "synced" as const;
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${describe} failed: persisting the session file crashed.`, cause).pipe(
-        Effect.as("failed" as const),
-      ),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        `${describe} failed: persisting the session file crashed.`,
+        Cause.fail(error),
+      ).pipe(Effect.as("failed" as const)),
     ),
   );
 

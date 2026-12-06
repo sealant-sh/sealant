@@ -118,11 +118,29 @@ export const workspaceRepoErrorSchema = Schema.Union([
 
 export type WorkspaceRepoError = typeof workspaceRepoErrorSchema.Type;
 
+/**
+ * A new workspace was refused by a unique index: another workspace of the owner already holds its
+ * idempotency key (or its id).
+ */
+export class WorkspaceUniqueViolationError extends Schema.TaggedError<WorkspaceUniqueViolationError>()(
+  "WorkspaceUniqueViolationError",
+  { message: Schema.String },
+) {}
+
+/** A new workspace names a row that does not exist: its owner, requester or repository. */
+export class WorkspaceForeignKeyViolationError extends Schema.TaggedError<WorkspaceForeignKeyViolationError>()(
+  "WorkspaceForeignKeyViolationError",
+  { message: Schema.String },
+) {}
+
 export interface WorkspaceRepoService {
   /** Inserts a new workspace row and returns the created workspace. */
   readonly createWorkspace: (
     input: CreateWorkspaceInput,
-  ) => Effect.Effect<Workspace, WorkspaceRepoError>;
+  ) => Effect.Effect<
+    Workspace,
+    WorkspaceRepoError | WorkspaceUniqueViolationError | WorkspaceForeignKeyViolationError
+  >;
 
   /** Finds a workspace by linked attempt/run id. Returns undefined when no link exists. */
   readonly getWorkspaceByAttemptId: (

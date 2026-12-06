@@ -1,3 +1,4 @@
+export * from "./captured-services.js";
 export * from "./config.js";
 export * from "./forked.js";
 export * from "./observed.js";

@@ -43,8 +43,9 @@ export interface SweepOptions {
 
 /**
  * One pass, observed: a failure or defect is reported (`Effect.withErrorReporting`) and logged at
- * error level under the sweep's name, then swallowed so the schedule goes on. Interrupts pass
- * through.
+ * error level under the sweep's name, then swallowed so the schedule goes on. This is the worker's
+ * supervision boundary, the one place a defect in a pass is caught; the passes themselves recover
+ * from typed failures only. A cause with an interruption in it passes through.
  */
 export const observedPass = <A, E, R>(
   name: string,
@@ -53,11 +54,12 @@ export const observedPass = <A, E, R>(
   pass.pipe(
     Effect.withErrorReporting,
     Effect.asVoid,
-    Effect.catchCause((cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.interrupt
-        : Effect.logError(`Worker sweep ${name} failed; the next pass tries again`, cause),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterrupts(cause),
+      (cause) => Effect.logError(`Worker sweep ${name} failed; the next pass tries again`, cause),
     ),
+    // What is left carries an interruption: the sweep is being stopped.
+    Effect.catch(() => Effect.interrupt),
     Effect.annotateLogs({ "sealant.sweep": name }),
   );
 

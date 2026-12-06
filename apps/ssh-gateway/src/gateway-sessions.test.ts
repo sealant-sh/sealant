@@ -1,9 +1,3 @@
-/**
- * Terminals over the gateway against a stand-in daemon and API: a client that vanishes is let go,
- * a session whose stream sealantd ends with an error is closed rather than left running, and a
- * terminal resized while it opens gets the new size. The daemon records what the gateway asks of
- * it, and holds its answer to `attachSession` until the test lets it go.
- */
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import {
@@ -23,6 +17,13 @@ import {
   encodeServer,
   ServerMessageSchema,
 } from "@sealant/runtime-protocol";
+/**
+ * Terminals over the gateway against a stand-in daemon and API: a client that vanishes is let go,
+ * a session whose stream sealantd ends with an error is closed rather than left running, and a
+ * terminal resized while it opens gets the new size. The daemon records what the gateway asks of
+ * it, and holds its answer to `attachSession` until the test lets it go.
+ */
+import { Effect } from "effect";
 import ssh2, { type ClientChannel } from "ssh2";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
@@ -188,6 +189,7 @@ beforeAll(async () => {
 
   gatewayPort = await freePort();
   gateway = await startSshGatewayServer({
+    runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
     host: "127.0.0.1",
     port: gatewayPort,
     hostKey: generateEd25519KeyPair().private,

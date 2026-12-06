@@ -345,7 +345,7 @@ export type StackServices =
   | BoatGuestBinding;
 
 /** The per-account values one account's Boat owners are built from. */
-export const accountValues = (provider: BoatAccountProvider) =>
+export const accountValues = (provider: BoatAccountProvider): Layer.Layer<BoatAllocationProvider> =>
   Layer.succeed(BoatAllocationProvider, {
     deploymentId: provider.deploymentId,
     ...(provider.accountId === null ? {} : { accountId: provider.accountId }),

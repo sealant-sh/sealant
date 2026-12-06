@@ -46,7 +46,7 @@ import {
   ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { redactProviderKeys } from "@sealant/observability";
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
@@ -220,13 +220,16 @@ const readLogin = (
   });
 
 /**
- * `start` on a private dir it provisions. The engine removes the dir when its session ends; a
- * start interrupted before the engine answers removes it here too, so no window leaves it behind.
+ * `start` on a private dir it provisions. Once the engine runs, the dir is its session's: on an
+ * answer or a typed failure the engine removes it when the session ends, after its CLI exits (a
+ * Claude CLI still reads its key file while it shuts down, and a Claude session outlives `start`).
+ * Every other exit, an interruption or a defect, may never reach the engine's hook, so the dir is
+ * removed here; removing it twice is harmless.
  */
 const onPrivateDir = <D, A, E, R>(
   what: string,
   provision: () => D,
-  remove: (dir: D) => void,
+  remove: (dir: D) => void | Promise<void>,
   start: (dir: D, onSessionEnd: () => Promise<void>) => Effect.Effect<A, E, R>,
 ) =>
   Effect.acquireUseRelease(
@@ -238,8 +241,16 @@ const onPrivateDir = <D, A, E, R>(
           message: toErrorMessage(cause, `Failed to provision the ${what}.`),
         }),
     }),
-    (dir) => start(dir, () => Promise.resolve(remove(dir))),
-    (dir, exit) => (Exit.hasInterrupts(exit) ? Effect.sync(() => remove(dir)) : Effect.void),
+    (dir) =>
+      start(dir, async () => {
+        await remove(dir);
+      }),
+    (dir, exit) =>
+      Exit.isFailure(exit) && (Cause.hasInterrupts(exit.cause) || Cause.hasDies(exit.cause))
+        ? Effect.promise(async () => {
+            await remove(dir);
+          })
+        : Effect.void,
   );
 
 const startEngine = (exchange: Exchange, payload: InferenceRespondRequest) =>
@@ -354,10 +365,10 @@ const invalidate = (exchange: Exchange, reason: AuthReason) =>
           .markInvalid({ id: exchange.receipt.accountId, revision: exchange.receipt.revision })
           .pipe(
             Effect.map((marked): Invalidation => (marked === undefined ? "superseded" : "marked")),
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `Failed to mark connected account ${exchange.receipt.accountId} invalid after the provider refused it.`,
-                cause,
+                Cause.fail(error),
               ).pipe(Effect.as<Invalidation>("unmarked")),
             ),
           ),
@@ -637,10 +648,10 @@ const runExchange = (
     // Attribute the use exactly like workspace injection does — best-effort, never fails the call.
     const accounts = yield* ConnectedAccountSyncRepo;
     yield* accounts.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning(
           `Failed to stamp last_used_at for connected account ${account.id}; continuing.`,
-          cause,
+          Cause.fail(error),
         ),
       ),
       Effect.asVoid,
@@ -729,10 +740,10 @@ export const respond = Effect.fn("sealant.inference.respond")(function* (
         outputTokens: response.usage.outputTokens,
       })
       .pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             "Failed to record inference usage; the daily budget under-counts.",
-            cause,
+            Cause.fail(error),
           ),
         ),
       );

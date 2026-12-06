@@ -19,7 +19,7 @@
  */
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { LiveWorkspaceEgressProxy, WorkspaceEgressRepoService } from "@sealant/db";
-import { Effect, Result, Schema } from "effect";
+import { Cause, Effect, Result, Schema } from "effect";
 
 import type { EgressProxyOrchestrator } from "../runtime/egress-proxy-orchestrator.js";
 import { storedProxyPolicyDocument } from "../runtime/egress-proxy-store.js";
@@ -193,10 +193,10 @@ export const sweepEgressProxy = (input: {
       return yield* pushOrRestart;
     return yield* restart(`did not answer its heartbeat (${failureText(renewed.failure)})`);
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logError(
         `Egress proxy ${proxy.proxyContainer} could not be kept current.`,
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as("failed" as const)),
     ),
   );
@@ -212,8 +212,10 @@ export const sweepEgressProxies = (input: {
     const live = yield* input.repo
       .listLiveProxies()
       .pipe(
-        Effect.catchCause((cause) =>
-          Effect.logError("Listing the live egress proxies failed.", cause).pipe(Effect.as([])),
+        Effect.catch((error) =>
+          Effect.logError("Listing the live egress proxies failed.", Cause.fail(error)).pipe(
+            Effect.as([]),
+          ),
         ),
       );
     const outcomes = yield* Effect.forEach(

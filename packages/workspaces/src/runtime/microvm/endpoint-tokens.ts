@@ -27,8 +27,8 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Option,
-  Ref,
   Result,
   Schema,
   Scope,
@@ -140,10 +140,16 @@ export const makeMicrovmEndpointTokens = (
       // Served until the margin before expiry; a failed mint is never served again.
       timeToLive: (exit) => (Exit.isSuccess(exit) ? Duration.millis(servedMs) : Duration.zero),
     });
-    // Bumped by `forget`: a hold whose VM was forgotten stops refreshing.
-    const generations = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
-    const generation = (microvmId: string) =>
-      Effect.map(Ref.get(generations), (map) => map.get(microvmId) ?? 0);
+    // The refresh fiber of every open hold, by VM. A VM leaves the map with its last hold, or
+    // when `forget` ends them, so a process keeps nothing for the VMs it no longer holds.
+    const holds = new Map<string, Set<Fiber.Fiber<void>>>();
+    const release = (microvmId: string, fiber: Fiber.Fiber<void>) =>
+      Effect.sync(() => {
+        const held = holds.get(microvmId);
+        if (held === undefined) return;
+        held.delete(fiber);
+        if (held.size === 0) holds.delete(microvmId);
+      });
 
     const token = (microvmId: string) =>
       Effect.map(Cache.get(cache, microvmId), (minted) => minted.token);
@@ -185,9 +191,9 @@ export const makeMicrovmEndpointTokens = (
      * Mint when the cached token is due, then sleep until the next one is: concurrent holds' gets
      * share each mint. A failed mint is tried again after the margin.
      */
-    const refresh = (microvmId: string, held: number) =>
+    const refresh = (microvmId: string): Effect.Effect<void> =>
       Effect.gen(function* () {
-        while ((yield* generation(microvmId)) === held) {
+        for (;;) {
           const minted = yield* Effect.result(Cache.get(cache, microvmId));
           if (Result.isFailure(minted)) {
             yield* Effect.sleep(Duration.millis(marginMs));
@@ -199,25 +205,30 @@ export const makeMicrovmEndpointTokens = (
       });
 
     const hold = (microvmId: string) =>
-      Effect.gen(function* () {
-        const held = yield* generation(microvmId);
-        yield* refresh(microvmId, held).pipe(
-          Effect.tapCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.void
-              : Effect.logError("MicroVM endpoint token refresh stopped", cause),
-          ),
-          Effect.forkScoped,
-        );
-      });
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          const fiber = yield* refresh(microvmId).pipe(
+            Effect.tapCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.logError("MicroVM endpoint token refresh stopped", cause),
+            ),
+            Effect.forkScoped,
+          );
+          const held = holds.get(microvmId) ?? new Set<Fiber.Fiber<void>>();
+          held.add(fiber);
+          holds.set(microvmId, held);
+          yield* Effect.addFinalizer(() => release(microvmId, fiber));
+        }),
+      );
 
     const forget = (microvmId: string) =>
-      Effect.andThen(
-        Ref.update(generations, (map) =>
-          new Map(map).set(microvmId, (map.get(microvmId) ?? 0) + 1),
-        ),
-        Cache.invalidate(cache, microvmId),
-      );
+      Effect.gen(function* () {
+        const held = holds.get(microvmId);
+        holds.delete(microvmId);
+        yield* Cache.invalidate(cache, microvmId);
+        if (held !== undefined) yield* Fiber.interruptAll(held);
+      });
 
     const expiresAt = (microvmId: string) =>
       Effect.map(Cache.getOption(cache, microvmId), (minted) =>

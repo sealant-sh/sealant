@@ -115,6 +115,8 @@ export {
   WorkspaceRepo,
   WorkspaceRepoInvariantError,
   WorkspaceRepoUnexpectedError,
+  WorkspaceForeignKeyViolationError,
+  WorkspaceUniqueViolationError,
   type CreateWorkspaceInput,
   type LinkWorkspaceAttemptInput,
   type ListWorkspacesInput,

@@ -1,10 +1,3 @@
-/**
- * An SFTP channel the client closes while the gateway is still setting it up, on a connection
- * that stays open (an OpenSSH ControlMaster, VS Code's): the gateway closes the workspace's side
- * once it opens, rather than leave an sftp-server running until the whole connection closes. The
- * API and the daemon are stand-ins; the daemon holds its answer to `openSftp` until the test lets
- * it go, and records what the gateway asks of it.
- */
 import { mkdtempSync, rmSync } from "node:fs";
 import { createServer as createHttpServer, type Server } from "node:http";
 import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
@@ -19,6 +12,14 @@ import {
   encodeServer,
   ServerMessageSchema,
 } from "@sealant/runtime-protocol";
+/**
+ * An SFTP channel the client closes while the gateway is still setting it up, on a connection
+ * that stays open (an OpenSSH ControlMaster, VS Code's): the gateway closes the workspace's side
+ * once it opens, rather than leave an sftp-server running until the whole connection closes. The
+ * API and the daemon are stand-ins; the daemon holds its answer to `openSftp` until the test lets
+ * it go, and records what the gateway asks of it.
+ */
+import { Effect } from "effect";
 import ssh2 from "ssh2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -148,6 +149,7 @@ beforeAll(async () => {
 
   gatewayPort = await freePort();
   gateway = await startSshGatewayServer({
+    runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
     host: "127.0.0.1",
     port: gatewayPort,
     hostKey: generateEd25519KeyPair().private,

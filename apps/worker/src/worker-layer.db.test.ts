@@ -24,28 +24,6 @@ const migrationsFolder = join(
   "drizzle",
 );
 
-/**
- * The worker's settings come from `process.env` (its schema reads the environment directly), so
- * the build test sets the few it needs for as long as it runs.
- */
-const withWorkerEnv = (env: Record<string, string>) =>
-  Effect.acquireRelease(
-    Effect.sync(() => {
-      const previous = Object.fromEntries(
-        Object.keys(env).map((name) => [name, process.env[name]]),
-      );
-      Object.assign(process.env, env);
-      return previous;
-    }),
-    (previous) =>
-      Effect.sync(() => {
-        for (const [name, value] of Object.entries(previous)) {
-          if (value === undefined) delete process.env[name];
-          else process.env[name] = value;
-        }
-      }),
-  );
-
 describe.skipIf(DATABASE_URL === undefined)("the worker's root layer", () => {
   const databaseName = `sealant_worker_root_${randomUUID().replaceAll("-", "")}`;
   const admin = new URL(DATABASE_URL ?? "postgresql://unused");
@@ -80,8 +58,7 @@ describe.skipIf(DATABASE_URL === undefined)("the worker's root layer", () => {
       "builds against the test database, then releases everything when its scope closes",
       () =>
         Effect.gen(function* () {
-          yield* withWorkerEnv({ DATABASE_URL: url });
-          // The root's own `Config` reads (the pool, the job queue, the cipher) come from here.
+          // Every setting the root reads (the pool, the job queue, the cipher) comes from here.
           const config = ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: url }));
 
           const scope = yield* Scope.make();

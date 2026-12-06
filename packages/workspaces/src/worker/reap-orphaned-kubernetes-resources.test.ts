@@ -14,7 +14,7 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { attemptSnapshotRow, runtimeInstanceRow, sourceSpec } from "@sealant/db/testing/rows";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Exit, Layer } from "effect";
 
 import type { KubernetesRuntimeAdapter } from "../runtime/kubernetes/adapter.js";
 import { effectCalls } from "../runtime/runtime-adapter.fixture.js";
@@ -197,17 +197,22 @@ describe("reapOrphanedKubernetesResources", () => {
       }),
   );
 
-  it.effect("keeps a capture-sourced pod with no row when even recording it fails", () =>
-    Effect.gen(function* () {
-      const h = harness({
-        rows: new Map(),
-        pods: ["capture"],
-        snapshots: new Map([["capture", "capture"]]),
-        upsertFails: true,
-      });
-      expect(yield* h.run()).toBe(0);
-      expect(h.stopped()).toEqual([]);
-    }),
+  it.effect(
+    "keeps a capture-sourced pod with no row when even recording it dies, failing the pass",
+    () =>
+      Effect.gen(function* () {
+        const h = harness({
+          rows: new Map(),
+          pods: ["capture"],
+          snapshots: new Map([["capture", "capture"]]),
+          upsertFails: true,
+        });
+        // A defect is not an answer to carry on from: the pass fails (its sweep logs it and tries
+        // again next pass), and nothing was stopped.
+        const exit = yield* Effect.exit(h.run());
+        expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+        expect(h.stopped()).toEqual([]);
+      }),
   );
 
   it.effect("ends the drain record of a capture Pod it removes with evidence (review 3 #23)", () =>

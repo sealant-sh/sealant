@@ -1,3 +1,4 @@
+import { captureServices } from "@sealant/observability";
 import { Config, Effect, Layer, Redacted, Schedule, type Scope, Semaphore } from "effect";
 import { PgBoss } from "pg-boss";
 
@@ -103,8 +104,9 @@ export const make = (
   options: JobQueueOptions,
 ): Effect.Effect<JobQueue["Service"], never, Scope.Scope> =>
   Effect.gen(function* () {
-    // pg-boss's event emitter is a host callback: its logs run on this layer's services.
-    const services = yield* Effect.context();
+    // pg-boss's event emitter is a host callback: its logs run on this layer's services, without
+    // the scope and span of the fiber that built it.
+    const services = yield* captureServices<never>();
     const report = (log: Effect.Effect<void>) => {
       Effect.runForkWith(services)(log);
     };
@@ -140,34 +142,43 @@ export const make = (
       ),
     );
 
-    const ensureOn = (handle: PgBoss, queue: JobQueueDefinition) =>
+    const ensureOn = <E>(
+      handle: PgBoss,
+      queue: JobQueueDefinition,
+      failed: (cause: unknown) => E,
+    ): Effect.Effect<void, E> =>
       ensured.has(queue.name)
         ? Effect.void
-        : Effect.tryPromise(async () => {
-            // The dead-letter queue must exist before a queue can reference it. No retries: a
-            // failed delivery lands in the DLQ on the first failure. Failed copies are kept for a
-            // week for inspection.
-            await handle.createQueue(queue.deadLetterQueueName, {
-              retryLimit: 0,
-              deleteAfterSeconds: 7 * 24 * 60 * 60,
-            });
-            await handle.createQueue(queue.name, {
-              retryLimit: 0,
-              expireInSeconds: queue.activeTimeoutSeconds,
-              deadLetter: queue.deadLetterQueueName,
-              notify: true,
-              ...(queue.collapseWaiting ? { policy: "short" } : {}),
-              // Completed deliveries carry no data anyone reads back. pg-boss deletes those older
-              // than this at its maintenance, once a day by default: about 25 h after completion.
-              deleteAfterSeconds: 60 * 60,
-            });
-            ensured.add(queue.name);
+        : Effect.tryPromise({
+            try: async () => {
+              // The dead-letter queue must exist before a queue can reference it. No retries: a
+              // failed delivery lands in the DLQ on the first failure. Failed copies are kept for a
+              // week for inspection.
+              await handle.createQueue(queue.deadLetterQueueName, {
+                retryLimit: 0,
+                deleteAfterSeconds: 7 * 24 * 60 * 60,
+              });
+              await handle.createQueue(queue.name, {
+                retryLimit: 0,
+                expireInSeconds: queue.activeTimeoutSeconds,
+                deadLetter: queue.deadLetterQueueName,
+                notify: true,
+                ...(queue.collapseWaiting ? { policy: "short" } : {}),
+                // Completed deliveries carry no data anyone reads back. pg-boss deletes those older
+                // than this at its maintenance, once a day by default: about 25 h after completion.
+                deleteAfterSeconds: 60 * 60,
+              });
+              ensured.add(queue.name);
+            },
+            catch: failed,
           });
 
     const ensureQueue = (queue: JobQueueDefinition) =>
       boss.pipe(
-        Effect.flatMap((handle) => ensureOn(handle, queue)),
         Effect.mapError((cause) => publishError(queue.name, cause)),
+        Effect.flatMap((handle) =>
+          ensureOn(handle, queue, (cause) => publishError(queue.name, cause)),
+        ),
         Effect.withSpan("sealant.job.ensure_queue"),
       );
 
@@ -175,7 +186,7 @@ export const make = (
       const queue = input.queue.name;
       const failed = (cause: unknown) => publishError(queue, cause);
       const handle = yield* boss.pipe(Effect.mapError(failed));
-      yield* ensureOn(handle, input.queue).pipe(Effect.mapError(failed));
+      yield* ensureOn(handle, input.queue, failed);
       // pg-boss answers `null` for a message it dropped as a duplicate: that is the collapse.
       yield* Effect.tryPromise({
         try: () =>
@@ -197,7 +208,7 @@ export const make = (
         // pg-boss's callback is the host bridge: each delivery runs on the starter's services.
         const run = Effect.runPromiseExitWith(yield* Effect.context<R>());
         const handle = yield* boss.pipe(Effect.retry(startRetry(queue)), Effect.mapError(failed));
-        yield* ensureOn(handle, consumeOptions.queue).pipe(Effect.mapError(failed));
+        yield* ensureOn(handle, consumeOptions.queue, failed);
         yield* Effect.acquireRelease(
           Effect.tryPromise({
             try: () => startWorker(handle, consumeOptions, run),

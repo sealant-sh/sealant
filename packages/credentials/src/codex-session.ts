@@ -1,4 +1,5 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
+import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 
 import { makePrivateDir } from "./private-dir.js";
@@ -56,18 +57,18 @@ export const provisionCodexHome = (input: {
  * Read the (possibly CLI-rotated) auth.json back out of a provisioned home dir. Returns undefined
  * when the file is missing or unreadable — the caller keeps the stored copy.
  */
-export const readCodexHomeAuthJson = (codexHome: string): string | undefined => {
+export const readCodexHomeAuthJson = async (codexHome: string): Promise<string | undefined> => {
   try {
-    return readFileSync(join(codexHome, CODEX_AUTH_FILE_NAME), "utf8");
+    return await readFile(join(codexHome, CODEX_AUTH_FILE_NAME), "utf8");
   } catch {
     return undefined;
   }
 };
 
 /** Best-effort removal of a provisioned home dir (secret material must not linger in tmp). */
-export const removeCodexHome = (codexHome: string): void => {
+export const removeCodexHome = async (codexHome: string): Promise<void> => {
   try {
-    rmSync(codexHome, { recursive: true, force: true });
+    await rm(codexHome, { recursive: true, force: true });
   } catch {
     // Best-effort: a leaked tmp dir is preferable to failing the invocation that owned it.
   }

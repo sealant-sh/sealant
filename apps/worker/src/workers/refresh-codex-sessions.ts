@@ -35,7 +35,7 @@ import {
   persistCodexAuthJsonIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Clock, Effect, Predicate } from "effect";
+import { Cause, Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
 import { fromPromise } from "./sweep.js";
@@ -104,16 +104,22 @@ const buildEnv = (codexHome: string): Record<string, string | undefined> =>
  * token afterwards — what it does when the refresh was refused for good (the refresh token was
  * used, expired or revoked). Rejects on a crash or timeout: nothing was learned.
  */
-const runCodexRefresh = (codexHome: string): Promise<{ readonly refusedForGood: boolean }> =>
+const runCodexRefresh = (
+  codexHome: string,
+  signal: AbortSignal,
+): Promise<{ readonly refusedForGood: boolean }> =>
   new Promise((resolve, reject) => {
     const [executable, ...leading] = codexCommand();
     if (executable === undefined) {
       reject(new Error("No Codex CLI to run."));
       return;
     }
+    // Aborted (the sweep interrupted, the worker stopping): the CLI is killed, not left running.
     const child = spawn(executable, [...leading, "app-server"], {
       env: buildEnv(codexHome),
       stdio: ["pipe", "pipe", "ignore"],
+      signal,
+      killSignal: "SIGKILL",
     });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
@@ -234,8 +240,8 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         Effect.sync(() => provisionCodexHome({ authJson })),
         (provisioned) =>
           Effect.gen(function* () {
-            const result = yield* fromPromise("codex_refresh", () =>
-              runCodexRefresh(provisioned.codexHome),
+            const result = yield* fromPromise("codex_refresh", (signal) =>
+              runCodexRefresh(provisioned.codexHome, signal),
             ).pipe(
               Effect.catch((cause) =>
                 Effect.logWarning(`${describe}: the refresh did not complete.`, cause).pipe(
@@ -244,7 +250,9 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
               ),
             );
 
-            const observed = readCodexHomeAuthJson(provisioned.codexHome);
+            const observed = yield* Effect.promise(() =>
+              readCodexHomeAuthJson(provisioned.codexHome),
+            );
             if (observed === undefined) {
               yield* Effect.logWarning(
                 `${describe} failed-read: no readable auth.json after the refresh.`,
@@ -281,11 +289,11 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
             }
             return "failed" as const;
           }),
-        (provisioned) => Effect.sync(() => removeCodexHome(provisioned.codexHome)),
+        (provisioned) => Effect.promise(() => removeCodexHome(provisioned.codexHome)),
       ),
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${describe} failed: refresh crashed.`, cause).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(`${describe} failed: refresh crashed.`, Cause.fail(error)).pipe(
         Effect.as("failed" as const),
       ),
     ),
@@ -328,10 +336,10 @@ export const refreshCodexSessionCredentials = Effect.fn("sealant.credential.code
             metadataPatch: { lastRefreshOutcome: outcome },
           })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `keep-fresh sweeper: could not record the Codex refresh outcome for ${account.id}.`,
-                cause,
+                Cause.fail(error),
               ),
             ),
           );

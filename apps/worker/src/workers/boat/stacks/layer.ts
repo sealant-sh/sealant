@@ -23,6 +23,13 @@ const unavailable = (error: { readonly message: string }) =>
 // Untraced, as every piece of the worker's Boat: the context it captures for later calls must hold
 // no span of its own, or every Boat call the worker makes from then on would be a child of the
 // worker's start.
+
+/**
+ * Accounts whose stacks are built at once. Each build reads the account from the database and may
+ * open its Boat client; 8 keeps a sweep over many accounts well inside the worker's database pool
+ * (postgres.js's default of 10 connections) and Boat's per-key request rate.
+ */
+const ACCOUNTS_AT_ONCE = 8;
 export const make: Effect.Effect<
   BoatStacks["Service"],
   never,
@@ -142,7 +149,7 @@ export const make: Effect.Effect<
       const built = yield* Effect.forEach(
         ids,
         (id) => stackOf(id).pipe(Effect.orElseSucceed(() => undefined)),
-        { concurrency: "unbounded" },
+        { concurrency: ACCOUNTS_AT_ONCE },
       );
       return [fallback, ...built].filter((stack): stack is BoatStack => stack !== undefined);
     });

@@ -43,7 +43,9 @@ export const makeBoatAccounts = (
     const { env } = input;
     // The repositories the account directory reads, and its Promise clients' wallet routing.
     const repos = yield* captureServices<BoatAccountRepos>();
-    const envAccount = boatProviderFromEnv(env);
+    const envAccount = yield* boatProviderFromEnv(env).pipe(
+      Effect.mapError((cause) => new BoatAssemblyError({ message: cause.message, cause })),
+    );
     const gateway = yield* Effect.try({
       try: () => boatGatewayHost(env, input.docker),
       catch: (cause) =>

@@ -19,10 +19,9 @@ import {
   WorkspaceCreateReservationRepoLayer,
   WorkspaceRepoLayer,
   SealantDBLayer,
+  WorkspaceUniqueViolationError,
 } from "@sealant/db";
 import { Effect, Layer, Redacted, Result } from "effect";
-
-import { isUniqueConstraintError } from "./workspaces.module.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 const run = <A, E>(effect: Effect.Effect<A, E, WorkspaceRepo>) =>
@@ -78,7 +77,7 @@ describe.skipIf(DATABASE_URL === undefined)("workspace idempotency key (Postgres
           const second = yield* run(Effect.result(create(owner)));
           expect(Result.isFailure(second)).toBe(true);
           if (Result.isFailure(second)) {
-            expect(isUniqueConstraintError(second.failure)).toBe(true);
+            expect(second.failure).toBeInstanceOf(WorkspaceUniqueViolationError);
           }
           // Another owner's workspace with the same key is its own.
           const others = yield* run(create(other));

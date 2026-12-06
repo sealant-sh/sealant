@@ -1,6 +1,6 @@
 export * from "./buildkit/index.js";
 export * from "./child-process-env.js";
-export { captureServices, servicesOf } from "./captured-services.js";
+export { captureServices, servicesOf } from "@sealant/observability";
 export { hostBridge } from "./host-bridge.js";
 export * from "./harness/integrations.js";
 export * from "./images/index.js";
@@ -124,6 +124,7 @@ export {
 } from "./runtime/boat/account-control/service.js";
 export {
   readBoatInstallNames,
+  BoatConfigError,
   boatProviderFromEnv,
   type BoatEnvAccount,
   type BoatProviderEnvLike,

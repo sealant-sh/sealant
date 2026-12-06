@@ -9,7 +9,7 @@ import {
   type CredentialCipherService,
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 
 /*
 Antigravity OAuth token persistence core (sibling of claude-credentials-sync-back.ts and
@@ -148,10 +148,11 @@ export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save
     );
     return "synced" as const;
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${describe} failed: persisting the OAuth token crashed.`, cause).pipe(
-        Effect.as("failed" as const),
-      ),
+    Effect.catch((error) =>
+      Effect.logWarning(
+        `${describe} failed: persisting the OAuth token crashed.`,
+        Cause.fail(error),
+      ).pipe(Effect.as("failed" as const)),
     ),
   );
 

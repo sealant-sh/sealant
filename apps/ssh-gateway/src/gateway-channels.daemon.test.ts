@@ -1,12 +1,3 @@
-/**
- * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
- * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
- * ran, stderr reaches the client's stderr, a command asked for with a terminal gets one, a slow
- * reader gets all of a large forward or command output, a command that exits while its client is
- * paused keeps its tail, and a control connection that failed or dropped is opened again. Only the
- * API is a stand-in, answering the routes the gateway calls; the gateway reaches the daemon through
- * a relay the tests can cut.
- */
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -28,6 +19,16 @@ import {
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
+/**
+ * SSH channels through this gateway to a real sealantd, with an SSH client on a connection that
+ * stays open, as an OpenSSH ControlMaster or VS Code keeps one: closing a channel stops what it
+ * ran, stderr reaches the client's stderr, a command asked for with a terminal gets one, a slow
+ * reader gets all of a large forward or command output, a command that exits while its client is
+ * paused keeps its tail, and a control connection that failed or dropped is opened again. Only the
+ * API is a stand-in, answering the routes the gateway calls; the gateway reaches the daemon through
+ * a relay the tests can cut.
+ */
+import { Effect } from "effect";
 import ssh2 from "ssh2";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -143,6 +144,7 @@ beforeAll(async () => {
 
   gatewayPort = await freePort();
   gateway = await startSshGatewayServer({
+    runPrepare: (effect, signal) => Effect.runPromise(effect, { signal }),
     host: "127.0.0.1",
     port: gatewayPort,
     hostKey: generateEd25519KeyPair().private,

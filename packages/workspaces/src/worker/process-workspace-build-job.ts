@@ -484,10 +484,10 @@ const recordLaunchLoginsOrWarn = (input: {
       )
       .pipe(Effect.retry({ times: 3, schedule: Schedule.spaced("200 millis") }));
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `Launch ${input.runId}: recording the logins in ${input.home} failed; refreshes do not reach them until they are put again.`,
-        cause,
+        Cause.fail(error),
       ),
     ),
   );
@@ -676,10 +676,10 @@ const attemptPlanHashReuse = (input: {
       },
     };
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logDebug(
         "Workspace build job plan-hash reuse check failed; falling through to a full build.",
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as(null)),
     ),
   );
@@ -796,10 +796,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       const owned = yield* (
         Option.isSome(transaction) ? transaction.value.run(writes) : writes
       ).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             `Workspace build job ${job.id}: recording its failure failed; the job stays with its claim, whose lease lapses and is claimed again.`,
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as(true)),
         ),
       );
@@ -828,10 +828,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
             failure.message === LAUNCH_OWNERSHIP_LOST_MESSAGE,
           () => Effect.succeed("ownership-lost" as const),
         ),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning(
             "Workspace build job failed runtime-instance update failed; continuing.",
-            cause,
+            Cause.fail(error),
           ).pipe(Effect.as("failed" as const)),
         ),
       );
@@ -1101,10 +1101,10 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
                 tag: coordinates.tag,
               }) ?? Promise.resolve(null),
           ).pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logDebug(
                 "Workspace build job: looking for the plan's image in the store failed; building it.",
-                cause,
+                Cause.fail(error),
               ).pipe(Effect.as(null)),
             ),
           );

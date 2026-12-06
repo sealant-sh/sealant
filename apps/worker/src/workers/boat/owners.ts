@@ -5,6 +5,7 @@
 import type { CredentialCipher } from "@sealant/credentials";
 import type { SealantDB } from "@sealant/db";
 import {
+  type BoatNativeCatalog,
   BoatNativeCatalogLayer,
   BoatNativeCatalogTarget,
   BoatRemovalProvider,
@@ -184,14 +185,18 @@ export class BoatImageCatalogs extends LayerMap.Service<BoatImageCatalogs>()(
  * be read for a moment) is forgotten at once, so the next call builds them again rather than meet
  * the same failure until it idles out.
  */
-export const accountOwners = (key: string) =>
+export const accountOwners = (
+  key: string,
+): Layer.Layer<StackServices, BoatOwnersUnavailable, BoatAccountOwners> =>
   BoatAccountOwners.get(key).pipe(Layer.tapError(() => BoatAccountOwners.invalidate(key)));
 
 /**
  * One account's catalog of one wallet, from {@link BoatImageCatalogs}, and the next call builds it
  * again after a build that failed (a builder whose runtime bundle could not be loaded yet).
  */
-export const imageCatalog = (key: string) =>
+export const imageCatalog = (
+  key: string,
+): Layer.Layer<BoatNativeCatalog, BoatOwnersUnavailable, BoatImageCatalogs> =>
   BoatImageCatalogs.get(key).pipe(Layer.tapError(() => BoatImageCatalogs.invalidate(key)));
 
 /** What every piece of the worker's Boat runs its reads, sweeps and adapter calls on. */

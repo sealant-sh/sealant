@@ -8,6 +8,12 @@ import { Cause, Effect, Exit, Option } from "effect";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import { ConnectMaterialError, SealantTransport, TransportError } from "./runtime/service.js";
 
+/** The callback host's runner: tests have no captured services to run `prepare` on. */
+const plainOptions = {
+  runPrepare: <A, E>(effect: Effect.Effect<A, E>, signal: AbortSignal) =>
+    Effect.runPromise(effect, { signal }),
+};
+
 const listen = (server: ReturnType<typeof createServer>, socketPath: string): Promise<void> =>
   new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -192,6 +198,7 @@ describe("websocket control transport prepare", () => {
           SealantRuntimeLayer.createControlWebSocket(
             { kind: "websocket", url: "wss://unused.invalid" },
             { headers: { authorization: "Bearer header-only" } },
+            undefined,
           ),
         ).toThrow("unauthenticated");
         const { createServer: createHttpServer } = yield* Effect.promise(() => import("node:http"));
@@ -233,7 +240,7 @@ describe("websocket control transport prepare", () => {
               }),
             ).pipe(Effect.provide(SealantRuntimeLayer.layerControlTransport)),
           ).toBe("fresh");
-          const plain = openControlTransport(target);
+          const plain = openControlTransport(target, plainOptions);
           yield* Effect.gen(function* () {
             expect(yield* Effect.promise(() => echo(plain.stream))).toBe("fresh");
           }).pipe(
@@ -331,7 +338,7 @@ describe("websocket control transport prepare", () => {
         expect(effectEcho).toBe("effect-round-trip");
 
         // The plain opener returns synchronously; the write below queues until the upgrade lands.
-        const plain = openControlTransport(target);
+        const plain = openControlTransport(target, plainOptions);
         const plainEcho = yield* Effect.promise(
           () =>
             new Promise<string>((resolve, reject) => {
@@ -378,7 +385,7 @@ describe("websocket control transport prepare", () => {
             expect(error.message).toContain("mint refused");
           }
         }
-        const plainFailing = openControlTransport(failing);
+        const plainFailing = openControlTransport(failing, plainOptions);
         const plainError = yield* Effect.promise(
           () =>
             new Promise<Error>((resolve) => {

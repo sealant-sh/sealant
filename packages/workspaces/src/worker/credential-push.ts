@@ -22,7 +22,7 @@ import {
   type CredentialPlacementTarget,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
-import { Duration, Effect, Schedule } from "effect";
+import { Cause, Duration, Effect, Schedule } from "effect";
 
 import {
   HOME_SCRIPT_EXIT,
@@ -167,10 +167,11 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
       ? { copyJson: input.copyJson }
       : yield* currentCopy(input).pipe(
           Effect.map((current) => (current === undefined ? "released" : current)),
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`${describe}: the account could not be read again.`, cause).pipe(
-              Effect.as("failed" as const),
-            ),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              `${describe}: the account could not be read again.`,
+              Cause.fail(error),
+            ).pipe(Effect.as("failed" as const)),
           ),
         );
 
@@ -212,10 +213,10 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
             ),
             Effect.retry(PUSH_RETRY),
             Effect.as("written" as const),
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `${describe}: workspace run ${instance.runId} was not written after 4 tries.`,
-                cause,
+                Cause.fail(error),
               ).pipe(Effect.as("failed" as const)),
             ),
           );
@@ -340,10 +341,10 @@ const pushIntoHome = (
       }),
     );
   }).pipe(
-    Effect.catchCause((cause) =>
+    Effect.catch((error) =>
       Effect.logWarning(
         `${input.describe}: home ${input.target.home.home} of workspace run ${input.target.home.runId} was not written.`,
-        cause,
+        Cause.fail(error),
       ).pipe(Effect.as("failed" as const)),
     ),
   );

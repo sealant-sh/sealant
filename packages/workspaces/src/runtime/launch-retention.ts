@@ -118,6 +118,30 @@ export const failLaunch = (input: {
     return yield* input.error;
   });
 
+/**
+ * A launch ended by a defect or an interruption (a shutdown, a caller giving it up) rather than a
+ * typed failure. The same preservation policy as `failLaunch` decides: an executor it keeps is
+ * left running for the retained-launch sweep, anything else gets the adapter's cleanup. The cause
+ * itself stands; run this from `Effect.onError`, where it cannot be turned into a fallback.
+ */
+export const abandonLaunch = (input: {
+  readonly blueprint: RuntimeAdapterBlueprint;
+  readonly identity: RuntimeLaunchIdentity | undefined;
+  readonly runtime: ExecutorRuntimeState;
+  /** Best effort: its own failure is dropped. */
+  readonly cleanup: Effect.Effect<void, RuntimeAdapterError>;
+}): Effect.Effect<void> =>
+  Effect.suspend(() => {
+    if (input.identity !== undefined) {
+      const decision = decideExecutorDeletion({
+        captureSourced: launchHoldsCaptures(input.blueprint),
+        runtime: input.runtime,
+      });
+      if (!decision.delete) return Effect.void;
+    }
+    return Effect.ignore(input.cleanup);
+  });
+
 /** Report a created executor (`onStarted`); its failure is a post-start launch failure. */
 export const reportStartedLaunch = (
   hooks: RuntimeAdapterLaunchHooks | undefined,

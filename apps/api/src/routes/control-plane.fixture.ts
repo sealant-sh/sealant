@@ -31,7 +31,7 @@ interface ControlPlaneOptions<Tested extends ControlPlaneGroupName, Provided> {
     RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided | ApiEnv>
   >;
   /** What the handlers need for each request, as the API provides it (`provideRequest`). */
-  readonly provides: Layer.Layer<Provided>;
+  readonly provides: Layer.Layer<Provided, unknown>;
   /** The API's settings, as variables; none set when absent. */
   readonly env?: Readonly<Record<string, string>>;
   readonly groups?: ReadonlyArray<Tested>;
@@ -108,7 +108,8 @@ export const controlPlaneRoutes = controlPlane;
  * reaches it.
  */
 export const gateControlPlane = async (
-  routes: Layer.Layer<never, never, HttpRouter.HttpRouter | NodeServed>,
+  // A build error (settings the test refused) fails the test with it.
+  routes: Layer.Layer<never, unknown, HttpRouter.HttpRouter | NodeServed>,
   serviceKey: string,
   /** The server's tracer; absent, Effect's own, which exports nothing. */
   tracer?: Tracer.Tracer,

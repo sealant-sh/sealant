@@ -34,7 +34,7 @@ import {
   persistClaudeCredentialsIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Clock, Effect, Predicate } from "effect";
+import { Cause, Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
 import { fromPromise } from "./sweep.js";
@@ -262,8 +262,8 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
         (provisioned) => Effect.sync(() => removeClaudeConfigDir(provisioned.configDir)),
       ),
   }).pipe(
-    Effect.catchCause((cause) =>
-      Effect.logWarning(`${describe} failed: refresh crashed.`, cause).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning(`${describe} failed: refresh crashed.`, Cause.fail(error)).pipe(
         Effect.as("failed" as const),
       ),
     ),
@@ -313,10 +313,10 @@ export const refreshClaudeSessionCredentials = Effect.fn("sealant.credential.cla
             metadataPatch: { lastRefreshOutcome: outcome },
           })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning(
                 `keep-fresh sweeper: could not record the refresh outcome for ${account.id}.`,
-                cause,
+                Cause.fail(error),
               ),
             ),
           );

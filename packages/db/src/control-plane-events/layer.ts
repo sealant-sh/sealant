@@ -1,5 +1,5 @@
 import * as PgClient from "@effect/sql-pg/PgClient";
-import { Cause, Effect, Exit, Layer, Option, Schedule, Schema, type Scope, Stream } from "effect";
+import { Cause, Effect, Layer, Option, Result, Schedule, Schema, type Scope, Stream } from "effect";
 import type { SqlError } from "effect/sql/SqlError";
 
 import { makeHub } from "./hub.js";
@@ -30,7 +30,8 @@ const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(controlPlan
  * layer's scope holds it open. Whatever is notified while it is not listening is gone, so
  * subscribers hear `listen-lost` when a confirmed LISTEN is lost and `listen-resumed` each time
  * one is confirmed; a database that stays down sends nothing more. A listen that ends interrupted
- * (its connection closed as the pool shuts down) ends the bus's listening quietly. A payload that is not an event
+ * (its connection closed as the pool shuts down) ends the bus's listening quietly, and a defect
+ * ends it with an error logged. A payload that is not an event
  * this version knows (one a newer migration sends) is dropped.
  */
 export const makeWith = <E>(
@@ -45,12 +46,15 @@ export const makeWith = <E>(
         onSome: hub.publish,
       });
 
-    // Fails only when the LISTEN is not confirmed; once it is, answers how the listening ended.
+    // Fails only when the LISTEN is not confirmed; once it is, answers how the listening ended:
+    // the stream's end, or the connection's typed failure. A defect (a bug in publishing) and an
+    // interruption (the pool closing the connection as it shuts down) are not a lost listen: they
+    // propagate and end the listening.
     const listenOnce = Effect.scoped(
       Effect.gen(function* () {
         const payloads = yield* open;
         yield* hub.publish({ type: "resync", reason: "listen-resumed" });
-        return yield* Effect.exit(Stream.runForEach(payloads, publishPayload));
+        return yield* Effect.result(Stream.runForEach(payloads, publishPayload));
       }),
     );
 
@@ -62,17 +66,13 @@ export const makeWith = <E>(
       ),
       Effect.retry(reconnect),
       Effect.flatMap((ended) =>
-        // The pool closes a listen's connection only as it shuts down, and the listen then ends
-        // interrupted: the process is stopping, so nothing was lost and there is nothing to retry.
-        Exit.isFailure(ended) && Cause.hasInterruptsOnly(ended.cause)
-          ? Effect.interrupt
-          : Effect.logWarning(
-              "lost the control-plane events listen; reconnecting",
-              Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "the listen ended",
-            ).pipe(
-              Effect.andThen(hub.publish({ type: "resync", reason: "listen-lost" })),
-              Effect.andThen(Effect.sleep(RELISTEN_AFTER)),
-            ),
+        Effect.logWarning(
+          "lost the control-plane events listen; reconnecting",
+          Result.isFailure(ended) ? ended.failure : "the listen ended",
+        ).pipe(
+          Effect.andThen(hub.publish({ type: "resync", reason: "listen-lost" })),
+          Effect.andThen(Effect.sleep(RELISTEN_AFTER)),
+        ),
       ),
       Effect.forever,
       Effect.annotateLogs({ channel: CONTROL_PLANE_EVENTS_CHANNEL }),

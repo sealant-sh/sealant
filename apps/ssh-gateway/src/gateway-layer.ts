@@ -21,7 +21,11 @@ import {
   sshGatewayEnvConfig,
   sshGatewayHostKeyEnvConfig,
 } from "@sealant/validators/env";
-import { microvmEndpointTokensFromEnv, targetDerivationOptionsFromEnv } from "@sealant/workspaces";
+import {
+  microvmEndpointTokensFromEnv,
+  type PrepareRunner,
+  targetDerivationOptionsFromEnv,
+} from "@sealant/workspaces";
 import { type Config, Effect, Layer, Runtime, Schema, type Scope } from "effect";
 
 import { parseAuthorizedKeys } from "./authorized-keys.js";
@@ -45,6 +49,18 @@ export class SshGatewayListenError extends Schema.TaggedError<SshGatewayListenEr
   "SshGatewayListenError",
   { message: Schema.String, cause: Schema.Defect() },
 ) {}
+
+/** The server's stop failed; reported at shutdown, never raised. */
+class SshGatewayStopError extends Schema.TaggedError<SshGatewayStopError>()("SshGatewayStopError", {
+  message: Schema.String,
+  cause: Schema.Defect(),
+}) {}
+
+/**
+ * How long the server's release waits for its stop: past its own graces (10 s for open
+ * connections, then 10 s for their runs) with room to spare.
+ */
+const STOP_BOUND = "30 seconds";
 
 /** Why the gateway did not start; each is reported once and exits the process non-zero. */
 export type SshGatewayStartupError = SshGatewayConfigError | SshGatewayListenError;
@@ -130,6 +146,12 @@ const listen = (
       }),
     );
 
+    // The server's ssh2 callbacks are Promise code; what they run as effects (a control target's
+    // `prepare`) runs on these services, under the gateway's logger and tracer.
+    const context = yield* Effect.context<never>();
+    const runPrepare: PrepareRunner = (effect, signal) =>
+      Effect.runPromiseWith(context)(effect, { signal });
+
     // Stopping waits for open connections and their runs, so it stays uninterruptible.
     yield* Effect.acquireRelease(
       Effect.tryPromise({
@@ -146,6 +168,7 @@ const listen = (
             // Kubernetes runtimes need the gateway's client mTLS material; bridge-fronted runtimes
             // its bearer token. One shared derivation with the worker and API.
             controlTargetOptions: targetDerivationOptionsFromEnv(env, microvmTokens),
+            runPrepare,
             lookupPrincipal,
             limits: {
               loginGraceMs: env.SSH_GATEWAY_LOGIN_GRACE_SECONDS * 1000,
@@ -171,8 +194,24 @@ const listen = (
       (server) =>
         Effect.logInfo("SSH gateway stopping").pipe(
           Effect.andThen(
-            Effect.tryPromise(() => server.stop()).pipe(
-              Effect.catch((cause) => Effect.logError("SSH gateway did not stop cleanly", cause)),
+            Effect.tryPromise({
+              try: () => server.stop(),
+              catch: (cause) =>
+                new SshGatewayStopError({
+                  message: `the SSH gateway did not stop cleanly: ${messageOf(cause)}`,
+                  cause,
+                }),
+            }).pipe(
+              // The server's own graces bound its stop; this bounds it whatever they do, so a
+              // connection that never ends cannot hold the process past its shutdown.
+              Effect.timeoutOrElse({
+                duration: STOP_BOUND,
+                orElse: () =>
+                  Effect.logWarning(
+                    `SSH gateway did not stop within ${STOP_BOUND}; exiting without it.`,
+                  ),
+              }),
+              Effect.catch((error) => Effect.logError("SSH gateway did not stop cleanly", error)),
             ),
           ),
         ),
