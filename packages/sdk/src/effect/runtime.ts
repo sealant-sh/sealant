@@ -81,6 +81,9 @@ export interface OpenIterators {
   readonly closing: () => boolean;
 }
 
+/** What a pull of a closed or ended iterator reports. */
+const ended = (): IteratorReturnResult<undefined> => ({ done: true, value: undefined });
+
 /**
  * `stream` as an async iterable over the context `context` resolves (a runtime's, built on the
  * first `next`), its failures mapped to plain `SealantError`s. Registered with `open` while it
@@ -95,7 +98,6 @@ export const iterateOn = <A, E, R>(
     let iterator: AsyncIterator<A> | undefined;
     // Set by `return`, even before the stream has started: a closed iterator never yields again.
     let closed = false;
-    const ended = (): IteratorResult<A> => ({ done: true, value: undefined });
     const started = async (): Promise<AsyncIterator<A> | undefined> => {
       if (closed) return undefined;
       if (iterator !== undefined) return iterator;

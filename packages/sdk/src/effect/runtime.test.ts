@@ -37,13 +37,14 @@ describe("the SDK runtime's dispose", () => {
 
 describe("a stream iterator's return", () => {
   it("ends a pull still waiting on the runtime, and every pull after it", async () => {
-    let release: (context: Context.Context<never>) => void = () => undefined;
-    const building = new Promise<Context.Context<never>>((resolve) => (release = resolve));
-    const iterator = iterateOn(() => building, Stream.make(1, 2, 3))[Symbol.asyncIterator]();
+    const building = Promise.withResolvers<Context.Context<never>>();
+    const iterator = iterateOn(() => building.promise, Stream.make(1, 2, 3))[
+      Symbol.asyncIterator
+    ]();
     // The first pull waits on the runtime, then the caller breaks out of its loop.
     const pending = iterator.next();
     expect(await iterator.return?.()).toEqual({ done: true, value: undefined });
-    release(Context.empty());
+    building.resolve(Context.empty());
     expect(await pending).toEqual({ done: true, value: undefined });
     expect(await iterator.next()).toEqual({ done: true, value: undefined });
   });
