@@ -9,6 +9,7 @@
  * A pass is not wrapped in a span of its own: the passes name their own work (`Effect.fn`), and a
  * root span per tick would start a trace every few seconds for reads that found nothing to do.
  */
+import { quietWhenIdle } from "@sealant/observability";
 import { Cause, Duration, Effect, Schedule, Schema, type Scope } from "effect";
 
 /** A Promise-hosted pass rejected: the rejection, kept for the log. */
@@ -70,6 +71,7 @@ export const sweep = <A, E, R>(
   pass: Effect.Effect<A, E, R>,
 ): Effect.Effect<void, never, R | Scope.Scope> =>
   observedPass(name, pass).pipe(
+    quietWhenIdle,
     Effect.repeat(Schedule.spaced(options.every)),
     options.firstAfter === undefined ? (self) => self : Effect.delay(options.firstAfter),
     Effect.forkScoped,

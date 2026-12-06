@@ -14,6 +14,7 @@ import { FetchHttpClient } from "effect/http";
 import { OtlpLogger, OtlpSerialization, OtlpTracer } from "effect/observability";
 
 import type { ObservabilityConfig, ObservabilitySetting } from "./config.js";
+import { quietIdlePasses } from "./quiet-passes.js";
 import { CredentialRedactionLayer } from "./redaction.js";
 import { sentryShapedTracer } from "./sentry-span.js";
 import { type CaptureContext, makeSentryErrors, type SentryErrors } from "./sentry.js";
@@ -100,10 +101,12 @@ const exportersLayer = (config: ObservabilityConfig, sentry: SentryErrors): Laye
     Tracer.Tracer,
     Effect.map(Effect.tracer, (tracer) =>
       samplingTracer(
-        sentryShapedTracer(tracer, {
-          release: config.release,
-          environment: config.environment,
-        }),
+        quietIdlePasses(
+          sentryShapedTracer(tracer, {
+            release: config.release,
+            environment: config.environment,
+          }),
+        ),
         config.tracesSampleRate,
       ),
     ),
