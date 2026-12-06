@@ -1,8 +1,8 @@
-import { captureServices } from "@sealant/observability";
+import { captureServices, type Services } from "@sealant/observability";
 import { Config, Effect, Layer, Redacted, Schedule, type Scope, Semaphore } from "effect";
 import { PgBoss } from "pg-boss";
 
-import { startWorker } from "./consumer.js";
+import { type DeliveryRunner, startWorker } from "./consumer.js";
 import {
   type ConsumeJobsOptions,
   JobQueue,
@@ -100,9 +100,19 @@ const startBoss = (
     catch: (cause) => new JobQueueStartError({ cause }),
   });
 
-export const make = (
+/** What {@link makeWithBoss} builds: the queue, and the pg-boss it starts on first use. */
+export interface JobQueueWithBoss {
+  readonly queue: JobQueue["Service"];
+  readonly boss: Effect.Effect<PgBoss, JobQueueStartError>;
+}
+
+/**
+ * The queue with its pg-boss handle. {@link make} hands out the queue alone; the handle is for
+ * `@sealant/jobs/testing`, whose tests inspect and seed the queue's rows through pg-boss.
+ */
+export const makeWithBoss = (
   options: JobQueueOptions,
-): Effect.Effect<JobQueue["Service"], never, Scope.Scope> =>
+): Effect.Effect<JobQueueWithBoss, never, Scope.Scope> =>
   Effect.gen(function* () {
     // pg-boss's event emitter is a host callback: its logs run on this layer's services, without
     // the scope and span of the fiber that built it.
@@ -205,8 +215,18 @@ export const make = (
       Effect.gen(function* () {
         const queue = consumeOptions.queue.name;
         const failed = (cause: unknown) => new JobQueueConsumerStartError({ queue, cause });
-        // pg-boss's callback is the host bridge: each delivery runs on the starter's services.
-        const run = Effect.runPromiseExitWith(yield* Effect.context<R>());
+        // pg-boss's callback is the host bridge: each delivery runs on the starter's services,
+        // without its scope, span, memo map or log context, in a scope of its own that closes
+        // when the delivery ends.
+        const runWith = Effect.runPromiseExitWith(yield* captureServices<R>());
+        const run: DeliveryRunner<R> = <A, E>(delivery: Effect.Effect<A, E, R>) =>
+          runWith(
+            // SAFETY: `Services<R>` is `R` without Scope, ParentSpan and CurrentMemoMap. The
+            // delivery gets its own Scope here, `deliver` runs the handler inside its own span
+            // (which provides ParentSpan), and a layer built without a memo map makes one.
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- TypeScript cannot narrow a generic R by Exclude; the SAFETY note above holds for every R.
+            Effect.scoped(delivery) as Effect.Effect<A, E, Services<R>>,
+          );
         const handle = yield* boss.pipe(Effect.retry(startRetry(queue)), Effect.mapError(failed));
         yield* ensureOn(handle, consumeOptions.queue, failed);
         yield* Effect.acquireRelease(
@@ -231,8 +251,13 @@ export const make = (
       return rows;
     });
 
-    return JobQueue.of({ publish, consume, ensureQueue, executeSql, boss });
+    return { queue: JobQueue.of({ publish, consume, ensureQueue, executeSql }), boss };
   });
+
+export const make = (
+  options: JobQueueOptions,
+): Effect.Effect<JobQueue["Service"], never, Scope.Scope> =>
+  Effect.map(makeWithBoss(options), ({ queue }) => queue);
 
 /**
  * The queue over a database URL the caller already holds. Release each consumer in its own layer,

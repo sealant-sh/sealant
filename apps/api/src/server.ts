@@ -292,7 +292,7 @@ const boatControlLayer = Layer.unwrap(
  * bind, a capture re-plan): a few per daemon, closed after a minute idle. Built once with the
  * request services, so every route group shares one pool per daemon.
  */
-const DaemonPoolLayer: Layer.Layer<DaemonConnections> = DaemonConnectionsLayer.layer.pipe(
+const daemonPoolLayer: Layer.Layer<DaemonConnections> = DaemonConnectionsLayer.layer.pipe(
   Layer.provide(SealantRuntimeLayer.layer),
 );
 
@@ -345,10 +345,10 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     telemetrySinkLayer,
     credentialCipher,
     boatControlLayer,
-    // Daemon control-channel access. The short calls borrow from `DaemonPoolLayer`; what
+    // Daemon control-channel access. The short calls borrow from `daemonPoolLayer`; what
     // reads events or holds a stream (an exec's recording, an attach, a forward) connects itself.
     SealantRuntimeLayer.layer,
-    DaemonPoolLayer,
+    daemonPoolLayer,
     // Built once per process with these services: its open exchanges and idle sweeper live in
     // this layer's scope and end when it closes.
     InferenceEngineLayer.layer,
@@ -487,7 +487,7 @@ const resourceExecLayer = Layer.merge(ResourceInstanceExecRoute, ResourceInstanc
  * already in the root memo map.) `RequestServicesLayer` is also provided at the root below, so it
  * is built in the root memo map, before the routes, beside the startup layers that share its pool.
  */
-const RequestRoutesLayer = Layer.mergeAll(
+const requestRoutesLayer = Layer.mergeAll(
   apiLayer,
   sseLayer,
   wsLayer,
@@ -495,7 +495,7 @@ const RequestRoutesLayer = Layer.mergeAll(
   resourceExecLayer,
 ).pipe(HttpRouter.provideRequest(RequestServicesLayer));
 
-const appLayer = Layer.mergeAll(RequestRoutesLayer, eventsLayer, docsLayer);
+const appLayer = Layer.mergeAll(requestRoutesLayer, eventsLayer, docsLayer);
 
 /**
  * Server layer.
@@ -578,7 +578,7 @@ const observabilitySetting = observabilitySettingConfig({
 });
 
 /** Startup diagnostics for operational visibility, logged once the server layer is built. */
-const StartupLogLayer = Layer.effectDiscard(
+const startupLogLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const env = yield* ApiEnv;
     const databaseUrl = new URL(Redacted.value(env.DATABASE_URL));
@@ -648,7 +648,7 @@ export const ServedAppLayer: Layer.Layer<
   Layer.provide(ApiEnvLayer.layer),
 );
 
-const HttpServerLayer = Layer.unwrap(
+const httpServerLayer = Layer.unwrap(
   Effect.map(Config.Port("PORT").pipe(Config.withDefault(4000)), (port) =>
     NodeHttpServer.layer(() => withSentryTraceFallback(captureUpgradeHeads(createServer())), {
       port,
@@ -687,9 +687,9 @@ export const serverOver = <E>(
     ),
     // Health and readiness polls start no trace of their own (one would land in Sentry per poll).
     Layer.provide(UntracedProbesLayer),
-    Layer.provide(StartupLogLayer),
+    Layer.provide(startupLogLayer),
     Layer.provide(StartupChecksLayer),
     Layer.provide(Layer.unwrap(Effect.map(observabilitySetting, ProcessObservedLayer))),
   );
 
-export const ServerLayer: Layer.Layer<never, ServerStartupError> = serverOver(HttpServerLayer);
+export const ServerLayer: Layer.Layer<never, ServerStartupError> = serverOver(httpServerLayer);

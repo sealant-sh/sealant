@@ -46,7 +46,7 @@ import {
   ConnectedAccountBindingRepo,
 } from "@sealant/db";
 import { redactProviderKeys } from "@sealant/observability";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, DateTime, Effect, Exit } from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
@@ -647,7 +647,8 @@ const runExchange = (
 
     // Attribute the use exactly like workspace injection does — best-effort, never fails the call.
     const accounts = yield* ConnectedAccountSyncRepo;
-    yield* accounts.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
+    const lastUsedAt = yield* DateTime.nowAsDate;
+    yield* accounts.updateSyncState({ id: account.id, lastUsedAt }).pipe(
       Effect.catch((error) =>
         Effect.logWarning(
           `Failed to stamp last_used_at for connected account ${account.id}; continuing.`,
@@ -696,7 +697,7 @@ export const respond = Effect.fn("sealant.inference.respond")(function* (
   payload: InferenceRespondRequest,
 ) {
   const usage = yield* InferenceUsageRepo;
-  const now = new Date();
+  const now = yield* DateTime.nowAsDate;
   // Only a well-formed new exchange is metered: a malformed request spends nothing.
   const opensExchange =
     payload.prompt !== undefined &&
@@ -735,7 +736,7 @@ export const respond = Effect.fn("sealant.inference.respond")(function* (
     yield* usage
       .record({
         ownerUserId: payload.ownerUserId,
-        day: utcDay(new Date()),
+        day: utcDay(yield* DateTime.nowAsDate),
         inputTokens: response.usage.inputTokens,
         outputTokens: response.usage.outputTokens,
       })

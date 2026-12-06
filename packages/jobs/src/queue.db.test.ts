@@ -3,11 +3,22 @@
  * SEALANT_JOBS_TEST_DATABASE_URL so the unit suite stays hermetic (`pnpm verify db database` sets
  * it).
  */
-import { Context, Effect, Exit, Layer, Option, Redacted, Schema, Scope, type Tracer } from "effect";
-import { afterAll, describe, expect, it } from "vitest";
+import {
+  Context,
+  Effect,
+  Exit,
+  Layer,
+  Option,
+  Redacted,
+  References,
+  Schema,
+  Scope,
+  type Tracer,
+} from "effect";
+import { afterAll, describe, expect, it, vi } from "vitest";
 
-import * as JobQueueLayer from "./layer.js";
 import { type ConsumeJobsOptions, JobQueue, type PublishJobInput } from "./service.js";
+import { JobQueueBoss, layerTest } from "./testing.js";
 import { defineJobQueue } from "./topology.js";
 
 const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
@@ -16,12 +27,10 @@ const decodeIdMessage = Schema.decodeUnknownSync(Schema.Struct({ id: Schema.Stri
 describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
   const suffix = Date.now().toString(36);
   const scope = Effect.runSync(Scope.make());
-  const jobQueue = Effect.runPromise(
-    Layer.buildWithScope(
-      JobQueueLayer.layer({ databaseUrl: Redacted.make(databaseUrl ?? "") }),
-      scope,
-    ).pipe(Effect.map((context) => Context.get(context, JobQueue))),
+  const built = Effect.runPromise(
+    Layer.buildWithScope(layerTest({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
   );
+  const jobQueue = built.then((context) => Context.get(context, JobQueue));
   /** The suite's queue, in the shapes the tests below call it with. */
   const jobs = {
     publishJson: async (input: PublishJobInput) =>
@@ -35,7 +44,7 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
         return { cancel: () => Effect.runPromise(Scope.close(consumer, Exit.void)) };
       }),
   };
-  const bossOf = async () => Effect.runPromise((await jobQueue).boss);
+  const bossOf = async () => Effect.runPromise(Context.get(await built, JobQueueBoss));
 
   afterAll(async () => {
     await Effect.runPromise(Scope.close(scope, Exit.void));
@@ -71,6 +80,41 @@ describe.skipIf(databaseUrl === undefined)("job queue (pg-boss)", () => {
     const boss = await bossOf();
     const [completed] = await boss.findJobs(queue.name);
     expect(completed?.state).toBe("completed");
+  });
+
+  it("handles each delivery in a scope of its own, without the starter's log annotations", async () => {
+    const queue = defineJobQueue(`test-delivery-context-${suffix}`, { activeTimeoutSeconds: 60 });
+    const released: string[] = [];
+    const { promise: handled, resolve: resolveHandled } =
+      Promise.withResolvers<Readonly<Record<string, unknown>>>();
+    const opened = await jobQueue;
+    const consumerScope = Effect.runSync(Scope.make());
+    // Started the way a worker starts a consumer: inside a span, with log annotations, for a scope.
+    await Effect.runPromise(
+      opened
+        .consume<{ readonly id: string }, Scope.Scope>({
+          queue,
+          parseMessage: decodeIdMessage,
+          onMessage: () =>
+            Effect.gen(function* () {
+              yield* Effect.addFinalizer(() => Effect.sync(() => released.push("delivery")));
+              resolveHandled(yield* References.CurrentLogAnnotations);
+            }),
+        })
+        .pipe(
+          Effect.withSpan("start-consumer"),
+          Effect.annotateLogs("starter", "yes"),
+          Scope.provide(consumerScope),
+        ),
+    );
+    try {
+      await jobs.publishJson({ queue, message: { id: "context" } });
+      expect(await handled).not.toHaveProperty("starter");
+      // What the handler acquired is released when the delivery ends, while the consumer runs on.
+      await vi.waitFor(() => expect(released).toEqual(["delivery"]), { timeout: 5_000 });
+    } finally {
+      await Effect.runPromise(Scope.close(consumerScope, Exit.void));
+    }
   });
 
   it("continues the sender's trace in the delivery's span, and parses the message without it", async () => {

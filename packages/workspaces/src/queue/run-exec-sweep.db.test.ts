@@ -7,7 +7,8 @@
  */
 import { randomUUID } from "node:crypto";
 
-import { JobQueue, JobQueueLayer, jobQueueSchemaName } from "@sealant/jobs";
+import { JobQueue, jobQueueSchemaName } from "@sealant/jobs";
+import { JobQueueBoss, layerTest } from "@sealant/jobs/testing";
 import { Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
@@ -23,12 +24,9 @@ const databaseUrl = process.env.SEALANT_JOBS_TEST_DATABASE_URL;
 describe.skipIf(databaseUrl === undefined)("the run-exec job sweep (pg-boss)", () => {
   const scope = Effect.runSync(Scope.make());
   const built = Effect.runPromise(
-    Layer.buildWithScope(
-      JobQueueLayer.layer({ databaseUrl: Redacted.make(databaseUrl ?? "") }),
-      scope,
-    ),
+    Layer.buildWithScope(layerTest({ databaseUrl: Redacted.make(databaseUrl ?? "") }), scope),
   );
-  const run = async <A, E>(effect: Effect.Effect<A, E, JobQueue>) =>
+  const run = async <A, E>(effect: Effect.Effect<A, E, JobQueue | JobQueueBoss>) =>
     Effect.runPromise(effect.pipe(Effect.provideContext(await built)));
 
   afterAll(async () => {
@@ -41,7 +39,7 @@ describe.skipIf(databaseUrl === undefined)("the run-exec job sweep (pg-boss)", (
         const jobs = yield* JobQueue;
         yield* jobs.ensureQueue(runExecQueue);
         yield* jobs.ensureQueue(runExecAsUserQueue);
-        return yield* jobs.boss;
+        return yield* yield* JobQueueBoss;
       }),
     );
     const tag = randomUUID();
