@@ -2074,10 +2074,10 @@ export const createWorkspace = Effect.fn("sealant.workspace.create")(function* (
               ]),
             )
             .pipe(
-              Effect.catch((error) =>
+              Effect.catch((failure) =>
                 Effect.logWarning(
                   `Workspace ${workspaceId} rollback writes failed after queue publish failure; state may be inconsistent.`,
-                  Cause.fail(error),
+                  Cause.fail(failure),
                 ),
               ),
             );
@@ -4177,10 +4177,10 @@ export const restartWorkspace = Effect.fn("sealant.workspace.restart")(function*
               ]),
             )
             .pipe(
-              Effect.catch((error) =>
+              Effect.catch((failure) =>
                 Effect.logWarning(
                   `Workspace ${workspace.id} rollback writes failed after restart publish failure; state may be inconsistent.`,
-                  Cause.fail(error),
+                  Cause.fail(failure),
                 ),
               ),
             );

@@ -148,7 +148,7 @@ const listen = (
 
     // The server's ssh2 callbacks are Promise code; what they run as effects (a control target's
     // `prepare`) runs on these services, under the gateway's logger and tracer.
-    const context = yield* Effect.context<never>();
+    const context = yield* Effect.context();
     const runPrepare: PrepareRunner = (effect, signal) =>
       Effect.runPromiseWith(context)(effect, { signal });
 

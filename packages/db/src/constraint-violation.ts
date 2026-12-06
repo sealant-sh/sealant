@@ -1,6 +1,6 @@
 import { EffectDrizzleQueryError } from "drizzle-orm/effect-core";
 import { Cause, Option } from "effect";
-import { isSqlError } from "effect/sql/SqlError";
+import { ConstraintError, isSqlError, UniqueViolation } from "effect/sql/SqlError";
 
 /** A constraint Postgres refused a write with. */
 export type ConstraintViolation = "unique" | "foreign-key";
@@ -26,8 +26,8 @@ export const constraintViolationOf = (error: unknown): ConstraintViolation | und
       : error;
   if (!isSqlError(failure)) return undefined;
   const reason = failure.reason;
-  if (reason._tag === "UniqueViolation") return "unique";
-  if (reason._tag === "ConstraintError" && sqlStateOf(reason.cause) === "23503")
+  if (reason instanceof UniqueViolation) return "unique";
+  if (reason instanceof ConstraintError && sqlStateOf(reason.cause) === "23503")
     return "foreign-key";
   return undefined;
 };

@@ -299,6 +299,16 @@ const toEngineError = (error: unknown, redact: (text: string) => string): Infere
     : new InferenceEngineError({ reason: "engine", message, cause: error });
 };
 
+/** The exchange's session-end hook, run once its exchange ends, however it ends; a failure is only logged. */
+const sessionEnd = (input: CodexInferenceStartInput): Effect.Effect<void> =>
+  input.onSessionEnd === undefined
+    ? Effect.void
+    : Effect.tryPromise(input.onSessionEnd).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Codex inference onSessionEnd hook failed", error),
+        ),
+      );
+
 /** An exchange's deadline; tests shorten it through a `ConfigProvider`. */
 export const CodexEngineTimeoutMs: Config.Config<number> = Config.Int(
   "SEALANT_CODEX_ENGINE_TIMEOUT_MS",
@@ -308,15 +318,6 @@ const make: Effect.Effect<CodexInferenceEngine["Service"], Config.ConfigError> =
   function* () {
     const command = yield* CodexEngineCommand;
     const timeoutMs = yield* CodexEngineTimeoutMs;
-    // The session ends with the exchange, however it ends: the hook, then the scratch dir.
-    const sessionEnd = (input: CodexInferenceStartInput): Effect.Effect<void> =>
-      input.onSessionEnd === undefined
-        ? Effect.void
-        : Effect.tryPromise(input.onSessionEnd).pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("Codex inference onSessionEnd hook failed", error),
-            ),
-          );
     const scratchDir = (redact: (text: string) => string) =>
       Effect.acquireRelease(
         Effect.tryPromise({

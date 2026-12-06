@@ -517,6 +517,21 @@ describe("endpointHost", () => {
   });
 });
 
+/** An endpoint whose launch POSTs never answer; each request's signal is kept. */
+const hangingEndpoint = () => {
+  const signals: AbortSignal[] = [];
+  const firstPost = Promise.withResolvers<void>();
+  const fetchImpl: typeof fetch = (_input, init) => {
+    const signal = init?.signal ?? undefined;
+    if (signal !== undefined) signals.push(signal);
+    firstPost.resolve();
+    return new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    });
+  };
+  return { signals, firstPost: firstPost.promise, fetchImpl };
+};
+
 describe("MicrovmRuntimeAdapter.launch", () => {
   const tempDirs: string[] = [];
   afterEach(async () => {
@@ -1049,24 +1064,6 @@ describe("MicrovmRuntimeAdapter.launch", () => {
     expect(failure).toMatchObject({ identity: { adapter: "microvm", resourceId: "microvm-1" } });
     expect(api.terminates).toEqual([]);
   });
-
-  /** An endpoint whose launch POSTs never answer; each request's signal is kept. */
-  const hangingEndpoint = () => {
-    const signals: AbortSignal[] = [];
-    let posted: () => void = () => undefined;
-    const firstPost = new Promise<void>((resolve) => {
-      posted = resolve;
-    });
-    const fetchImpl: typeof fetch = (_input, init) => {
-      const signal = init?.signal ?? undefined;
-      if (signal !== undefined) signals.push(signal);
-      posted();
-      return new Promise<Response>((_resolve, reject) => {
-        signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
-      });
-    };
-    return { signals, firstPost, fetchImpl };
-  };
 
   /** Launch, interrupt the launch while its launch-material POST is in flight, then settle. */
   const interruptMidPush = async (launch: MicrovmLaunchInput) => {
