@@ -31,6 +31,8 @@ import {
   WorkspaceAttemptRepoLayer,
   WorkspaceCredentialHomeRepoLayer,
   WorkspaceRepoLayer,
+  ResourceDomainRepoLayer,
+  WorkspaceEgressRepoLayer,
 } from "@sealant/db";
 import { makeSealantDBs } from "@sealant/db/testing/handles";
 import { nativeConsumerRows } from "@sealant/db/testing/native-publications";
@@ -804,6 +806,12 @@ describe.skipIf(!enabled)("native publication worker and persistence (disposable
         ConnectedAccountRepoLayer.layer,
         ConnectedAccountSyncRepoLayer.layer,
         ConnectedAccountBindingRepoLayer.layer,
+        ResourceDomainRepoLayer.layer,
+        WorkspaceRepoLayer.layer,
+        WorkspaceCaptureDrainRepoLayer.layer,
+        WorkspaceEgressRepoLayer.layer,
+        WorkspaceCredentialHomeRepoLayer.layer,
+        CredentialPlacementRepoLayer.layer,
       ).pipe(Layer.provide(Layer.succeed(SealantDB, s.db)));
       expect(
         yield* Effect.flip(

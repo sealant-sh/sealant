@@ -53,8 +53,17 @@ import {
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
   WorkspaceBuildJobRepoUnexpectedError,
+  ResourceDomainRepo,
+  type ResourceDomainRepoService,
+  WorkspaceEgressRepo,
+  type WorkspaceEgressRepoService,
+  WorkspaceRepo,
+  type WorkspaceRepoService,
 } from "@sealant/db";
-import { makeInMemoryCredentialHomes } from "@sealant/db/testing/credential-homes";
+import {
+  type InMemoryCredentialHomes,
+  makeInMemoryCredentialHomes,
+} from "@sealant/db/testing/credential-homes";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
   attemptRow,
@@ -431,6 +440,14 @@ const provideRepos = (stubs: {
       ConnectedAccountSyncRepoService &
       ConnectedAccountBindingRepoService
   >;
+  /** The workspace a run belongs to; default: none, so nothing is labelled or pinned. */
+  readonly workspaces?: Partial<WorkspaceRepoService>;
+  /** The workspace's egress store; default: no revocations. */
+  readonly egress?: Partial<WorkspaceEgressRepoService>;
+  /** Who may use a domain's images; default: nobody. */
+  readonly domains?: Partial<ResourceDomainRepoService>;
+  /** Where a launch records the logins it wrote; default: an empty in-memory store. */
+  readonly credentialHomes?: InMemoryCredentialHomes;
   /** Where a capture launch keeps its recovery credential; default: every write succeeds. */
   readonly captureDrains?: Partial<
     WorkspaceCaptureDrainRepoService &
@@ -475,6 +492,37 @@ const provideRepos = (stubs: {
       Layer.succeed(ConnectedAccountSyncRepo, fakeService(stubs.connectedAccounts ?? {})),
       Layer.succeed(ConnectedAccountBindingRepo, fakeService(stubs.connectedAccounts ?? {})),
     ),
+    Layer.mergeAll(
+      Layer.succeed(
+        WorkspaceRepo,
+        fakeService({
+          getWorkspaceByAttemptId: () => Effect.succeed(undefined),
+          ...stubs.workspaces,
+        }),
+      ),
+      Layer.succeed(
+        WorkspaceEgressRepo,
+        fakeService({
+          tombstones: () =>
+            Effect.succeed({
+              revocationWatermark: 0,
+              revokedSecretIds: [],
+              revokedHosts: [],
+              revokedAll: false,
+            }),
+          ...stubs.egress,
+        }),
+      ),
+      Layer.succeed(
+        ResourceDomainRepo,
+        fakeService({ canUseImages: () => Effect.succeed(false), ...stubs.domains }),
+      ),
+    ),
+    ((homes) =>
+      Layer.mergeAll(
+        Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
+        Layer.succeed(CredentialPlacementRepo, homes.placements),
+      ))(stubs.credentialHomes ?? makeInMemoryCredentialHomes(() => [])),
   );
 
 /**
@@ -1317,11 +1365,13 @@ describe("processWorkspaceBuildJobEffect", () => {
         ]);
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(
-            provideRepos({ jobs, runtimeInstances, attempts, connectedAccounts }),
-            Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
-            Layer.succeed(CredentialPlacementRepo, homes.placements),
-          ),
+          provideRepos({
+            jobs,
+            runtimeInstances,
+            attempts,
+            connectedAccounts,
+            credentialHomes: homes,
+          }),
         ),
       );
     },
@@ -1372,15 +1422,13 @@ describe("processWorkspaceBuildJobEffect", () => {
       expect(homes.rows.size).toBe(0);
     }).pipe(
       Effect.provide(
-        Layer.merge(
-          provideRepos({
-            jobs,
-            runtimeInstances: workspaceRuntimeInstanceRepoStub(),
-            attempts,
-            connectedAccounts: {},
-          }),
-          Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
-        ),
+        provideRepos({
+          jobs,
+          runtimeInstances: workspaceRuntimeInstanceRepoStub(),
+          attempts,
+          connectedAccounts: {},
+          credentialHomes: homes,
+        }),
       ),
     );
   });

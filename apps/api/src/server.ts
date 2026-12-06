@@ -475,8 +475,12 @@ const resourceExecLayer = Layer.merge(ResourceInstanceExecRoute, ResourceInstanc
  * middleware builds `RequestServicesLayer` once, so the contract handlers, the SSE and WebSocket
  * routes, the forwards and the resource exec share one instance of every repository, client, bus,
  * Boat control runtime and resource runtime host. (Five calls built five copies of everything not
- * already in the root memo map.) `RequestServicesLayer` is also provided at the root below, so it
- * is built in the root memo map, before the routes, beside the startup layers that share its pool.
+ * already in the root memo map.) `RequestServicesLayer` is also provided at the root below, which
+ * builds its services in the root memo map, before the routes, beside the startup layers that
+ * share its pool. On effect 4.0.5 the `mergeAll` and `provide` combinators that compose it are not
+ * memoized, so `provideRequest` composes it again, in a fork of the root memo map; every service
+ * layer under it (`Layer.effect`, which is memoized) is found there already built, so the routes
+ * get the root's instances, not new ones.
  */
 const requestRoutesLayer = Layer.mergeAll(
   apiLayer,

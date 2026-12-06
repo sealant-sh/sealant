@@ -56,7 +56,7 @@ import {
   WorkspaceCaptureRecoveryRepo,
 } from "@sealant/db";
 import { NonEmpty } from "@sealant/validators/schema";
-import { Cause, Effect, Option, Result, Schema } from "effect";
+import { Cause, Effect, Result, Schema } from "effect";
 
 import {
   executorClaimEvidence,
@@ -673,18 +673,13 @@ const recoverOne = (
         // A runtime whose 76 is the guest's own word (a host VM) is believed only for an
         // executor no worktree ever claimed, by sealant's own records (§6.2).
         if (runtimeChecksClaimBeforeNothingToSave(adapter.id)) {
-          const launch = yield* Effect.serviceOption(WorkspaceAttemptRepo).pipe(
-            Effect.flatMap((repo) =>
-              Option.isSome(repo)
-                ? Effect.all({
-                    blueprint: repo.value
-                      .getAttemptSnapshotByRunId(runId)
-                      .pipe(Effect.map((found) => found?.blueprintPayload)),
-                    attempt: repo.value.getAttemptById(runId),
-                  }).pipe(fallingBackTo(`${prefix}: reading its launch`, undefined))
-                : Effect.succeed(undefined),
-            ),
-          );
+          const attempts = yield* WorkspaceAttemptRepo;
+          const launch = yield* Effect.all({
+            blueprint: attempts
+              .getAttemptSnapshotByRunId(runId)
+              .pipe(Effect.map((found) => found?.blueprintPayload)),
+            attempt: attempts.getAttemptById(runId),
+          }).pipe(fallingBackTo(`${prefix}: reading its launch`, undefined));
           const claimed = executorClaimEvidence({
             standbyLaunch:
               launch?.attempt === undefined ? undefined : isStandbyLaunch(launch.attempt.launchId),

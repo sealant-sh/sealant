@@ -22,6 +22,7 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  WorkspaceCaptureDrainRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { runRow, runtimeInstanceRow, sessionRow, workspaceRow } from "@sealant/db/testing/rows";
@@ -164,6 +165,7 @@ export const harness = (daemon: Daemon, settings: { readonly exit?: RecordedExit
       }),
   });
   const layer = Layer.mergeAll(
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     Layer.succeed(
       WorkspaceRepo,
       fakeService<WorkspaceRepoService>({

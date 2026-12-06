@@ -20,6 +20,7 @@ import type { CreateRunInput, Run, RunRepoService } from "@sealant/db";
 import {
   RunRepo,
   RunRepoUnexpectedError,
+  WorkspaceCaptureDrainRepo,
   WorkspaceCredentialHomeRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -136,6 +137,7 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
   const homes = makeInMemoryCredentialHomes(() => [instance]);
   const serviceLayer = Layer.mergeAll(
     Layer.succeed(WorkspaceCredentialHomeRepo, homes.service),
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     // The tests' own stage channel stands in for the live one: no daemon is reached.
     Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
     Layer.succeed(

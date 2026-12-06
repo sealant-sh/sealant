@@ -12,6 +12,7 @@ import {
   ControlPlaneEventBus,
   ControlPlaneEventBusLayer,
   RunRepo,
+  WorkspaceCaptureDrainRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
   WorkspaceSessionRepo,
@@ -297,6 +298,7 @@ export const sessionOutputServices = (
   | SealantRuntime
   | ServiceAuth
   | TelemetryQuery
+  | WorkspaceCaptureDrainRepo
   | WorkspaceRepo
   | WorkspaceRuntimeInstanceRepo
   | WorkspaceRuntimeLaunchRepo
@@ -306,6 +308,8 @@ export const sessionOutputServices = (
 > =>
   Layer.mergeAll(
     testApiServices(serviceKey === undefined ? {} : { SEALANT_SERVICE_KEYS: serviceKey }),
+    // Its runtimes are never Boat VMs, so their capture ledger is never read.
+    Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     Layer.succeed(
       WorkspaceSessionRepo,
       fakeService({ getSessionById: () => Effect.succeed(served.session) }),

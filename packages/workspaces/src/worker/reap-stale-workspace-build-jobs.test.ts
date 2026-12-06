@@ -25,6 +25,12 @@ import {
   type WorkspaceRuntimeLaunchRepoService,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeRemainsRepoService,
+  CredentialPlacementRepo,
+  ResourceDomainRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceCredentialHomeRepo,
+  WorkspaceEgressRepo,
+  WorkspaceRepo,
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { buildJobRow } from "@sealant/db/testing/rows";
@@ -123,6 +129,14 @@ describe("the build job reaper", () => {
           ),
           Layer.succeed(GitHubInstallationRepo, fakeService({})),
           Layer.succeed(GitHubInstallationRepositoryCacheRepo, fakeService({})),
+          Layer.mergeAll(
+            Layer.succeed(WorkspaceRepo, fakeService({})),
+            Layer.succeed(WorkspaceEgressRepo, fakeService({})),
+            Layer.succeed(ResourceDomainRepo, fakeService({})),
+            Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
+            Layer.succeed(WorkspaceCredentialHomeRepo, fakeService({})),
+            Layer.succeed(CredentialPlacementRepo, fakeService({})),
+          ),
         );
 
         const sent = yield* TestClock.setTime(NOW)

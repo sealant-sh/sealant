@@ -316,6 +316,50 @@ describe("EgressProxyOrchestrator", () => {
     expect(docker.calls.some((call) => call[0] === "create")).toBe(false);
   });
 
+  it("frees the subnet of a network Docker refused to create", async () => {
+    const docker = fakeDocker();
+    const refusing: DockerCommandRunner = async (command, args) => {
+      if (args[0] === "network" && args[1] === "create") throw new Error("pool overlaps");
+      return docker.run(command, args);
+    };
+    const { orchestrator: proxies, subnets } = orchestrator({ ...docker, run: refusing });
+    await expect(runAdapterCall(proxies.prepareNetworks("sealant-run1"))).rejects.toThrow(
+      /Could not create the network 'sealant-run1-isolated' on 10\.210\.0\.0\/28: pool overlaps/,
+    );
+    expect([...subnets.held.keys()]).toEqual([]);
+  });
+
+  it("frees the subnet once the network is seen absent when its existence first could not be told", async () => {
+    const docker = fakeDocker();
+    let inspects = 0;
+    const flaky: DockerCommandRunner = async (command, args) => {
+      if (args[0] === "network" && args[1] === "inspect" && args.includes("{{.Id}}")) {
+        inspects += 1;
+        if (inspects === 1) throw new Error("Cannot connect to the Docker daemon");
+      }
+      return docker.run(command, args);
+    };
+    const { orchestrator: proxies, subnets } = orchestrator({ ...docker, run: flaky });
+    await expect(runAdapterCall(proxies.prepareNetworks("sealant-run1"))).rejects.toThrow(
+      /could not be told/,
+    );
+    expect([...subnets.held.keys()]).toEqual([]);
+  });
+
+  it("keeps the subnet when its network's existence still cannot be told", async () => {
+    const docker = fakeDocker();
+    const unreachable: DockerCommandRunner = async (command, args) => {
+      if (args[0] === "network" && args[1] === "inspect" && args.includes("{{.Id}}"))
+        throw new Error("Cannot connect to the Docker daemon");
+      return docker.run(command, args);
+    };
+    const { orchestrator: proxies, subnets } = orchestrator({ ...docker, run: unreachable });
+    await expect(runAdapterCall(proxies.prepareNetworks("sealant-run1"))).rejects.toThrow(
+      /could not be told/,
+    );
+    expect([...subnets.held.keys()]).toEqual(["sealant-run1-isolated"]);
+  });
+
   it("puts the workspace's network alone with its proxy, and the proxy's route out apart", async () => {
     const docker = fakeDocker();
     const { orchestrator: proxies } = orchestrator(docker);

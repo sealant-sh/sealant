@@ -74,13 +74,49 @@ export const releaseConsumer = (queue: string, offWork: () => Promise<void>): Ef
     ),
   );
 
+/** How long the stop of a pg-boss that failed to start may take; it has no handlers to wait for. */
+const FAILED_START_STOP_BOUND = "10 seconds";
+
+/** The part of pg-boss a start and its cleanup use, so a test can stand in for it. */
+export interface StartableBoss {
+  readonly start: () => Promise<unknown>;
+  readonly stop: (options: {
+    readonly graceful: boolean;
+    readonly close: boolean;
+  }) => Promise<void>;
+}
+
+/**
+ * Starts `boss`, and stops it again if the start fails. pg-boss opens its pool and starts timers
+ * one subsystem at a time, and a start that fails part-way leaves those running until `stop()`.
+ * Without the stop, every retried start would leak another pool. A stop that fails is logged; the
+ * caller still gets the start's own error.
+ */
+export const startOrStop = <B extends StartableBoss>(
+  boss: B,
+): Effect.Effect<B, JobQueueStartError> =>
+  Effect.tryPromise({
+    try: () => boss.start(),
+    catch: (cause) => new JobQueueStartError({ cause }),
+  }).pipe(
+    Effect.as(boss),
+    Effect.onError(() =>
+      Effect.tryPromise(() => boss.stop({ graceful: false, close: true })).pipe(
+        Effect.timeout(FAILED_START_STOP_BOUND),
+        Effect.catchCause((cause) =>
+          Effect.logError("A job queue that failed to start did not stop cleanly", cause),
+        ),
+      ),
+    ),
+  );
+
 /** A started pg-boss over `databaseUrl`, its errors and warnings logged through `report`. */
 const startBoss = (
   databaseUrl: string,
   report: (log: Effect.Effect<void>) => void,
 ): Effect.Effect<PgBoss, JobQueueStartError> =>
-  Effect.tryPromise({
-    try: async () => {
+  Effect.try({
+    try: () => {
       const boss = new PgBoss({
         connectionString: databaseUrl,
         schema: jobQueueSchemaName,
@@ -94,11 +130,10 @@ const startBoss = (
       });
       boss.on("error", (error) => report(Effect.logError("pg-boss error", error)));
       boss.on("warning", (warning) => report(Effect.logWarning("pg-boss warning", warning)));
-      await boss.start();
       return boss;
     },
     catch: (cause) => new JobQueueStartError({ cause }),
-  });
+  }).pipe(Effect.flatMap(startOrStop));
 
 /** What {@link makeWithBoss} builds: the queue, and the pg-boss it starts on first use. */
 export interface JobQueueWithBoss {

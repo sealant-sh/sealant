@@ -34,6 +34,7 @@ import {
   RETENTION_PAGES,
   accountKey,
   catalogKey,
+  catalogStoreUnavailable,
   catalogUnavailable,
   stackFailure,
   type AssemblyServices,
@@ -159,13 +160,15 @@ export const makeStack = (deps: StackDeps, provider: BoatAccountProvider): BoatS
         on((catalog) => catalog.acquire(request)).pipe(
           Effect.catchTag("BoatOwnersUnavailable", catalogUnavailable),
         ),
+      // A pin's callers retry a typed failure on their next pass; owners that cannot be built
+      // now (the account's key no longer opens) are that, not a defect that ends the pass.
       markConsumer: (consumer, publicationId, state) =>
         on((catalog) => catalog.markConsumer(consumer, publicationId, state)).pipe(
-          Effect.catchTag("BoatOwnersUnavailable", (error) => Effect.die(error)),
+          Effect.catchTag("BoatOwnersUnavailable", catalogStoreUnavailable("markConsumer")),
         ),
       release: (consumer, publicationId) =>
         on((catalog) => catalog.release(consumer, publicationId)).pipe(
-          Effect.catchTag("BoatOwnersUnavailable", (error) => Effect.die(error)),
+          Effect.catchTag("BoatOwnersUnavailable", catalogStoreUnavailable("release")),
         ),
       withdraw: (ownership) =>
         on((catalog) => catalog.withdraw(ownership)).pipe(
