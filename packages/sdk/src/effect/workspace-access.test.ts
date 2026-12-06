@@ -6,8 +6,8 @@
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
-import { applyWorkspaceDotfiles } from "./apply-dotfiles.js";
 import * as SealantApiClientLayer from "./api-client/layer.js";
+import { applyWorkspaceDotfiles } from "./apply-dotfiles.js";
 import { ActingOwner, RequestPriority } from "./context.js";
 import {
   json,
@@ -16,10 +16,7 @@ import {
   scriptedControlPlane,
   type Route,
 } from "./control-plane.fixture.js";
-import {
-  putWorkspaceCredentials,
-  releaseWorkspaceCredentials,
-} from "./workspace-credentials.js";
+import { putWorkspaceCredentials, releaseWorkspaceCredentials } from "./workspace-credentials.js";
 
 const home = (ownerUserId: string | undefined) => ({
   home: "/home/m4ria0000",
@@ -31,7 +28,9 @@ const home = (ownerUserId: string | undefined) => ({
 const ownerOf = (request: RecordedRequest): string | undefined => {
   const body = request.body;
   const fromBody =
-    typeof body === "object" && body !== null && "ownerUserId" in body ? body.ownerUserId : undefined;
+    typeof body === "object" && body !== null && "ownerUserId" in body
+      ? body.ownerUserId
+      : undefined;
   return request.query["ownerUserId"] ?? (typeof fromBody === "string" ? fromBody : undefined);
 };
 
@@ -94,9 +93,7 @@ describe("credential placement and dotfiles as Effects", () => {
           ),
         ],
         { concurrency: 1 },
-      ).pipe(
-        Effect.provide(SealantApiClientLayer.layer.pipe(Layer.provideMerge(plane.layer))),
-      );
+      ).pipe(Effect.provide(SealantApiClientLayer.layer.pipe(Layer.provideMerge(plane.layer))));
 
       expect(alice.accounts.claude?.connectedAccountId).toBe("cacc_usr_alice");
       expect(bob.accounts.claude?.connectedAccountId).toBe("cacc_usr_bob");

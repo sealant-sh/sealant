@@ -15,7 +15,6 @@ import { WebSocketConstructorLayer } from "./effect/websocket.js";
 import { resolveInternalConfig } from "./internal/config.js";
 import { toSealantError } from "./internal/map-error.js";
 
-
 /** Effect's default clock reads `process.hrtime` captured at import, which fake timers never move. */
 const monotonicTimeNanosUnsafe = () => BigInt(Math.round(performance.now() * 1_000_000));
 

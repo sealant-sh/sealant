@@ -40,11 +40,7 @@ import {
   type ProxyPolicyDocument,
   type ProxyRevokeRequest,
 } from "./proxy-admin-client.js";
-import {
-  adapterTry,
-  type RuntimeAdapterError,
-  runtimeAdapterError,
-} from "./runtime-call.js";
+import { adapterTry, type RuntimeAdapterError, runtimeAdapterError } from "./runtime-call.js";
 
 /**
  * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.241's

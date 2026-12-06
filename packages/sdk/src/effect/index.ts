@@ -120,10 +120,7 @@ export {
   putWorkspaceCredentials,
   releaseWorkspaceCredentials,
 } from "./workspace-credentials.js";
-export {
-  applyWorkspaceDotfiles,
-  waitWorkspaceDotfilesBootstrap,
-} from "./apply-dotfiles.js";
+export { applyWorkspaceDotfiles, waitWorkspaceDotfilesBootstrap } from "./apply-dotfiles.js";
 export type { WorkspaceDotfilesApplyResult } from "./apply-dotfiles.js";
 
 // The managed runtime the Promise facade runs on.

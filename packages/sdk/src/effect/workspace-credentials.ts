@@ -84,8 +84,8 @@ const placementsAnswers = new WeakMap<
  * Fails, before anything is sent, unless the control plane says it keeps live credential
  * placements. A control plane that could not be asked is taken as one that does not.
  */
-const requireCredentialPlacements: Effect.Effect<void, SealantError, SealantApiClient> =
-  Effect.gen(function* () {
+const requireCredentialPlacements: Effect.Effect<void, SealantError, SealantApiClient> = Effect.gen(
+  function* () {
     const client = yield* SealantApiClient;
     const kept = placementsAnswers.get(client);
     const supported =
@@ -111,7 +111,8 @@ const requireCredentialPlacements: Effect.Effect<void, SealantError, SealantApiC
         ),
       );
     }
-  });
+  },
+);
 
 /**
  * Writes a person's logins into a home of the workspace and records them. With `live`, the
@@ -126,10 +127,7 @@ export const putWorkspaceCredentials: (
   WorkspaceCredentialsPutResult,
   EndpointError<"workspaces", "putWorkspaceCredentials"> | SealantError,
   SealantApiClient | SealantConfig
-> = Effect.fnUntraced(function* (
-  workspaceId: string,
-  options: WorkspaceCredentialsPutOptions,
-) {
+> = Effect.fnUntraced(function* (workspaceId: string, options: WorkspaceCredentialsPutOptions) {
   if (options.live !== undefined) yield* requireCredentialPlacements;
   const choices = {
     claude: accountChoice(options.claude),
@@ -176,11 +174,7 @@ export const pruneWorkspaceCredentials: (
   WorkspaceCredentialHome | undefined,
   EndpointError<"workspaces", "pruneWorkspaceCredentials"> | SealantError,
   SealantApiClient | SealantConfig
-> = Effect.fnUntraced(function* (
-  workspaceId: string,
-  home: string,
-  live: readonly string[],
-) {
+> = Effect.fnUntraced(function* (workspaceId: string, home: string, live: readonly string[]) {
   yield* requireCredentialPlacements;
   const answered = yield* pruneWorkspaceCredentialsOp(workspaceId, {
     ownerUserId: yield* currentOwner,
@@ -198,10 +192,7 @@ export const releaseWorkspaceCredentials: (
   { readonly released: boolean },
   EndpointError<"workspaces", "releaseWorkspaceCredentials">,
   SealantApiClient | SealantConfig
-> = Effect.fnUntraced(function* (
-  workspaceId: string,
-  home: string,
-) {
+> = Effect.fnUntraced(function* (workspaceId: string, home: string) {
   const answered = yield* releaseWorkspaceCredentialsOp(workspaceId, {
     ownerUserId: yield* currentOwner,
     home,

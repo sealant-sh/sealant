@@ -417,9 +417,7 @@ interface CreateRecord {
  * workspace with no launch to replay forever. Answers the committed create's reply when another
  * create of the same key won.
  */
-const recordCreate = Effect.fn("sealant.workspace.record_create")(function* (
-  record: CreateRecord,
-) {
+const recordCreate = Effect.fn("sealant.workspace.record_create")(function* (record: CreateRecord) {
   const { body, idempotencyKey, resuming, ids, spec } = record;
   const env = yield* ApiEnv;
   const reservations = yield* WorkspaceCreateReservationRepo;
