@@ -41,7 +41,10 @@ describe("the API root", () => {
             const client = yield* HttpClient.HttpClient;
             const openapi = yield* client.get("/openapi.json");
             const docs = yield* client.get("/docs");
-            expect([openapi.status, docs.status]).toEqual([200, 200]);
+            const unauthedNodeConnect = yield* client.get("/v1/nodes/connect");
+            expect([openapi.status, docs.status, unauthedNodeConnect.status]).toEqual([
+              200, 200, 401,
+            ]);
           }).pipe(Effect.provideContext(context)),
         ),
       );

@@ -258,6 +258,23 @@ export { boatRuns, type BoatRunRow } from "./boat-runs.js";
 export { boatTunnels } from "./boat-tunnels.js";
 
 export {
+  computeNodePairings,
+  computeNodeRuntimeValues,
+  computeNodes,
+  computeNodeStatusValues,
+  computeNodeTokens,
+  type ComputeNode,
+  type ComputeNodeCapabilitiesRecord,
+  type ComputeNodePairing,
+  type ComputeNodeRuntime,
+  type ComputeNodeStatus,
+  type ComputeNodeToken,
+  type NewComputeNode,
+  type NewComputeNodePairing,
+  type NewComputeNodeToken,
+} from "./compute-nodes.js";
+
+export {
   type WorkspaceEgressPolicy,
   type WorkspaceEgressProxy,
   type WorkspaceEgressProxyNetwork,

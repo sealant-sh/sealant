@@ -17,12 +17,51 @@ export const accessTokenRevokedEventSchema = Schema.Struct({
 });
 export type AccessTokenRevokedEvent = typeof accessTokenRevokedEventSchema.Type;
 
+/**
+ * A paired compute node was revoked (migration `compute_nodes`): every API process holding an
+ * active WebSocket for that node closes it with 4001 at once. Internal to the control plane, so
+ * `GET /v1/events` never sends it.
+ */
+export const computeNodeRevokedEventSchema = Schema.Struct({
+  type: Schema.Literal("compute_node.revoked"),
+  nodeId: Schema.String.check(Schema.isNonEmpty()),
+  ownerUserId: PersonId,
+  /** ISO-8601: when the revocation was written. */
+  updatedAt: Schema.String,
+});
+export type ComputeNodeRevokedEvent = typeof computeNodeRevokedEventSchema.Type;
+
+/**
+ * A paired compute node connected on a control-plane replica with a new connection id: any other
+ * API process still holding an older socket for that node closes it with 1012 without marking the
+ * node offline. Internal to the control plane, so `GET /v1/events` never sends it.
+ */
+export const computeNodeConnectedEventSchema = Schema.Struct({
+  type: Schema.Literal("compute_node.connected"),
+  nodeId: Schema.String.check(Schema.isNonEmpty()),
+  ownerUserId: PersonId,
+  connectionId: Schema.String.check(Schema.isNonEmpty()),
+  /** ISO-8601: when the connection was recorded. */
+  updatedAt: Schema.String,
+});
+export type ComputeNodeConnectedEvent = typeof computeNodeConnectedEventSchema.Type;
+
 /** What the bus carries: the public control-plane events and the control plane's own. */
 export const controlPlaneBusEventSchema = Schema.Union([
   ...controlPlaneEventSchema.members,
   accessTokenRevokedEventSchema,
+  computeNodeRevokedEventSchema,
+  computeNodeConnectedEventSchema,
 ]);
 export type ControlPlaneBusEvent = typeof controlPlaneBusEventSchema.Type;
+
+/** Returns true for internal bus events that `GET /v1/events` must never forward to clients. */
+export const isInternalControlPlaneBusEvent = (
+  event: ControlPlaneBusEvent,
+): event is AccessTokenRevokedEvent | ComputeNodeRevokedEvent | ComputeNodeConnectedEvent =>
+  event.type === "access_token.revoked" ||
+  event.type === "compute_node.revoked" ||
+  event.type === "compute_node.connected";
 
 export interface Interface {
   /**

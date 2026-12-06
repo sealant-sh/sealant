@@ -151,11 +151,24 @@ describe("GET /v1/events", () => {
     expect(await b.next()).toEqual(subscribed);
 
     await api.publish(workspace("user_b", "ws_b"));
-    // The control plane's own event, a token's revocation, is never sent, even to its owner.
+    // The control plane's own events (token/node revocation, node replacement) are never sent, even to their owner.
     await api.publish({
       type: "access_token.revoked",
       tokenId: "tok_a",
       ownerUserId: "user_a",
+      updatedAt: at,
+    });
+    await api.publish({
+      type: "compute_node.revoked",
+      nodeId: "node_a",
+      ownerUserId: "user_a",
+      updatedAt: at,
+    });
+    await api.publish({
+      type: "compute_node.connected",
+      nodeId: "node_a",
+      ownerUserId: "user_a",
+      connectionId: "conn_a",
       updatedAt: at,
     });
     await api.publish(workspace("user_a", "ws_a"));

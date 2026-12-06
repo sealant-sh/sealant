@@ -1,0 +1,382 @@
+/**
+ * Real Postgres integration tests for `ComputeNodesRepo`: atomic single-use pairing exchange
+ * (including concurrent races), token hash lookup, capability/status transitions, owner scoping,
+ * owner-wide revocation invalidating pending pairings, and `ControlPlaneEventBus` NOTIFY triggers.
+ * Gated on `SEALANT_TEST_DATABASE_URL`.
+ */
+import { randomUUID } from "node:crypto";
+
+import * as PgClient from "@effect/sql-pg/PgClient";
+import { describe, expect, it } from "@effect/vitest";
+import { eq } from "drizzle-orm";
+import { Cause, Effect, Layer, Queue, Redacted, Stream } from "effect";
+
+import * as SealantDBLayer from "../../client/layer.js";
+import { SealantDB } from "../../client/service.js";
+import * as ControlPlaneEventBusLayer from "../../control-plane-events/layer.js";
+import {
+  ControlPlaneEventBus,
+  type ControlPlaneBusEvent,
+} from "../../control-plane-events/service.js";
+import { user } from "../../schema/auth.js";
+import { ownPgClient } from "../../testing/own-pg-client.js";
+import * as ComputeNodesRepoLayer from "./layer.js";
+import { ComputeNodesRepo } from "./service.js";
+
+const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
+
+const TestLayer = ComputeNodesRepoLayer.layer.pipe(
+  Layer.provideMerge(SealantDBLayer.layer),
+  Layer.provide(PgClient.layer({ url: Redacted.make(DATABASE_URL ?? "") })),
+);
+
+const seedOwner = Effect.gen(function* () {
+  const db = yield* SealantDB;
+  const id = randomUUID();
+  const owner = `user_${id}`;
+  yield* Effect.addFinalizer(() =>
+    Effect.orDie(db.delete(user).where(eq(user.id, owner))).pipe(Effect.ignore),
+  );
+  yield* db
+    .insert(user)
+    .values({ id: owner, name: "compute-nodes", email: `${owner}@example.test` });
+  return owner;
+});
+
+describe.skipIf(DATABASE_URL === undefined)("ComputeNodesRepo (Postgres)", () => {
+  it.live("enforces single-use pairing atomically under concurrent exchange races", () =>
+    Effect.gen(function* () {
+      const repo = yield* ComputeNodesRepo;
+      const owner = yield* seedOwner;
+      const now = new Date();
+      const codeHash = `hash_${randomUUID()}`;
+
+      yield* repo.createPairing({
+        id: `pair_${randomUUID()}`,
+        ownerUserId: owner,
+        organizationId: "org_1",
+        name: "workstation",
+        codeHash,
+        expiresAt: new Date(now.getTime() + 60_000),
+      });
+
+      const [first, second] = yield* Effect.all(
+        [
+          repo.consumePairingAndCreateNode({
+            codeHash,
+            nodeId: `node_${randomUUID()}`,
+            tokenId: `tok_${randomUUID()}`,
+            tokenHash: `th_${randomUUID()}`,
+            now,
+          }),
+          repo.consumePairingAndCreateNode({
+            codeHash,
+            nodeId: `node_${randomUUID()}`,
+            tokenId: `tok_${randomUUID()}`,
+            tokenHash: `th_${randomUUID()}`,
+            now,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      const outcomes = [first.outcome, second.outcome].toSorted();
+      expect(outcomes).toEqual(["already-used", "consumed"]);
+
+      const winner = first.outcome === "consumed" ? first : second;
+      if (winner.outcome !== "consumed") throw new Error("Expected one consumed pairing");
+
+      const active = yield* repo.getActiveTokenByHash({
+        tokenHash: winner.token.tokenHash,
+        now,
+      });
+      expect(active?.node.id).toBe(winner.node.id);
+      expect(active?.node.ownerUserId).toBe(owner);
+      expect(active?.node.status).toBe("offline");
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live("enforces owner scoping, connection-fenced offline, and fail-closed revocation", () =>
+    Effect.gen(function* () {
+      const repo = yield* ComputeNodesRepo;
+      const alice = yield* seedOwner;
+      const bob = yield* seedOwner;
+      const now = new Date();
+      const codeHash = `hash_${randomUUID()}`;
+      const tokenHash = `th_${randomUUID()}`;
+      const nodeId = `node_${randomUUID()}`;
+
+      yield* repo.createPairing({
+        id: `pair_${randomUUID()}`,
+        ownerUserId: alice,
+        name: "alice-pc",
+        codeHash,
+        expiresAt: new Date(now.getTime() + 60_000),
+      });
+
+      const consumed = yield* repo.consumePairingAndCreateNode({
+        codeHash,
+        nodeId,
+        tokenId: `tok_${randomUUID()}`,
+        tokenHash,
+        now,
+      });
+      expect(consumed.outcome).toBe("consumed");
+
+      // Bob cannot read or revoke Alice's node.
+      expect(yield* repo.getNodeForOwner({ nodeId, ownerUserId: bob })).toBeUndefined();
+      expect(yield* repo.revokeNodeForOwner({ nodeId, ownerUserId: bob, at: now })).toBeNull();
+
+      // Online + capabilities update works while active, recording connectionId.
+      const connId = `conn_${randomUUID()}`;
+      const online = yield* repo.markNodeOnline({
+        nodeId,
+        seenAt: now,
+        connectionId: connId,
+        capabilities: {
+          runtimes: ["docker", "host-vm"],
+          os: "linux",
+          arch: "x86_64",
+          cpuCount: 16,
+          memoryBytes: 64 * 1024 ** 3,
+          diskFreeBytes: 500 * 1024 ** 3,
+          cachedImageDigests: ["sha256:abc"],
+          nodeAgentVersion: "0.1.0",
+        },
+      });
+      expect(online?.status).toBe("online");
+      expect(online?.activeConnectionId).toBe(connId);
+      expect(online?.capabilitiesJson?.runtimes).toEqual(["docker", "host-vm"]);
+
+      // A stale connection id cannot mark the newer connection offline.
+      expect(
+        yield* repo.markNodeOffline({
+          nodeId,
+          at: now,
+          expectedConnectionId: "stale-connection-id",
+        }),
+      ).toBeNull();
+      expect((yield* repo.getNodeById(nodeId))?.status).toBe("online");
+
+      // Matching connection id transitions cleanly to offline.
+      const offline = yield* repo.markNodeOffline({
+        nodeId,
+        at: now,
+        expectedConnectionId: connId,
+      });
+      expect(offline?.status).toBe("offline");
+      expect(offline?.activeConnectionId).toBeNull();
+
+      // Revoking marks the node revoked, invalidates its token, and blocks re-online.
+      const revoked = yield* repo.revokeNodeForOwner({ nodeId, ownerUserId: alice, at: now });
+      expect(revoked?.status).toBe("revoked");
+      expect(revoked?.revokedAt).not.toBeNull();
+      expect(yield* repo.getActiveTokenByHash({ tokenHash, now })).toBeUndefined();
+      expect(yield* repo.markNodeOnline({ nodeId, seenAt: now, connectionId: "late" })).toBeNull();
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live("invalidates outstanding unconsumed pairings during owner-wide revocation", () =>
+    Effect.gen(function* () {
+      const repo = yield* ComputeNodesRepo;
+      const owner = yield* seedOwner;
+      const now = new Date();
+      const pendingHash = `hash_pending_${randomUUID()}`;
+      const activeHash = `hash_active_${randomUUID()}`;
+      const nodeId = `node_${randomUUID()}`;
+      const tokenHash = `th_${randomUUID()}`;
+
+      yield* repo.createPairing({
+        id: `pair_${randomUUID()}`,
+        ownerUserId: owner,
+        name: "existing-pc",
+        codeHash: activeHash,
+        expiresAt: new Date(now.getTime() + 60_000),
+      });
+      const consumed = yield* repo.consumePairingAndCreateNode({
+        codeHash: activeHash,
+        nodeId,
+        tokenId: `tok_${randomUUID()}`,
+        tokenHash,
+        now,
+      });
+      expect(consumed.outcome).toBe("consumed");
+
+      // Mint a second pairing code that has not been exchanged yet.
+      yield* repo.createPairing({
+        id: `pair_${randomUUID()}`,
+        ownerUserId: owner,
+        name: "pending-laptop",
+        codeHash: pendingHash,
+        expiresAt: new Date(now.getTime() + 60_000),
+      });
+
+      // Owner-wide revocation revokes existing nodes, tokens, AND unconsumed pairings atomically.
+      const revokedIds = yield* repo.revokeAllNodesForOwner({ ownerUserId: owner, at: now });
+      expect(revokedIds).toEqual([nodeId]);
+      expect(yield* repo.getActiveTokenByHash({ tokenHash, now })).toBeUndefined();
+
+      const lateExchange = yield* repo.consumePairingAndCreateNode({
+        codeHash: pendingHash,
+        nodeId: `node_${randomUUID()}`,
+        tokenId: `tok_${randomUUID()}`,
+        tokenHash: `th_${randomUUID()}`,
+        now,
+      });
+      expect(lateExchange.outcome).toBe("revoked");
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live(
+    "never leaves valid credentials when consumePairingAndCreateNode races revokeAllNodesForOwner",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* ComputeNodesRepo;
+        const owner = yield* seedOwner;
+        const now = new Date();
+
+        // Run multiple concurrent pairing-exchange vs owner-revocation races against real Postgres.
+        for (let attempt = 0; attempt < 8; attempt += 1) {
+          const codeHash = `hash_race_${attempt}_${randomUUID()}`;
+          const nodeId = `node_race_${attempt}_${randomUUID()}`;
+          const tokenHash = `th_race_${attempt}_${randomUUID()}`;
+
+          yield* repo.createPairing({
+            id: `pair_race_${attempt}_${randomUUID()}`,
+            ownerUserId: owner,
+            name: `race-pc-${attempt}`,
+            codeHash,
+            expiresAt: new Date(now.getTime() + 60_000),
+          });
+
+          const [exchanged] = yield* Effect.all(
+            [
+              repo.consumePairingAndCreateNode({
+                codeHash,
+                nodeId,
+                tokenId: `tok_race_${attempt}_${randomUUID()}`,
+                tokenHash,
+                now,
+              }),
+              repo.revokeAllNodesForOwner({ ownerUserId: owner, at: now }),
+            ],
+            { concurrency: "unbounded" },
+          );
+
+          // Regardless of commit ordering, NO active token may survive after both transactions commit.
+          expect(yield* repo.getActiveTokenByHash({ tokenHash, now })).toBeUndefined();
+          if (exchanged.outcome === "consumed") {
+            const node = yield* repo.getNodeById(nodeId);
+            expect(node?.status).toBe("revoked");
+            expect(node?.revokedAt).not.toBeNull();
+          } else {
+            expect(exchanged.outcome).toBe("revoked");
+          }
+        }
+      }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live("refuses expired pairing codes without creating a node", () =>
+    Effect.gen(function* () {
+      const repo = yield* ComputeNodesRepo;
+      const owner = yield* seedOwner;
+      const now = new Date();
+      const codeHash = `hash_${randomUUID()}`;
+
+      yield* repo.createPairing({
+        id: `pair_${randomUUID()}`,
+        ownerUserId: owner,
+        name: "expired-pc",
+        codeHash,
+        expiresAt: new Date(now.getTime() - 1_000),
+      });
+
+      const result = yield* repo.consumePairingAndCreateNode({
+        codeHash,
+        nodeId: `node_${randomUUID()}`,
+        tokenId: `tok_${randomUUID()}`,
+        tokenHash: `th_${randomUUID()}`,
+        now,
+      });
+      expect(result.outcome).toBe("expired");
+      expect(yield* repo.listNodesForOwner(owner)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live(
+    "emits compute_node.connected and compute_node.revoked over Postgres NOTIFY",
+    () => {
+      const { layer: PgLayer, awaitListening } = ownPgClient(DATABASE_URL ?? "");
+      const BusTestLayer = Layer.mergeAll(
+        ComputeNodesRepoLayer.layer.pipe(Layer.provideMerge(SealantDBLayer.layer)),
+        ControlPlaneEventBusLayer.layer,
+      ).pipe(Layer.provideMerge(PgLayer));
+
+      return Effect.gen(function* () {
+        const repo = yield* ComputeNodesRepo;
+        const bus = yield* ControlPlaneEventBus;
+        const owner = yield* seedOwner;
+        const now = new Date();
+        const nodeId = `node_${randomUUID()}`;
+        const codeHash = `hash_${randomUUID()}`;
+
+        const received = yield* Queue.unbounded<ControlPlaneBusEvent>();
+        yield* Stream.unwrap(bus.subscribe).pipe(
+          Stream.filter((event) => event.type === "resync" || event.ownerUserId === owner),
+          Stream.runForEach((event) => Queue.offer(received, event)),
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logError("compute-nodes test bus subscriber failed", cause),
+          ),
+          Effect.forkScoped,
+        );
+        const next = Queue.take(received).pipe(Effect.timeout("10 seconds"));
+        const nextChange = Effect.gen(function* () {
+          for (;;) {
+            const event = yield* next;
+            if (event.type !== "resync") return event;
+          }
+        });
+
+        expect(yield* next).toEqual({ type: "resync", reason: "subscribed" });
+        yield* awaitListening;
+
+        yield* repo.createPairing({
+          id: `pair_${randomUUID()}`,
+          ownerUserId: owner,
+          name: "notified-pc",
+          codeHash,
+          expiresAt: new Date(now.getTime() + 60_000),
+        });
+        const consumed = yield* repo.consumePairingAndCreateNode({
+          codeHash,
+          nodeId,
+          tokenId: `tok_${randomUUID()}`,
+          tokenHash: `th_${randomUUID()}`,
+          now,
+        });
+        expect(consumed.outcome).toBe("consumed");
+
+        const connId = `conn_${randomUUID()}`;
+        yield* repo.markNodeOnline({ nodeId, seenAt: now, connectionId: connId });
+        expect(yield* nextChange).toEqual({
+          type: "compute_node.connected",
+          nodeId,
+          ownerUserId: owner,
+          connectionId: connId,
+          updatedAt: expect.any(String),
+        });
+
+        yield* repo.revokeNodeForOwner({ nodeId, ownerUserId: owner, at: now });
+        expect(yield* nextChange).toEqual({
+          type: "compute_node.revoked",
+          nodeId,
+          ownerUserId: owner,
+          updatedAt: expect.any(String),
+        });
+      }).pipe(Effect.scoped, Effect.provide(BusTestLayer));
+    },
+    30_000,
+  );
+});

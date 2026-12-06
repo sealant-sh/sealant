@@ -18,7 +18,7 @@ import { timingSafeEqual } from "node:crypto";
  * Matching is constant-time per key; keys never appear in logs or responses.
  */
 import { BudgetExceededError, PersonId } from "@sealant/api-contracts";
-import { Context, Effect, Schema } from "effect";
+import { Context, Effect, Option, Schema } from "effect";
 import {
   HttpMiddleware,
   HttpServerRequest,
@@ -177,6 +177,20 @@ const isPublicPath = (pathname: string): boolean =>
 const isSignedWebhook = (method: string, pathname: string): boolean =>
   method === "POST" && pathname === "/v1/github/webhooks";
 
+/**
+ * Single-use pairing code exchange (`mend node pair`, ADR 0030). Carries no service key; the
+ * handler atomically validates and consumes the 5-minute pairing code (and answers 401 otherwise).
+ */
+const isNodePairingExchange = (method: string, pathname: string): boolean =>
+  method === "POST" && pathname === "/v1/nodes/pairings/exchange";
+
+/**
+ * Paired compute node outbound WSS (`mend node up`, ADR 0030). Authenticated strictly via an
+ * `Authorization: Bearer` node token validated by `NodePairingService.authenticateNodeToken`.
+ */
+const isNodeConnectRoute = (method: string, pathname: string): boolean =>
+  method === "GET" && pathname === "/v1/nodes/connect";
+
 /** The session surface: a scoped user access token is a complete credential here. */
 const isSessionSurface = (pathname: string): boolean =>
   pathname.startsWith("/v1/sessions") || /^\/v1\/workspaces\/[^/]+\/forward$/.test(pathname);
@@ -278,6 +292,9 @@ const secretMatches = (provided: string, expected: string): boolean => {
  * carries SOME bearer (the session handlers then validate it as a user access token — and reject
  * it if it is neither a user token nor a service key). Everything else is 401.
  */
+/** Default per-source-IP budget for unauthenticated `POST /v1/nodes/pairings/exchange`. */
+const DEFAULT_NODE_PAIRING_EXCHANGE_RPM = 30;
+
 /** The per-credential request budget (CORE-04); omitted, no request is counted. */
 export interface PrincipalRateLimit {
   readonly window: RateWindow;
@@ -286,6 +303,7 @@ export interface PrincipalRateLimit {
   readonly ownerRequestsPerMinute?: number;
   readonly unownedRequestsPerMinute?: number;
   readonly interactiveReservePercent?: number;
+  readonly nodePairingExchangeRequestsPerMinute?: number;
 }
 
 const budgetError = (
@@ -308,6 +326,8 @@ export const servicePrincipalMiddleware = (
 ) => {
   // One bounded scoped map per configured key keeps overflow from coupling different keys.
   const scopedWindows = new Map<number, { owners: RateWindow; unowned: RateWindow }>();
+  // Dedicated bounded sliding window for unauthenticated pairing code exchange (SLNT-1582).
+  const pairingExchangeWindow = makeRateWindow();
   return HttpMiddleware.make((app) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;
@@ -406,6 +426,25 @@ export const servicePrincipalMiddleware = (
           }),
         );
       }
+      // Unauthenticated pairing code exchange (`POST /v1/nodes/pairings/exchange`) is always
+      // rate-limited per source IP with its own independent default, even in open-dev mode or when
+      // general credential rate limiting is disabled (`requestsPerMinute: 0`).
+      if (isNodePairingExchange(request.method, pathname)) {
+        const exchangeLimit =
+          rateLimit?.nodePairingExchangeRequestsPerMinute ?? DEFAULT_NODE_PAIRING_EXCHANGE_RPM;
+        const remote = Option.getOrElse(request.remoteAddress, () => "unknown");
+        const decision = rateDecision(
+          pairingExchangeWindow,
+          "principalRequestsPerMinute",
+          `node-pairing-exchange:${remote}`,
+          exchangeLimit,
+          (rateLimit?.now ?? Date.now)(),
+        );
+        if (!decision.allowed) {
+          return requestBudgetResponse(budgetError(decision, "principal"));
+        }
+        return yield* app.pipe(Effect.provideService(RequestOwnerAdmission, admitEveryOwner));
+      }
       if (!principals.enabled) return yield* as({ kind: "open" }, "open");
       // CORS preflight carries no credential by design; the cors middleware answers it. Public
       // paths and signed webhooks belong to no owner, so no owner budget is counted for them.
@@ -441,7 +480,10 @@ export const servicePrincipalMiddleware = (
           pathname === "/v1/ssh-keys/resolve-principal" ? "gateway:keys" : "gateway",
         );
       }
-      if (secret !== undefined && isSessionSurface(pathname)) {
+      if (
+        secret !== undefined &&
+        (isSessionSurface(pathname) || isNodeConnectRoute(request.method, pathname))
+      ) {
         return yield* as({ kind: "bearer" }, bearerSubject(secret));
       }
       const response: HttpServerResponseType.HttpServerResponse = HttpServerResponse.jsonUnsafe(
