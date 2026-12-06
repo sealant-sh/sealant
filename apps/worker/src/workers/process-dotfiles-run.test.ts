@@ -22,7 +22,7 @@ import {
   type SealantSession,
   type SealantTarget,
 } from "@sealant/workspaces";
-import { Duration, Effect, Layer, Stream } from "effect";
+import { Duration, Effect, Exit, Fiber, Layer, Stream } from "effect";
 
 import { produceDotfilesRun } from "./process-run-exec-job.js";
 
@@ -222,6 +222,30 @@ describe("produceDotfilesRun", () => {
               "The dotfiles were not applied as m4lice000: dotfiles.apply as m4lice000: git clone of dotfiles exited with 128",
           },
         ]);
+      }),
+  );
+
+  it.effect("removes the staged archives and closes the epoch when the apply dies", () =>
+    Effect.gen(function* () {
+      const w = world({ apply: () => Effect.die(new Error("daemon client bug")) });
+      const exit = yield* Effect.exit(w.run());
+      expect(Exit.hasDies(exit)).toBe(true);
+      expect(w.cleanups).toEqual([`rm -rf -- '${dotfilesStagePath(RUN)}'`]);
+      expect(w.epochs).toEqual(["open", "close:transport-close"]);
+      expect(w.outcomes).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "removes the staged archives and closes the epoch when a shutdown interrupts the apply",
+    () =>
+      Effect.gen(function* () {
+        const w = world({ apply: () => Effect.never });
+        const fiber = yield* Effect.forkChild(w.run());
+        while (w.applied.length === 0) yield* Effect.yieldNow;
+        yield* Fiber.interrupt(fiber);
+        expect(w.cleanups).toEqual([`rm -rf -- '${dotfilesStagePath(RUN)}'`]);
+        expect(w.epochs).toEqual(["open", "close:transport-close"]);
       }),
   );
 

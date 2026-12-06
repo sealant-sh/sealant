@@ -4,7 +4,7 @@
  * stop, and readable failures. No cluster, no network.
  */
 import type { V1Pod, V1PodStatus } from "@kubernetes/client-node";
-import { Schema } from "effect";
+import { Effect, Fiber, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
 import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
@@ -37,21 +37,25 @@ const controlChannel = () =>
     writeCredentialFiles: vi.fn(async (): Promise<void> => {}),
   }) satisfies PromiseControlChannel;
 
-const adapterFor = (
+const effectAdapterFor = (
   cluster: FakeCluster,
   channel: PromiseControlChannel,
   overrides: Partial<KubernetesRuntimeConfig> = {},
 ) =>
-  promisedAdapter(
-    new KubernetesRuntimeAdapter({
-      id: "k8s",
-      config: { ...config, ...overrides },
-      api: cluster,
-      clientTls,
-      controlChannel: effectControlChannel(channel),
-      pollIntervalMs: 1,
-    }),
-  );
+  new KubernetesRuntimeAdapter({
+    id: "k8s",
+    config: { ...config, ...overrides },
+    api: cluster,
+    clientTls,
+    controlChannel: effectControlChannel(channel),
+    pollIntervalMs: 1,
+  });
+
+const adapterFor = (
+  cluster: FakeCluster,
+  channel: PromiseControlChannel,
+  overrides: Partial<KubernetesRuntimeConfig> = {},
+) => promisedAdapter(effectAdapterFor(cluster, channel, overrides));
 
 const launchInput: RuntimeAdapterLaunchInput = {
   ...cases.mendMount,
@@ -381,6 +385,22 @@ describe("KubernetesRuntimeAdapter", () => {
       /write exploded/,
     );
     expect(cluster.pods.size).toBe(0);
+  });
+
+  it("deletes a git Pod whose launch is interrupted while it waits for the daemon", async () => {
+    const cluster = fakeCluster();
+    const channel = controlChannel();
+    channel.health.mockImplementation(() => new Promise<void>(() => {}));
+    const launch = Effect.runFork(
+      effectAdapterFor(cluster, channel, { readinessTimeoutMs: 60_000 }).launch(launchInput),
+    );
+    await expect
+      .poll(() => channel.health.mock.calls.length, { timeout: 5_000, interval: 10 })
+      .toBeGreaterThan(0);
+    expect(cluster.pods.size).toBe(1);
+    await Effect.runPromise(Fiber.interrupt(launch));
+    expect(cluster.pods.size).toBe(0);
+    expect(cluster.services.size).toBe(0);
   });
 
   it("fails readably when the Pod dies before readiness and cleans up", async () => {

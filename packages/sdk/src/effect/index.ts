@@ -29,7 +29,9 @@
  * Below the services: `SealantApiClient`, the client derived from `@sealant/api-contracts`, and
  * one operation effect per contract endpoint (`createWorkspaceOp`, …), in wire types. A person's
  * logins and dotfiles in a workspace have effects in the facade's public types too
- * (`putWorkspaceCredentials`, `applyWorkspaceDotfiles`, …).
+ * (`putWorkspaceCredentials`, `applyWorkspaceDotfiles`, …), as do creating and stopping a
+ * workspace (`createWorkspace`, `stopWorkspace`) and reading a run's record
+ * (`runRecordCommands`, `runRecordTranscript`, `runRecordLoss`).
  */
 
 // Configuration and per-fiber context.
@@ -122,6 +124,13 @@ export {
 } from "./workspace-credentials.js";
 export { applyWorkspaceDotfiles, waitWorkspaceDotfilesBootstrap } from "./apply-dotfiles.js";
 export type { WorkspaceDotfilesApplyResult } from "./apply-dotfiles.js";
+
+// A workspace created from the facade's `CreateOptions` (without waiting: `Workspaces.waitReady`
+// does) and stopped with its `StopOptions`, and a run's record read whole: its commands, their
+// transcript and what was lost. Each acts for `ActingOwner` with the caller's `RequestPriority`.
+export { createWorkspace, stopWorkspace } from "./workspace-lifecycle.js";
+export type { CreateWorkspaceOptions } from "./workspace-lifecycle.js";
+export { runRecordCommands, runRecordLoss, runRecordTranscript } from "./run-record.js";
 
 // The managed runtime the Promise facade runs on.
 export { makeSdkRuntime, sdkLayer } from "./runtime.js";

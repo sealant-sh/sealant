@@ -88,7 +88,12 @@ from its new home. No ledger transaction, runtime call, guard or order changed; 
 Read again at `ffa00af1` (SLNT-1567, 2026-12-06): the exit reconciler's watch now yields each
 adapter's scoped `watchExits` instead of opening a callback watch under `acquireRelease`; the watch
 still lives as long as the reconciler's scope and each exit still forks the same check. No ledger
-transaction, runtime call, guard or order changed; no model change. `sync` moves to `ffa00af1`.
+transaction, runtime call, guard or order changed; no model change. `sync` moves to `ffa00af1`. Read
+again at `346032c0` (SLNT-1578, 2026-12-06): the exit reconciler's pushed-exit watch forks its
+checks on a fiber set whose runtime holds the sweep's services only, not the watching fiber's scope,
+span or log annotations (`servicesOf`); each exit still forks the same check on the same scope. No
+ledger transaction, runtime call, guard or order changed; no model change. `sync` moves to
+`346032c0`.
 
 ## The promise
 

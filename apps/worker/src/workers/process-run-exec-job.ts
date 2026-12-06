@@ -60,6 +60,12 @@ export class RunExecJobError extends Schema.TaggedError<RunExecJobError>()("RunE
 const DOTFILES_APPLY_TIMEOUT = Duration.minutes(10);
 /** How long a bootstrap (`./install.sh`) may run before it is stopped and its run fails. */
 const DOTFILES_BOOTSTRAP_TIMEOUT = Duration.minutes(30);
+/**
+ * How long removing the staged archives, or closing the run's epoch, may take once the run is
+ * ending. Both can run while the job is being interrupted (a shutdown), which must not hang on a
+ * workspace or database that does not answer.
+ */
+const DOTFILES_CLEANUP_TIMEOUT = Duration.minutes(1);
 
 export interface ProcessRunExecJobOptions {
   readonly runId: string;
@@ -198,6 +204,21 @@ export const produceDotfilesRun = (
         Effect.retry(DAEMON_CONNECT_RETRY),
       );
       yield* sink.openEpoch({ runId, runtimeId, schemaVersion: 0 });
+      // Closed once: by the path that settles the run, by the bootstrap's recording, or, when the
+      // run ends any other way (a defect, a shutdown interrupting it), by this scope's finalizer.
+      let epochClosed = false;
+      const close = (closeReason: "stream-end" | "transport-close", suspicious: boolean) =>
+        Effect.suspend(() => {
+          if (epochClosed) return Effect.void;
+          epochClosed = true;
+          return Effect.interruptible(
+            sink.closeEpoch({ runId, runtimeId, closeReason, suspicious }),
+          ).pipe(
+            Effect.timeout(DOTFILES_CLEANUP_TIMEOUT),
+            Effect.ignore({ log: "Warn", message: "The run's telemetry epoch did not close" }),
+          );
+        });
+      yield* Effect.addFinalizer(() => close("transport-close", true));
 
       // Only the directory the API staged for this run is ever removed.
       const staged =
@@ -209,24 +230,24 @@ export const produceDotfilesRun = (
           ...(dotfiles.archiveDir === undefined ? {} : { archiveDir: dotfiles.archiveDir }),
           executionId: runId,
         })
-        .pipe(Effect.timeout(options.applyTimeout ?? DOTFILES_APPLY_TIMEOUT), Effect.result);
-      if (staged) {
-        yield* stageChannel
-          .run(target, buildDotfilesCleanupScript(runId))
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning(
-                `Run ${runId}: the staged dotfiles were not removed.`,
-                Cause.fail(error),
-              ),
-            ),
-          );
-      }
-
-      const close = (closeReason: "stream-end" | "transport-close", suspicious: boolean) =>
-        sink
-          .closeEpoch({ runId, runtimeId, closeReason, suspicious })
-          .pipe(Effect.ignore({ log: "Warn", message: "The run's telemetry epoch did not close" }));
+        .pipe(
+          Effect.timeout(options.applyTimeout ?? DOTFILES_APPLY_TIMEOUT),
+          Effect.result,
+          // However the apply ends (answered, refused, a defect, or interrupted by a shutdown),
+          // the staged archives do not stay on the workspace.
+          Effect.ensuring(
+            staged
+              ? Effect.interruptible(
+                  stageChannel.run(target, buildDotfilesCleanupScript(runId)),
+                ).pipe(
+                  Effect.timeout(DOTFILES_CLEANUP_TIMEOUT),
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning(`Run ${runId}: the staged dotfiles were not removed.`, cause),
+                  ),
+                )
+              : Effect.void,
+          ),
+        );
 
       if (Result.isFailure(applied)) {
         yield* close("stream-end", false);
@@ -257,6 +278,8 @@ export const produceDotfilesRun = (
       }
 
       // Only this run's own events: the bootstrap's (the daemon stamps the execution on them).
+      // The recording closes the epoch however it ends.
+      epochClosed = true;
       const { exitCode, drained } = yield* recordProcess({
         session,
         runId,

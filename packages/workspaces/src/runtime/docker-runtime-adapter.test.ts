@@ -932,7 +932,7 @@ describe("DockerRuntimeAdapter", () => {
     ]);
   });
 
-  it("stops waiting for readiness as soon as the fiber that launched is interrupted", async () => {
+  it("stops waiting for readiness as soon as the fiber that launched is interrupted, and removes its container", async () => {
     const probing = Deferred.makeUnsafe<void>();
     const commandRunner = vi.fn<
       (command: string, args: Array<string>) => Promise<{ stdout: string; stderr: string }>
@@ -968,6 +968,12 @@ describe("DockerRuntimeAdapter", () => {
     const probes = commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec").length;
     // The launch's readiness poll is every 250 ms: the wait ended within a probe or two.
     expect(probes).toBeLessThanOrEqual(2);
+    // An interrupted launch removes the container it ran, as a failed one does.
+    expect(
+      commandRunner.mock.calls.some(
+        (call) => call[1]?.[0] === "rm" && call[1].includes("container-id-slow"),
+      ),
+    ).toBe(true);
   });
 
   it("kills the docker command a stop is running once the fiber that asked for it is interrupted", async () => {

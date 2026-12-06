@@ -29,7 +29,7 @@ import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { StreamKind } from "@sealant/runtime-client";
-import { Effect, Result, Schedule, type Scope } from "effect";
+import { Cause, Effect, Result, Schedule, type Scope } from "effect";
 
 import {
   SealantRuntime,
@@ -41,6 +41,7 @@ import { buildCredentialFileWriteScript } from "../credential-files.js";
 import { runHomeScriptInSession } from "../home-credentials.js";
 import { buildDotfilesArchiveManifest, hasDotfilesArchives } from "../launch-material.js";
 import {
+  abandonLaunch,
   completeReadyLaunch,
   failLaunch,
   launchHoldsCaptures,
@@ -682,20 +683,6 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
         reference: names.pod,
         endpoint,
       };
-      // A capture Pod that ended (a Failed Pod's emptyDir holds its staging) is never replaced.
-      yield* adapterTry(() =>
-        this.#ensurePod(pod, runId, { keepEnded: launchHoldsCaptures(parsed.blueprint) }),
-      ).pipe(
-        Effect.catch((error) =>
-          failLaunch({
-            blueprint: parsed.blueprint,
-            identity: error.cause instanceof KubernetesEndedPodFound ? identity : undefined,
-            runtime: "exited",
-            error,
-          }),
-        ),
-      );
-
       const target: SealantTarget = {
         kind: "websocket",
         url: endpoint,
@@ -706,48 +693,78 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
       };
       const removeAll = adapterTry(() => this.#deleteAll(names));
 
-      // The Pod exists: from here a capture Pod runs writers whether or not this worker's probe
-      // gets through (a control-network partition, a TLS fault). A capture-sourced launch that
-      // fails from now on keeps the Pod (`launch-retention.ts`); anything else is deleted.
-      yield* Effect.gen({ self: this }, function* () {
-        yield* reportStartedLaunch(hooks, identity);
-        yield* this.#awaitRunning(names.pod, runId);
-        yield* this.#awaitHealthy(target, names.pod);
-      }).pipe(
-        Effect.catch((error) =>
-          failLaunch({
-            blueprint: parsed.blueprint,
-            identity,
-            runtime: "running",
-            error,
-            cleanup: removeAll,
+      // From here the Pod may exist. A launch ended by a defect or an interruption (a shutdown, the
+      // job given up) gets the same preservation policy as a failed one, so it leaves no Pod behind
+      // that the policy would delete; the typed failures below have already been decided.
+      return yield* Effect.gen({ self: this }, function* () {
+        // A capture Pod that ended (a Failed Pod's emptyDir holds its staging) is never replaced.
+        yield* adapterTry(() =>
+          this.#ensurePod(pod, runId, { keepEnded: launchHoldsCaptures(parsed.blueprint) }),
+        ).pipe(
+          Effect.catch((error) =>
+            failLaunch({
+              blueprint: parsed.blueprint,
+              identity: error.cause instanceof KubernetesEndedPodFound ? identity : undefined,
+              runtime: "exited",
+              error,
+            }),
+          ),
+        );
+
+        // The Pod exists: from here a capture Pod runs writers whether or not this worker's probe
+        // gets through (a control-network partition, a TLS fault). A capture-sourced launch that
+        // fails from now on keeps the Pod (`launch-retention.ts`); anything else is deleted.
+        yield* Effect.gen({ self: this }, function* () {
+          yield* reportStartedLaunch(hooks, identity);
+          yield* this.#awaitRunning(names.pod, runId);
+          yield* this.#awaitHealthy(target, names.pod);
+        }).pipe(
+          Effect.catch((error) =>
+            failLaunch({
+              blueprint: parsed.blueprint,
+              identity,
+              runtime: "running",
+              error,
+              cleanup: removeAll,
+            }),
+          ),
+        );
+
+        return yield* completeReadyLaunch({
+          blueprint: parsed.blueprint,
+          identity,
+          hooks,
+          steps: Effect.gen({ self: this }, function* () {
+            if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
+              yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
+            }
+            // The daemon consumed env.json and the dotfiles at boot; nothing may still need the
+            // Secret.
+            if (launchSecret !== undefined) {
+              yield* adapterTry(() => this.#api.deleteSecret(names.launchSecret));
+            }
+            return {
+              adapter: this.id,
+              resourceId: names.pod,
+              reference: names.pod,
+              status: "ready" as const,
+              endpoint,
+            };
           }),
+          cleanup: removeAll,
+        });
+      }).pipe(
+        Effect.onError((cause) =>
+          Cause.hasFails(cause)
+            ? Effect.void
+            : abandonLaunch({
+                blueprint: parsed.blueprint,
+                identity,
+                runtime: "running",
+                cleanup: removeAll,
+              }),
         ),
       );
-
-      return yield* completeReadyLaunch({
-        blueprint: parsed.blueprint,
-        identity,
-        hooks,
-        steps: Effect.gen({ self: this }, function* () {
-          if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
-            yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
-          }
-          // The daemon consumed env.json and the dotfiles at boot; nothing may still need the
-          // Secret.
-          if (launchSecret !== undefined) {
-            yield* adapterTry(() => this.#api.deleteSecret(names.launchSecret));
-          }
-          return {
-            adapter: this.id,
-            resourceId: names.pod,
-            reference: names.pod,
-            status: "ready" as const,
-            endpoint,
-          };
-        }),
-        cleanup: removeAll,
-      });
     });
   };
 
