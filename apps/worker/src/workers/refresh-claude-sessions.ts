@@ -37,7 +37,7 @@ import {
 import { Cause, Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
-import { fromPromise } from "./sweep.js";
+import { fromPromise, SweepPassError } from "./sweep.js";
 
 /** How often the sweeper scans for stale session credentials. */
 export const CLAUDE_SESSION_REFRESH_INTERVAL_MS = 15 * 60 * 1_000;
@@ -200,9 +200,12 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
     // newest-wins -> push the copy -> remove the dir.
     refresh: (claimed, credentialsJson) =>
       Effect.acquireUseRelease(
-        Effect.sync(() =>
-          provisionClaudeConfigDir({ credentialsJson: dueForRefresh(credentialsJson, now) }),
-        ),
+        // A config dir that cannot be made (no writable tmp dir) is a failed refresh, not a crash.
+        Effect.try({
+          try: () =>
+            provisionClaudeConfigDir({ credentialsJson: dueForRefresh(credentialsJson, now) }),
+          catch: (cause) => new SweepPassError({ sweep: "claude_provision", cause }),
+        }),
         (provisioned) =>
           Effect.gen(function* () {
             const pingError = yield* fromPromise("claude_refresh_ping", () =>

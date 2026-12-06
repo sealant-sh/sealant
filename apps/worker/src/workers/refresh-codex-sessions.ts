@@ -38,7 +38,7 @@ import {
 import { Cause, Clock, Effect, Predicate } from "effect";
 
 import { pushRefreshedCopy, refreshUnderClaim, type KeepFreshOutcome } from "./keep-fresh.js";
-import { fromPromise } from "./sweep.js";
+import { fromPromise, SweepPassError } from "./sweep.js";
 
 /** How often the sweeper scans. A Codex access token lives about ten days. */
 export const CODEX_SESSION_REFRESH_INTERVAL_MS = 60 * 60 * 1_000;
@@ -237,7 +237,11 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
     look: (row) => lookAtCodexLogin(row, credentialCipher, now, describe),
     refresh: (claimed, authJson) =>
       Effect.acquireUseRelease(
-        Effect.sync(() => provisionCodexHome({ authJson })),
+        // A home that cannot be made (no writable tmp dir) is a failed refresh, not a crash.
+        Effect.try({
+          try: () => provisionCodexHome({ authJson }),
+          catch: (cause) => new SweepPassError({ sweep: "codex_provision", cause }),
+        }),
         (provisioned) =>
           Effect.gen(function* () {
             const result = yield* fromPromise("codex_refresh", (signal) =>

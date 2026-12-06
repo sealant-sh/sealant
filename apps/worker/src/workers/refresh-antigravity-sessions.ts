@@ -37,7 +37,7 @@ import {
   type KeepFreshOutcome,
   type KeepFreshPush,
 } from "./keep-fresh.js";
-import { fromPromise } from "./sweep.js";
+import { fromPromise, SweepPassError } from "./sweep.js";
 
 /** How often the sweeper scans. Google access tokens live 60 minutes. */
 export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1_000;
@@ -185,9 +185,12 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
     look: (row) => lookAtAntigravityLogin(row, credentialCipher, now, describe),
     refresh: (claimed, tokenJson) =>
       Effect.acquireUseRelease(
-        Effect.sync(() =>
-          provisionAntigravityHome({ tokenJson: antigravityDueForRefresh(tokenJson, now) }),
-        ),
+        // A home that cannot be made (no writable tmp dir) is a failed refresh, not a crash.
+        Effect.try({
+          try: () =>
+            provisionAntigravityHome({ tokenJson: antigravityDueForRefresh(tokenJson, now) }),
+          catch: (cause) => new SweepPassError({ sweep: "antigravity_provision", cause }),
+        }),
         (provisioned) =>
           Effect.gen(function* () {
             const runRefresh = input.runRefresh ?? antigravityRefreshRunner(input.cliPath);
