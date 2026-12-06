@@ -376,15 +376,29 @@ const RENAMED_SPANS: Readonly<Record<string, string>> = {
 };
 
 /**
- * Spans Drizzle makes that record nothing a reader needs. Under a parent each stands in for it, so
- * what runs inside hangs off that parent. Without one, `drizzle.operation` is exported as
- * `sealant.db.query`, and the others (the client made at startup) start no trace.
+ * Spans libraries make that record nothing a reader needs. Under a parent each stands in for it, so
+ * what runs inside hangs off that parent (and keeps its traceparent). Without one,
+ * `drizzle.operation` is exported as `sealant.db.query`, and the others start no trace.
  */
 const PASS_THROUGH_SPANS: ReadonlySet<string> = new Set([
   "drizzle.operation",
   "PgDrizzle.make",
   "EffectLogger.logQuery",
 ]);
+
+/**
+ * Prefixes of wrapper spans whose callers already open a `sealant.daemon.<operation>` span:
+ * `@sealant/runtime-client` wraps every method in `Effect.fn("SealantRuntimeClient.<method>")` and
+ * `Effect.fn("SealantRuntimeEvents.<method>")`, which otherwise export as duplicate `function`
+ * spans between `sealant.daemon.*` and `sealantd.control.*`.
+ */
+const PASS_THROUGH_PREFIXES: ReadonlyArray<string> = [
+  "SealantRuntimeClient.",
+  "SealantRuntimeEvents.",
+];
+
+const isPassThroughSpan = (name: string): boolean =>
+  PASS_THROUGH_SPANS.has(name) || PASS_THROUGH_PREFIXES.some((prefix) => name.startsWith(prefix));
 
 /**
  * A span that stands in for `parent` and records nothing: a span started beneath it is a child of
@@ -446,16 +460,15 @@ export const sentryShapedTracer = (
     ...tracer,
     span: (spanOptions) => {
       const parent = spanOptions.root ? Option.none() : spanOptions.parent;
-      if (PASS_THROUGH_SPANS.has(spanOptions.name) && Option.isSome(parent)) {
+      const passThroughSpan = isPassThroughSpan(spanOptions.name);
+      if (passThroughSpan && Option.isSome(parent)) {
         return passThrough(spanOptions.name, parent.value, spanOptions);
       }
       const renamed = RENAMED_SPANS[spanOptions.name];
       const span = tracer.span({
         ...spanOptions,
         name: renamed ?? spanOptions.name,
-        sampled:
-          spanOptions.sampled &&
-          (renamed !== undefined || !PASS_THROUGH_SPANS.has(spanOptions.name)),
+        sampled: spanOptions.sampled && (renamed !== undefined || !passThroughSpan),
       });
       const end = span.end.bind(span);
       span.end = (endTime, exit) => {
