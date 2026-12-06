@@ -137,10 +137,13 @@ const parseAllowedOrigins = (value: string): Set<string> => {
  * This layer is allocated once at process startup and shared across requests.
  * It is not recreated per request.
  */
-const pgClientLayer = PgClient.layerConfig({
+const pgClient = PgClient.layerConfig({
   url: Config.Redacted("DATABASE_URL"),
 });
-const databaseClientLayer = SealantDBLayer.layer.pipe(Layer.provide(pgClientLayer));
+const databaseClientLayer = SealantDBLayer.layer.pipe(Layer.provide(pgClient));
+
+/** The artifact store over the same Postgres client: one binding, for the telemetry read and write layers. */
+const artifactStore = ArtifactStoreLayer.layer.pipe(Layer.provide(databaseClientLayer));
 
 /**
  * pg-boss, in the same database: the API only publishes. It starts on the first publish and is
@@ -154,9 +157,7 @@ const jobQueueLayer = JobQueueLayer.layerConfig({
  * Control-plane events (`GET /v1/events`): one LISTEN for the whole process, holding one pooled
  * connection, shared by every stream. Built once with the server, never per request.
  */
-const controlPlaneEventBusLayer = ControlPlaneEventBusLayer.layer.pipe(
-  Layer.provide(pgClientLayer),
-);
+const controlPlaneEventBusLayer = ControlPlaneEventBusLayer.layer.pipe(Layer.provide(pgClient));
 
 /**
  * Repository layer (domain-level):
@@ -216,12 +217,7 @@ const sourceIntegrationLayer = GitHubSourceIntegrationLayer.layer.pipe(
  * are provided here over the same Postgres client so the layer is self-contained when merged in.
  */
 const telemetryQueryLayer = TelemetryQueryLayer.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      databaseClientLayer,
-      ArtifactStoreLayer.layer.pipe(Layer.provide(databaseClientLayer)),
-    ),
-  ),
+  Layer.provide(Layer.mergeAll(databaseClientLayer, artifactStore)),
 );
 
 /**
@@ -231,12 +227,7 @@ const telemetryQueryLayer = TelemetryQueryLayer.layer.pipe(
  * over the same Postgres client and artifact store as the read layer.
  */
 const telemetrySinkLayer = TelemetrySinkLayer.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      databaseClientLayer,
-      ArtifactStoreLayer.layer.pipe(Layer.provide(databaseClientLayer)),
-    ),
-  ),
+  Layer.provide(Layer.mergeAll(databaseClientLayer, artifactStore)),
 );
 
 /**

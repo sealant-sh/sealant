@@ -57,7 +57,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
     const dbLayer = Layer.succeed(SealantDB, db);
     const cipherLayer = CredentialCipherLayer.layerFromOptions({
       key: Buffer.alloc(32, 29).toString("base64"),
-    }).pipe(Layer.orDie);
+    });
     const assembly = Layer.mergeAll(
       ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,

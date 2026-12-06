@@ -48,7 +48,7 @@ const make: Effect.Effect<BoatControlMaterial["Service"], never, Dependencies> =
           instance.status === "ready" &&
           instance.stopReason === null &&
           instance.resourceId === target.sandboxId &&
-          (yield* boatTargetIsCurrent(target).pipe(Effect.provideService(BoatRunRepo, runs)));
+          (yield* boatTargetIsCurrent(runs, target));
         if (!ready) return yield* Effect.fail(refused());
       }).pipe(
         Effect.catch((error) =>

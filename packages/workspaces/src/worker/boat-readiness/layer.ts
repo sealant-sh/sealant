@@ -58,8 +58,7 @@ const make: Effect.Effect<
   const execution = yield* BoatGuestLaunch;
   const resources = yield* BoatResources;
   const runs = yield* BoatRunRepo;
-  const isCurrent = (target: BoatExecutionTarget) =>
-    boatTargetIsCurrent(target).pipe(Effect.provideService(BoatRunRepo, runs));
+  const isCurrent = (target: BoatExecutionTarget) => boatTargetIsCurrent(runs, target);
   const current = (target: BoatExecutionTarget) =>
     Effect.gen(function* () {
       if (!(yield* isCurrent(target)))

@@ -194,9 +194,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   const boot = async (host: ResourceRuntimeHostShape) => {
     const provides = Layer.mergeAll(
       publisher,
-      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }).pipe(
-        Layer.orDie,
-      ),
+      CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }),
       ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,
       ResourceLinkRepoLayer.layer,

@@ -21,13 +21,10 @@ import {
   type WorkspaceSessionRepo,
 } from "@sealant/db";
 import {
-  ExecutionRunResolverLayer,
   ArtifactStoreLayer,
-  TelemetrySinkLayer,
   TelemetryIngesterLayer,
   TelemetryQueryLayer,
 } from "@sealant/telemetry";
-import { SealantRuntimeLayer } from "@sealant/workspaces";
 import { type Config, Effect, Layer } from "effect";
 
 import {
@@ -37,16 +34,6 @@ import {
 import { sweep } from "./sweep.js";
 import * as TelemetryIngest from "./telemetry-ingest/layer.js";
 import { WorkspaceTargets } from "./workspaces/targets/service.js";
-
-const IngesterLayer = TelemetryIngesterLayer.layer.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      SealantRuntimeLayer.layer,
-      TelemetrySinkLayer.layer.pipe(Layer.provide(ArtifactStoreLayer.layer)),
-      ExecutionRunResolverLayer.layer,
-    ),
-  ),
-);
 
 /**
  * Interactive runs settled in the background (`settle-interactive-runs.ts`): a run whose session
@@ -81,7 +68,7 @@ export const layer: Layer.Layer<
   TelemetryIngest.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        IngesterLayer,
+        TelemetryIngesterLayer.layer,
         TelemetryIngest.layerRunTargets,
         TelemetryIngestLeasesLayer.layer,
         ControlPlaneEventBusLayer.layer,

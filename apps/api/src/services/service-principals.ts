@@ -130,6 +130,22 @@ export const CurrentPrincipal = Context.Reference<RequestPrincipal>(
   { defaultValue: () => ({ kind: "none" }) },
 );
 
+/**
+ * Whether the principal may act for any owner: a service key, or the open development mode. An
+ * allowlist, so `none` (no gate ran), the gateway, a bearer and any kind added later are refused.
+ */
+export const actsForAnyOwner = (principal: RequestPrincipal): boolean =>
+  principal.kind === "service" || principal.kind === "open";
+
+/**
+ * Fails with `refuse()` unless the current principal acts for any owner ({@link actsForAnyOwner}).
+ * Every route that needs a service key goes through this one guard, so none of them can fail open.
+ */
+export const requireServiceKeyOr = <E>(refuse: () => E): Effect.Effect<void, E> =>
+  Effect.gen(function* () {
+    if (!actsForAnyOwner(yield* CurrentPrincipal)) return yield* Effect.fail(refuse());
+  });
+
 /** The bearer secret a request presents: the `Authorization` header, or `?token=` for WebSockets. */
 export const bearerSecretOf = (input: {
   readonly authorization: string | undefined;

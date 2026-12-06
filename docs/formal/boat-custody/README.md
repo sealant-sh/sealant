@@ -134,7 +134,12 @@ the stop job and the Boat account routes in the covered files recover from typed
 (`Effect.catch` where `Effect.catchCause` was), so a defect or an interruption there now ends the
 job or request instead of choosing the same fallback; that is a crash at that step, which the models
 already allow at every step. The Boat key check names its failure as a typed error. No statement,
-call, guard, order or covered column changed; no model change.
+call, guard, order or covered column changed; no model change. Read again at `ffa00af1` (SLNT-1567,
+2026-12-06): `removal/layer.ts`'s discharge and `convergence/layer.ts`'s release of ended pins take
+only a typed failure as "not settled yet" (`Effect.result` where `Effect.exit` took any cause), so a
+defect or an interruption now ends the pass instead of waiting for the next one; that is a crash at
+that step, which the models already allow. No statement, Boat call, guard, order or covered column
+changed; no model change. `sync` moves to `ffa00af1`.
 
 ## The two promises
 

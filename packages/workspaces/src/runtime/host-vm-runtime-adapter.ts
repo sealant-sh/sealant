@@ -43,7 +43,7 @@ import { randomBytes } from "node:crypto";
 import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
-import { Effect, Result, Schema } from "effect";
+import { Effect, Result, Schema, type Scope } from "effect";
 
 import {
   hostVmBaseImageKey,
@@ -100,6 +100,7 @@ import {
   removalRefused,
   SEALANTD_EXIT_NOTHING_TO_SAVE,
   type RuntimeAdapter,
+  scopedExitWatch,
   type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
@@ -1617,7 +1618,11 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   }
 
   /** Runner exits as Docker announces them (`die` events of this adapter's containers). */
-  public watchExits(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
+  public watchExits(input: RuntimeAdapterExitWatchInput): Effect.Effect<void, never, Scope.Scope> {
+    return scopedExitWatch(() => this.#openExitWatch(input));
+  }
+
+  #openExitWatch(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
     const opener = this.#eventStreamOpener;
     if (opener === undefined) return { close: () => undefined };
     const prefix = `${this.#prefix}-`;

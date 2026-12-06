@@ -323,7 +323,7 @@ export class ExecInWorkspaceTimeout extends Schema.TaggedError<ExecInWorkspaceTi
  * under pressure: right for showing or checking a command's result, wrong for reading back a file
  * that must be byte-exact. Read those with {@link readWorkspaceFileUnredacted}.
  *
- * Requires `SealantRuntime` in context (provide e.g. `SealantRuntimeControlLive`). All failures
+ * Requires `SealantRuntime` in context (e.g. `SealantRuntimeLayer.layer`). All failures
  * land on the typed error channel.
  */
 export const execInWorkspace = (

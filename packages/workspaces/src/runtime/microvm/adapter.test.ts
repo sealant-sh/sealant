@@ -14,7 +14,12 @@ import { testControlChannel } from "../control-channel.fixture.js";
 import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
 import { cases as goldenCases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
-import { type PromisedAdapter, effectHooks, promisedAdapter } from "../runtime-adapter.fixture.js";
+import {
+  type PromisedAdapter,
+  effectHooks,
+  openExitWatch,
+  promisedAdapter,
+} from "../runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput, MicrovmLaunchInput } from "../runtime-adapter.js";
 import { isRemovalRefusal, type CredentialFileInjection } from "../runtime-adapter.js";
 import {
@@ -1472,11 +1477,13 @@ describe("MicrovmRuntimeAdapter.watchExits", () => {
       const adapter = build(api, fakeEndpoint([]), fakeControl());
       const exits: unknown[] = [];
       const errors: unknown[] = [];
-      const watch = adapter.watchExits({
-        resourceIds: ["microvm-1", "microvm-2", "microvm-3"],
-        onExit: (event) => exits.push(event),
-        onError: (error, resourceId) => errors.push([resourceId, error]),
-      });
+      const watch = openExitWatch(
+        adapter.watchExits({
+          resourceIds: ["microvm-1", "microvm-2", "microvm-3"],
+          onExit: (event) => exits.push(event),
+          onError: (error, resourceId) => errors.push([resourceId, error]),
+        }),
+      );
 
       await vi.advanceTimersByTimeAsync(1_000);
       // microvm-3 was never known: missing, reported once and dropped from the set.
@@ -1534,12 +1541,14 @@ describe("MicrovmRuntimeAdapter.watchExits", () => {
       );
       const exits: unknown[] = [];
       const errors: unknown[] = [];
-      adapter.watchExits({
-        resourceIds: ["microvm-1"],
-        onExit: (event) => exits.push(event),
-        onError: (error, resourceId) =>
-          errors.push([resourceId, error instanceof Error ? error.message : error]),
-      });
+      openExitWatch(
+        adapter.watchExits({
+          resourceIds: ["microvm-1"],
+          onExit: (event) => exits.push(event),
+          onError: (error, resourceId) =>
+            errors.push([resourceId, error instanceof Error ? error.message : error]),
+        }),
+      );
       await vi.advanceTimersByTimeAsync(1_000);
       expect(errors).toEqual([["microvm-1", "throttled"]]);
       expect(exits).toEqual([]);

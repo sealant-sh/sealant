@@ -108,8 +108,7 @@ const make: Effect.Effect<
   const guest = yield* BoatGuestNetwork;
   const host = yield* BoatResourcesHost;
   const carrier = yield* BoatTunnelCarrier;
-  const isCurrent = (target: BoatExecutionTarget) =>
-    boatTargetIsCurrent(target).pipe(Effect.provideService(BoatRunRepo, runs));
+  const isCurrent = (target: BoatExecutionTarget) => boatTargetIsCurrent(runs, target);
   const current = (target: BoatExecutionTarget) =>
     Effect.gen(function* () {
       const run = yield* runs.get(target.runId);

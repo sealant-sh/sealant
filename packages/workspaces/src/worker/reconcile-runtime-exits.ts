@@ -974,22 +974,17 @@ export const watchRuntimeExitsEffect = Effect.fnUntraced(function* (
     );
 
   for (const adapter of options.runtimeAdapters) {
-    const watchExits = adapter.watchExits?.bind(adapter);
-    if (watchExits === undefined) continue;
-    yield* Effect.acquireRelease(
-      Effect.sync(() =>
-        // No `resourceIds`: the watch outlives every instance launched during the process, so it
-        // covers everything the adapter manages and the sweep filters to rows this worker owns.
-        watchExits({
-          onExit: (event) => {
-            run(reconcile(event.resourceId));
-          },
-          onError: (error: unknown) => {
-            run(Effect.logError("Runtime exit watch failed; reconnecting", error));
-          },
-        }),
-      ),
-      (watch) => Effect.sync(() => watch.close()),
-    );
+    if (adapter.watchExits === undefined) continue;
+    // No `resourceIds`: the watch outlives every instance launched during the process, so it
+    // covers everything the adapter manages and the sweep filters to rows this worker owns. It
+    // lives as long as this scope.
+    yield* adapter.watchExits({
+      onExit: (event) => {
+        run(reconcile(event.resourceId));
+      },
+      onError: (error: unknown) => {
+        run(Effect.logError("Runtime exit watch failed; reconnecting", error));
+      },
+    });
   }
 });

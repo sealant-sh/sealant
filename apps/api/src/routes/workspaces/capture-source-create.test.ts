@@ -75,7 +75,7 @@ import {
   planWorkspaceImageBuild,
   type PackageStandardizer,
 } from "@sealant/workspaces";
-import { Effect, Layer, Result, Schema } from "effect";
+import { Cause, Effect, Exit, Layer, Result, Schema } from "effect";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatConfigured } from "../../services/boat-availability.js";
@@ -163,6 +163,10 @@ interface RecordingState {
   statuses?: Array<{ id: string; status: string }>;
   /** Runs as the launch job is written (to interleave a cancel with a create). */
   onInsertJob?: () => void;
+  /** How the queue publish ends: `die` is a defect in the publisher. Absent = it succeeds. */
+  publish?: "die";
+  /** Jobs and attempts marked failed. */
+  failed?: string[];
 }
 
 const reservationKey = (input: { ownerUserId: string; idempotencyKey: string }) =>
@@ -352,7 +356,11 @@ const makeRecordingLayer = (
     },
     markAttemptRunning: () => Effect.die("unused"),
     markAttemptSucceeded: () => Effect.die("unused"),
-    markAttemptFailed: () => Effect.die("unused"),
+    markAttemptFailed: (input) =>
+      Effect.sync(() => {
+        (state.failed ??= []).push(`attempt:${input.id}`);
+        return null;
+      }),
     markAttemptCancelled: () => Effect.die("unused"),
     listAttempts: () => Effect.die("unused"),
   };
@@ -428,7 +436,11 @@ const makeRecordingLayer = (
     markJobSucceeded: () => Effect.die("unused"),
     recordJobProgress: () => Effect.die("unused"),
     cancelUnbuiltJob: () => Effect.die("unused"),
-    markJobFailed: () => Effect.die("unused"),
+    markJobFailed: (input) =>
+      Effect.sync(() => {
+        (state.failed ??= []).push(`job:${input.errorCode ?? ""}`);
+        return null;
+      }),
     clearSecretEnv: () => Effect.die("unused"),
     listPublishedImages: () => Effect.die("unused"),
   };
@@ -515,6 +527,7 @@ const makeRecordingLayer = (
     }),
     Layer.succeed(WorkspaceBuildJobPublisherService, {
       publishRequested: ({ jobId }) => {
+        if (state.publish === "die") return Effect.die(new Error("publisher bug"));
         state.publishedJobId = jobId;
         return Effect.void;
       },
@@ -958,6 +971,24 @@ describe("createWorkspace · a create that never finished (review 3 #19)", () =>
         state: "created",
         workspaceId: "ws_partial",
       });
+    }),
+  );
+
+  it.effect("marks the workspace failed when the queue publish dies, not left queued", () =>
+    Effect.gen(function* () {
+      const state: RecordingState = { publish: "die" };
+      const exit = yield* createWorkspace({
+        payload: capturePayload("/workspace/harness-home"),
+        headers: {},
+      }).pipe(Effect.provide(makeRecordingLayer(state)), Effect.exit);
+      // The defect is not answered as a gateway error: it fails the request.
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+      expect(state.publishedJobId).toBeUndefined();
+      expect(state.failed).toEqual([
+        "job:queue_publish_failed",
+        expect.stringMatching(/^attempt:/),
+      ]);
+      expect(state.statuses?.at(-1)?.status).toBe("failed");
     }),
   );
 

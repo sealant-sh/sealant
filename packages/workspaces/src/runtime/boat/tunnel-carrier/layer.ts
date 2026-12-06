@@ -2,6 +2,7 @@ import dgram from "node:dgram";
 
 import { logFailure, servicesOf } from "@sealant/observability";
 import {
+  Cause,
   Config,
   Context,
   Deferred,
@@ -46,6 +47,9 @@ const GONE_STATUSES = new Set([401, 403, 404, 409, 410]);
 
 /** The agent closes a carrier another one replaced with 1012: that one owns the run now. */
 const REPLACED = 1012;
+
+/** What a connection ends with when the carrier drops it itself, as `ws` reports a terminate. */
+const ABNORMAL = 1006;
 
 /** One run's carrier, as `ensure`, `attached` and `settled` see it while its fiber runs. */
 interface Carrier {
@@ -163,7 +167,9 @@ const runCarrier = <E>(
                 socket.close(1000);
               }),
           );
-          // Once attached: logged, and kept alive with a ping every interval until it closes.
+          // Once attached: logged, and kept alive with a ping every interval until it closes. A
+          // keepalive that fails or dies is logged and drops the socket, so this connection ends
+          // and the carrier reconnects instead of waiting on a socket nothing keeps alive.
           yield* Deferred.await(opened).pipe(
             Effect.andThen(Effect.logInfo(`Boat tunnel carrier · run ${input.runId}: attached`)),
             Effect.andThen(
@@ -175,6 +181,15 @@ const runCarrier = <E>(
                 ),
                 Effect.forever,
               ),
+            ),
+            logFailure(`Boat tunnel carrier · run ${input.runId}: keepalive failed; reconnecting`),
+            Effect.onError((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.sync(() => {
+                    ws.terminate();
+                    Deferred.doneUnsafe(closed, Exit.succeed({ code: ABNORMAL }));
+                  }),
             ),
             Effect.forkScoped,
           );

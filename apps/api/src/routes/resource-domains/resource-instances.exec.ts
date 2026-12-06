@@ -16,7 +16,11 @@ import { Effect, Layer, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ResourceRuntimeHost } from "../../services/resource-runtime/service.js";
-import { admitRawRequest, CurrentPrincipal } from "../../services/service-principals.js";
+import {
+  actsForAnyOwner,
+  admitRawRequest,
+  CurrentPrincipal,
+} from "../../services/service-principals.js";
 
 /** The command could not run in the instance, or its input was cut off. */
 class ResourceInstanceExecError extends Schema.TaggedError<ResourceInstanceExecError>()(
@@ -86,7 +90,7 @@ export const ResourceInstanceExecRoute = HttpRouter.add(
       if (budgetRefusal !== undefined) return budgetRefusal;
 
       const principal = yield* CurrentPrincipal;
-      if (principal.kind !== "service" && principal.kind !== "open") {
+      if (!actsForAnyOwner(principal)) {
         return refuse(
           403,
           "ResourceDomainForbiddenError",

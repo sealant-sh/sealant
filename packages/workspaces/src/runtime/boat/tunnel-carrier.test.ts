@@ -1,10 +1,21 @@
 import dgram from "node:dgram";
 
 import { describe, expect, it } from "@effect/vitest";
-import { ConfigProvider, Duration, Effect, Exit, Layer, Redacted, Schedule, Scope } from "effect";
+import {
+  Cause,
+  ConfigProvider,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Logger,
+  Redacted,
+  Schedule,
+  Scope,
+} from "effect";
 import { TestClock } from "effect/testing";
-import { afterEach } from "vitest";
-import { WebSocketServer, type WebSocket } from "ws";
+import { afterEach, vi } from "vitest";
+import { WebSocket, WebSocketServer } from "ws";
 
 import * as BoatTunnelCarrierLayer from "./tunnel-carrier/layer.js";
 import { BoatTunnelCarrier } from "./tunnel-carrier/service.js";
@@ -69,7 +80,7 @@ const startGateway = async () => {
 };
 
 /** The carrier over its tuning, as a test gives it: reconnects fast, gives up after `goneAttempts`. */
-const carrierLayer = (goneAttempts = 3, replacedHoldOffMs = 400) =>
+const carrierLayer = (goneAttempts = 3, replacedHoldOffMs = 400, pingIntervalMs = 20_000) =>
   BoatTunnelCarrierLayer.layer.pipe(
     Layer.provide(
       ConfigProvider.layer(
@@ -78,6 +89,7 @@ const carrierLayer = (goneAttempts = 3, replacedHoldOffMs = 400) =>
           SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
           SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: goneAttempts,
           SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: replacedHoldOffMs,
+          SEALANT_BOAT_TUNNEL_PING_INTERVAL_MS: pingIntervalMs,
         }),
       ),
     ),
@@ -236,6 +248,32 @@ describe("Boat tunnel carrier", () => {
         expect(yield* attached("run-2")).toBe(false);
       }).pipe(Effect.provide(carrierLayer(3, 300_000))),
   );
+
+  it.live("logs a keepalive ping that throws, drops the socket and reconnects", () => {
+    const errors: { message: unknown; cause: Cause.Cause<unknown> }[] = [];
+    const capture = Logger.make(({ logLevel, message, cause }) => {
+      if (logLevel === "Error") errors.push({ message, cause });
+    });
+    const ping = vi.spyOn(WebSocket.prototype, "ping").mockImplementationOnce(() => {
+      throw new Error("ping broke");
+    });
+    cleanups.push(() => ping.mockRestore());
+    return Effect.gen(function* () {
+      const agent = yield* Effect.promise(() => startAgent());
+      const gateway = yield* Effect.promise(() => startGateway());
+      yield* ensure("run-1", agent.url, gateway.port);
+      yield* until(() => agent.sockets.length === 1);
+      // The first ping throws: the carrier drops that socket and opens another.
+      yield* until(() => agent.sockets[0]?.readyState === 3);
+      yield* until(() => agent.sockets.length === 2);
+      yield* untilEffect(attached("run-1"));
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.message).toEqual([
+        "Boat tunnel carrier · run run-1: keepalive failed; reconnecting",
+      ]);
+      expect(Cause.pretty(errors[0]?.cause ?? Cause.empty)).toContain("ping broke");
+    }).pipe(Effect.provide(carrierLayer(3, 400, 50).pipe(Layer.provide(Logger.layer([capture])))));
+  });
 
   it.live("closes every carrier with its layer", () =>
     Effect.gen(function* () {

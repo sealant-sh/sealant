@@ -35,16 +35,14 @@ import {
 import { Effect } from "effect";
 import * as Rec from "effect/Record";
 
-import { CurrentPrincipal } from "../../services/service-principals.js";
+import { requireServiceKeyOr } from "../../services/service-principals.js";
 
-const requireServiceKey = Effect.gen(function* () {
-  const principal = yield* CurrentPrincipal;
-  if (principal.kind !== "service" && principal.kind !== "open") {
-    return yield* new ResourceDomainForbiddenError({
+const requireServiceKey = requireServiceKeyOr(
+  () =>
+    new ResourceDomainForbiddenError({
       message: "A service key is required to manage resource domains.",
-    });
-  }
-});
+    }),
+);
 
 const toWire = (domain: ResourceDomainRecord): ResourceDomainWire => ({
   resourceDomainId: domain.id,

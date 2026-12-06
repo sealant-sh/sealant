@@ -54,7 +54,6 @@ import {
   parseRuntimeAdapterSupportInput,
   removalRefused,
   type RuntimeAdapter,
-  type RuntimeAdapterExitWatch,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectInput,
   type RuntimeAdapterInspectResult,
@@ -1002,11 +1001,13 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
    * Poll-based: GetMicrovm per watched VM every `exitPollIntervalMs`, no overlapping ticks. There
    * is no event stream and no cheap enumeration, so the watch needs `resourceIds`; without them
    * it has nothing to poll and closes at once (the caller's `inspect` sweep covers the runtime).
+   * The poll is a fiber of the caller's scope, so it logs and traces on the caller's services, and
+   * closing the scope interrupts it with any GetMicrovm or health read in flight.
    */
-  watchExits(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch {
+  watchExits(input: RuntimeAdapterExitWatchInput): Effect.Effect<void, never, Scope.Scope> {
     const remaining = new Set(input.resourceIds ?? []);
     if (remaining.size === 0) {
-      return { close: () => undefined };
+      return Effect.void;
     }
     const tick = Effect.gen({ self: this }, function* () {
       for (const resourceId of Array.from(remaining)) {
@@ -1035,11 +1036,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           : Effect.logError("MicroVM exit watch stopped", cause),
       ),
     );
-    // The host bridge of a callback API: the watch's caller holds only `close`. Closing aborts
-    // the poll's fiber, and with it any GetMicrovm or health read in flight.
-    const closing = new AbortController();
-    Effect.runFork(poll, { signal: closing.signal });
-    return { close: () => closing.abort() };
+    return Effect.asVoid(Effect.forkScoped(poll));
   }
 
   #controlTarget(host: string, microvmId: string): SealantTarget {

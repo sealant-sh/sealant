@@ -151,7 +151,7 @@ describe.skipIf(DATABASE_URL === undefined)(
         db,
         sinkLayer,
         runtimeLayer,
-        TelemetryIngesterLayer.layer.pipe(
+        TelemetryIngesterLayer.layerNoDeps.pipe(
           Layer.provide(
             Layer.mergeAll(
               runtimeLayer,

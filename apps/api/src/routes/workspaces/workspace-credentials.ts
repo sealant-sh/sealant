@@ -76,7 +76,7 @@ import { Duration, Effect, Option, Result, Semaphore } from "effect";
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
 import { requestTargetOptions } from "../../services/control-target-options/layer.js";
-import { CurrentPrincipal } from "../../services/service-principals.js";
+import { requireServiceKeyOr } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
 import { resolveSelectedConnectedAccount } from "./connected-account-selection.js";
 /**
@@ -150,19 +150,17 @@ const { withInternalError, failInternal } = internalErrors(
  * Who may write logins into a workspace's homes: only a caller that may act for every person
  * involved. A service key asserts any owner, so it may name both the workspace's owner and the
  * person whose logins are written; the SSH gateway's secret and a user access token act for at most
- * one person and are refused, so a gate change cannot widen them. Mend enforces the rest: a login
+ * one person and are refused, as is a request no gate admitted, so a gate change cannot widen them. Mend enforces the rest: a login
  * goes only into its own person's home, or a conversation home while that person's process is
  * about to run there.
  */
-const requireServiceKey = Effect.gen(function* () {
-  const principal = yield* CurrentPrincipal;
-  if (principal.kind === "gateway" || principal.kind === "bearer") {
-    return yield* new WorkspaceForbiddenError({
+const requireServiceKey = requireServiceKeyOr(
+  () =>
+    new WorkspaceForbiddenError({
       message:
         "Writing a person's logins into a workspace names two people; only a service key may act for both.",
-    });
-  }
-});
+    }),
+);
 
 const requireHome = (home: string) => {
   const problem = homePathProblem(home);

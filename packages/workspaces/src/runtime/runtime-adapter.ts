@@ -19,7 +19,7 @@ import {
   StrictStruct,
   TrimmedNonEmpty,
 } from "@sealant/validators/schema";
-import { type Effect, Schema } from "effect";
+import { Effect, Schema, type Scope } from "effect";
 
 import { daemonTelemetrySchema } from "./daemon-telemetry.js";
 import type { EgressProxyLaunch } from "./egress-proxy-types.js";
@@ -400,10 +400,18 @@ export interface RuntimeAdapterExitWatchInput {
   readonly onError?: (error: unknown, resourceId?: string) => void;
 }
 
-/** A running exit watch; `close` stops it and releases its timer. Idempotent. */
+/** A callback-driven exit watch; `close` stops it and releases its timer. Idempotent. */
 export interface RuntimeAdapterExitWatch {
   readonly close: () => void;
 }
+
+/** Holds a callback-driven exit watch open for as long as the caller's scope lives. */
+export const scopedExitWatch = (
+  open: () => RuntimeAdapterExitWatch,
+): Effect.Effect<void, never, Scope.Scope> =>
+  Effect.asVoid(
+    Effect.acquireRelease(Effect.sync(open), (watch) => Effect.sync(() => watch.close())),
+  );
 
 /** Which retained executor to recover (`RuntimeAdapter.recover`). */
 export interface RuntimeAdapterRecoverInput {
@@ -589,10 +597,12 @@ export interface RuntimeAdapter<P extends WorkspacePublication = OciPublication>
   /**
    * Optional: report when an executor ends, as the runtime announces it (`docker events`, a Pod
    * watch). Runtimes with no event stream poll `inspect` on their own cadence; the watch owns
-   * that timer or connection until `close`, reconnecting on its own when the stream drops. Exits
-   * announced while a stream is down are not replayed — the caller's poll is the convergence net.
+   * that timer or connection for as long as the caller's scope lives, reconnecting on its own when
+   * the stream drops; closing the scope stops it. A polling watch runs as a fiber of that scope, on
+   * the caller's logger and tracer. Exits announced while a stream is down are not replayed — the
+   * caller's poll is the convergence net.
    */
-  watchExits?(input: RuntimeAdapterExitWatchInput): RuntimeAdapterExitWatch;
+  watchExits?(input: RuntimeAdapterExitWatchInput): Effect.Effect<void, never, Scope.Scope>;
   /**
    * Optional: bring a RETAINED executor — kept because its disk holds work not confirmed saved —
    * back up on its own disk so its daemon can finish shipping (see

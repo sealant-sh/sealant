@@ -27,6 +27,7 @@ import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import { effectCalls, effectOptionalCalls } from "../runtime/runtime-adapter.fixture.js";
 import {
   removalPending,
+  scopedExitWatch,
   type RuntimeAdapter,
   type RuntimeAdapterExitWatchInput,
   type RuntimeAdapterInspectResult,
@@ -216,10 +217,11 @@ const stubAdapter = (input: {
     ...(input.watch === undefined
       ? {}
       : {
-          watchExits: (handlers: RuntimeAdapterExitWatchInput) => {
-            input.watch?.(handlers);
-            return { close };
-          },
+          watchExits: (handlers: RuntimeAdapterExitWatchInput) =>
+            scopedExitWatch(() => {
+              input.watch?.(handlers);
+              return { close };
+            }),
         }),
   };
   return { adapter, inspect, stop, close };

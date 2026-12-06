@@ -7,9 +7,11 @@
  *    a removal marker read as they did when the adapters returned Promises.
  *  - `effectAdapter`: a fake written as Promise methods, as an adapter: each call's rejection
  *    becomes the adapter's `RuntimeAdapterError`.
+ *  - `openExitWatch`: an adapter's scoped `watchExits`, opened in a scope of its own that the
+ *    returned `close` closes.
  */
 import type { OciPublication, WorkspacePublication } from "@sealant/validators";
-import { Cause, Effect, Exit, Option } from "effect";
+import { Cause, Effect, Exit, Option, Scope } from "effect";
 import { vi } from "vitest";
 
 import {
@@ -24,6 +26,7 @@ import {
   type RuntimeLaunchIdentity,
 } from "./launch-retention.js";
 import type {
+  RuntimeAdapterExitWatch,
   RuntimeAdapterInspectInput,
   RuntimeAdapterInspectResult,
   RuntimeAdapterLaunchResult,
@@ -45,6 +48,18 @@ export const runAdapterCall = async <A>(
   if (Exit.isSuccess(exit)) return exit.value;
   const failure = Cause.findErrorOption(exit.cause);
   throw Option.isSome(failure) ? failure.value.cause : Cause.squash(exit.cause);
+};
+
+/**
+ * Opens a scoped exit watch (`RuntimeAdapter.watchExits`) in a scope of its own. `close` closes
+ * that scope, which stops the watch; it is idempotent, as a watch's caller expects.
+ */
+export const openExitWatch = (
+  watch: Effect.Effect<void, never, Scope.Scope>,
+): RuntimeAdapterExitWatch => {
+  const scope = Effect.runSync(Scope.make());
+  Effect.runSync(Scope.provide(scope)(watch));
+  return { close: () => void Effect.runFork(Scope.close(scope, Exit.void)) };
 };
 
 /** The lifecycle calls a {@link promisedAdapter} awaits. */

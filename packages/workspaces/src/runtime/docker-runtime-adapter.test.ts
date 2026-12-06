@@ -18,6 +18,7 @@ import {
   effectHooks,
   effectNetworkHooks,
   effectSubnets,
+  openExitWatch,
   promisedAdapter,
 } from "./runtime-adapter.fixture.js";
 import {
@@ -3300,7 +3301,7 @@ describe("DockerRuntimeAdapter runtime observation", () => {
       const onExit = vi.fn();
       const onError = vi.fn();
 
-      const watch = adapter.watchExits({ onExit, onError });
+      const watch = openExitWatch(adapter.watchExits({ onExit, onError }));
 
       expect(streams).toHaveLength(1);
       expect(streams[0]?.args).toEqual([

@@ -1385,9 +1385,13 @@ describe("putWorkspaceCredentials", () => {
     }),
   );
 
-  it.effect("refuses a caller that cannot act for both people", () =>
+  it.effect("refuses a caller that cannot act for both people, or that no gate admitted", () =>
     Effect.gen(function* () {
-      for (const principal of [{ kind: "gateway" }, { kind: "bearer" }] as const) {
+      for (const principal of [
+        { kind: "gateway" },
+        { kind: "bearer" },
+        { kind: "none" },
+      ] as const) {
         const world = newWorld();
         expect(
           failed(yield* world.put({ onBehalfOfUserId: ALICE, claude: "default" }, principal)),
