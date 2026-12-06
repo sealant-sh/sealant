@@ -4,7 +4,7 @@
  * host binds on the bridge's gateway. The egress proxy topology (a workspace and its `-proxy` on
  * one such network) and the `host-vm` runtime build on these.
  */
-import type { DockerCommandRunner } from "./docker-runtime-adapter.js";
+import type { DockerCommandRunner } from "./docker/types.js";
 
 export const GATEWAY_MODE_IPV4_OPTION = "com.docker.network.bridge.gateway_mode_ipv4";
 export const GATEWAY_MODE_IPV6_OPTION = "com.docker.network.bridge.gateway_mode_ipv6";
