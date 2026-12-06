@@ -15,6 +15,7 @@ import {
   randomUUID,
 } from "node:crypto";
 import dgram from "node:dgram";
+import { existsSync } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -257,7 +258,14 @@ const writeExecutable = async (file: string, content: string) => {
   await chmod(file, 0o755);
 };
 
-const createVm = async (): Promise<Vm> => {
+// The VM's agent state dir (`/run/sealant`) is a tmpfs: launch material written there never waits
+// on a disk. A test whose timing rests on that keeps its state on the host's tmpfs too.
+const HOST_TMPFS = existsSync("/dev/shm") ? "/dev/shm" : tmpdir();
+const tmpfsDirs = new Set<string>();
+
+const createVm = async ({
+  stateOnTmpfs = false,
+}: { readonly stateOnTmpfs?: boolean } = {}): Promise<Vm> => {
   const dir = await mkdtemp(path.join(tmpdir(), "boat-agent-"));
   const bin = path.join(dir, "bin");
   const etc = path.join(dir, "etc");
@@ -298,7 +306,12 @@ const createVm = async (): Promise<Vm> => {
   // interface is up. A test that relays for real names a port it holds.
   await writeFile(`${handshakeFile}.listen-port`, "51820\n");
   const dataDir = path.join(dir, "data");
-  const stateDir = path.join(dir, "state");
+  let stateRoot = dir;
+  if (stateOnTmpfs) {
+    stateRoot = await mkdtemp(path.join(HOST_TMPFS, "boat-agent-state-"));
+    tmpfsDirs.add(stateRoot);
+  }
+  const stateDir = path.join(stateRoot, "state");
   const manifestFile = path.join(dir, "manifest.json");
   await writeFile(manifestFile, JSON.stringify({ digest: MANIFEST_DIGEST }));
   // The VM's resolv.conf is the systemd-resolved stub symlink, as on a stock image.
@@ -482,6 +495,8 @@ afterEach(async () => {
     await rm(vm.dir, { recursive: true, force: true });
   }
   vms.clear();
+  for (const dir of tmpfsDirs) await rm(dir, { recursive: true, force: true });
+  tmpfsDirs.clear();
 });
 
 const call = async (
@@ -2271,14 +2286,19 @@ describe("boat agent · recover never guesses nothing-to-save", () => {
     "answers recover-state-unknown, never nothing-to-save, while a launch is writing its material",
     { timeout: 30_000 },
     async () => {
-      const vm = await createVm();
+      // State on tmpfs, as on the VM: the launch's length is the agent's own work, never the
+      // host disk's fsyncs.
+      const vm = await createVm({ stateOnTmpfs: true });
       const bearer = await bindVm(vm);
       const agent = await startAgent(vm);
-      // Many fsynced dotfiles archives keep the claimed-but-unrecorded window wide.
+      // Many dotfiles archives keep the claimed-but-unrecorded window open for many recovers.
       const archives = Array.from({ length: 300 }, (_, index) => ({
         name: `a${String(index)}.tar`,
         contentBase64: randomBytes(64 * 1024).toString("base64"),
       }));
+      // The launch is claimed before it writes the secret env file, and recorded last.
+      const secretEnvFile = path.join(vm.stateDir, "secrets", "env.json");
+      const launchRecord = path.join(vm.dataDir, "launch.json");
       const progress = { launchDone: false };
       const launch = call(agent, "POST", AGENT_LAUNCH_ROUTE, {
         body: launchBody(bearer, { dotfiles: { manifestJson: "{}", archives } }),
@@ -2286,18 +2306,26 @@ describe("boat agent · recover never guesses nothing-to-save", () => {
       }).finally(() => {
         progress.launchDone = true;
       });
-      await waitFor(() => exists(path.join(vm.stateDir, "secrets", "env.json")), 10_000);
-      const outcomes = new Set<string>();
+      const afterClaim = new Set<string>();
+      let insideWindow = 0;
       while (!progress.launchDone) {
+        const claimed = await exists(secretEnvFile);
         const recover = await call(agent, "POST", AGENT_RECOVER_ROUTE, {
           body: recoverBody,
           bearer,
         });
-        outcomes.add(`${String(recover.status)} ${JSON.stringify(recover.body)}`);
+        // Before the claim, nothing-to-save is the truth; the claim makes it a guess.
+        if (!claimed) continue;
+        afterClaim.add(`${String(recover.status)} ${JSON.stringify(recover.body)}`);
+        // Claimed before it was sent, unrecorded once answered: answered inside the window.
+        if (!(await exists(launchRecord))) {
+          expect(recover).toMatchObject({ status: 409, body: { reason: "recover-state-unknown" } });
+          insideWindow += 1;
+        }
       }
       expect(await launch).toMatchObject({ status: 200, body: { outcome: "booting" } });
-      expect([...outcomes].some((outcome) => outcome.includes("nothing-to-save"))).toBe(false);
-      expect(outcomes.size).toBeGreaterThan(0);
+      expect(insideWindow).toBeGreaterThan(0);
+      expect([...afterClaim].some((outcome) => outcome.includes("nothing-to-save"))).toBe(false);
     },
   );
 
