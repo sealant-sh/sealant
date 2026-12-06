@@ -129,7 +129,7 @@ their fields, with the same codes and messages; the run, runtime-instance and bu
 and `vm/` decode their rows and inputs with `Schema.decodeUnknownEffect` onto the same errors (a
 value that does not decode now fails typed where two of them died, and writes nothing either way);
 `key-proof.ts` decodes its snapshot name in its effect. No statement, call, guard, order or covered
-column changed; no model change. Read again at `64000feb` (SLNT-1556, 2026-12-06): the build job,
+column changed; no model change. Read again at `299d590c` (SLNT-1556, 2026-12-06): the build job,
 the stop job and the Boat account routes in the covered files recover from typed failures only
 (`Effect.catch` where `Effect.catchCause` was), so a defect or an interruption there now ends the
 job or request instead of choosing the same fallback; that is a crash at that step, which the models

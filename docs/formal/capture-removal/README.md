@@ -79,7 +79,7 @@ transaction, runtime call, guard or order changed; no model change. `sync` moves
 again at `3ec0ce3d` (SLNT-1549, 2026-12-05): `capture-drain.ts` and `process-workspace-stop.ts` only
 had their errors (`CaptureObservationUnrecordedError`, `WorkspaceStopProcessingError`) made
 `Schema.TaggedError`s with the same messages. No ledger transaction, runtime call, guard or order
-changed; no model change. Read again at `64000feb` (SLNT-1556, 2026-12-06): the stop job, the exit
+changed; no model change. Read again at `299d590c` (SLNT-1556, 2026-12-06): the stop job, the exit
 reconciler and the recovery sweep recover from typed failures only (`Effect.catch` where
 `Effect.catchCause` was), so a defect or an interruption there now ends the pass or attempt instead
 of choosing the same fallback, which is a crash at that step and already in the model; the recovery
