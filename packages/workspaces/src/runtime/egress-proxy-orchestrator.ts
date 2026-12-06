@@ -28,7 +28,7 @@ import { Cause, Effect, Option } from "effect";
 import { cidr, formatCidr, parseCidr } from "./cidr.js";
 import { mirrorConnectArgv, type WorkspaceMirrorContainer } from "./docker-egress.js";
 import { isolatedNetworkCreateArgv } from "./docker-isolated-network.js";
-import type { DockerCommandRunner, DockerWorkspaceSubnets } from "./docker-runtime-adapter.js";
+import type { DockerCommandRunner, DockerWorkspaceSubnets } from "./docker/types.js";
 import type { EgressProxyHostFacts, EgressProxyLaunch } from "./egress-proxy-types.js";
 import {
   createProxyAdminClient,

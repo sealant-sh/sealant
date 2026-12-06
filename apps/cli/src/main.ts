@@ -1,5 +1,5 @@
 import { NodeRuntime } from "@effect/platform-node";
-import { Effect } from "effect";
+import { Console, Effect } from "effect";
 import { CliError, Command } from "effect/cli";
 
 import packageJson from "../package.json" with { type: "json" };
@@ -41,12 +41,12 @@ const rootCommand = Command.make("sealant").pipe(
  * uncaught here is a bug and is reported by the runtime as a defect.
  */
 const handleFailure = (error: unknown): Effect.Effect<void> =>
-  Effect.sync(() => {
+  Effect.gen(function* () {
     const palette = makePalette(isTerminal(process.stderr) && process.env.NO_COLOR === undefined);
     if (error instanceof CliFailure) {
-      console.error(palette.red(`error: ${error.message}`));
+      yield* Console.error(palette.red(`error: ${error.message}`));
       if (error.hint !== undefined) {
-        console.error(palette.dim(error.hint));
+        yield* Console.error(palette.dim(error.hint));
       }
       process.exitCode = 1;
       return;
@@ -57,11 +57,11 @@ const handleFailure = (error: unknown): Effect.Effect<void> =>
         process.exitCode = error.errors.length > 0 ? 1 : 0;
         return;
       }
-      console.error(palette.red(`error: ${error.message}`));
+      yield* Console.error(palette.red(`error: ${error.message}`));
       process.exitCode = 1;
       return;
     }
-    console.error(palette.red(`unexpected error: ${describeUnknown(error)}`));
+    yield* Console.error(palette.red(`unexpected error: ${describeUnknown(error)}`));
     process.exitCode = 1;
   });
 
