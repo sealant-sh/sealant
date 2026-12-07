@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 
 import type { ResourceInstanceRepoService, ResourceLinkRepoService } from "@sealant/db";
 import type { BoatExecutionTarget } from "@sealant/validators";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, type Redacted } from "effect";
 
 import {
   boatTunnelName,
@@ -14,6 +14,7 @@ import type {
   ResourceRuntime,
   ResourceSubnets,
 } from "../../../resources/docker-resource-runtime.js";
+import { desiredAttachments } from "../../../resources/reach.js";
 import {
   validateGatewayRelayEndpoint,
   validateReachSubnet,
@@ -50,7 +51,12 @@ const deterministicListenPort = (seed: string): number => {
   return PAIRED_NODE_GATEWAY_PORT_MIN + offset;
 };
 
-const pairedNodeBoatTarget = (input: {
+/**
+ * Deterministic `BoatExecutionTarget` built strictly from persisted immutable tunnel identity
+ * (`runId`, `nodeId`, `workspaceId`) so gateway creation, rekeying, and removal ALWAYS produce
+ * the exact same `OWNER` binding even if the workspace is later unlinked from its resource domain.
+ */
+export const pairedNodeBoatTarget = (input: {
   readonly runId: string;
   readonly nodeId: string;
   readonly workspaceId: string;
@@ -72,16 +78,19 @@ export interface DockerPairedNodeGatewayOptions {
   readonly gatewayImage: string;
   readonly subnets: ResourceSubnets;
   readonly resources: Pick<ResourceRuntime, "attachExecutor" | "detachExecutor">;
-  readonly links: ResourceLinkRepoService;
-  readonly instances: ResourceInstanceRepoService;
+  readonly links: Pick<ResourceLinkRepoService, "linkOfRun">;
+  readonly instances: Pick<ResourceInstanceRepoService, "list">;
   readonly dockerSocketPath?: string;
   readonly tunnel?: BoatTunnel;
 }
 
 /**
  * Production server-side WireGuard gateway controller for paired compute nodes:
- * reuses Boat's hardened `DockerBoatTunnel` (`gateway.py` + `dnsmasq` + RFC1918 `/27` reach
- * subnet) so paired nodes and Boat VMs share one audited server-side resource gateway.
+ * - Reuses Boat's hardened `DockerBoatTunnel` (`gateway.py` + `dnsmasq` + RFC1918 `/27` reach
+ *   subnet) with opt-in ownership-checked container replacement on key rotation (`replaceOnRekey`).
+ * - Derives and validates DNS aliases strictly from `desiredAttachments(...).map(a => a.alias)`
+ *   BEFORE mutating Docker (handling Mend worktree keys like `postgres@wt_123` cleanly).
+ * - Removes gateways using the persisted `workspaceId` independent of live resource links.
  */
 export const makeDockerPairedNodeGatewayController = (
   options: DockerPairedNodeGatewayOptions,
@@ -110,6 +119,12 @@ export const makeDockerPairedNodeGatewayController = (
               }),
           ),
         );
+        if (link !== undefined && link.workspaceId !== input.workspaceId) {
+          return yield* new PairedNodeResourceTunnelError({
+            code: "gateway-failed",
+            message: "Linked resource workspace identity did not match tunnel workspace.",
+          });
+        }
         const runningInstances =
           link === undefined
             ? []
@@ -126,9 +141,41 @@ export const makeDockerPairedNodeGatewayController = (
         const target = pairedNodeBoatTarget({
           runId: input.runId,
           nodeId: input.nodeId,
-          workspaceId: link?.workspaceId ?? input.runId,
+          workspaceId: input.workspaceId,
         });
         const ownerName = boatTunnelName(target);
+
+        // Derive DNS aliases strictly from `desiredAttachments` (using `spec.alias`, NEVER the
+        // compound `definitionId@worktreeId` instance key) and validate BEFORE mutating Docker.
+        const attachments =
+          link === undefined
+            ? []
+            : desiredAttachments([{ ...link, executor: ownerName }], runningInstances);
+        const derivedAliases = input.aliases ?? attachments.map((attachment) => attachment.alias);
+        const validatedAliases = yield* validateResourceAliases(derivedAliases).pipe(
+          Effect.mapError(
+            (error) =>
+              new PairedNodeResourceTunnelError({
+                code: "invalid-policy",
+                message: error.message,
+              }),
+          ),
+        );
+
+        const listenPort = input.gateway?.port ?? deterministicListenPort(input.reservationId);
+        const validatedGateway = yield* validateGatewayRelayEndpoint({
+          host: options.relayHost,
+          port: listenPort,
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new PairedNodeResourceTunnelError({
+                code: "invalid-policy",
+                message: error.message,
+              }),
+          ),
+        );
+
         yield* Effect.tryPromise({
           try: () =>
             options.subnets.allocate({
@@ -143,7 +190,6 @@ export const makeDockerPairedNodeGatewayController = (
             }),
         });
 
-        const listenPort = input.gateway?.port ?? deterministicListenPort(input.reservationId);
         const endpoint = yield* tunnel
           .ensure({
             target,
@@ -152,6 +198,7 @@ export const makeDockerPairedNodeGatewayController = (
             listenPort,
             link,
             instances: runningInstances,
+            replaceOnRekey: input.replaceOnRekey === true,
           })
           .pipe(
             Effect.mapError(
@@ -174,31 +221,7 @@ export const makeDockerPairedNodeGatewayController = (
           });
         }
 
-        const aliases =
-          input.aliases ??
-          runningInstances.map((instance) => instance.key).filter((alias) => alias.length > 0);
-        const validatedAliases = yield* validateResourceAliases(aliases).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
-              }),
-          ),
-        );
         const validatedSubnet = yield* validateReachSubnet(endpoint.reachSubnet).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
-              }),
-          ),
-        );
-        const gateway = yield* validateGatewayRelayEndpoint({
-          host: options.relayHost,
-          port: endpoint.listenPort,
-        }).pipe(
           Effect.mapError(
             (error) =>
               new PairedNodeResourceTunnelError({
@@ -209,7 +232,7 @@ export const makeDockerPairedNodeGatewayController = (
         );
 
         return {
-          gateway,
+          gateway: validatedGateway,
           reachSubnet: validatedSubnet.cidr,
           aliases: validatedAliases,
         };
@@ -217,13 +240,10 @@ export const makeDockerPairedNodeGatewayController = (
 
     removeGateway: (input) =>
       Effect.gen(function* () {
-        const link = yield* options.links
-          .linkOfRun(input.runId)
-          .pipe(Effect.catch(() => Effect.succeed(undefined)));
         const target = pairedNodeBoatTarget({
           runId: input.runId,
           nodeId: input.nodeId,
-          workspaceId: link?.workspaceId ?? input.runId,
+          workspaceId: input.workspaceId,
         });
         yield* tunnel.remove(target).pipe(
           Effect.mapError(
@@ -239,23 +259,53 @@ export const makeDockerPairedNodeGatewayController = (
 };
 
 /**
- * Pass-through gateway controller for tests and single-process setups where the caller explicitly
- * supplies a gateway UDP endpoint and reach subnet (optionally hooking into a real test gateway).
+ * Fail-closed gateway controller used in production when no server-side WireGuard gateway host
+ * (`SEALANT_BOAT_GATEWAY_RELAY_HOST` + `SEALANT_BOAT_GATEWAY_IMAGE` + Docker resource host) is
+ * configured. Never silently acknowledges mutations through a passthrough stub.
+ */
+export const makeUnavailableGatewayController = (): PairedNodeGatewayControllerService => ({
+  ensureGateway: () =>
+    Effect.fail(
+      new PairedNodeResourceTunnelError({
+        code: "gateway-failed",
+        message: "No server-side WireGuard resource gateway host is configured for paired nodes.",
+      }),
+    ),
+  removeGateway: () =>
+    Effect.fail(
+      new PairedNodeResourceTunnelError({
+        code: "gateway-failed",
+        message: "No server-side WireGuard resource gateway host is configured for paired nodes.",
+      }),
+    ),
+});
+
+export const unavailableGatewayLayer: Layer.Layer<PairedNodeGatewayController> = Layer.succeed(
+  PairedNodeGatewayController,
+  makeUnavailableGatewayController(),
+);
+
+/**
+ * Test-only pass-through gateway controller where test harnesses supply explicit gateway UDP
+ * endpoints / reach subnets and optional hooks driving an in-process authenticated test gateway.
  */
 export const makePassthroughGatewayController = (hooks?: {
   readonly onEnsure?: (input: {
     readonly runId: string;
     readonly nodeId: string;
+    readonly workspaceId: string;
     readonly keyGeneration: number;
-    readonly gatewayPrivateKey: import("effect").Redacted.Redacted;
+    readonly gatewayPrivateKey: Redacted.Redacted;
     readonly gatewayPublicKey: string;
     readonly clientPublicKey: string;
     readonly reachSubnet: string;
     readonly gateway: { readonly host: string; readonly port: number };
+    readonly replaceOnRekey: boolean;
   }) => Effect.Effect<void, PairedNodeResourceTunnelError>;
   readonly onRemove?: (input: {
     readonly runId: string;
     readonly nodeId: string;
+    readonly workspaceId: string;
   }) => Effect.Effect<void, PairedNodeResourceTunnelError>;
 }): PairedNodeGatewayControllerService => ({
   ensureGateway: (input) =>
@@ -297,12 +347,14 @@ export const makePassthroughGatewayController = (hooks?: {
         yield* hooks.onEnsure({
           runId: input.runId,
           nodeId: input.nodeId,
+          workspaceId: input.workspaceId,
           keyGeneration: input.keyGeneration,
           gatewayPrivateKey: input.gatewayPrivateKey,
           gatewayPublicKey: input.gatewayPublicKey,
           clientPublicKey: input.clientPublicKey,
           reachSubnet: subnet.cidr,
           gateway,
+          replaceOnRekey: input.replaceOnRekey === true,
         });
       }
       return { gateway, reachSubnet: subnet.cidr, aliases };

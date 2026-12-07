@@ -26,6 +26,8 @@ import { Sealant, SealantApiError, type ScopeInstanceSpec } from "@sealant/sdk";
 import { newWorkspaceSchema } from "@sealant/validators";
 import {
   boatResourceLinkQueue,
+  PairedNodeResourceTunnelError,
+  PairedNodeResourceTunnelManager,
   publishBoatResourceLinkChanged,
   type ReachAttachment,
   type ResourceExecCommand,
@@ -192,8 +194,26 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
   };
 
   const boot = async (host: ResourceRuntimeHostShape) => {
+    const tunnelManager = Layer.succeed(PairedNodeResourceTunnelManager, {
+      prepare: () =>
+        Effect.fail(
+          new PairedNodeResourceTunnelError({ code: "gateway-failed", message: "unused" }),
+        ),
+      rotateKeys: () =>
+        Effect.fail(
+          new PairedNodeResourceTunnelError({ code: "gateway-failed", message: "unused" }),
+        ),
+      get: () =>
+        Effect.fail(new PairedNodeResourceTunnelError({ code: "not-found", message: "unused" })),
+      listForNode: () => Effect.succeed([]),
+      close: () => Effect.succeed(false),
+      revokeNode: () => Effect.succeed(0),
+      refreshWorkspaceLinks: () => Effect.succeed(0),
+      reconcile: () => Effect.void,
+    });
     const provides = Layer.mergeAll(
       publisher,
+      tunnelManager,
       CredentialCipherLayer.layerFromOptions({ key: Buffer.alloc(32, 17).toString("base64") }),
       ResourceDomainRepoLayer.layer,
       ResourceInstanceRepoLayer.layer,

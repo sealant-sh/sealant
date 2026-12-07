@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, ne } from "drizzle-orm";
+import { and, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
 import { SealantDB } from "../../client/service.js";
@@ -47,6 +47,7 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
                 runId: input.runId,
                 nodeId: input.nodeId,
                 ownerUserId: input.ownerUserId,
+                workspaceId: input.workspaceId,
                 reservationId: input.reservationId,
                 streamId: input.streamId,
                 keyGeneration: input.keyGeneration,
@@ -62,6 +63,8 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
                 pendingClientPublicKey: null,
                 pendingSealedKeys: null,
                 state: "preparing",
+                gatewayRemovedAt: null,
+                peerTornDownAt: null,
                 createdAt: input.now,
                 rotatedAt: null,
                 closedAt: null,
@@ -76,6 +79,31 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
             }
             return row;
           }),
+        ),
+
+      updatePreparingEndpoint: (input) =>
+        withRepoError(
+          "updatePreparingEndpoint",
+          Effect.map(
+            db
+              .update(computeNodeTunnels)
+              .set({
+                reachSubnet: input.reachSubnet,
+                aliasesJson: [...input.aliases],
+                gatewayHost: input.gatewayHost,
+                gatewayPort: input.gatewayPort,
+                sealedKeys: input.sealedKeys,
+                updatedAt: input.now,
+              })
+              .where(
+                and(
+                  eq(computeNodeTunnels.runId, input.runId),
+                  eq(computeNodeTunnels.state, "preparing"),
+                ),
+              )
+              .returning(),
+            ([row]) => row ?? null,
+          ),
         ),
 
       commitPrepared: (input) =>
@@ -169,6 +197,21 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
             .orderBy(desc(computeNodeTunnels.createdAt)),
         ),
 
+      listActiveForWorkspace: (workspaceId) =>
+        withRepoError(
+          "listActiveForWorkspace",
+          db
+            .select()
+            .from(computeNodeTunnels)
+            .where(
+              and(
+                eq(computeNodeTunnels.workspaceId, workspaceId),
+                eq(computeNodeTunnels.state, "active"),
+              ),
+            )
+            .orderBy(desc(computeNodeTunnels.createdAt)),
+        ),
+
       listAllActive: () =>
         withRepoError(
           "listAllActive",
@@ -176,6 +219,16 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
             .select()
             .from(computeNodeTunnels)
             .where(eq(computeNodeTunnels.state, "active"))
+            .orderBy(desc(computeNodeTunnels.createdAt)),
+        ),
+
+      listAllPreparing: () =>
+        withRepoError(
+          "listAllPreparing",
+          db
+            .select()
+            .from(computeNodeTunnels)
+            .where(eq(computeNodeTunnels.state, "preparing"))
             .orderBy(desc(computeNodeTunnels.createdAt)),
         ),
 
@@ -231,7 +284,6 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
                 .returning();
               if (staged !== undefined) return staged;
 
-              // Idempotent retry: if a pending rotation is already staged, return it unchanged.
               const [existing] = yield* tx
                 .select()
                 .from(computeNodeTunnels)
@@ -306,45 +358,71 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
       markTeardownPending: (input) =>
         withRepoError(
           "markTeardownPending",
-          db.transaction((tx) =>
-            Effect.gen(function* () {
-              const [updated] = yield* tx
-                .update(computeNodeTunnels)
-                .set({
-                  state: "teardown_pending",
-                  pendingKeyGeneration: null,
-                  pendingGatewayPublicKey: null,
-                  pendingClientPublicKey: null,
-                  pendingSealedKeys: null,
-                  updatedAt: input.now,
-                })
-                .where(
-                  and(
-                    eq(computeNodeTunnels.runId, input.runId),
-                    eq(computeNodeTunnels.nodeId, input.nodeId),
-                    eq(computeNodeTunnels.ownerUserId, input.ownerUserId),
-                    ne(computeNodeTunnels.state, "closed"),
-                  ),
-                )
-                .returning();
-              return updated ?? null;
-            }),
-          ),
-        ),
-
-      markClosed: (input) =>
-        withRepoError(
-          "markClosed",
           Effect.map(
             db
               .update(computeNodeTunnels)
               .set({
-                state: "closed",
+                state: "teardown_pending",
                 pendingKeyGeneration: null,
                 pendingGatewayPublicKey: null,
                 pendingClientPublicKey: null,
                 pendingSealedKeys: null,
-                closedAt: input.now,
+                updatedAt: input.now,
+              })
+              .where(
+                and(
+                  eq(computeNodeTunnels.runId, input.runId),
+                  eq(computeNodeTunnels.nodeId, input.nodeId),
+                  eq(computeNodeTunnels.ownerUserId, input.ownerUserId),
+                  ne(computeNodeTunnels.state, "closed"),
+                ),
+              )
+              .returning(),
+            ([row]) => row ?? null,
+          ),
+        ),
+
+      markGatewayRemoved: (input) =>
+        withRepoError(
+          "markGatewayRemoved",
+          Effect.map(
+            db
+              .update(computeNodeTunnels)
+              .set({
+                gatewayRemovedAt: sql`coalesce(${computeNodeTunnels.gatewayRemovedAt}, ${input.now})`,
+                state: sql`case when ${computeNodeTunnels.peerTornDownAt} is not null then 'closed' else 'teardown_pending' end`,
+                closedAt: sql`case when ${computeNodeTunnels.peerTornDownAt} is not null then coalesce(${computeNodeTunnels.closedAt}, ${input.now}) else ${computeNodeTunnels.closedAt} end`,
+                pendingKeyGeneration: null,
+                pendingGatewayPublicKey: null,
+                pendingClientPublicKey: null,
+                pendingSealedKeys: null,
+                updatedAt: input.now,
+              })
+              .where(
+                and(
+                  eq(computeNodeTunnels.runId, input.runId),
+                  ne(computeNodeTunnels.state, "closed"),
+                ),
+              )
+              .returning(),
+            ([row]) => row ?? null,
+          ),
+        ),
+
+      markPeerTornDown: (input) =>
+        withRepoError(
+          "markPeerTornDown",
+          Effect.map(
+            db
+              .update(computeNodeTunnels)
+              .set({
+                peerTornDownAt: sql`coalesce(${computeNodeTunnels.peerTornDownAt}, ${input.now})`,
+                state: sql`case when ${computeNodeTunnels.gatewayRemovedAt} is not null then 'closed' else 'teardown_pending' end`,
+                closedAt: sql`case when ${computeNodeTunnels.gatewayRemovedAt} is not null then coalesce(${computeNodeTunnels.closedAt}, ${input.now}) else ${computeNodeTunnels.closedAt} end`,
+                pendingKeyGeneration: null,
+                pendingGatewayPublicKey: null,
+                pendingClientPublicKey: null,
+                pendingSealedKeys: null,
                 updatedAt: input.now,
               })
               .where(
@@ -361,27 +439,25 @@ export const make: Effect.Effect<ComputeNodeTunnelsRepo["Service"], never, Seala
       markNodeRevoked: (input) =>
         withRepoError(
           "markNodeRevoked",
-          Effect.map(
-            db
-              .update(computeNodeTunnels)
-              .set({
-                state: "closed",
-                pendingKeyGeneration: null,
-                pendingGatewayPublicKey: null,
-                pendingClientPublicKey: null,
-                pendingSealedKeys: null,
-                closedAt: input.now,
-                updatedAt: input.now,
-              })
-              .where(
-                and(
-                  eq(computeNodeTunnels.nodeId, input.nodeId),
-                  ne(computeNodeTunnels.state, "closed"),
-                ),
-              )
-              .returning({ runId: computeNodeTunnels.runId }),
-            (rows) => rows.map((row) => row.runId),
-          ),
+          db
+            .update(computeNodeTunnels)
+            .set({
+              peerTornDownAt: sql`coalesce(${computeNodeTunnels.peerTornDownAt}, ${input.now})`,
+              state: sql`case when ${computeNodeTunnels.gatewayRemovedAt} is not null then 'closed' else 'teardown_pending' end`,
+              closedAt: sql`case when ${computeNodeTunnels.gatewayRemovedAt} is not null then coalesce(${computeNodeTunnels.closedAt}, ${input.now}) else ${computeNodeTunnels.closedAt} end`,
+              pendingKeyGeneration: null,
+              pendingGatewayPublicKey: null,
+              pendingClientPublicKey: null,
+              pendingSealedKeys: null,
+              updatedAt: input.now,
+            })
+            .where(
+              and(
+                eq(computeNodeTunnels.nodeId, input.nodeId),
+                ne(computeNodeTunnels.state, "closed"),
+              ),
+            )
+            .returning(),
         ),
     } satisfies ComputeNodeTunnelsRepoService;
   },

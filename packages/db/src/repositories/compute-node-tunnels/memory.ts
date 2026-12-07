@@ -40,6 +40,7 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           runId: input.runId,
           nodeId: input.nodeId,
           ownerUserId: input.ownerUserId,
+          workspaceId: input.workspaceId,
           reservationId: input.reservationId,
           streamId: input.streamId,
           keyGeneration: input.keyGeneration,
@@ -55,6 +56,8 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           pendingClientPublicKey: null,
           pendingSealedKeys: null,
           state: "preparing",
+          gatewayRemovedAt: null,
+          peerTornDownAt: null,
           createdAt: input.now,
           rotatedAt: null,
           closedAt: null,
@@ -62,6 +65,23 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
         };
         rows.set(input.runId, row);
         return Effect.succeed(row);
+      }),
+
+    updatePreparingEndpoint: (input) =>
+      Effect.sync(() => {
+        const existing = rows.get(input.runId);
+        if (existing === undefined || existing.state !== "preparing") return null;
+        const updated: ComputeNodeTunnel = {
+          ...existing,
+          reachSubnet: input.reachSubnet,
+          aliasesJson: [...input.aliases],
+          gatewayHost: input.gatewayHost,
+          gatewayPort: input.gatewayPort,
+          sealedKeys: input.sealedKeys,
+          updatedAt: input.now,
+        };
+        rows.set(input.runId, updated);
+        return updated;
       }),
 
     commitPrepared: (input) =>
@@ -118,10 +138,24 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
       ),
 
+    listActiveForWorkspace: (workspaceId) =>
+      Effect.sync(() =>
+        Array.from(rows.values())
+          .filter((row) => row.workspaceId === workspaceId && row.state === "active")
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+      ),
+
     listAllActive: () =>
       Effect.sync(() =>
         Array.from(rows.values())
           .filter((row) => row.state === "active")
+          .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
+      ),
+
+    listAllPreparing: () =>
+      Effect.sync(() =>
+        Array.from(rows.values())
+          .filter((row) => row.state === "preparing")
           .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
       ),
 
@@ -222,18 +256,42 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
         return updated;
       }),
 
-    markClosed: (input) =>
+    markGatewayRemoved: (input) =>
       Effect.sync(() => {
         const existing = rows.get(input.runId);
         if (existing === undefined || existing.state === "closed") return null;
+        const gatewayRemovedAt = existing.gatewayRemovedAt ?? input.now;
+        const isClosed = existing.peerTornDownAt !== null;
         const updated: ComputeNodeTunnel = {
           ...existing,
-          state: "closed",
+          gatewayRemovedAt,
+          state: isClosed ? "closed" : "teardown_pending",
+          closedAt: isClosed ? (existing.closedAt ?? input.now) : existing.closedAt,
           pendingKeyGeneration: null,
           pendingGatewayPublicKey: null,
           pendingClientPublicKey: null,
           pendingSealedKeys: null,
-          closedAt: input.now,
+          updatedAt: input.now,
+        };
+        rows.set(input.runId, updated);
+        return updated;
+      }),
+
+    markPeerTornDown: (input) =>
+      Effect.sync(() => {
+        const existing = rows.get(input.runId);
+        if (existing === undefined || existing.state === "closed") return null;
+        const peerTornDownAt = existing.peerTornDownAt ?? input.now;
+        const isClosed = existing.gatewayRemovedAt !== null;
+        const updated: ComputeNodeTunnel = {
+          ...existing,
+          peerTornDownAt,
+          state: isClosed ? "closed" : "teardown_pending",
+          closedAt: isClosed ? (existing.closedAt ?? input.now) : existing.closedAt,
+          pendingKeyGeneration: null,
+          pendingGatewayPublicKey: null,
+          pendingClientPublicKey: null,
+          pendingSealedKeys: null,
           updatedAt: input.now,
         };
         rows.set(input.runId, updated);
@@ -242,23 +300,27 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
 
     markNodeRevoked: (input) =>
       Effect.sync(() => {
-        const closedRuns: Array<string> = [];
+        const affected: Array<ComputeNodeTunnel> = [];
         for (const [runId, row] of rows) {
           if (row.nodeId === input.nodeId && row.state !== "closed") {
-            closedRuns.push(runId);
-            rows.set(runId, {
+            const peerTornDownAt = row.peerTornDownAt ?? input.now;
+            const isClosed = row.gatewayRemovedAt !== null;
+            const updated: ComputeNodeTunnel = {
               ...row,
-              state: "closed",
+              peerTornDownAt,
+              state: isClosed ? "closed" : "teardown_pending",
+              closedAt: isClosed ? (row.closedAt ?? input.now) : row.closedAt,
               pendingKeyGeneration: null,
               pendingGatewayPublicKey: null,
               pendingClientPublicKey: null,
               pendingSealedKeys: null,
-              closedAt: input.now,
               updatedAt: input.now,
-            });
+            };
+            rows.set(runId, updated);
+            affected.push(updated);
           }
         }
-        return closedRuns;
+        return affected;
       }),
   } satisfies ComputeNodeTunnelsRepoService;
 });

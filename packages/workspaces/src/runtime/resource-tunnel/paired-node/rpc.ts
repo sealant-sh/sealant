@@ -41,8 +41,7 @@ export const serializePeerConfigForRpc = (
 
 /**
  * Pushes `resource-tunnel.configure` to the paired node and validates the typed ack against
- * `(runId, streamId, keyGeneration)`. Never echoes raw node error text so `clientPrivateKey` can
- * never reflect into manager or HTTP error responses.
+ * `(runId, streamId, keyGeneration)`. Never echoes raw node error text or codes.
  */
 export const pushConfigureTunnelRpc = (input: {
   readonly wssClient: NodeWssClientService;
@@ -74,7 +73,6 @@ export const pushConfigureTunnelRpc = (input: {
               message: "Compute node is offline.",
             });
           }
-          // Fixed public message only: never forward free-text node diagnostics from configure RPCs.
           return new PairedNodeResourceTunnelError({
             code: "configure-failed",
             message: "Paired compute node failed to configure the resource tunnel.",
@@ -98,8 +96,8 @@ export const pushConfigureTunnelRpc = (input: {
   });
 
 /**
- * Pushes `resource-tunnel.teardown` to the paired node and returns `true` only when the node
- * returns a valid acknowledgement for the matching `(runId, streamId)`.
+ * Pushes `resource-tunnel.teardown` to the paired node and returns `true` ONLY when the node
+ * confirms `tornDown === true` for the exact matching `(runId, streamId)`.
  */
 export const pushTeardownTunnelRpc = (input: {
   readonly wssClient: NodeWssClientService;
@@ -129,6 +127,7 @@ export const pushTeardownTunnelRpc = (input: {
         const decoded = decodeTeardownAck(answer);
         return (
           Option.isSome(decoded) &&
+          decoded.value.tornDown &&
           decoded.value.runId === input.runId &&
           decoded.value.streamId === input.streamId
         );

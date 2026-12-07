@@ -14,7 +14,7 @@ import {
   createLiveMicrovmApi,
   makeDockerPairedNodeGatewayController,
   makePairedNodeResourceTunnelLifecycle,
-  makePassthroughGatewayController,
+  makeUnavailableGatewayController,
   microvmEndpointTokensForConfig,
   microvmRuntimeConfigFromEnv,
   NodePairingService,
@@ -129,7 +129,7 @@ export const make: Effect.Effect<
                     instances: resourceInstances,
                     dockerSocketPath: env.DOCKER_SOCKET_PATH,
                   })
-                : makePassthroughGatewayController();
+                : makeUnavailableGatewayController();
 
             pairedNodeTunnelManager = yield* PairedNodeResourceTunnelManagerLayer.make.pipe(
               Effect.provideService(NodePairingService, pairing),

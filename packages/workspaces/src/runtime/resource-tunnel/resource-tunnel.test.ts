@@ -534,10 +534,10 @@ describe("shared WireGuard-over-WSS resource tunnel primitives", () => {
               expect(leakAttempt.failure.message).not.toContain(leakedCandidate);
               expect(leakAttempt.failure.code).toBe("configure-failed");
             }
-            expect(yield* tunnelsRepo.getByRunId("run_leak")).toBeUndefined();
+            expect((yield* tunnelsRepo.getByRunId("run_leak"))?.state).toBe("closed");
             expect(gatewayEvents).toContain("remove:run_leak");
 
-            // 2. Cancelled `prepare` rolls back carrier, gateway, and DB row via Effect.onExit.
+            // 2. Cancelled `prepare` rolls back carrier, gateway, and DB row durably via Effect.onExit.
             rpcMode = "hang";
             const hangingFiber = yield* Effect.forkChild(
               manager.prepare({
@@ -551,7 +551,7 @@ describe("shared WireGuard-over-WSS resource tunnel primitives", () => {
             );
             yield* until(() => gatewayEvents.some((e) => e.startsWith("ensure:run_cancel:")));
             yield* Fiber.interrupt(hangingFiber);
-            expect(yield* tunnelsRepo.getByRunId("run_cancel")).toBeUndefined();
+            expect((yield* tunnelsRepo.getByRunId("run_cancel"))?.state).toBe("closed");
             expect(yield* carrier.attached("run_cancel")).toBe(false);
             expect(gatewayEvents).toContain("remove:run_cancel");
 
@@ -587,8 +587,8 @@ describe("shared WireGuard-over-WSS resource tunnel primitives", () => {
               nodeId: aliceNode.node.id,
               ownerUserId: "usr_alice",
             });
-            expect(secondRotate.status.keyGeneration).toBe(2);
-            expect(secondRotate.status.gatewayPublicKey).toBe(stagedGwPub);
+            expect(secondRotate.keyGeneration).toBe(2);
+            expect(secondRotate.gatewayPublicKey).toBe(stagedGwPub);
             expect((yield* tunnelsRepo.getByRunId("run_rot"))?.pendingKeyGeneration).toBeNull();
 
             // 4. Offline `close` retains `teardown_pending`, then converges on reconnect + bus event!

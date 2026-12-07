@@ -71,9 +71,11 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
         const { owner, nodeId } = yield* seedOwnerAndNode;
         const now = new Date();
         const runId = `run_${randomUUID()}`;
+        const workspaceId = `ws_${randomUUID()}`;
 
         const preparing = yield* repo.createPreparing({
           runId,
+          workspaceId,
           nodeId,
           ownerUserId: owner,
           reservationId: randomUUID(),
@@ -89,11 +91,14 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
           now,
         });
         expect(preparing.state).toBe("preparing");
+        expect(preparing.workspaceId).toBe(workspaceId);
+        expect((yield* repo.listAllPreparing()).some((row) => row.runId === runId)).toBe(true);
 
         // Duplicate live `(nodeId, streamId)` is rejected by the partial unique index.
         const dupStream = yield* Effect.result(
           repo.createPreparing({
             runId: `run_${randomUUID()}`,
+            workspaceId,
             nodeId,
             ownerUserId: owner,
             reservationId: randomUUID(),
@@ -111,6 +116,17 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
         );
         expect(Result.isFailure(dupStream)).toBe(true);
 
+        const updatedPreparing = yield* repo.updatePreparingEndpoint({
+          runId,
+          reachSubnet: "172.16.4.32/27",
+          aliases: ["postgres", "redis"],
+          gatewayHost: "127.0.0.1",
+          gatewayPort: 61520,
+          sealedKeys: "sealed-gen-1-updated",
+          now: new Date(now.getTime() + 50),
+        });
+        expect(updatedPreparing?.sealedKeys).toBe("sealed-gen-1-updated");
+
         const active = yield* repo.commitPrepared({
           runId,
           reachSubnet: "172.16.4.32/27",
@@ -121,6 +137,9 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
         });
         expect(active?.state).toBe("active");
         expect(active?.aliasesJson).toEqual(["postgres", "redis"]);
+        expect((yield* repo.listActiveForWorkspace(workspaceId)).map((r) => r.runId)).toEqual([
+          runId,
+        ]);
 
         // Idempotent rotation staging: second stage call returns the FIRST pending keys unchanged.
         const staged1 = yield* repo.stagePendingRotation({
@@ -160,7 +179,8 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
         expect(committed?.pendingKeyGeneration).toBeNull();
         expect(committed?.rotatedAt).not.toBeNull();
 
-        // Mark teardown pending and verify listing + closing.
+        // Mark teardown pending: row remains `teardown_pending` until BOTH gateway removal and
+        // peer teardown are durably confirmed.
         const pending = yield* repo.markTeardownPending({
           runId,
           nodeId,
@@ -171,16 +191,26 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
         expect(yield* repo.listActiveForNode({ nodeId, ownerUserId: owner })).toHaveLength(0);
         expect(yield* repo.listTeardownPendingForNode(nodeId)).toHaveLength(1);
 
-        const closed = yield* repo.markClosed({
+        const afterGatewayRemoved = yield* repo.markGatewayRemoved({
+          runId,
+          now: new Date(now.getTime() + 550),
+        });
+        expect(afterGatewayRemoved?.state).toBe("teardown_pending");
+        expect(afterGatewayRemoved?.gatewayRemovedAt).not.toBeNull();
+        expect(afterGatewayRemoved?.peerTornDownAt).toBeNull();
+
+        const closed = yield* repo.markPeerTornDown({
           runId,
           now: new Date(now.getTime() + 600),
         });
         expect(closed?.state).toBe("closed");
+        expect(closed?.closedAt).not.toBeNull();
 
         // After closing, the same streamId can be reused for a fresh run on the node.
         const runId2 = `run_${randomUUID()}`;
         yield* repo.createPreparing({
           runId: runId2,
+          workspaceId,
           nodeId,
           ownerUserId: owner,
           reservationId: randomUUID(),
@@ -195,12 +225,23 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
           sealedKeys: "sealed-run2",
           now: new Date(now.getTime() + 700),
         });
+        // Node revocation stamps `peerTornDownAt` but keeps `teardown_pending` until the worker
+        // actually removes the server-side Docker gateway and stamps `gatewayRemovedAt`.
         const revoked = yield* repo.markNodeRevoked({
           nodeId,
           now: new Date(now.getTime() + 800),
         });
-        expect(revoked).toEqual([runId2]);
-        expect((yield* repo.getByRunId(runId2))?.state).toBe("closed");
+        expect(revoked.map((row) => row.runId)).toEqual([runId2]);
+        const afterRevoke = yield* repo.getByRunId(runId2);
+        expect(afterRevoke?.state).toBe("teardown_pending");
+        expect(afterRevoke?.peerTornDownAt).not.toBeNull();
+        expect(afterRevoke?.gatewayRemovedAt).toBeNull();
+
+        const afterWorkerGatewayCleanup = yield* repo.markGatewayRemoved({
+          runId: runId2,
+          now: new Date(now.getTime() + 850),
+        });
+        expect(afterWorkerGatewayCleanup?.state).toBe("closed");
       }).pipe(Effect.scoped, Effect.provide(TestLayer)),
   );
 });

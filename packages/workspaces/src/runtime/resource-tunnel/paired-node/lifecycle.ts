@@ -14,10 +14,10 @@ import type { PairedNodeResourceTunnelManagerService } from "./service.js";
  *   `teardown_pending` when the PC is offline so teardown converges on reconnect).
  */
 export const makePairedNodeResourceTunnelLifecycle = (input: {
-  readonly links: ResourceLinkRepoService;
+  readonly links: Pick<ResourceLinkRepoService, "linkOfRun">;
   readonly manager: PairedNodeResourceTunnelManagerService;
 }): PairedNodeResourceTunnelLifecycle => ({
-  prepareForLaunch: ({ runId, nodeId, ownerUserId }) =>
+  prepareForLaunch: ({ runId, workspaceId, nodeId, ownerUserId }) =>
     Effect.gen(function* () {
       const link = yield* input.links.linkOfRun(runId).pipe(
         Effect.mapError(() => ({
@@ -29,6 +29,7 @@ export const makePairedNodeResourceTunnelLifecycle = (input: {
       }
       const prepared = yield* input.manager.prepare({
         runId,
+        workspaceId: workspaceId ?? link.workspaceId,
         nodeId,
         ownerUserId,
       });

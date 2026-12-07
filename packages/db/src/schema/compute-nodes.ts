@@ -144,6 +144,8 @@ export const computeNodeTunnels = pgTable(
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    /** Immutable workspace identity persisted for gateway removal independent of live links. */
+    workspaceId: text("workspace_id").notNull(),
     reservationId: text("reservation_id").notNull().unique(),
     streamId: integer("stream_id").notNull(),
     keyGeneration: integer("key_generation").notNull().default(1),
@@ -161,6 +163,10 @@ export const computeNodeTunnels = pgTable(
     pendingClientPublicKey: text("pending_client_public_key"),
     pendingSealedKeys: text("pending_sealed_keys"),
     state: text("state").$type<ComputeNodeTunnelState>().notNull().default("preparing"),
+    /** Set only once server-side Docker gateway removal is verified complete. */
+    gatewayRemovedAt: timestamp("gateway_removed_at", { mode: "date", withTimezone: true }),
+    /** Set only once PC confirms `tornDown: true` or the node is permanently revoked. */
+    peerTornDownAt: timestamp("peer_torn_down_at", { mode: "date", withTimezone: true }),
     createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
       .notNull()
       .$defaultFn(() => new Date()),
@@ -173,6 +179,7 @@ export const computeNodeTunnels = pgTable(
   (table) => [
     index("compute_node_tunnels_node_state_idx").on(table.nodeId, table.state),
     index("compute_node_tunnels_owner_node_idx").on(table.ownerUserId, table.nodeId),
+    index("compute_node_tunnels_workspace_state_idx").on(table.workspaceId, table.state),
     uniqueIndex("compute_node_tunnels_node_stream_live_idx")
       .on(table.nodeId, table.streamId)
       .where(sql`${table.state} <> 'closed'`),
@@ -183,6 +190,10 @@ export const computeNodeTunnels = pgTable(
     check(
       "compute_node_tunnels_pending_consistency",
       sql`(${table.pendingKeyGeneration} is null and ${table.pendingGatewayPublicKey} is null and ${table.pendingClientPublicKey} is null and ${table.pendingSealedKeys} is null) or (${table.pendingKeyGeneration} is not null and ${table.pendingGatewayPublicKey} is not null and ${table.pendingClientPublicKey} is not null and ${table.pendingSealedKeys} is not null)`,
+    ),
+    check(
+      "compute_node_tunnels_closed_consistency",
+      sql`(${table.state} <> 'closed') or (${table.gatewayRemovedAt} is not null and ${table.peerTornDownAt} is not null and ${table.closedAt} is not null)`,
     ),
   ],
 );

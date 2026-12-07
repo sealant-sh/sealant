@@ -60,7 +60,10 @@ export {
 export {
   makeDockerPairedNodeGatewayController,
   makePassthroughGatewayController,
+  makeUnavailableGatewayController,
+  pairedNodeBoatTarget,
   passthroughGatewayLayer,
+  unavailableGatewayLayer,
   type DockerPairedNodeGatewayOptions,
 } from "./paired-node/docker-gateway.js";
 export {

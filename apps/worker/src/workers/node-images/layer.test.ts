@@ -148,11 +148,22 @@ describe("worker internal node-images HTTP routes", () => {
     Effect.scoped(
       Effect.gen(function* () {
         const httpServer = createServer();
+        const revokedNodes: Array<string> = [];
+        const refreshedWorkspaces: Array<string> = [];
         const stubManager: PairedNodeResourceTunnelManagerService = {
           prepare: () => Effect.die("unused"),
           get: () => Effect.die("unused"),
           listForNode: () => Effect.die("unused"),
-          revokeNode: () => Effect.succeed(0),
+          revokeNode: (nodeId) =>
+            Effect.sync(() => {
+              revokedNodes.push(nodeId);
+              return 2;
+            }),
+          refreshWorkspaceLinks: (workspaceId) =>
+            Effect.sync(() => {
+              refreshedWorkspaces.push(workspaceId);
+              return 1;
+            }),
           reconcile: () => Effect.void,
           rotateKeys: ({ runId }) =>
             runId === "run_fail"
@@ -163,45 +174,23 @@ describe("worker internal node-images HTTP routes", () => {
                   }),
                 )
               : Effect.succeed({
-                  status: {
-                    runId,
-                    nodeId: "node_1",
-                    ownerUserId: "usr_alice",
-                    streamId: 10,
-                    keyGeneration: 2,
-                    reachSubnet: "172.16.0.32/27",
-                    aliases: ["postgres"],
-                    gatewayPublicKey: "A".repeat(43) + "=",
-                    clientPublicKey: "B".repeat(43) + "=",
-                    tunnelCidr: "100.127.255.252/30",
-                    gatewayIp: "100.127.255.253",
-                    clientIp: "100.127.255.254",
-                    dnsIp: "100.127.255.253",
-                    mtu: 1380,
-                    attached: true,
-                    createdAt: new Date("2026-12-07T00:00:00.000Z"),
-                    rotatedAt: new Date("2026-12-07T00:05:00.000Z"),
-                  },
-                  gatewayPrivateKey: Redacted.make("TOP_SECRET_GW_KEY"),
-                  peerConfig: {
-                    format: "sealant-node-resource-tunnel-v1",
-                    runId,
-                    nodeId: "node_1",
-                    streamId: 10,
-                    keyGeneration: 2,
-                    tunnelCidr: "100.127.255.252/30",
-                    gatewayIp: "100.127.255.253",
-                    clientIp: "100.127.255.254",
-                    dnsIp: "100.127.255.253",
-                    mtu: 1380,
-                    keepaliveSeconds: 25,
-                    gatewayPublicKey: "A".repeat(43) + "=",
-                    clientPublicKey: "B".repeat(43) + "=",
-                    clientPrivateKey: Redacted.make("TOP_SECRET_CLIENT_KEY"),
-                    reachSubnet: "172.16.0.32/27",
-                    allowedIps: ["172.16.0.32/27", "100.127.255.253/32"],
-                    aliases: ["postgres"],
-                  },
+                  runId,
+                  nodeId: "node_1",
+                  ownerUserId: "usr_alice",
+                  streamId: 10,
+                  keyGeneration: 2,
+                  reachSubnet: "172.16.0.32/27",
+                  aliases: ["postgres"],
+                  gatewayPublicKey: "A".repeat(43) + "=",
+                  clientPublicKey: "B".repeat(43) + "=",
+                  tunnelCidr: "100.127.255.252/30",
+                  gatewayIp: "100.127.255.253",
+                  clientIp: "100.127.255.254",
+                  dnsIp: "100.127.255.253",
+                  mtu: 1380,
+                  attached: true,
+                  createdAt: new Date("2026-12-07T00:00:00.000Z"),
+                  rotatedAt: new Date("2026-12-07T00:05:00.000Z"),
                 }),
           close: () => Effect.succeed(true),
         };
@@ -270,6 +259,30 @@ describe("worker internal node-images HTTP routes", () => {
         );
         expect(okClose.status).toBe(200);
         expect(yield* Effect.promise(() => okClose.json())).toEqual({ closed: true });
+
+        const okRevoke = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/node_1/tunnels/revoke`, {
+            method: "POST",
+            headers: { [INTERNAL_NODE_BRIDGE_HEADER]: BRIDGE_TOKEN },
+          }),
+        );
+        expect(okRevoke.status).toBe(200);
+        expect(yield* Effect.promise(() => okRevoke.json())).toEqual({ revoked: 2 });
+        expect(revokedNodes).toEqual(["node_1"]);
+
+        const okRefresh = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/tunnels/refresh-links`, {
+            method: "POST",
+            headers: {
+              [INTERNAL_NODE_BRIDGE_HEADER]: BRIDGE_TOKEN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ workspaceId: "ws_1" }),
+          }),
+        );
+        expect(okRefresh.status).toBe(200);
+        expect(yield* Effect.promise(() => okRefresh.json())).toEqual({ refreshed: 1 });
+        expect(refreshedWorkspaces).toEqual(["ws_1"]);
       }),
     ),
   );

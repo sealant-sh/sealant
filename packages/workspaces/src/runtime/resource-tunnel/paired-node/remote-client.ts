@@ -45,6 +45,11 @@ const remoteCloseResponseSchema = Schema.Struct({
 });
 const decodeCloseResponse = Schema.decodeUnknownOption(remoteCloseResponseSchema);
 
+const remoteRefreshResponseSchema = Schema.Struct({
+  refreshed: Schema.Int,
+});
+const decodeRefreshResponse = Schema.decodeUnknownOption(remoteRefreshResponseSchema);
+
 const remoteErrorSchema = Schema.Struct({
   code: Schema.optionalKey(Schema.String),
 });
@@ -255,30 +260,7 @@ export const makeRemoteApiTunnelManager = (
             createdAt: new Date(t.createdAt),
             rotatedAt: t.rotatedAt === null ? null : new Date(t.rotatedAt),
           };
-          // Key material stays strictly on the worker; API callers only ever read `status`.
-          return {
-            status,
-            gatewayPrivateKey: Redacted.make(""),
-            peerConfig: {
-              format: "sealant-node-resource-tunnel-v1",
-              runId: status.runId,
-              nodeId: status.nodeId,
-              streamId: status.streamId,
-              keyGeneration: status.keyGeneration,
-              tunnelCidr: "100.127.255.252/30",
-              gatewayIp: "100.127.255.253",
-              clientIp: "100.127.255.254",
-              dnsIp: "100.127.255.253",
-              mtu: 1380,
-              keepaliveSeconds: 25,
-              gatewayPublicKey: status.gatewayPublicKey,
-              clientPublicKey: status.clientPublicKey,
-              clientPrivateKey: Redacted.make(""),
-              reachSubnet: status.reachSubnet,
-              allowedIps: [status.reachSubnet, "100.127.255.253/32"],
-              aliases: status.aliases,
-            },
-          };
+          return status;
         }),
 
       close: (input) =>
@@ -322,10 +304,45 @@ export const makeRemoteApiTunnelManager = (
       revokeNode: (nodeId) =>
         Effect.gen(function* () {
           const now = new Date(yield* clock.currentTimeMillis);
-          const revoked = yield* tunnelsRepo
+          const affected = yield* tunnelsRepo
             .markNodeRevoked({ nodeId, now })
-            .pipe(Effect.catch(() => Effect.succeed([] as readonly string[])));
-          return revoked.length;
+            .pipe(Effect.catch(() => Effect.succeed([] as const)));
+          // Best-effort immediate wake of the worker so it removes server-side Docker gateways
+          // without waiting for its next reconcile sweep. If the worker is temporarily down,
+          // rows remain in `teardown_pending` (with `gatewayRemovedAt = null`) until it recovers.
+          yield* Effect.tryPromise({
+            try: (signal) =>
+              fetch(`${base}/internal/nodes/${encodeURIComponent(nodeId)}/tunnels/revoke`, {
+                method: "POST",
+                headers: authHeaders(),
+                redirect: "error",
+                signal,
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.asVoid, Effect.ignore);
+          return affected.length;
+        }),
+
+      refreshWorkspaceLinks: (workspaceId) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.tryPromise({
+            try: (signal) =>
+              fetch(`${base}/internal/nodes/tunnels/refresh-links`, {
+                method: "POST",
+                headers: {
+                  ...authHeaders(),
+                  "content-type": "application/json",
+                },
+                body: JSON.stringify({ workspaceId }),
+                redirect: "error",
+                signal,
+              }),
+            catch: () => undefined,
+          }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+          if (response === undefined || !response.ok) return 0;
+          const body = yield* Effect.promise(() => readJsonSafe(response));
+          const decoded = decodeRefreshResponse(body);
+          return Option.isSome(decoded) ? decoded.value.refreshed : 0;
         }),
 
       reconcile: () => Effect.void,

@@ -33,6 +33,7 @@ export interface PairedNodeGatewayControllerService {
     readonly runId: string;
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly workspaceId: string;
     readonly reservationId: string;
     readonly keyGeneration: number;
     readonly gatewayPrivateKey: Redacted.Redacted;
@@ -41,6 +42,8 @@ export interface PairedNodeGatewayControllerService {
     readonly reachSubnet?: string;
     readonly aliases?: ReadonlyArray<string>;
     readonly gateway?: GatewayRelayEndpoint;
+    /** True during key rotation so an existing owned gateway container is replaced with the new keys. */
+    readonly replaceOnRekey?: boolean;
   }) => Effect.Effect<
     {
       readonly gateway: GatewayRelayEndpoint;
@@ -49,9 +52,14 @@ export interface PairedNodeGatewayControllerService {
     },
     PairedNodeResourceTunnelError
   >;
+  /**
+   * Removes the server-side gateway strictly using its persisted immutable identity
+   * (`runId`, `nodeId`, `workspaceId`) — never dependent on a live resource link still existing.
+   */
   readonly removeGateway: (input: {
     readonly runId: string;
     readonly nodeId: string;
+    readonly workspaceId: string;
   }) => Effect.Effect<void, PairedNodeResourceTunnelError>;
 }
 
@@ -85,9 +93,11 @@ export interface PreparePairedNodeResourceTunnelInput {
   readonly runId: string;
   readonly nodeId: string;
   readonly ownerUserId: string;
+  /** Immutable workspace id owning this run (persisted so gateway teardown never depends on live links). */
+  readonly workspaceId?: string;
   /** Optional explicit RFC1918 `/27` reach subnet; allocated by the gateway controller if omitted. */
   readonly reachSubnet?: string;
-  /** Optional explicit resource DNS aliases; resolved from linked resources if omitted. */
+  /** Optional explicit resource DNS aliases; derived from `desiredAttachments` if omitted. */
   readonly aliases?: ReadonlyArray<string>;
   /** Optional explicit gateway UDP relay endpoint; resolved by the gateway controller if omitted. */
   readonly gateway?: GatewayRelayEndpoint;
@@ -104,8 +114,8 @@ export interface PreparedPairedNodeResourceTunnel {
 export interface PairedNodeResourceTunnelManagerService {
   /**
    * Prepares (or idempotently re-applies) a per-run encrypted resource tunnel for a paired node:
-   * reserves a hub streamId, seals X25519 keys, ensures the server gateway, attaches the carrier,
-   * pushes `resource-tunnel.configure`, and commits durable Postgres custody.
+   * reserves a hub streamId, persists durable `preparing` custody BEFORE host mutation, ensures
+   * the server gateway, attaches the carrier, pushes `resource-tunnel.configure`, and commits.
    */
   readonly prepare: (
     input: PreparePairedNodeResourceTunnelInput,
@@ -113,13 +123,14 @@ export interface PairedNodeResourceTunnelManagerService {
   /**
    * Rotates WireGuard keys to the next generation atomically across BOTH the server gateway and
    * the paired PC, retaining pending keys in Postgres so a lost ack retries idempotently.
+   * Returns only non-secret tunnel status (no private key material crosses caller boundaries).
    */
   readonly rotateKeys: (input: {
     readonly runId: string;
     readonly nodeId: string;
     readonly ownerUserId: string;
     readonly pushToNode?: boolean;
-  }) => Effect.Effect<PreparedPairedNodeResourceTunnel, PairedNodeResourceTunnelError>;
+  }) => Effect.Effect<PairedNodeResourceTunnelStatus, PairedNodeResourceTunnelError>;
   /** Returns non-secret tunnel status for one active run, enforcing acting owner ownership. */
   readonly get: (input: {
     readonly runId: string;
@@ -132,9 +143,9 @@ export interface PairedNodeResourceTunnelManagerService {
     readonly ownerUserId: string;
   }) => Effect.Effect<ReadonlyArray<PairedNodeResourceTunnelStatus>, PairedNodeResourceTunnelError>;
   /**
-   * Closes a run's resource tunnel: marks `teardown_pending` in Postgres, releases the carrier,
-   * removes the server gateway, and sends `resource-tunnel.teardown` to the paired PC (retaining
-   * `teardown_pending` until acknowledged or reconciled on reconnect).
+   * Closes a run's resource tunnel: persists `teardown_pending` in Postgres, releases the carrier,
+   * removes the server gateway (stamping `gatewayRemovedAt` only on verified removal), and sends
+   * `resource-tunnel.teardown` (stamping `peerTornDownAt` only on verified `tornDown === true`).
    */
   readonly close: (input: {
     readonly runId: string;
@@ -144,7 +155,12 @@ export interface PairedNodeResourceTunnelManagerService {
   }) => Effect.Effect<boolean, PairedNodeResourceTunnelError>;
   /** Immediately tears down all active/pending tunnels and server gateways for a revoked node. */
   readonly revokeNode: (nodeId: string) => Effect.Effect<number>;
-  /** Reconciles revoked nodes, pending teardowns, and active carriers from durable Postgres state. */
+  /**
+   * Re-applies current resource links (`desiredAttachments`) to every active paired-node gateway
+   * belonging to `workspaceId` so live link/unlink updates take effect immediately.
+   */
+  readonly refreshWorkspaceLinks: (workspaceId: string) => Effect.Effect<number>;
+  /** Reconciles stranded `preparing` rows, revoked nodes, pending teardowns, and active carriers. */
   readonly reconcile: () => Effect.Effect<void>;
 }
 

@@ -109,8 +109,8 @@ export const make: Effect.Effect<
         nodeId: conn.nodeId,
         message: `Compute node '${conn.nodeId}' disconnected.`,
       });
-      for (const [, deferred] of conn.pendingRpcs) {
-        Deferred.doneUnsafe(deferred, Exit.fail(offlineError));
+      for (const [, pending] of conn.pendingRpcs) {
+        Deferred.doneUnsafe(pending.deferred, Exit.fail(offlineError));
       }
       conn.pendingRpcs.clear();
       for (const [, entry] of conn.streams) {

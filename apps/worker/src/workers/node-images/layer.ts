@@ -203,6 +203,11 @@ const tunnelOwnerBodySchema = Schema.Struct({
 });
 const decodeTunnelOwnerBody = Schema.decodeUnknownOption(tunnelOwnerBodySchema);
 
+const refreshLinksBodySchema = Schema.Struct({
+  workspaceId: Schema.NonEmptyString,
+});
+const decodeRefreshLinksBody = Schema.decodeUnknownOption(refreshLinksBodySchema);
+
 const toWireTunnelStatus = (status: PairedNodeResourceTunnelStatus) => ({
   runId: status.runId,
   nodeId: status.nodeId,
@@ -281,7 +286,7 @@ export const makeNodeTunnelControlRoutes = (
           return mapTunnelControlFailure(result.failure);
         }
         return HttpServerResponse.jsonUnsafe(
-          { tunnel: toWireTunnelStatus(result.success.status) },
+          { tunnel: toWireTunnelStatus(result.success) },
           {
             status: 200,
             headers: {
@@ -331,7 +336,56 @@ export const makeNodeTunnelControlRoutes = (
     }),
   );
 
-  return Layer.merge(RotateRoute, CloseRoute);
+  const RevokeRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/tunnels/revoke", (request) =>
+    Effect.gen(function* () {
+      const authError = verifyInternalBridgeToken(request, options.expectedToken);
+      if (authError !== undefined) return authError;
+      const params = yield* HttpRouter.params;
+      const nodeId = params["nodeId"] ?? "";
+      if (nodeId.length === 0) {
+        return jsonError(400, "invalid-policy", "Missing nodeId.");
+      }
+      const revoked = yield* options.manager.revokeNode(nodeId);
+      return HttpServerResponse.jsonUnsafe(
+        { revoked },
+        {
+          status: 200,
+          headers: {
+            "cache-control": "private, no-store",
+            "x-content-type-options": "nosniff",
+          },
+        },
+      );
+    }),
+  );
+
+  const RefreshLinksRoute = HttpRouter.add(
+    "POST",
+    "/internal/nodes/tunnels/refresh-links",
+    (request) =>
+      Effect.gen(function* () {
+        const authError = verifyInternalBridgeToken(request, options.expectedToken);
+        if (authError !== undefined) return authError;
+        const rawBody = yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined)));
+        const decoded = decodeRefreshLinksBody(rawBody);
+        if (Option.isNone(decoded)) {
+          return jsonError(400, "invalid-policy", "Missing workspaceId.");
+        }
+        const refreshed = yield* options.manager.refreshWorkspaceLinks(decoded.value.workspaceId);
+        return HttpServerResponse.jsonUnsafe(
+          { refreshed },
+          {
+            status: 200,
+            headers: {
+              "cache-control": "private, no-store",
+              "x-content-type-options": "nosniff",
+            },
+          },
+        );
+      }),
+  );
+
+  return Layer.mergeAll(RotateRoute, CloseRoute, RevokeRoute, RefreshLinksRoute);
 };
 
 /**

@@ -94,37 +94,33 @@ const acquireConnectedUdpSocket = (
   gateway: GatewayRelayEndpoint,
   onMessage: (datagram: Buffer) => void,
 ): Effect.Effect<dgram.Socket, UdpConnectError, Scope.Scope> =>
-  Effect.gen(function* () {
-    // Connected to the run's own gateway port: the kernel hands it that peer's datagrams only.
-    const udp = yield* Effect.acquireRelease(
-      Effect.sync(() => {
-        const socket = dgram.createSocket("udp4");
-        socket.on("message", onMessage);
-        return socket;
-      }),
-      (socket) =>
-        Effect.sync(() => {
-          try {
-            socket.close();
-          } catch {
-            // Already closed.
-          }
-        }),
-    );
-    yield* Effect.callback<void, UdpConnectError>((resume) => {
+  // Connect inside acquire so any failed DNS/connect closes its FD immediately and never
+  // accumulates sockets or finalizers on the carrier's lifetime scope across retries.
+  Effect.acquireRelease(
+    Effect.callback<dgram.Socket, UdpConnectError>((resume) => {
+      const socket = dgram.createSocket("udp4");
+      socket.on("message", onMessage);
       let settled = false;
+      const closeQuietly = () => {
+        try {
+          socket.close();
+        } catch {
+          // Already closed.
+        }
+      };
       const onConnect = () => {
         if (settled) return;
         settled = true;
-        udp.off("error", onError);
-        udp.on("error", () => {});
-        resume(Effect.void);
+        socket.off("error", onError);
+        socket.on("error", () => {});
+        resume(Effect.succeed(socket));
       };
       const onError = (err: Error) => {
         if (settled) return;
         settled = true;
-        udp.off("connect", onConnect);
-        udp.on("error", () => {});
+        socket.off("connect", onConnect);
+        socket.on("error", () => {});
+        closeQuietly();
         resume(
           Effect.fail(
             new UdpConnectError({
@@ -133,20 +129,32 @@ const acquireConnectedUdpSocket = (
           ),
         );
       };
-      udp.once("connect", onConnect);
-      udp.once("error", onError);
+      socket.once("connect", onConnect);
+      socket.once("error", onError);
       try {
-        udp.connect(gateway.port, gateway.host);
+        socket.connect(gateway.port, gateway.host);
       } catch (err) {
         onError(err instanceof Error ? err : new Error(String(err)));
       }
       return Effect.sync(() => {
-        udp.off("connect", onConnect);
-        udp.off("error", onError);
+        if (!settled) {
+          settled = true;
+          socket.off("connect", onConnect);
+          socket.off("error", onError);
+          socket.on("error", () => {});
+          closeQuietly();
+        }
       });
-    });
-    return udp;
-  });
+    }),
+    (socket) =>
+      Effect.sync(() => {
+        try {
+          socket.close();
+        } catch {
+          // Already closed.
+        }
+      }),
+  );
 
 /** Boat outbound WebSocket carrier loop (`/sealant/tunnel`). */
 const runBoatWsCarrier = <E>(

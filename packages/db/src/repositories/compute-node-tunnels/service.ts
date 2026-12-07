@@ -4,18 +4,22 @@ import type { ComputeNodeTunnel } from "../../schema.js";
 
 export const computeNodeTunnelRepoOperationSchema = Schema.Literals([
   "createPreparing",
+  "updatePreparingEndpoint",
   "commitPrepared",
   "updateActiveConfig",
   "abortPrepare",
   "getByRunId",
   "listActiveForNode",
+  "listActiveForWorkspace",
   "listAllActive",
+  "listAllPreparing",
   "listTeardownPendingForNode",
   "listAllTeardownPending",
   "stagePendingRotation",
   "commitPendingRotation",
   "markTeardownPending",
-  "markClosed",
+  "markGatewayRemoved",
+  "markPeerTornDown",
   "markNodeRevoked",
 ]);
 export type ComputeNodeTunnelRepoOperation = typeof computeNodeTunnelRepoOperationSchema.Type;
@@ -47,6 +51,7 @@ export interface CreatePreparingComputeNodeTunnelInput {
   readonly runId: string;
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly workspaceId: string;
   readonly reservationId: string;
   readonly streamId: number;
   readonly keyGeneration: number;
@@ -76,6 +81,15 @@ export interface ComputeNodeTunnelsRepoService {
   readonly createPreparing: (
     input: CreatePreparingComputeNodeTunnelInput,
   ) => Effect.Effect<ComputeNodeTunnel, ComputeNodeTunnelRepoError>;
+  readonly updatePreparingEndpoint: (input: {
+    readonly runId: string;
+    readonly reachSubnet: string;
+    readonly aliases: readonly string[];
+    readonly gatewayHost: string;
+    readonly gatewayPort: number;
+    readonly sealedKeys: string;
+    readonly now: Date;
+  }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
   readonly commitPrepared: (input: {
     readonly runId: string;
     readonly reachSubnet: string;
@@ -99,7 +113,14 @@ export interface ComputeNodeTunnelsRepoService {
     readonly nodeId: string;
     readonly ownerUserId: string;
   }) => Effect.Effect<readonly ComputeNodeTunnel[], ComputeNodeTunnelRepoError>;
+  readonly listActiveForWorkspace: (
+    workspaceId: string,
+  ) => Effect.Effect<readonly ComputeNodeTunnel[], ComputeNodeTunnelRepoError>;
   readonly listAllActive: () => Effect.Effect<
+    readonly ComputeNodeTunnel[],
+    ComputeNodeTunnelRepoError
+  >;
+  readonly listAllPreparing: () => Effect.Effect<
     readonly ComputeNodeTunnel[],
     ComputeNodeTunnelRepoError
   >;
@@ -129,14 +150,31 @@ export interface ComputeNodeTunnelsRepoService {
     readonly ownerUserId: string;
     readonly now: Date;
   }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
-  readonly markClosed: (input: {
+  /**
+   * Records verified removal of the server-side Docker gateway for `runId`. Transitions the row
+   * to `closed` automatically if `peerTornDownAt` is already set.
+   */
+  readonly markGatewayRemoved: (input: {
     readonly runId: string;
     readonly now: Date;
   }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
+  /**
+   * Records verified PC-side teardown (`tornDown: true`) or confirmed permanent revocation for
+   * `runId`. Transitions the row to `closed` automatically if `gatewayRemovedAt` is already set.
+   */
+  readonly markPeerTornDown: (input: {
+    readonly runId: string;
+    readonly now: Date;
+  }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
+  /**
+   * Marks all non-closed tunnels for a revoked node as `teardown_pending` with `peerTornDownAt`
+   * stamped (auto-closing any row whose Docker gateway is already removed), returning every
+   * affected row so the worker can remove any remaining Docker gateways and never strand them.
+   */
   readonly markNodeRevoked: (input: {
     readonly nodeId: string;
     readonly now: Date;
-  }) => Effect.Effect<readonly string[], ComputeNodeTunnelRepoError>;
+  }) => Effect.Effect<readonly ComputeNodeTunnel[], ComputeNodeTunnelRepoError>;
 }
 
 export class ComputeNodeTunnelsRepo extends Context.Service<

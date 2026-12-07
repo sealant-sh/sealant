@@ -266,7 +266,7 @@ export const callNodeRpc = (
   Effect.gen(function* () {
     const streamId = allocateStreamId(conn);
     const deferred = yield* Deferred.make<unknown, NodeOfflineError | Error>();
-    conn.pendingRpcs.set(streamId, deferred);
+    conn.pendingRpcs.set(streamId, { method: input.request.method, deferred });
 
     const cleanup = Effect.sync(() => {
       conn.pendingRpcs.delete(streamId);

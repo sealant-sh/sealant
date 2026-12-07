@@ -1,8 +1,10 @@
 import {
+  ComputeNodeTunnelsRepo,
   ResourceDomainRepo,
   ResourceInstanceRepo,
   ResourceLinkRepo,
   ResourceNetworkRepo,
+  type ResourceWorkspaceLink,
 } from "@sealant/db";
 import { makeResourceReconciler, ResourceTickError } from "@sealant/workspaces";
 import { Effect, Layer, Option, type Scope } from "effect";
@@ -21,29 +23,63 @@ export const make: Effect.Effect<
   | ResourceLinkRepo
   | ResourceNetworkRepo
   | ResourceDomainRepo
+  | ComputeNodeTunnelsRepo
   | BoatRunSweeps
   | Scope.Scope
 > = Effect.gen(function* () {
   const resourceHost = Option.getOrUndefined(yield* ResourceHost);
   if (resourceHost === undefined) return Option.none();
-  // Boat runs of every account reach them through this worker's gateway too.
-  const reach = Option.getOrUndefined(yield* BoatRunSweeps)?.reach;
+  const links = yield* ResourceLinkRepo;
+  const tunnels = yield* ComputeNodeTunnelsRepo;
+  // Boat runs of every account AND active paired-node tunnels reach resources through this
+  // worker's gateways, so both count as live reach in the idle-stop reconciler.
+  const boatReach = Option.getOrUndefined(yield* BoatRunSweeps)?.reach;
+  const pairedNodeReach: Effect.Effect<readonly ResourceWorkspaceLink[], ResourceTickError> =
+    Effect.gen(function* () {
+      const activeTunnels = yield* tunnels
+        .listAllActive()
+        .pipe(
+          Effect.mapError(
+            (error) => new ResourceTickError({ message: error.message, cause: error }),
+          ),
+        );
+      const reached: Array<ResourceWorkspaceLink> = [];
+      for (const tunnel of activeTunnels) {
+        const link = yield* links
+          .linkOfRun(tunnel.runId)
+          .pipe(
+            Effect.mapError(
+              (error) => new ResourceTickError({ message: error.message, cause: error }),
+            ),
+          );
+        if (link !== undefined) {
+          reached.push(link);
+        }
+      }
+      return reached;
+    });
+
+  const externalReach: Effect.Effect<readonly ResourceWorkspaceLink[], ResourceTickError> =
+    boatReach === undefined
+      ? pairedNodeReach
+      : Effect.gen(function* () {
+          const boat = yield* boatReach().pipe(
+            Effect.mapError(
+              (error) => new ResourceTickError({ message: error.message, cause: error }),
+            ),
+          );
+          const paired = yield* pairedNodeReach;
+          return [...boat, ...paired];
+        });
+
   return Option.some(
     makeResourceReconciler({
       repo: yield* ResourceInstanceRepo,
-      links: yield* ResourceLinkRepo,
+      links,
       network: yield* ResourceNetworkRepo,
       budgets: yield* ResourceDomainRepo,
       runtime: resourceHost.runtime,
-      ...(reach === undefined
-        ? {}
-        : {
-            externalReach: reach().pipe(
-              Effect.mapError(
-                (error) => new ResourceTickError({ message: error.message, cause: error }),
-              ),
-            ),
-          }),
+      externalReach,
     }),
   );
 });
@@ -57,6 +93,7 @@ export const layerNoDeps: Layer.Layer<
   | ResourceLinkRepo
   | ResourceNetworkRepo
   | ResourceDomainRepo
+  | ComputeNodeTunnelsRepo
   | BoatRunSweeps
 > = Layer.effect(WorkspaceResources, make);
 
@@ -70,5 +107,6 @@ export const layer: Layer.Layer<
   | ResourceLinkRepo
   | ResourceNetworkRepo
   | ResourceDomainRepo
+  | ComputeNodeTunnelsRepo
   | BoatRunSweeps
 > = layerNoDeps.pipe(Layer.provide(ResourceHostModule.layer));

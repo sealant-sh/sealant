@@ -207,13 +207,16 @@ const RpcRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/rpc", (request)
         );
       }
       if (err instanceof NodeRpcError) {
-        // Never echo free-text node diagnostics from sensitive tunnel RPCs across the bridge
-        // (prevents a buggy or hostile node from reflecting `clientPrivateKey` into HTTP errors).
-        const safeMessage = isSensitiveTunnelRpcMethod(decoded.value.request.method)
-          ? "Paired compute node rejected the resource tunnel RPC."
-          : err.message;
+        // Never echo free-text node diagnostics OR node-controlled codes from sensitive tunnel
+        // RPCs across the internal bridge (prevents reflecting `clientPrivateKey` into HTTP errors).
+        const sensitive = isSensitiveTunnelRpcMethod(decoded.value.request.method);
         return HttpServerResponse.jsonUnsafe(
-          { code: err.code, message: safeMessage },
+          {
+            code: sensitive ? "tunnel-rpc-failed" : err.code,
+            message: sensitive
+              ? "Paired compute node rejected the resource tunnel RPC."
+              : err.message,
+          },
           { status: 502 },
         );
       }

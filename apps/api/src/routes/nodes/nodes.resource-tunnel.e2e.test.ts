@@ -659,7 +659,7 @@ describe("paired-node WireGuard-over-WSS resource tunnel production multi-proces
                           : 500;
                   return HttpServerResponse.jsonUnsafe({ code: res.failure.code }, { status });
                 }
-                const s = res.success.status;
+                const s = res.success;
                 return HttpServerResponse.jsonUnsafe(
                   {
                     tunnel: {
@@ -701,8 +701,23 @@ describe("paired-node WireGuard-over-WSS resource tunnel production multi-proces
                 return HttpServerResponse.jsonUnsafe({ closed: res.success }, { status: 200 });
               }),
           );
+          const workerRevokeRoute = HttpRouter.add(
+            "POST",
+            "/internal/nodes/:nodeId/tunnels/revoke",
+            (request) =>
+              Effect.gen(function* () {
+                if (request.headers[INTERNAL_NODE_BRIDGE_HEADER] !== INTERNAL_BRIDGE_TOKEN) {
+                  return HttpServerResponse.jsonUnsafe({ error: "Unauthorized" }, { status: 401 });
+                }
+                const params = yield* HttpRouter.params;
+                const revoked = yield* workerTunnelManager.revokeNode(params["nodeId"] ?? "");
+                return HttpServerResponse.jsonUnsafe({ revoked }, { status: 200 });
+              }),
+          );
           yield* Layer.build(
-            HttpRouter.serve(Layer.merge(workerRotateRoute, workerCloseRoute)).pipe(
+            HttpRouter.serve(
+              Layer.mergeAll(workerRotateRoute, workerCloseRoute, workerRevokeRoute),
+            ).pipe(
               Layer.provide(
                 NodeHttpServer.layer(() => workerInternalServer, {
                   port: workerAddr.port,

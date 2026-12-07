@@ -218,7 +218,7 @@ export const NodesHandlers: Layer.Layer<
             ownerUserId: query.ownerUserId,
           })
           .pipe(Effect.mapError(mapTunnelRotateError));
-        return { tunnel: formatTunnelWire(rotated.status) };
+        return { tunnel: formatTunnelWire(rotated) };
       }),
     )
     .handle("closeNodeTunnel", ({ params, query }) =>
