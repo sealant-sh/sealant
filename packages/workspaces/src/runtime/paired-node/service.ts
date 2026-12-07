@@ -37,6 +37,15 @@ export type PairedNodeRunIdResolver = (
  */
 export interface PairedNodeResourceTunnelLifecycle {
   /**
+   * Verifies that tunnel prerequisites (custody + gateway host) are available for a linked run
+   * BEFORE issuing restart-capable recovery RPCs to the paired node. Unlinked runs succeed.
+   */
+  readonly checkPrerequisites?: (input: {
+    readonly runId: string;
+    readonly nodeId: string;
+    readonly ownerUserId: string;
+  }) => Effect.Effect<void, { readonly message: string }>;
+  /**
    * Prepares (or re-ensures) the paired-node WireGuard-over-WSS resource tunnel when the run has
    * linked Sealant resources. Returns `undefined` when the run has no linked resources.
    */

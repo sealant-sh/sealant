@@ -166,6 +166,8 @@ export const make: Effect.Effect<
   );
 
   return PairedNodeResourceTunnelManager.of({
+    gatewayAvailable: gatewayController.available !== false,
+
     prepare: Effect.fn("sealant.node.prepare_paired_resource_tunnel")((input) =>
       prepareTunnelOperation(opDeps, input),
     ),

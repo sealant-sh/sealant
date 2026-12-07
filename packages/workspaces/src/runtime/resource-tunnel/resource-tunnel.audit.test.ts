@@ -31,7 +31,17 @@ import {
   type ResourceLinkRepoService,
   type ResourceWorkspaceLink,
 } from "@sealant/db";
-import { ConfigProvider, Effect, Layer, Option, Redacted, Result, Schedule, Schema } from "effect";
+import {
+  ConfigProvider,
+  Effect,
+  Fiber,
+  Layer,
+  Option,
+  Redacted,
+  Result,
+  Schedule,
+  Schema,
+} from "effect";
 import { afterEach } from "vitest";
 
 import {
@@ -1533,6 +1543,22 @@ describe("paired-node resource tunnel audit regressions", () => {
             // Did NOT downgrade gateway back to gen 1 while pending gen 2 awaits PC reconnect!
             expect(ensuredGens.slice(gensBeforeOfflineRefresh)).not.toContain(1);
 
+            // Re-prepare while pending rotation cannot finish MUST fail closed without falling
+            // back to ensuring the gateway with the previous generation (gen 1)!
+            const gensBeforeReprepare = ensuredGens.length;
+            const reprepareDuringPending = yield* Effect.result(
+              manager.prepare({
+                runId: "run_resilient",
+                workspaceId: "ws_resilient",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                reachSubnet: "172.16.60.32/27",
+                gateway: { host: "127.0.0.1", port: gatewayUdp.port },
+              }),
+            );
+            expect(Result.isFailure(reprepareDuringPending)).toBe(true);
+            expect(ensuredGens.slice(gensBeforeReprepare)).not.toContain(1);
+
             const sock3 = attachSocket();
             yield* Effect.forkScoped(
               hub.attachConnection({
@@ -1553,6 +1579,216 @@ describe("paired-node resource tunnel audit regressions", () => {
             expect(afterResumedRotate?.keyGeneration).toBe(2);
             expect(afterResumedRotate?.pendingKeyGeneration).toBeNull();
             expect(configuredPushes[configuredPushes.length - 1]?.keyGeneration).toBe(2);
+
+            // 5. Foreign gatewayHostId teardown row MUST NOT be removed or stamped `gatewayRemovedAt`
+            //    by a worker running on a different gateway host!
+            const foreignNow = new Date();
+            yield* tunnelsRepo.createPreparing({
+              runId: "run_foreign_host",
+              workspaceId: "ws_foreign",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              reservationId: "res_foreign",
+              streamId: 88,
+              keyGeneration: 1,
+              reachSubnet: "172.16.61.32/27",
+              aliases: ["postgres"],
+              gatewayHostId: "gw-other-host",
+              gatewayHost: "127.0.0.1",
+              gatewayPort: 61_777,
+              gatewayPublicKey: gwKey.publicKey,
+              clientPublicKey: peerKey.publicKey,
+              sealedKeys: "sealed-foreign",
+              prepareLeaseUntil: new Date(foreignNow.getTime() - 1_000),
+              now: foreignNow,
+            });
+            yield* manager.reconcile();
+            const foreignAfter = yield* tunnelsRepo.getByRunId("run_foreign_host");
+            expect(foreignAfter?.state).toBe("teardown_pending");
+            expect(foreignAfter?.gatewayRemovedAt).toBeNull();
+
+            // 6. `pushToNode: false` does NOT record peerAckedAliases or commit unacked rotation!
+            const noPushPrepared = yield* manager.prepare({
+              runId: "run_no_push",
+              workspaceId: "ws_no_push",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              reachSubnet: "172.16.62.32/27",
+              gateway: { host: "127.0.0.1", port: 61_778 },
+              pushToNode: false,
+            });
+            expect(noPushPrepared.status.keyGeneration).toBe(1);
+            expect((yield* tunnelsRepo.getByRunId("run_no_push"))?.peerAckedAliasesJson).toBeNull();
+
+            const noPushRotate = yield* manager.rotateKeys({
+              runId: "run_no_push",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              pushToNode: false,
+            });
+            expect(noPushRotate.keyGeneration).toBe(1);
+            const rowAfterNoPushRotate = yield* tunnelsRepo.getByRunId("run_no_push");
+            expect(rowAfterNoPushRotate?.keyGeneration).toBe(1);
+            expect(rowAfterNoPushRotate?.pendingKeyGeneration).toBe(2);
+          }).pipe(Effect.provide(envLayer));
+        }),
+      ),
+  );
+
+  it.live(
+    "serializes uninterruptible Docker ensure before interrupt rollback and checks recover tunnel prerequisites BEFORE sending recover RPC",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const gatewayUdp = yield* Effect.promise(() => openUdpGateway());
+          const backing = Layer.mergeAll(
+            ComputeNodesRepoMemory.layerMemory,
+            ComputeNodeTunnelsRepoMemory.layer,
+            ControlPlaneEventBusLayer.layerMemory,
+          );
+          const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backing));
+          const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backing));
+          const clientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
+          const cipherLayer = CredentialCipherLayer.layerFromOptions({
+            key: Buffer.alloc(32, 66).toString("base64"),
+          });
+          const carrierLayer = ResourceTunnelCarrierLayer.layer.pipe(
+            Layer.provide(fastCarrierConfig),
+          );
+
+          const orderEvents: Array<string> = [];
+          const slowGateway: PairedNodeGatewayControllerService = {
+            available: true,
+            gatewayHostId: "gw-slow",
+            relayHost: "127.0.0.1",
+            ensureGateway: () =>
+              Effect.gen(function* () {
+                orderEvents.push("ensure-start");
+                yield* Effect.sleep("40 millis");
+                orderEvents.push("ensure-end");
+                return {
+                  gateway: { host: "127.0.0.1", port: gatewayUdp.port },
+                  reachSubnet: "172.16.70.32/27",
+                  aliases: ["postgres"],
+                };
+              }),
+            removeGateway: () =>
+              Effect.sync(() => {
+                orderEvents.push("remove");
+              }),
+          };
+
+          const managerLayer = PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                backing,
+                pairingLayer,
+                clientLayer,
+                carrierLayer,
+                Layer.succeed(PairedNodeGatewayController, slowGateway),
+                cipherLayer,
+              ),
+            ),
+          );
+          const envLayer = Layer.mergeAll(
+            backing,
+            pairingLayer,
+            hubLayer,
+            clientLayer,
+            carrierLayer,
+            managerLayer,
+          );
+
+          yield* Effect.gen(function* () {
+            const hub = yield* NodeWssHub;
+            const pairing = yield* NodePairingService;
+            const tunnelsRepo = yield* ComputeNodeTunnelsRepo;
+            const manager = yield* PairedNodeResourceTunnelManager;
+
+            const mint = yield* pairing.createPairing({
+              ownerUserId: "usr_alice",
+              name: "alice-pc",
+            });
+            const node = yield* pairing.exchangePairing({ code: mint.code });
+
+            let recoverRpcCount = 0;
+            const sock = new FakeNodeSocket();
+            sock.onFrame = (frame) => {
+              if (frame.kind !== "rpc-request") return;
+              const decoded = decodeTestRpcRequest(decodeJsonPayload(frame.payload));
+              if (Option.isNone(decoded)) return;
+              if (decoded.value.method === "recover") {
+                recoverRpcCount += 1;
+                sock.emitFrame(
+                  encodeNodeFrame({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({ ok: true, result: { outcome: "restarted" } }),
+                  }),
+                );
+              }
+            };
+            yield* Effect.forkScoped(
+              hub.attachConnection({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                organizationId: null,
+                socket: sock,
+              }),
+            );
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+
+            // 1. Interrupting `prepare` mid-`ensureGateway` MUST let uninterruptible Docker
+            //    ensure finish cleanly BEFORE rollback's `removeGateway` executes!
+            const fib = yield* Effect.forkChild(
+              manager.prepare({
+                runId: "run_unint_ensure",
+                workspaceId: "ws_unint",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                reachSubnet: "172.16.70.32/27",
+                gateway: { host: "127.0.0.1", port: gatewayUdp.port },
+              }),
+            );
+            yield* Effect.sleep("15 millis");
+            yield* Fiber.interrupt(fib);
+            expect(orderEvents).toEqual(["ensure-start", "ensure-end", "remove"]);
+
+            // 2. Worker missing custody checks prerequisites BEFORE issuing restart-capable
+            //    `recover` RPC so the linked workspace is NEVER restarted without its tunnel!
+            const links: Pick<ResourceLinkRepoService, "linkOfRun"> = {
+              linkOfRun: (runId) =>
+                Effect.succeed(
+                  runId === "run_linked_recover"
+                    ? ({
+                        workspaceId: "ws_linked",
+                        resourceDomainId: "rdm_linked",
+                        worktreeKey: ResourceWorktreeKey.make("main"),
+                        aliases: null,
+                      } satisfies ResourceWorkspaceLink)
+                    : undefined,
+                ),
+            };
+            const unavailLifecycle = makeUnavailableResourceTunnelLifecycle({ links, tunnelsRepo });
+            const resourceId = formatPairedNodeResourceId(node.node.id, "ctr_linked");
+            const adapter = yield* PairedNodeRuntimeAdapterLayer.makeWith({
+              ownerResolver: () => Effect.succeed("usr_alice"),
+              runIdResolver: () => Effect.succeed("run_linked_recover"),
+              resourceTunnel: unavailLifecycle,
+            });
+            const recoverAttempt = yield* Effect.result(
+              adapter.adapter.recover!({
+                resourceId,
+                ownerUserId: "usr_alice",
+              }),
+            );
+            expect(Result.isFailure(recoverAttempt)).toBe(true);
+            expect(recoverRpcCount).toBe(0);
           }).pipe(Effect.provide(envLayer));
         }),
       ),

@@ -28,11 +28,15 @@ export interface PairedNodeTunnelReconcilerDeps {
   ) => Effect.Effect<A, E, R>;
 }
 
+const isForeignGatewayHost = (controllerHostId: string | undefined, rowHostId: string): boolean =>
+  controllerHostId !== undefined && controllerHostId !== rowHostId;
+
 /**
  * Settles one `teardown_pending` row across BOTH sides (caller must hold `withRunLock(row.runId)`
  * so Docker gateway removal never races with an in-flight `ensureGateway`):
  * 1. Releases the local `ResourceTunnelCarrier`.
- * 2. Removes the server-side Docker gateway (using immutable persisted `workspaceId`) and stamps
+ * 2. Verifies `row.gatewayHostId` belongs to this gateway host (leaving foreign-host rows pending
+ *    for their owning worker), then runs `removeGateway` uninterruptibly and stamps
  *    `gatewayRemovedAt` ONLY if removal succeeds (never silently ignoring Docker failure).
  * 3. Confirms PC-side teardown (`tornDown === true`), or skips PC RPC when `notifyNode === false`
  *    or the node is CONFIRMED revoked/missing (never on a transient storage lookup error!), and
@@ -50,18 +54,33 @@ export const settleTeardownRow = (
     yield* deps.carrier.release(current.runId).pipe(Effect.ignore);
 
     if (current.gatewayRemovedAt === null) {
-      const removed = yield* Effect.result(
-        deps.gatewayController.removeGateway({
-          runId: current.runId,
-          nodeId: current.nodeId,
-          workspaceId: current.workspaceId,
-        }),
-      );
-      if (Result.isSuccess(removed)) {
-        const updated = yield* deps.tunnelsRepo
-          .markGatewayRemoved({ runId: current.runId, now: yield* deps.currentDate })
-          .pipe(Effect.catch(() => Effect.succeed(null)));
-        if (updated !== null) current = updated;
+      if (isForeignGatewayHost(deps.gatewayController.gatewayHostId, current.gatewayHostId)) {
+        yield* Effect.logWarning(
+          "PairedNodeResourceTunnelManager: skipping gateway removal owned by a different gateway host.",
+        ).pipe(
+          Effect.annotateLogs({
+            runId: current.runId,
+            ownerGatewayHostId: current.gatewayHostId,
+            localGatewayHostId: deps.gatewayController.gatewayHostId,
+          }),
+        );
+      } else {
+        const removed = yield* Effect.result(
+          Effect.uninterruptible(
+            deps.gatewayController.removeGateway({
+              runId: current.runId,
+              nodeId: current.nodeId,
+              workspaceId: current.workspaceId,
+              gatewayHostId: current.gatewayHostId,
+            }),
+          ),
+        );
+        if (Result.isSuccess(removed)) {
+          const updated = yield* deps.tunnelsRepo
+            .markGatewayRemoved({ runId: current.runId, now: yield* deps.currentDate })
+            .pipe(Effect.catch(() => Effect.succeed(null)));
+          if (updated !== null) current = updated;
+        }
       }
     }
 
@@ -169,23 +188,44 @@ export const reconcileAllTunnels = (deps: PairedNodeTunnelReconcilerDeps): Effec
         .pipe(Effect.catch(() => Effect.succeed([] as readonly ComputeNodeTunnel[]))),
     ]);
 
-    const now = yield* deps.currentDate;
     for (const row of preparing) {
-      if (row.prepareLeaseUntil !== null && row.prepareLeaseUntil.getTime() > now.getTime()) {
-        continue;
-      }
-      const claimed = yield* deps.tunnelsRepo
-        .claimAbandonedPreparing({
-          runId: row.runId,
-          expectedReservationId: row.reservationId,
-          now,
-        })
-        .pipe(Effect.catch(() => Effect.succeed(null)));
-      if (claimed !== null) {
-        yield* deps
-          .withRunLock(claimed.runId, settleTeardownRow(deps, claimed))
-          .pipe(Effect.ignore);
-      }
+      // Acquire `withRunLock` BEFORE checking expiry or calling `claimAbandonedPreparing` so a
+      // live `prepare` on this worker (even one running past its initial lease) is NEVER reclaimed
+      // until its locked prepare + non-cancellable Docker work has finished.
+      yield* deps
+        .withRunLock(
+          row.runId,
+          Effect.gen(function* () {
+            const latest = yield* deps.tunnelsRepo
+              .getByRunId(row.runId)
+              .pipe(Effect.catch(() => Effect.succeed(undefined)));
+            if (
+              latest === undefined ||
+              latest.state !== "preparing" ||
+              latest.reservationId !== row.reservationId
+            ) {
+              return;
+            }
+            const now = yield* deps.currentDate;
+            if (
+              latest.prepareLeaseUntil !== null &&
+              latest.prepareLeaseUntil.getTime() > now.getTime()
+            ) {
+              return;
+            }
+            const claimed = yield* deps.tunnelsRepo
+              .claimAbandonedPreparing({
+                runId: latest.runId,
+                expectedReservationId: latest.reservationId,
+                now,
+              })
+              .pipe(Effect.catch(() => Effect.succeed(null)));
+            if (claimed !== null) {
+              yield* settleTeardownRow(deps, claimed);
+            }
+          }),
+        )
+        .pipe(Effect.ignore);
     }
 
     for (const row of pending) {

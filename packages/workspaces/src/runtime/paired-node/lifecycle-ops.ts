@@ -221,6 +221,17 @@ export const buildPairedNodeLifecycleOps = (
       (deps.resourceTunnel === undefined
         ? undefined
         : yield* deps.resolveRunIdForResource(input.resourceId));
+    // Verify linked-run tunnel prerequisites (custody + gateway host) BEFORE issuing the
+    // restart-capable `recover` RPC so a worker missing custody never restarts a linked workspace.
+    if (deps.resourceTunnel?.checkPrerequisites !== undefined && resolvedRunId !== undefined) {
+      yield* deps.resourceTunnel
+        .checkPrerequisites({
+          runId: resolvedRunId,
+          nodeId: parsed.nodeId,
+          ownerUserId,
+        })
+        .pipe(Effect.mapError((error) => runtimeAdapterError(new Error(error.message))));
+    }
     const rpcAnswer = yield* deps.hub
       .callRpc({
         nodeId: parsed.nodeId,

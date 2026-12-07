@@ -29,6 +29,8 @@ export class PairedNodeResourceTunnelError extends Schema.TaggedError<PairedNode
  * host (worker in production, or test gateway in unit/E2E tests).
  */
 export interface PairedNodeGatewayControllerService {
+  /** Whether a real gateway host is configured on this worker (`false` for fail-closed unavailable stub). */
+  readonly available?: boolean;
   /** Logical gateway host identifier used to scope collision-free UDP port allocation in Postgres. */
   readonly gatewayHostId?: string;
   /** Host IP/address the gateway publishes WireGuard UDP on (e.g. `127.0.0.1`). */
@@ -39,6 +41,8 @@ export interface PairedNodeGatewayControllerService {
     readonly ownerUserId: string;
     readonly workspaceId: string;
     readonly reservationId: string;
+    /** Persisted owner gateway host id; must match this controller's `gatewayHostId` when set. */
+    readonly gatewayHostId?: string;
     readonly keyGeneration: number;
     readonly gatewayPrivateKey: Redacted.Redacted;
     readonly gatewayPublicKey: string;
@@ -64,6 +68,8 @@ export interface PairedNodeGatewayControllerService {
     readonly runId: string;
     readonly nodeId: string;
     readonly workspaceId: string;
+    /** Persisted owner gateway host id; removal refuses to touch foreign-host rows. */
+    readonly gatewayHostId?: string;
   }) => Effect.Effect<void, PairedNodeResourceTunnelError>;
 }
 
@@ -123,6 +129,8 @@ export interface ClosePairedNodeResourceTunnelResult {
 }
 
 export interface PairedNodeResourceTunnelManagerService {
+  /** Whether this worker has a live gateway host configured (`false` on fail-closed unavailable gateway). */
+  readonly gatewayAvailable?: boolean;
   /**
    * Prepares (or idempotently re-applies) a per-run encrypted resource tunnel for a paired node:
    * reserves a hub streamId, persists durable `preparing` custody BEFORE host mutation, ensures

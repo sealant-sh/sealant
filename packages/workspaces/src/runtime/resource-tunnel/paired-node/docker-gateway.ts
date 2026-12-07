@@ -101,176 +101,195 @@ export const makeDockerPairedNodeGatewayController = (
         : { dockerSocketPath: options.dockerSocketPath }),
     });
 
+  const hostId = options.gatewayHostId ?? options.relayHost;
+
   return {
-    gatewayHostId: options.gatewayHostId ?? options.relayHost,
+    available: true,
+    gatewayHostId: hostId,
     relayHost: options.relayHost,
 
     ensureGateway: (input) =>
-      Effect.gen(function* () {
-        if (input.gateway === undefined) {
-          return yield* new PairedNodeResourceTunnelError({
-            code: "gateway-failed",
-            message: "Server-side WireGuard gateway requires a pre-allocated host UDP port.",
-          });
-        }
-        const listenPort = input.gateway.port;
-        const validatedGateway = yield* validateGatewayRelayEndpoint({
-          host: options.relayHost,
-          port: listenPort,
-        }).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
-              }),
-          ),
-        );
-
-        const link = yield* options.links.linkOfRun(input.runId).pipe(
-          Effect.mapError(
-            () =>
-              new PairedNodeResourceTunnelError({
-                code: "gateway-failed",
-                message: "Failed to read linked resources for paired-node workspace.",
-              }),
-          ),
-        );
-        if (link !== undefined && link.workspaceId !== input.workspaceId) {
-          return yield* new PairedNodeResourceTunnelError({
-            code: "gateway-failed",
-            message: "Linked resource workspace identity did not match tunnel workspace.",
-          });
-        }
-        const runningInstances =
-          link === undefined
-            ? []
-            : (yield* options.instances.list(link.resourceDomainId, { archived: false }).pipe(
-                Effect.mapError(
-                  () =>
-                    new PairedNodeResourceTunnelError({
-                      code: "gateway-failed",
-                      message: "Failed to list linked resource instances.",
-                    }),
-                ),
-              )).filter((instance) => instance.desired === "running");
-
-        const target = pairedNodeBoatTarget({
-          runId: input.runId,
-          nodeId: input.nodeId,
-          workspaceId: input.workspaceId,
-        });
-        const ownerName = boatTunnelName(target);
-
-        // Always derive AND validate the aliases of the actual attachments passed to Docker
-        // (using `spec.alias`, NEVER compound `definitionId@worktreeId` keys) BEFORE mutating Docker.
-        const attachments =
-          link === undefined
-            ? []
-            : desiredAttachments([{ ...link, executor: ownerName }], runningInstances);
-        const validatedAttachmentAliases = yield* validateResourceAliases(
-          attachments.map((attachment) => attachment.alias),
-        ).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
-              }),
-          ),
-        );
-        const validatedAliases =
-          input.aliases === undefined
-            ? validatedAttachmentAliases
-            : yield* validateResourceAliases(input.aliases).pipe(
-                Effect.mapError(
-                  (error) =>
-                    new PairedNodeResourceTunnelError({
-                      code: "invalid-policy",
-                      message: error.message,
-                    }),
-                ),
-              );
-
-        yield* Effect.tryPromise({
-          try: () =>
-            options.subnets.allocate({
-              name: reachNetworkName(ownerName),
-              kind: "reach",
-              owner: ownerName,
-            }),
-          catch: () =>
-            new PairedNodeResourceTunnelError({
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (input.gatewayHostId !== undefined && input.gatewayHostId !== hostId) {
+            return yield* new PairedNodeResourceTunnelError({
               code: "gateway-failed",
-              message: "Failed to allocate paired-node reach subnet.",
-            }),
-        });
-
-        const endpoint = yield* tunnel
-          .ensure({
-            target,
-            privateKey: input.gatewayPrivateKey,
-            peerKey: input.clientPublicKey,
-            listenPort,
-            link,
-            instances: runningInstances,
-            replaceOnRekey: input.replaceOnRekey === true,
-          })
-          .pipe(
+              message: "Resource gateway belongs to a different gateway host.",
+            });
+          }
+          if (input.gateway === undefined) {
+            return yield* new PairedNodeResourceTunnelError({
+              code: "gateway-failed",
+              message: "Server-side WireGuard gateway requires a pre-allocated host UDP port.",
+            });
+          }
+          const listenPort = input.gateway.port;
+          const validatedGateway = yield* validateGatewayRelayEndpoint({
+            host: options.relayHost,
+            port: listenPort,
+          }).pipe(
             Effect.mapError(
-              () =>
+              (error) =>
                 new PairedNodeResourceTunnelError({
-                  code: "gateway-failed",
-                  message: "Failed to configure server-side WireGuard resource gateway.",
+                  code: "invalid-policy",
+                  message: error.message,
                 }),
             ),
           );
 
-        if (
-          endpoint.publicKey !== input.gatewayPublicKey ||
-          endpoint.peerKey !== input.clientPublicKey ||
-          endpoint.listenPort !== listenPort
-        ) {
-          return yield* new PairedNodeResourceTunnelError({
-            code: "gateway-failed",
-            message: "Server-side WireGuard gateway identity did not match prepared keys.",
+          const link = yield* options.links.linkOfRun(input.runId).pipe(
+            Effect.mapError(
+              () =>
+                new PairedNodeResourceTunnelError({
+                  code: "gateway-failed",
+                  message: "Failed to read linked resources for paired-node workspace.",
+                }),
+            ),
+          );
+          if (link !== undefined && link.workspaceId !== input.workspaceId) {
+            return yield* new PairedNodeResourceTunnelError({
+              code: "gateway-failed",
+              message: "Linked resource workspace identity did not match tunnel workspace.",
+            });
+          }
+          const runningInstances =
+            link === undefined
+              ? []
+              : (yield* options.instances.list(link.resourceDomainId, { archived: false }).pipe(
+                  Effect.mapError(
+                    () =>
+                      new PairedNodeResourceTunnelError({
+                        code: "gateway-failed",
+                        message: "Failed to list linked resource instances.",
+                      }),
+                  ),
+                )).filter((instance) => instance.desired === "running");
+
+          const target = pairedNodeBoatTarget({
+            runId: input.runId,
+            nodeId: input.nodeId,
+            workspaceId: input.workspaceId,
           });
-        }
+          const ownerName = boatTunnelName(target);
 
-        const validatedSubnet = yield* validateReachSubnet(endpoint.reachSubnet).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
+          // Always derive AND validate the aliases of the actual attachments passed to Docker
+          // (using `spec.alias`, NEVER compound `definitionId@worktreeId` keys) BEFORE mutating Docker.
+          const attachments =
+            link === undefined
+              ? []
+              : desiredAttachments([{ ...link, executor: ownerName }], runningInstances);
+          const validatedAttachmentAliases = yield* validateResourceAliases(
+            attachments.map((attachment) => attachment.alias),
+          ).pipe(
+            Effect.mapError(
+              (error) =>
+                new PairedNodeResourceTunnelError({
+                  code: "invalid-policy",
+                  message: error.message,
+                }),
+            ),
+          );
+          const validatedAliases =
+            input.aliases === undefined
+              ? validatedAttachmentAliases
+              : yield* validateResourceAliases(input.aliases).pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new PairedNodeResourceTunnelError({
+                        code: "invalid-policy",
+                        message: error.message,
+                      }),
+                  ),
+                );
+
+          yield* Effect.tryPromise({
+            try: () =>
+              options.subnets.allocate({
+                name: reachNetworkName(ownerName),
+                kind: "reach",
+                owner: ownerName,
               }),
-          ),
-        );
-
-        return {
-          gateway: validatedGateway,
-          reachSubnet: validatedSubnet.cidr,
-          aliases: validatedAliases,
-        };
-      }),
-
-    removeGateway: (input) =>
-      Effect.gen(function* () {
-        const target = pairedNodeBoatTarget({
-          runId: input.runId,
-          nodeId: input.nodeId,
-          workspaceId: input.workspaceId,
-        });
-        yield* tunnel.remove(target).pipe(
-          Effect.mapError(
-            () =>
+            catch: () =>
               new PairedNodeResourceTunnelError({
                 code: "gateway-failed",
-                message: "Failed to remove server-side WireGuard resource gateway.",
+                message: "Failed to allocate paired-node reach subnet.",
               }),
-          ),
-        );
-      }),
+          });
+
+          const endpoint = yield* tunnel
+            .ensure({
+              target,
+              privateKey: input.gatewayPrivateKey,
+              peerKey: input.clientPublicKey,
+              listenPort,
+              link,
+              instances: runningInstances,
+              replaceOnRekey: input.replaceOnRekey === true,
+            })
+            .pipe(
+              Effect.mapError(
+                () =>
+                  new PairedNodeResourceTunnelError({
+                    code: "gateway-failed",
+                    message: "Failed to configure server-side WireGuard resource gateway.",
+                  }),
+              ),
+            );
+
+          if (
+            endpoint.publicKey !== input.gatewayPublicKey ||
+            endpoint.peerKey !== input.clientPublicKey ||
+            endpoint.listenPort !== listenPort
+          ) {
+            return yield* new PairedNodeResourceTunnelError({
+              code: "gateway-failed",
+              message: "Server-side WireGuard gateway identity did not match prepared keys.",
+            });
+          }
+
+          const validatedSubnet = yield* validateReachSubnet(endpoint.reachSubnet).pipe(
+            Effect.mapError(
+              (error) =>
+                new PairedNodeResourceTunnelError({
+                  code: "invalid-policy",
+                  message: error.message,
+                }),
+            ),
+          );
+
+          return {
+            gateway: validatedGateway,
+            reachSubnet: validatedSubnet.cidr,
+            aliases: validatedAliases,
+          };
+        }),
+      ),
+
+    removeGateway: (input) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (input.gatewayHostId !== undefined && input.gatewayHostId !== hostId) {
+            return yield* new PairedNodeResourceTunnelError({
+              code: "gateway-failed",
+              message: "Resource gateway belongs to a different gateway host.",
+            });
+          }
+          const target = pairedNodeBoatTarget({
+            runId: input.runId,
+            nodeId: input.nodeId,
+            workspaceId: input.workspaceId,
+          });
+          yield* tunnel.remove(target).pipe(
+            Effect.mapError(
+              () =>
+                new PairedNodeResourceTunnelError({
+                  code: "gateway-failed",
+                  message: "Failed to remove server-side WireGuard resource gateway.",
+                }),
+            ),
+          );
+        }),
+      ),
   };
 };
 
@@ -280,6 +299,7 @@ export const makeDockerPairedNodeGatewayController = (
  * configured. Never silently acknowledges mutations through a passthrough stub.
  */
 export const makeUnavailableGatewayController = (): PairedNodeGatewayControllerService => ({
+  available: false,
   ensureGateway: () =>
     Effect.fail(
       new PairedNodeResourceTunnelError({
@@ -324,6 +344,7 @@ export const makePassthroughGatewayController = (hooks?: {
     readonly workspaceId: string;
   }) => Effect.Effect<void, PairedNodeResourceTunnelError>;
 }): PairedNodeGatewayControllerService => ({
+  available: true,
   ensureGateway: (input) =>
     Effect.gen(function* () {
       if (input.reachSubnet === undefined || input.gateway === undefined) {

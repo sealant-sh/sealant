@@ -17,6 +17,24 @@ export const makePairedNodeResourceTunnelLifecycle = (input: {
   readonly links: Pick<ResourceLinkRepoService, "linkOfRun">;
   readonly manager: PairedNodeResourceTunnelManagerService;
 }): PairedNodeResourceTunnelLifecycle => ({
+  checkPrerequisites: ({ runId }) =>
+    Effect.gen(function* () {
+      const link = yield* input.links.linkOfRun(runId).pipe(
+        Effect.mapError(() => ({
+          message: "Failed to check linked resources for paired-node workspace.",
+        })),
+      );
+      if (link === undefined) {
+        return;
+      }
+      if (input.manager.gatewayAvailable === false) {
+        return yield* Effect.fail({
+          message:
+            "Paired-node workspace has linked resources, but no server-side WireGuard gateway host is configured.",
+        });
+      }
+    }),
+
   prepareForLaunch: ({ runId, workspaceId, nodeId, ownerUserId }) =>
     Effect.gen(function* () {
       const link = yield* input.links.linkOfRun(runId).pipe(
@@ -65,6 +83,22 @@ export const makeUnavailableResourceTunnelLifecycle = (input: {
   readonly links: Pick<ResourceLinkRepoService, "linkOfRun">;
   readonly tunnelsRepo: Pick<ComputeNodeTunnelsRepoService, "getByRunId">;
 }): PairedNodeResourceTunnelLifecycle => ({
+  checkPrerequisites: ({ runId }) =>
+    Effect.gen(function* () {
+      const link = yield* input.links.linkOfRun(runId).pipe(
+        Effect.mapError(() => ({
+          message: "Failed to check linked resources for paired-node workspace.",
+        })),
+      );
+      if (link === undefined) {
+        return;
+      }
+      return yield* Effect.fail({
+        message:
+          "Paired-node workspace has linked resources, but tunnel key custody (SEALANT_CREDENTIALS_KEY) or gateway host is not configured.",
+      });
+    }),
+
   prepareForLaunch: ({ runId }) =>
     Effect.gen(function* () {
       const link = yield* input.links.linkOfRun(runId).pipe(
