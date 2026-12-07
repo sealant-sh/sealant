@@ -29,15 +29,14 @@ export const makePairedNodeResourceTunnelLifecycle = (input: {
         );
 
   return {
-    checkPrerequisites: ({ runId, expectResources }) =>
+    checkPrerequisites: ({ runId }) =>
       Effect.gen(function* () {
         const link = yield* input.links.linkOfRun(runId).pipe(
           Effect.mapError(() => ({
             message: "Failed to check linked resources for paired-node workspace.",
           })),
         );
-        const needsTunnel =
-          expectResources === true || link !== undefined || (yield* hasExistingTunnel(runId));
+        const needsTunnel = link !== undefined || (yield* hasExistingTunnel(runId));
         if (!needsTunnel) {
           return;
         }
@@ -56,15 +55,21 @@ export const makePairedNodeResourceTunnelLifecycle = (input: {
             message: "Failed to check linked resources for paired-node workspace.",
           })),
         );
+        const existing = yield* hasExistingTunnel(runId);
+        // Only treat default `expectResources: true` (when no link exists yet) as requiring a
+        // tunnel when a gateway is configured, so installs without a paired-node gateway keep
+        // launching ordinary unlinked paired-node workspaces cleanly.
         const needsTunnel =
-          expectResources === true || link !== undefined || (yield* hasExistingTunnel(runId));
+          link !== undefined ||
+          existing ||
+          (expectResources === true && input.manager.gatewayAvailable !== false);
         if (!needsTunnel) {
           return undefined;
         }
         if (input.manager.gatewayAvailable === false) {
           return yield* Effect.fail({
             message:
-              "Paired-node workspace expects project resources, but no server-side WireGuard gateway host is configured.",
+              "Paired-node workspace has linked resources, but no server-side WireGuard gateway host is configured.",
           });
         }
         const resolvedWorkspaceId = workspaceId ?? link?.workspaceId;
@@ -99,8 +104,9 @@ export const makePairedNodeResourceTunnelLifecycle = (input: {
 /**
  * Fail-closed resource tunnel lifecycle installed on workers when paired-node bridge is enabled
  * without tunnel custody (`SEALANT_CREDENTIALS_KEY`):
- * - Unlinked paired-node runs (`resources: "none"` or no link) proceed normally.
- * - Resource-bound paired-node runs fail closed so a linked workspace can NEVER launch without its tunnel.
+ * - Unlinked paired-node runs proceed normally (`prepareForLaunch` returns `undefined`).
+ * - Linked paired-node runs (or runs with an existing non-closed tunnel) fail closed so a linked
+ *   workspace can NEVER launch without its tunnel.
  * - `teardownForStop` fails closed if a non-closed tunnel row exists for the run.
  */
 export const makeUnavailableResourceTunnelLifecycle = (input: {
@@ -116,14 +122,14 @@ export const makeUnavailableResourceTunnelLifecycle = (input: {
     );
 
   return {
-    checkPrerequisites: ({ runId, expectResources }) =>
+    checkPrerequisites: ({ runId }) =>
       Effect.gen(function* () {
         const link = yield* input.links.linkOfRun(runId).pipe(
           Effect.mapError(() => ({
             message: "Failed to check linked resources for paired-node workspace.",
           })),
         );
-        if (expectResources !== true && link === undefined && !(yield* hasExistingTunnel(runId))) {
+        if (link === undefined && !(yield* hasExistingTunnel(runId))) {
           return;
         }
         return yield* Effect.fail({
@@ -132,14 +138,14 @@ export const makeUnavailableResourceTunnelLifecycle = (input: {
         });
       }),
 
-    prepareForLaunch: ({ runId, expectResources }) =>
+    prepareForLaunch: ({ runId }) =>
       Effect.gen(function* () {
         const link = yield* input.links.linkOfRun(runId).pipe(
           Effect.mapError(() => ({
             message: "Failed to check linked resources for paired-node workspace.",
           })),
         );
-        if (expectResources !== true && link === undefined && !(yield* hasExistingTunnel(runId))) {
+        if (link === undefined && !(yield* hasExistingTunnel(runId))) {
           return undefined;
         }
         return yield* Effect.fail({

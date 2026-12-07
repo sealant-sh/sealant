@@ -1661,7 +1661,7 @@ describe("paired-node resource tunnel audit regressions", () => {
             available: true,
             gatewayHostId: "gw-slow",
             relayHost: "127.0.0.1",
-            ensureGateway: () =>
+            ensureGateway: (input) =>
               Effect.gen(function* () {
                 orderEvents.push("ensure-start");
                 yield* Effect.sleep("40 millis");
@@ -1669,7 +1669,7 @@ describe("paired-node resource tunnel audit regressions", () => {
                 return {
                   gateway: { host: "127.0.0.1", port: gatewayUdp.port },
                   reachSubnet: "172.16.70.32/27",
-                  aliases: ["postgres"],
+                  aliases: input.runId === "run_expect_pre_link" ? [] : ["postgres"],
                 };
               }),
             removeGateway: () =>
@@ -1724,6 +1724,23 @@ describe("paired-node resource tunnel audit regressions", () => {
                     kind: "rpc-response",
                     streamId: frame.streamId,
                     payload: encodeJsonPayload({ ok: true, result: { outcome: "restarted" } }),
+                  }),
+                );
+              } else if (decoded.value.method === "resource-tunnel.configure") {
+                const params = decoded.value.params ?? {};
+                sock.emitFrame(
+                  encodeNodeFrame({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        accepted: true,
+                        runId: params["runId"],
+                        streamId: params["streamId"],
+                        keyGeneration: params["keyGeneration"] ?? 1,
+                      },
+                    }),
                   }),
                 );
               }
@@ -1790,9 +1807,9 @@ describe("paired-node resource tunnel audit regressions", () => {
             expect(Result.isFailure(recoverAttempt)).toBe(true);
             expect(recoverRpcCount).toBe(0);
 
-            // 3. `expectResources: true` prepares a tunnel BEFORE a resource link row exists
-            //    (matching Mend's createWorkspace -> linkResourceWorkspace ordering), while
-            //    `expectResources: false` skips the tunnel even when gateway is available/absent.
+            // 3. `expectResources: true` prepares a tunnel with `aliases: []` BEFORE a resource
+            //    link row exists when a gateway is configured, while installs without custody or
+            //    without a gateway still launch unlinked default runs cleanly (`undefined`).
             expect(
               yield* unavailLifecycle.prepareForLaunch({
                 runId: "run_explicit_none",
@@ -1801,15 +1818,28 @@ describe("paired-node resource tunnel audit regressions", () => {
                 expectResources: false,
               }),
             ).toBeUndefined();
-            const expectResourcesWithoutCustody = yield* Effect.result(
-              unavailLifecycle.prepareForLaunch({
+            expect(
+              yield* unavailLifecycle.prepareForLaunch({
                 runId: "run_expect_no_custody",
                 nodeId: node.node.id,
                 ownerUserId: "usr_alice",
                 expectResources: true,
               }),
-            );
-            expect(Result.isFailure(expectResourcesWithoutCustody)).toBe(true);
+            ).toBeUndefined();
+
+            const noGatewayLifecycle = makePairedNodeResourceTunnelLifecycle({
+              links,
+              manager: { ...manager, gatewayAvailable: false },
+              tunnelsRepo,
+            });
+            expect(
+              yield* noGatewayLifecycle.prepareForLaunch({
+                runId: "run_expect_no_gateway",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                expectResources: true,
+              }),
+            ).toBeUndefined();
 
             const prodLifecycle = makePairedNodeResourceTunnelLifecycle({
               links,
@@ -1824,6 +1854,16 @@ describe("paired-node resource tunnel audit regressions", () => {
                 expectResources: false,
               }),
             ).toBeUndefined();
+            const preLinked = yield* prodLifecycle.prepareForLaunch({
+              runId: "run_expect_pre_link",
+              workspaceId: "ws_pre_link",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              expectResources: true,
+            });
+            expect(preLinked).toBeDefined();
+            expect(preLinked?.aliases).toEqual([]);
+            expect(preLinked?.keyGeneration).toBe(1);
           }).pipe(Effect.provide(envLayer));
         }),
       ),

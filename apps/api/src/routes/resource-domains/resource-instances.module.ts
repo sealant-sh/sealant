@@ -635,7 +635,7 @@ export const linkResourceWorkspace = Effect.fn("sealant.resource_instance.link_w
       case "workspace-without-resources":
         return yield* new ResourceWorkspaceWithoutResourcesError({
           message:
-            'This workspace was created without resources (runtime.resources "none") and runs on Boat, which gives a workspace its way to reach resources at launch or never. Nothing was linked. Create the workspace again without the option and link that one: it reaches the resources from its next start.',
+            'This workspace was created without resources (runtime.resources "none") on a runtime that attaches its resource tunnel at launch or never. Nothing was linked. Create the workspace again without the option and link that one: it reaches the resources from its next start.',
           code: "workspace-without-resources",
         });
       case "other-domain":
