@@ -47,6 +47,7 @@ import {
   instanceVolumeName,
   callerInstanceName,
   makeResourceAccounting,
+  PairedNodeResourceTunnelManager,
   type ResourceRuntime,
 } from "@sealant/workspaces";
 import { Schema } from "effect";
@@ -590,6 +591,18 @@ const announceBoatLink = (workspaceId: string) =>
     ),
   );
 
+const announcePairedNodeLink = (workspaceId: string) =>
+  Effect.gen(function* () {
+    const manager = yield* PairedNodeResourceTunnelManager;
+    yield* manager.refreshWorkspaceLinks(workspaceId);
+  }).pipe(
+    Effect.catch(() =>
+      Effect.logWarning(
+        `Workspace ${workspaceId}: its resource link changed, and the paired-node gateway worker could not be told. Active paired-node tunnels reach the change at the worker's next tunnel sweep.`,
+      ),
+    ),
+  );
+
 export const linkResourceWorkspace = Effect.fn("sealant.resource_instance.link_workspace")(
   function* (
     resourceDomainId: string,
@@ -632,6 +645,7 @@ export const linkResourceWorkspace = Effect.fn("sealant.resource_instance.link_w
         });
       case "linked": {
         yield* announceBoatLink(workspaceId);
+        yield* announcePairedNodeLink(workspaceId);
         // Converge the executors it runs now, so a narrower map detaches at once; a later launch
         // attaches its own (the worker's hook).
         const executors = (yield* repoResourceLink
@@ -693,6 +707,7 @@ export const archiveResourceDomain = Effect.fn("sealant.resource_domain.archive"
     .pipe(Effect.mapError(failed))) {
     yield* repoResourceLink.unlink(link.workspaceId).pipe(Effect.mapError(failed));
     yield* announceBoatLink(link.workspaceId);
+    yield* announcePairedNodeLink(link.workspaceId);
   }
   yield* repo.setDomainState(resourceDomainId, "archived").pipe(Effect.mapError(failed));
   return { volumes };

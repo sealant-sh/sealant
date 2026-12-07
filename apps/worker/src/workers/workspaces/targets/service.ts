@@ -1,6 +1,7 @@
 import type {
   createLiveMicrovmApi,
   MicrovmEndpointTokens,
+  PairedNodeResourceTunnelManagerService,
   PairedNodeRuntimeAdapterService,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
@@ -35,6 +36,11 @@ export interface WorkspaceTargetsService {
    * when both `SEALANT_INTERNAL_API_URL` and `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are configured.
    */
   readonly pairedNode: PairedNodeRuntimeAdapterService | undefined;
+  /**
+   * Authoritative worker-side paired-node WireGuard-over-WSS resource tunnel manager, wired into
+   * both `pairedNode`'s launch/stop/recover lifecycle and the worker's internal tunnel control routes.
+   */
+  readonly pairedNodeTunnelManager: PairedNodeResourceTunnelManagerService | undefined;
 }
 
 /** Read once at start from the worker's settings and its Boat. */

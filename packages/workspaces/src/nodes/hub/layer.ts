@@ -30,12 +30,14 @@ import {
   type ActiveNodeConnection,
 } from "./connection.js";
 import {
+  allocateStreamId,
   callNodeRpc,
   createInboundMessageListener,
   handleInboundDatagramFrame,
   handleInboundEventFrame,
   makeKeyedLock,
   openMultiplexedStream,
+  openResourceTunnelChannel,
 } from "./dispatch.js";
 import {
   DEFAULT_NODE_HUB_INGRESS,
@@ -107,8 +109,8 @@ export const make: Effect.Effect<
         nodeId: conn.nodeId,
         message: `Compute node '${conn.nodeId}' disconnected.`,
       });
-      for (const [, deferred] of conn.pendingRpcs) {
-        Deferred.doneUnsafe(deferred, Exit.fail(offlineError));
+      for (const [, pending] of conn.pendingRpcs) {
+        Deferred.doneUnsafe(pending.deferred, Exit.fail(offlineError));
       }
       conn.pendingRpcs.clear();
       for (const [, entry] of conn.streams) {
@@ -118,6 +120,17 @@ export const make: Effect.Effect<
         yield* Queue.shutdown(entry.wakeup).pipe(Effect.ignore);
       }
       conn.streams.clear();
+      const tunnelCloseReason = conn.revoked
+        ? ("revoked" as const)
+        : conn.replaced
+          ? ("replaced" as const)
+          : ("disconnected" as const);
+      for (const [, tunnel] of conn.resourceTunnels) {
+        tunnel.closedFlag = true;
+        Deferred.doneUnsafe(tunnel.closed, Exit.succeed(tunnelCloseReason));
+        Queue.endUnsafe(tunnel.incoming);
+      }
+      conn.resourceTunnels.clear();
 
       // Only remove from active map and mark DB offline if no newer connection replaced us.
       if (conn.admitted && active.get(conn.nodeId)?.generation === conn.generation) {
@@ -276,6 +289,7 @@ export const make: Effect.Effect<
             pendingIngressBytes: 0,
             pendingRpcs: new Map(),
             streams: new Map(),
+            resourceTunnels: new Map(),
             admitted: false,
             closed: false,
             replaced: false,
@@ -429,6 +443,17 @@ export const make: Effect.Effect<
         return conn !== undefined && !conn.closed && conn.socket.readyState === WS_READY_STATE_OPEN;
       }),
 
+    isResourceTunnelAttached: (nodeId, streamId) =>
+      Effect.sync(() => {
+        const conn = active.get(nodeId);
+        return (
+          conn !== undefined &&
+          !conn.closed &&
+          conn.socket.readyState === WS_READY_STATE_OPEN &&
+          conn.resourceTunnels.has(streamId)
+        );
+      }),
+
     connectionInfo: (nodeId) =>
       Effect.sync(() => {
         const conn = active.get(nodeId);
@@ -451,6 +476,24 @@ export const make: Effect.Effect<
     openStream: Effect.fn("sealant.node.open_stream")(function* (input) {
       const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
       return yield* openMultiplexedStream(conn, input);
+    }),
+
+    reserveResourceTunnelStreamId: Effect.fn("sealant.node.reserve_resource_tunnel_stream")(
+      function* (input) {
+        const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+        for (let attempts = 0; attempts < 65_536; attempts += 1) {
+          const candidate = allocateStreamId(conn);
+          if (!conn.resourceTunnels.has(candidate) && !conn.streams.has(candidate)) {
+            return candidate;
+          }
+        }
+        return allocateStreamId(conn);
+      },
+    ),
+
+    openResourceTunnel: Effect.fn("sealant.node.open_resource_tunnel")(function* (input) {
+      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      return yield* openResourceTunnelChannel(conn, input);
     }),
 
     sendResourceDatagram: Effect.fn("sealant.node.send_resource_datagram")(function* (input) {

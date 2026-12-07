@@ -12,6 +12,8 @@
  *   for launches, stops and drains).
  */
 import {
+  ComputeNodeTunnelsRepo,
+  type ControlPlaneEventBus,
   type ResourceDomainRepo,
   type ResourceInstanceRepo,
   type ResourceLinkRepo,
@@ -150,6 +152,7 @@ export const layer: Layer.Layer<
   WorkspaceAssemblyError,
   | WorkerSettings
   | WorkerCredentialCipher
+  | ControlPlaneEventBus
   | SealantDB
   | ResourceInstanceRepo
   | ResourceLinkRepo
@@ -611,7 +614,8 @@ const RetentionSweeps = Layer.effectDiscard(
     const env = yield* WorkerSettings;
     const db = yield* SealantDB;
     const runtimes = yield* WorkspaceRuntimes;
-    const { targetOptions } = yield* WorkspaceTargets;
+    const { targetOptions, pairedNodeTunnelManager } = yield* WorkspaceTargets;
+    const tunnelsRepo = yield* ComputeNodeTunnelsRepo;
     // Image retention: images no live workspace launched from and no retained plan needs are
     // deleted from the store; build scratch that outlived its build is swept from the OS temp dir.
     // The first pass runs shortly after boot so an upgrade reclaims a full disk without waiting.
@@ -735,6 +739,26 @@ const RetentionSweeps = Layer.effectDiscard(
               : Effect.void,
           ),
         ),
+      );
+    }
+
+    // Paired-node resource tunnels: settle stranded prepares, revoked-while-down teardowns, and
+    // offline teardowns, and converge active paired-node gateways to current resource links.
+    // First pass runs at boot so a worker restart catches up immediately.
+    if (pairedNodeTunnelManager !== undefined) {
+      yield* sweep(
+        "paired_node_tunnels",
+        { every: env.SEALANT_RESOURCE_TICK_MS },
+        Effect.gen(function* () {
+          yield* pairedNodeTunnelManager.reconcile();
+          const activeTunnels = yield* tunnelsRepo
+            .listAllActive()
+            .pipe(Effect.catch(() => Effect.succeed([] as const)));
+          const workspaceIds = new Set(activeTunnels.map((row) => row.workspaceId));
+          for (const workspaceId of workspaceIds) {
+            yield* pairedNodeTunnelManager.refreshWorkspaceLinks(workspaceId);
+          }
+        }),
       );
     }
   }),

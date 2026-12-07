@@ -1,5 +1,7 @@
 import {
   type ComputeNodesRepo,
+  type ComputeNodeTunnelsRepo,
+  type ControlPlaneEventBus,
   type ResourceDomainRepo,
   type ResourceInstanceRepo,
   type ResourceLinkRepo,
@@ -569,6 +571,8 @@ export const layer: Layer.Layer<
   | WorkerCredentialCipher
   | AdapterServices
   | ComputeNodesRepo
+  | ComputeNodeTunnelsRepo
+  | ControlPlaneEventBus
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | ResourceNetworkRepo

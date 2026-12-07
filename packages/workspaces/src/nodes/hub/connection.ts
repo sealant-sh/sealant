@@ -17,9 +17,12 @@ import {
 import {
   decodeJsonPayload,
   encodeNodeFrame,
+  nodeResourceTunnelConfigureAckSchema,
+  nodeResourceTunnelTeardownAckSchema,
   nodeRpcResponseSchema,
   type NodeCapabilities,
   type NodeFrame,
+  type NodeRpcRequest,
 } from "../protocol.js";
 import {
   NodeOfflineError,
@@ -27,10 +30,28 @@ import {
   NodeStreamClosedError,
   type NodeHubIngressSettings,
   type NodeHubLivenessSettings,
+  type NodeResourceTunnelCloseReason,
   type NodeSocket,
 } from "./service.js";
 
 const decodeRpcResponse = Schema.decodeUnknownOption(nodeRpcResponseSchema);
+const decodeConfigureTunnelAck = Schema.decodeUnknownOption(nodeResourceTunnelConfigureAckSchema);
+const decodeTeardownTunnelAck = Schema.decodeUnknownOption(nodeResourceTunnelTeardownAckSchema);
+
+const isSensitiveTunnelRpcMethod = (method: NodeRpcRequest["method"]): boolean =>
+  method === "resource-tunnel.configure" || method === "resource-tunnel.teardown";
+
+export interface PendingRpcExpectation {
+  readonly runId: string;
+  readonly streamId: number;
+  readonly keyGeneration?: number;
+}
+
+export interface PendingRpcEntry {
+  readonly method: NodeRpcRequest["method"];
+  readonly expectedTunnelAck?: PendingRpcExpectation;
+  readonly deferred: Deferred.Deferred<unknown, NodeOfflineError | Error>;
+}
 
 /** `ws.WebSocket.OPEN` numeric constant without forcing a runtime import of `ws`. */
 export const WS_READY_STATE_OPEN = 1;
@@ -50,6 +71,13 @@ export interface LiveStreamEntry {
   inSlotBytes: number;
   peerClosed: boolean;
   closed: boolean;
+}
+
+export interface LiveResourceTunnelEntry {
+  readonly streamId: number;
+  readonly incoming: Queue.Queue<Uint8Array, Cause.Done>;
+  readonly closed: Deferred.Deferred<NodeResourceTunnelCloseReason>;
+  closedFlag: boolean;
 }
 
 export interface BoundedFrameQueue {
@@ -76,8 +104,9 @@ export interface ActiveNodeConnection {
   capabilities: NodeCapabilities | null;
   nextStreamId: number;
   pendingIngressBytes: number;
-  readonly pendingRpcs: Map<number, Deferred.Deferred<unknown, NodeOfflineError | Error>>;
+  readonly pendingRpcs: Map<number, PendingRpcEntry>;
   readonly streams: Map<number, LiveStreamEntry>;
+  readonly resourceTunnels: Map<number, LiveResourceTunnelEntry>;
   admitted: boolean;
   closed: boolean;
   replaced: boolean;
@@ -546,12 +575,13 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
   const pending = conn.pendingRpcs.get(frame.streamId);
   if (pending === undefined) return;
   conn.pendingRpcs.delete(frame.streamId);
+  const sensitive = isSensitiveTunnelRpcMethod(pending.method);
   let parsed: unknown;
   try {
     parsed = decodeJsonPayload(frame.payload);
   } catch {
     Deferred.doneUnsafe(
-      pending,
+      pending.deferred,
       Exit.fail(
         new NodeRpcError({
           nodeId: conn.nodeId,
@@ -565,7 +595,7 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
   const decoded = decodeRpcResponse(parsed);
   if (Option.isNone(decoded)) {
     Deferred.doneUnsafe(
-      pending,
+      pending.deferred,
       Exit.fail(
         new NodeRpcError({
           nodeId: conn.nodeId,
@@ -578,15 +608,87 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
   }
   const response = decoded.value;
   if (response.ok) {
-    Deferred.doneUnsafe(pending, Exit.succeed(response.result));
+    if (pending.method === "resource-tunnel.configure") {
+      const ack = decodeConfigureTunnelAck(response.result);
+      const expected = pending.expectedTunnelAck;
+      if (
+        Option.isNone(ack) ||
+        expected === undefined ||
+        expected.keyGeneration === undefined ||
+        ack.value.runId !== expected.runId ||
+        ack.value.streamId !== expected.streamId ||
+        ack.value.keyGeneration !== expected.keyGeneration
+      ) {
+        Deferred.doneUnsafe(
+          pending.deferred,
+          Exit.fail(
+            new NodeRpcError({
+              nodeId: conn.nodeId,
+              code: "invalid-ack",
+              message:
+                "Paired compute node returned an invalid resource tunnel configure acknowledgement.",
+            }),
+          ),
+        );
+        return;
+      }
+      // Strictly return the request's validated identifiers so node-supplied strings never echo.
+      Deferred.doneUnsafe(
+        pending.deferred,
+        Exit.succeed({
+          accepted: ack.value.accepted,
+          runId: expected.runId,
+          streamId: expected.streamId,
+          keyGeneration: expected.keyGeneration,
+        }),
+      );
+      return;
+    }
+    if (pending.method === "resource-tunnel.teardown") {
+      const ack = decodeTeardownTunnelAck(response.result);
+      const expected = pending.expectedTunnelAck;
+      if (
+        Option.isNone(ack) ||
+        expected === undefined ||
+        ack.value.runId !== expected.runId ||
+        ack.value.streamId !== expected.streamId
+      ) {
+        Deferred.doneUnsafe(
+          pending.deferred,
+          Exit.fail(
+            new NodeRpcError({
+              nodeId: conn.nodeId,
+              code: "invalid-ack",
+              message:
+                "Paired compute node returned an invalid resource tunnel teardown acknowledgement.",
+            }),
+          ),
+        );
+        return;
+      }
+      Deferred.doneUnsafe(
+        pending.deferred,
+        Exit.succeed({
+          tornDown: ack.value.tornDown,
+          runId: expected.runId,
+          streamId: expected.streamId,
+        }),
+      );
+      return;
+    }
+    Deferred.doneUnsafe(pending.deferred, Exit.succeed(response.result));
   } else {
+    // Sanitize BOTH `code` and `message` for sensitive tunnel RPCs before the hub span closes so
+    // a hostile/buggy node can never reflect `clientPrivateKey` into traces, logs, or HTTP responses.
     Deferred.doneUnsafe(
-      pending,
+      pending.deferred,
       Exit.fail(
         new NodeRpcError({
           nodeId: conn.nodeId,
-          code: response.code,
-          message: response.message,
+          code: sensitive ? "tunnel-rpc-failed" : response.code,
+          message: sensitive
+            ? "Paired compute node rejected the resource tunnel RPC."
+            : response.message,
         }),
       ),
     );

@@ -468,6 +468,19 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
             return undefined;
           }),
         ),
+
+      getRunIdForRuntimeResource: (resourceId) =>
+        withRepoError(
+          "getRunIdForRuntimeResource",
+          Effect.map(
+            db
+              .select({ runId: workspaceRuntimeInstances.runId })
+              .from(workspaceRuntimeInstances)
+              .where(eq(workspaceRuntimeInstances.resourceId, resourceId))
+              .limit(1),
+            ([row]) => row?.runId,
+          ),
+        ),
     } satisfies ComputeNodesRepoService;
   },
 );

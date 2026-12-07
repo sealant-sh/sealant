@@ -483,12 +483,16 @@ export {
   type PairedNodeControlChannelInput,
   type PairedNodeForwardChannelInput,
   type PairedNodeOwnerResolver,
+  type PairedNodeResourceTunnelLifecycle,
+  type PairedNodeRunIdResolver,
   type PairedNodeRuntimeAdapterService,
   type ParsedPairedNodeResource,
 } from "./paired-node/service.js";
 export * as PairedNodeRuntimeAdapterLayer from "./paired-node/layer.js";
 export * as PairedNodeRuntimeAdapterMemory from "./paired-node/memory.js";
 export { nodeStreamToDuplex } from "./paired-node/duplex.js";
+
+export * from "./resource-tunnel/index.js";
 
 export {
   DAEMON_TELEMETRY_ENV_NAMES,

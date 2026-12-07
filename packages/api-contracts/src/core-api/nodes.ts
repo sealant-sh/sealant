@@ -98,6 +98,60 @@ export const revokeNodeResponseSchema = Schema.Struct({
 });
 export type RevokeNodeResponse = typeof revokeNodeResponseSchema.Type;
 
+export const nodeResourceTunnelStatusSchema = Schema.Struct({
+  runId: NonEmptyString,
+  nodeId: NonEmptyString,
+  ownerUserId: PersonId,
+  streamId: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  reachSubnet: NonEmptyString,
+  aliases: Schema.Array(NonEmptyString),
+  gatewayPublicKey: NonEmptyString,
+  clientPublicKey: NonEmptyString,
+  tunnelCidr: NonEmptyString,
+  gatewayIp: NonEmptyString,
+  clientIp: NonEmptyString,
+  dnsIp: NonEmptyString,
+  mtu: Schema.Int.check(Schema.isGreaterThanOrEqualTo(576)),
+  attached: Schema.Boolean,
+  createdAt: Schema.String,
+  rotatedAt: Schema.NullOr(Schema.String),
+});
+export type NodeResourceTunnelStatusWire = typeof nodeResourceTunnelStatusSchema.Type;
+
+export const listNodeTunnelsResponseSchema = Schema.Struct({
+  tunnels: Schema.Array(nodeResourceTunnelStatusSchema),
+});
+export type ListNodeTunnelsResponse = typeof listNodeTunnelsResponseSchema.Type;
+
+export const getNodeTunnelResponseSchema = Schema.Struct({
+  tunnel: nodeResourceTunnelStatusSchema,
+});
+export type GetNodeTunnelResponse = typeof getNodeTunnelResponseSchema.Type;
+
+export const rotateNodeTunnelKeysResponseSchema = Schema.Struct({
+  tunnel: nodeResourceTunnelStatusSchema,
+});
+export type RotateNodeTunnelKeysResponse = typeof rotateNodeTunnelKeysResponseSchema.Type;
+
+export const closeNodeTunnelResponseSchema = Schema.Struct({
+  runId: NonEmptyString,
+  nodeId: NonEmptyString,
+  closed: Schema.Boolean,
+  pending: Schema.Boolean,
+});
+export type CloseNodeTunnelResponse = typeof closeNodeTunnelResponseSchema.Type;
+
+export class NodeServiceUnavailableError extends Schema.TaggedError<NodeServiceUnavailableError>()(
+  "NodeServiceUnavailableError",
+  { message: Schema.String },
+  { httpApiStatus: 503 },
+) {
+  get isRetryable(): true {
+    return true;
+  }
+}
+
 export class NodeBadRequestError extends Schema.TaggedError<NodeBadRequestError>()(
   "NodeBadRequestError",
   { message: Schema.String },
@@ -127,6 +181,8 @@ export class NodeInternalServerError extends Schema.TaggedError<NodeInternalServ
 }
 
 const nodeIdParams = Schema.Struct({ nodeId: NonEmptyString });
+const nodeTunnelParams = Schema.Struct({ nodeId: NonEmptyString, runId: NonEmptyString });
+const nodeOwnerQuerySchema = Schema.Struct({ ownerUserId: PersonId });
 
 export const NodesGroup = HttpApiGroup.make("nodes")
   .add(
@@ -161,6 +217,59 @@ export const NodesGroup = HttpApiGroup.make("nodes")
       params: nodeIdParams,
       query: revokeNodeQuerySchema,
       success: revokeNodeResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("listNodeTunnels", "/:nodeId/tunnels", {
+      params: nodeIdParams,
+      query: nodeOwnerQuerySchema,
+      success: listNodeTunnelsResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("getNodeTunnel", "/:nodeId/tunnels/:runId", {
+      params: nodeTunnelParams,
+      query: nodeOwnerQuerySchema,
+      success: getNodeTunnelResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("rotateNodeTunnelKeys", "/:nodeId/tunnels/:runId/rotate", {
+      params: nodeTunnelParams,
+      query: nodeOwnerQuerySchema,
+      success: rotateNodeTunnelKeysResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeServiceUnavailableError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.delete("closeNodeTunnel", "/:nodeId/tunnels/:runId", {
+      params: nodeTunnelParams,
+      query: nodeOwnerQuerySchema,
+      success: closeNodeTunnelResponseSchema,
       error: [
         NodeBadRequestError,
         NodeUnauthorizedError,

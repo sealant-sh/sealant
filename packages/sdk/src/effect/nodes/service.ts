@@ -3,8 +3,10 @@
  * for `ActingOwner` (else the configured owner).
  */
 import type {
+  CloseNodeTunnelResponse,
   ComputeNodeWire,
   CreateNodePairingResponse,
+  NodeResourceTunnelStatusWire,
   RevokeNodeResponse,
 } from "@sealant/api-contracts";
 import { Context, type Effect } from "effect";
@@ -38,6 +40,28 @@ export interface NodesShape {
   readonly revoke: (
     nodeId: string,
   ) => Effect.Effect<RevokeNodeResponse, EndpointError<"nodes", "revokeNode">>;
+  /** List active WireGuard-over-WSS resource tunnels bound to an owned paired compute node. */
+  readonly listTunnels: (
+    nodeId: string,
+  ) => Effect.Effect<
+    ReadonlyArray<NodeResourceTunnelStatusWire>,
+    EndpointError<"nodes", "listNodeTunnels">
+  >;
+  /** Inspect one active paired-node resource tunnel (safe metadata only, never private keys). */
+  readonly getTunnel: (
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<NodeResourceTunnelStatusWire, EndpointError<"nodes", "getNodeTunnel">>;
+  /** Rotate X25519 keys for an active paired-node resource tunnel and push the new generation. */
+  readonly rotateTunnelKeys: (
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<NodeResourceTunnelStatusWire, EndpointError<"nodes", "rotateNodeTunnelKeys">>;
+  /** Tear down an active paired-node resource tunnel and release its carrier. */
+  readonly closeTunnel: (
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<CloseNodeTunnelResponse, EndpointError<"nodes", "closeNodeTunnel">>;
 }
 
 export class Nodes extends Context.Service<Nodes, NodesShape>()(

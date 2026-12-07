@@ -176,6 +176,7 @@ export {
   NodeBadRequestError,
   NodeInternalServerError,
   NodeNotFoundError,
+  NodeServiceUnavailableError,
   NodeUnauthorizedError,
   RunBadRequestError,
   RunInternalServerError,
@@ -194,10 +195,15 @@ export {
   WorkspaceUnauthorizedError,
 } from "@sealant/api-contracts";
 export type {
+  CloseNodeTunnelResponse,
   ComputeNodeCapabilitiesWire,
   ComputeNodeRuntimeWire,
   ComputeNodeStatusWire,
   ComputeNodeWire,
   CreateNodePairingResponse,
+  GetNodeTunnelResponse,
+  ListNodeTunnelsResponse,
+  NodeResourceTunnelStatusWire,
   RevokeNodeResponse,
+  RotateNodeTunnelKeysResponse,
 } from "@sealant/api-contracts";

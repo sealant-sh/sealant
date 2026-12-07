@@ -20,6 +20,8 @@ import { Sealant, type ScopeInstanceSpec } from "@sealant/sdk";
 import {
   DockerResourceRuntime,
   makeResourceReconciler,
+  PairedNodeResourceTunnelError,
+  PairedNodeResourceTunnelManager,
   repositorySubnets,
   resourceSubnetPools,
   parseResourceCallers,
@@ -127,6 +129,25 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
         Layer.succeed(ResourceRuntimeHost, { kind: "docker", runtime }),
         // No workspace here runs on Boat: the link route has nothing to tell the worker.
         Layer.succeed(BoatResourceLinkPublisherService, { publishLinkChanged: () => Effect.void }),
+        Layer.succeed(PairedNodeResourceTunnelManager, {
+          prepare: () =>
+            Effect.fail(
+              new PairedNodeResourceTunnelError({ code: "gateway-failed", message: "unused" }),
+            ),
+          rotateKeys: () =>
+            Effect.fail(
+              new PairedNodeResourceTunnelError({ code: "gateway-failed", message: "unused" }),
+            ),
+          get: () =>
+            Effect.fail(
+              new PairedNodeResourceTunnelError({ code: "not-found", message: "unused" }),
+            ),
+          listForNode: () => Effect.succeed([]),
+          close: () => Effect.succeed({ closed: false, pending: false }),
+          revokeNode: () => Effect.succeed(0),
+          refreshWorkspaceLinks: () => Effect.succeed(0),
+          reconcile: () => Effect.void,
+        }),
       );
       const groups: ReadonlyArray<"resourceDomains" | "resourceInstances"> = [
         "resourceDomains",

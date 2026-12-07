@@ -16,7 +16,13 @@ import { Readable } from "node:stream";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { ComputeNodesRepo, ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import { CredentialCipherLayer } from "@sealant/credentials";
+import {
+  ComputeNodesRepo,
+  ComputeNodesRepoMemory,
+  ComputeNodeTunnelsRepoMemory,
+  ControlPlaneEventBusLayer,
+} from "@sealant/db";
 import { ActingOwner, Nodes, NodesLayer, SealantConfigLayer } from "@sealant/sdk/effect";
 import {
   decodeJsonPayload,
@@ -35,6 +41,7 @@ import {
   NodePairingServiceLayer,
   NodeWssClientRemote,
   NodeWssHubLayer,
+  PairedNodeResourceTunnelManagerLayer,
   PairedNodeRuntimeAdapter,
   PairedNodeRuntimeAdapterLayer,
   runtimeAdapterBlueprintSchema,
@@ -214,9 +221,17 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           const pairingLayer = Layer.succeed(NodePairingService, sharedPairing);
           const backingLayer = Layer.mergeAll(
             sharedRepoLayer,
+            ComputeNodeTunnelsRepoMemory.layer,
             ControlPlaneEventBusLayer.layerMemory,
           );
           const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
+          const hubClientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
+          const cipherLayer = CredentialCipherLayer.layerFromOptions({
+            key: Buffer.alloc(32, 23).toString("base64"),
+          });
+          const tunnelManagerLayer = PairedNodeResourceTunnelManagerLayer.layer.pipe(
+            Layer.provide(Layer.mergeAll(pairingLayer, hubClientLayer, cipherLayer, backingLayer)),
+          );
           const remoteImageSourceLayer = NodeImageSourceRemote.layer({
             baseUrl: workerImages.baseUrl,
             internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
@@ -227,6 +242,7 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
             pairingLayer,
             hubLayer,
             remoteImageSourceLayer,
+            tunnelManagerLayer,
           );
           const extraRoutes = Layer.mergeAll(
             NodeConnectRoute,
@@ -676,6 +692,7 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           );
           const backingLayer = Layer.mergeAll(
             sharedRepoLayer,
+            ComputeNodeTunnelsRepoMemory.layer,
             ControlPlaneEventBusLayer.layerMemory,
           );
           const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));

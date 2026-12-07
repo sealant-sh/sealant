@@ -208,7 +208,9 @@ export const isInternalNodeBridgeRoute = (method: string, pathname: string): boo
   (method === "GET" && pathname === "/internal/nodes/events") ||
   (method === "GET" && /^\/internal\/nodes\/[^/]+\/connection$/.test(pathname)) ||
   (method === "POST" && /^\/internal\/nodes\/[^/]+\/rpc$/.test(pathname)) ||
-  (method === "GET" && /^\/internal\/nodes\/[^/]+\/streams$/.test(pathname));
+  (method === "GET" && /^\/internal\/nodes\/[^/]+\/streams$/.test(pathname)) ||
+  (method === "POST" && /^\/internal\/nodes\/[^/]+\/resource-tunnels\/reserve$/.test(pathname)) ||
+  (method === "GET" && /^\/internal\/nodes\/[^/]+\/resource-tunnels$/.test(pathname));
 
 /** The session surface: a scoped user access token is a complete credential here. */
 const isSessionSurface = (pathname: string): boolean =>

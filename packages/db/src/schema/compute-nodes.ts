@@ -1,5 +1,14 @@
 import { sql } from "drizzle-orm";
-import { check, index, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
+import {
+  check,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
 
 import { user } from "./auth.js";
 
@@ -111,9 +120,98 @@ export const computeNodePairings = pgTable(
   (table) => [index("compute_node_pairings_owner_user_id_idx").on(table.ownerUserId)],
 );
 
+/** Durable lifecycle state of a paired-node WireGuard-over-WSS resource tunnel (ADR 0030, SLNT-1585). */
+export const computeNodeTunnelStateValues = [
+  "preparing",
+  "active",
+  "teardown_pending",
+  "closed",
+] as const;
+export type ComputeNodeTunnelState = (typeof computeNodeTunnelStateValues)[number];
+
+/**
+ * Durable sealed key custody and routing state for a paired-node resource tunnel.
+ * Shared across API and Worker replicas so launches, listings, dual-side key rotations,
+ * offline teardown retries, and revocation sweeps survive restarts and cross-process hops.
+ */
+export const computeNodeTunnels = pgTable(
+  "compute_node_tunnels",
+  {
+    runId: text("run_id").primaryKey(),
+    nodeId: text("node_id")
+      .notNull()
+      .references(() => computeNodes.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    /** Immutable workspace identity persisted for gateway removal independent of live links. */
+    workspaceId: text("workspace_id").notNull(),
+    reservationId: text("reservation_id").notNull().unique(),
+    streamId: integer("stream_id").notNull(),
+    keyGeneration: integer("key_generation").notNull().default(1),
+    reachSubnet: text("reach_subnet").notNull(),
+    aliasesJson: jsonb("aliases_json").$type<readonly string[]>().notNull(),
+    /** Last alias set confirmed acknowledged by the paired PC (`null` until peer acks). */
+    peerAckedAliasesJson: jsonb("peer_acked_aliases_json").$type<readonly string[] | null>(),
+    /** Logical gateway host identifier used to scope collision-free host UDP port allocation. */
+    gatewayHostId: text("gateway_host_id").notNull().default("default"),
+    gatewayHost: text("gateway_host").notNull(),
+    gatewayPort: integer("gateway_port").notNull(),
+    gatewayPublicKey: text("gateway_public_key").notNull(),
+    clientPublicKey: text("client_public_key").notNull(),
+    /** Encrypted gateway + client private keys sealed via `CredentialCipher` (never plaintext). */
+    sealedKeys: text("sealed_keys").notNull(),
+    /** Pending rotation generation retained until both server gateway and paired PC ack. */
+    pendingKeyGeneration: integer("pending_key_generation"),
+    pendingGatewayPublicKey: text("pending_gateway_public_key"),
+    pendingClientPublicKey: text("pending_client_public_key"),
+    pendingSealedKeys: text("pending_sealed_keys"),
+    state: text("state").$type<ComputeNodeTunnelState>().notNull().default("preparing"),
+    /** Expiring lease protecting an in-flight `preparing` row from concurrent sweep reclamation. */
+    prepareLeaseUntil: timestamp("prepare_lease_until", { mode: "date", withTimezone: true }),
+    /** Set only once server-side Docker gateway removal is verified complete. */
+    gatewayRemovedAt: timestamp("gateway_removed_at", { mode: "date", withTimezone: true }),
+    /** Set only once PC confirms `tornDown: true` or the node is permanently revoked. */
+    peerTornDownAt: timestamp("peer_torn_down_at", { mode: "date", withTimezone: true }),
+    createdAt: timestamp("created_at", { mode: "date", withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+    rotatedAt: timestamp("rotated_at", { mode: "date", withTimezone: true }),
+    closedAt: timestamp("closed_at", { mode: "date", withTimezone: true }),
+    updatedAt: timestamp("updated_at", { mode: "date", withTimezone: true })
+      .notNull()
+      .$defaultFn(() => new Date()),
+  },
+  (table) => [
+    index("compute_node_tunnels_node_state_idx").on(table.nodeId, table.state),
+    index("compute_node_tunnels_owner_node_idx").on(table.ownerUserId, table.nodeId),
+    index("compute_node_tunnels_workspace_state_idx").on(table.workspaceId, table.state),
+    uniqueIndex("compute_node_tunnels_node_stream_live_idx")
+      .on(table.nodeId, table.streamId)
+      .where(sql`${table.state} <> 'closed'`),
+    uniqueIndex("compute_node_tunnels_host_port_live_idx")
+      .on(table.gatewayHostId, table.gatewayPort)
+      .where(sql`${table.state} <> 'closed'`),
+    check(
+      "compute_node_tunnels_state_check",
+      sql`${table.state} in ('preparing', 'active', 'teardown_pending', 'closed')`,
+    ),
+    check(
+      "compute_node_tunnels_pending_consistency",
+      sql`(${table.pendingKeyGeneration} is null and ${table.pendingGatewayPublicKey} is null and ${table.pendingClientPublicKey} is null and ${table.pendingSealedKeys} is null) or (${table.pendingKeyGeneration} is not null and ${table.pendingGatewayPublicKey} is not null and ${table.pendingClientPublicKey} is not null and ${table.pendingSealedKeys} is not null)`,
+    ),
+    check(
+      "compute_node_tunnels_closed_consistency",
+      sql`(${table.state} <> 'closed') or (${table.gatewayRemovedAt} is not null and ${table.peerTornDownAt} is not null and ${table.closedAt} is not null)`,
+    ),
+  ],
+);
+
 export type ComputeNode = typeof computeNodes.$inferSelect;
 export type NewComputeNode = typeof computeNodes.$inferInsert;
 export type ComputeNodeToken = typeof computeNodeTokens.$inferSelect;
 export type NewComputeNodeToken = typeof computeNodeTokens.$inferInsert;
 export type ComputeNodePairing = typeof computeNodePairings.$inferSelect;
 export type NewComputeNodePairing = typeof computeNodePairings.$inferInsert;
+export type ComputeNodeTunnel = typeof computeNodeTunnels.$inferSelect;
+export type NewComputeNodeTunnel = typeof computeNodeTunnels.$inferInsert;

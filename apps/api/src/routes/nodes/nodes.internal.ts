@@ -13,14 +13,18 @@ import { NodeHttpServerRequest } from "@effect/platform-node";
 import { logFailure, servicesOf } from "@sealant/observability";
 import {
   NODE_MAX_FRAME_PAYLOAD_BYTES,
+  NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
   NODE_STREAM_MAX_PENDING_BYTES,
   NODE_STREAM_QUEUE_CAPACITY,
+  NODE_WS_CLOSE_REPLACED,
+  NODE_WS_CLOSE_REVOKED,
   NodeOfflineError,
   NodeOwnershipError,
   NodeRpcError,
   NodeRpcTimeoutError,
   NodeStreamClosedError,
   NodeWssHub,
+  RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES,
   nodeControlOpenSchema,
   nodeForwardOpenSchema,
   nodeRpcRequestSchema,
@@ -79,6 +83,22 @@ const streamOpenBridgeSchema = Schema.Union([
   }),
 ]);
 const decodeStreamOpen = Schema.decodeUnknownOption(streamOpenBridgeSchema);
+
+const resourceTunnelOpenBridgeSchema = Schema.Struct({
+  ownerUserId: Schema.NonEmptyString,
+  streamId: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(0x7fff_ffff)),
+  ),
+});
+const decodeResourceTunnelOpen = Schema.decodeUnknownOption(resourceTunnelOpenBridgeSchema);
+
+const resourceTunnelReserveBridgeSchema = Schema.Struct({
+  ownerUserId: Schema.NonEmptyString,
+});
+const decodeResourceTunnelReserve = Schema.decodeUnknownOption(resourceTunnelReserveBridgeSchema);
+
+const isSensitiveTunnelRpcMethod = (method: string): boolean =>
+  method === "resource-tunnel.configure" || method === "resource-tunnel.teardown";
 
 const requireInternalPrincipal = Effect.gen(function* () {
   const principal = yield* CurrentPrincipal;
@@ -187,8 +207,16 @@ const RpcRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/rpc", (request)
         );
       }
       if (err instanceof NodeRpcError) {
+        // Never echo free-text node diagnostics OR node-controlled codes from sensitive tunnel
+        // RPCs across the internal bridge (prevents reflecting `clientPrivateKey` into HTTP errors).
+        const sensitive = isSensitiveTunnelRpcMethod(decoded.value.request.method);
         return HttpServerResponse.jsonUnsafe(
-          { code: err.code, message: err.message },
+          {
+            code: sensitive ? "tunnel-rpc-failed" : err.code,
+            message: sensitive
+              ? "Paired compute node rejected the resource tunnel RPC."
+              : err.message,
+          },
           { status: 502 },
         );
       }
@@ -494,8 +522,263 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
   }),
 );
 
+const ResourceTunnelsRoute = HttpRouter.add(
+  "GET",
+  "/internal/nodes/:nodeId/resource-tunnels",
+  (request) =>
+    Effect.gen(function* () {
+      if (!(yield* requireInternalPrincipal)) return unauthorized();
+      const params = yield* HttpRouter.params;
+      const nodeId = params["nodeId"] ?? "";
+      if (nodeId.length === 0) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Missing nodeId." },
+          { status: 400 },
+        );
+      }
+      const incoming = NodeHttpServerRequest.toIncomingMessage(request);
+      const head = upgradeHeadOf(incoming);
+      if (head === undefined) {
+        return HttpServerResponse.text(
+          "Open this internal resource tunnel bridge as a WebSocket.",
+          {
+            status: 426,
+            headers: { upgrade: "websocket" },
+          },
+        );
+      }
+
+      const hub = yield* NodeWssHub;
+      return yield* Effect.scoped(
+        Effect.gen(function* () {
+          const ws = yield* acceptWebSocket(bridgeSockets, incoming, head);
+          const closedDeferred = yield* Deferred.make<void>();
+          const firstMessage = yield* Deferred.make<string, "closed">();
+
+          const onInitialMessage = (data: unknown, isBinary: boolean) => {
+            ws.pause();
+            if (isBinary) {
+              Deferred.doneUnsafe(firstMessage, Exit.fail("closed" as const));
+              return;
+            }
+            const text = Buffer.isBuffer(data)
+              ? data.toString("utf8")
+              : typeof data === "string"
+                ? data
+                : "";
+            Deferred.doneUnsafe(firstMessage, Exit.succeed(text));
+          };
+          const onClose = () => {
+            Deferred.doneUnsafe(firstMessage, Exit.fail("closed" as const));
+            Deferred.doneUnsafe(closedDeferred, Exit.void);
+          };
+          ws.once("message", onInitialMessage);
+          ws.once("close", onClose);
+          ws.on("error", onClose);
+          ws.resume();
+
+          const initialText = yield* Deferred.await(firstMessage).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.seconds(10),
+              orElse: () => Effect.fail("closed" as const),
+            }),
+            Effect.result,
+          );
+          if (Result.isFailure(initialText)) {
+            ws.close(1002, "missing open frame");
+            return HttpServerResponse.empty();
+          }
+          let parsedJson: unknown;
+          try {
+            parsedJson = JSON.parse(initialText.success);
+          } catch {
+            ws.send(JSON.stringify({ ok: false, code: "bad_request", message: "Invalid JSON." }));
+            ws.close(1002, "invalid json");
+            return HttpServerResponse.empty();
+          }
+          const openReq = decodeResourceTunnelOpen(parsedJson);
+          if (Option.isNone(openReq)) {
+            ws.send(
+              JSON.stringify({
+                ok: false,
+                code: "bad_request",
+                message: "Invalid resource tunnel open payload.",
+              }),
+            );
+            ws.close(1002, "invalid open");
+            return HttpServerResponse.empty();
+          }
+
+          const opened = yield* Effect.result(
+            hub.openResourceTunnel({
+              nodeId,
+              ownerUserId: openReq.value.ownerUserId,
+              ...(openReq.value.streamId === undefined ? {} : { streamId: openReq.value.streamId }),
+            }),
+          );
+          if (Result.isFailure(opened)) {
+            const err = opened.failure;
+            const code =
+              err instanceof NodeOwnershipError
+                ? "ownership"
+                : err instanceof NodeOfflineError
+                  ? "offline"
+                  : "stream_closed";
+            const message = err instanceof NodeStreamClosedError ? err.reason : err.message;
+            ws.send(JSON.stringify({ ok: false, code, message }));
+            ws.close(1008, code);
+            return HttpServerResponse.empty();
+          }
+
+          const channel = opened.success;
+          const liveness = yield* WebSocketLiveness;
+          yield* keepAlive(ws, liveness.pingEvery);
+          ws.send(JSON.stringify({ ok: true, streamId: channel.streamId }));
+
+          // Bounded dropping queue for worker -> node datagrams (UDP semantics: drop excess
+          // datagrams rather than stalling control frames or growing memory).
+          const outboundToNode = yield* Effect.acquireRelease(
+            Queue.dropping<Uint8Array, Cause.Done>(NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY),
+            (queue) => Queue.shutdown(queue),
+          );
+          ws.once("close", () => {
+            Queue.endUnsafe(outboundToNode);
+          });
+          ws.on("error", () => {
+            Queue.endUnsafe(outboundToNode);
+          });
+          ws.on("message", (data, isBinary) => {
+            if (!isBinary) return;
+            const bytes = Buffer.isBuffer(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : new Uint8Array(0);
+            if (bytes.byteLength === 0 || bytes.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES) {
+              return;
+            }
+            Queue.offerUnsafe(outboundToNode, new Uint8Array(bytes));
+          });
+          ws.resume();
+
+          // Worker -> Node datagram pump.
+          yield* Effect.gen(function* () {
+            for (;;) {
+              const next = yield* Queue.take(outboundToNode).pipe(Effect.exit);
+              if (Exit.isFailure(next)) return;
+              const sent = yield* Effect.result(channel.send(next.value));
+              if (Result.isFailure(sent)) return;
+            }
+          }).pipe(
+            logFailure("InternalNodeBridge: worker->node resource datagram pump failed"),
+            Effect.forkScoped,
+          );
+
+          // Node -> Worker datagram pump (drops excess when bridge WS send buffer is full).
+          yield* Effect.gen(function* () {
+            for (;;) {
+              const next = yield* Queue.take(channel.incoming).pipe(Effect.exit);
+              if (Exit.isFailure(next)) return;
+              if (ws.readyState !== 1) return;
+              if (ws.bufferedAmount >= liveness.highWaterBytes) continue;
+              ws.send(next.value, { binary: true });
+            }
+          }).pipe(
+            logFailure("InternalNodeBridge: node->worker resource datagram pump failed"),
+            Effect.forkScoped,
+          );
+
+          // Propagate exact node close reason (4001 revoked / 1012 replaced / 1001 disconnected)
+          // to the worker bridge client immediately.
+          yield* Deferred.await(channel.closed).pipe(
+            Effect.tap((reason) =>
+              Effect.sync(() => {
+                if (ws.readyState === 1 || ws.readyState === 0) {
+                  const code =
+                    reason === "revoked"
+                      ? NODE_WS_CLOSE_REVOKED
+                      : reason === "replaced"
+                        ? NODE_WS_CLOSE_REPLACED
+                        : reason === "released"
+                          ? 1000
+                          : 1001;
+                  ws.close(code, reason);
+                }
+                Deferred.doneUnsafe(closedDeferred, Exit.void);
+              }),
+            ),
+            logFailure("InternalNodeBridge: resource tunnel close propagator failed"),
+            Effect.forkScoped,
+          );
+
+          yield* Deferred.await(closedDeferred);
+          return HttpServerResponse.empty();
+        }),
+      ).pipe(
+        Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())),
+      );
+    }),
+);
+
+const ResourceTunnelReserveRoute = HttpRouter.add(
+  "POST",
+  "/internal/nodes/:nodeId/resource-tunnels/reserve",
+  (request) =>
+    Effect.gen(function* () {
+      if (!(yield* requireInternalPrincipal)) return unauthorized();
+      const params = yield* HttpRouter.params;
+      const nodeId = params["nodeId"] ?? "";
+      if (nodeId.length === 0) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Missing nodeId." },
+          { status: 400 },
+        );
+      }
+      const boundedBody = yield* readBoundedJsonBody(request, 16 * 1024);
+      if (!boundedBody.ok) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Request body must be valid JSON." },
+          { status: 400 },
+        );
+      }
+      const decoded = decodeResourceTunnelReserve(boundedBody.value);
+      if (Option.isNone(decoded)) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Invalid resource tunnel reserve payload." },
+          { status: 400 },
+        );
+      }
+      const hub = yield* NodeWssHub;
+      const reserved = yield* Effect.result(
+        hub.reserveResourceTunnelStreamId({
+          nodeId,
+          ownerUserId: decoded.value.ownerUserId,
+        }),
+      );
+      if (Result.isFailure(reserved)) {
+        const err = reserved.failure;
+        if (err instanceof NodeOwnershipError) {
+          return HttpServerResponse.jsonUnsafe(
+            { code: "ownership", message: err.message },
+            { status: 403 },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { code: "offline", message: err.message },
+          { status: 503 },
+        );
+      }
+      return HttpServerResponse.jsonUnsafe({ streamId: reserved.success }, { status: 200 });
+    }),
+);
+
 export const NodeInternalBridgeRoutes: Layer.Layer<
   never,
   never,
   HttpRouter.HttpRouter | HttpRouter.Request<"Requires", NodeWssHub>
-> = Layer.mergeAll(ConnectionRoute, RpcRoute, EventsRoute, StreamsRoute);
+> = Layer.mergeAll(
+  ConnectionRoute,
+  RpcRoute,
+  EventsRoute,
+  StreamsRoute,
+  ResourceTunnelReserveRoute,
+  ResourceTunnelsRoute,
+);

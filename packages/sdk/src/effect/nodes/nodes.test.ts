@@ -16,6 +16,26 @@ import { Nodes } from "./service.js";
 
 const BASE_URL = "http://sealant.invalid";
 
+const sampleTunnel = (ownerUserId: string, keyGeneration = 1) => ({
+  runId: "run_1",
+  nodeId: "node_1",
+  ownerUserId,
+  streamId: 1001,
+  keyGeneration,
+  reachSubnet: "10.220.1.32/27",
+  aliases: ["postgres"],
+  gatewayPublicKey: "A".repeat(43) + "=",
+  clientPublicKey: "B".repeat(43) + "=",
+  tunnelCidr: "100.127.255.252/30",
+  gatewayIp: "100.127.255.253",
+  clientIp: "100.127.255.254",
+  dnsIp: "100.127.255.253",
+  mtu: 1380,
+  attached: true,
+  createdAt: "2026-12-07T00:00:00.000Z",
+  rotatedAt: keyGeneration > 1 ? "2026-12-07T00:05:00.000Z" : null,
+});
+
 const sampleNode = (id: string, ownerUserId: string) => ({
   id,
   ownerUserId,
@@ -181,6 +201,115 @@ describe("Nodes Effect service", () => {
         "DELETE /v1/nodes/node_1?ownerUserId=usr_alice",
       ]);
     }),
+  );
+
+  it.effect(
+    "sends owner-scoped listTunnels, getTunnel, rotateTunnelKeys, and closeTunnel requests",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<string> = [];
+
+        const stubClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = Option.getOrElse(
+              HttpClientRequest.toUrl(request),
+              () => new URL(request.url),
+            );
+            seen.push(`${request.method} ${url.pathname}${url.search}`);
+            const owner = url.searchParams.get("ownerUserId") ?? "";
+            if (request.method === "GET" && url.pathname === "/v1/nodes/node_1/tunnels") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ tunnels: [sampleTunnel(owner, 1)] }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (request.method === "GET" && url.pathname === "/v1/nodes/node_1/tunnels/run_1") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ tunnel: sampleTunnel(owner, 1) }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (
+              request.method === "POST" &&
+              url.pathname === "/v1/nodes/node_1/tunnels/run_1/rotate"
+            ) {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ tunnel: sampleTunnel(owner, 2) }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            if (request.method === "DELETE" && url.pathname === "/v1/nodes/node_1/tunnels/run_1") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    runId: "run_1",
+                    nodeId: "node_1",
+                    closed: true,
+                    pending: false,
+                  }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
+          }),
+        );
+
+        const testLayer = NodesLayer.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              SealantConfigLayer.layer({ baseUrl: BASE_URL }),
+              Layer.succeed(HttpClient.HttpClient, stubClient),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const nodes = yield* Nodes;
+          const tunnels = yield* nodes
+            .listTunnels("node_1")
+            .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          expect(tunnels).toHaveLength(1);
+          expect(tunnels[0]?.streamId).toBe(1001);
+
+          const got = yield* nodes
+            .getTunnel("node_1", "run_1")
+            .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          expect(got.keyGeneration).toBe(1);
+
+          const rotated = yield* nodes
+            .rotateTunnelKeys("node_1", "run_1")
+            .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          expect(rotated.keyGeneration).toBe(2);
+          expect(rotated.rotatedAt).not.toBeNull();
+
+          const closed = yield* nodes
+            .closeTunnel("node_1", "run_1")
+            .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          expect(closed.closed).toBe(true);
+          expect(closed.pending).toBe(false);
+        }).pipe(Effect.provide(testLayer));
+
+        expect(seen).toEqual([
+          "GET /v1/nodes/node_1/tunnels?ownerUserId=usr_alice",
+          "GET /v1/nodes/node_1/tunnels/run_1?ownerUserId=usr_alice",
+          "POST /v1/nodes/node_1/tunnels/run_1/rotate?ownerUserId=usr_alice",
+          "DELETE /v1/nodes/node_1/tunnels/run_1?ownerUserId=usr_alice",
+        ]);
+      }),
   );
 });
 

@@ -52,8 +52,14 @@ import {
   NodePairingServiceLayer,
   type NodeWssHub,
   NodeWssHubLayer,
+  layerUnavailableGateway,
+  type PairedNodeResourceTunnelManager,
+  PairedNodeResourceTunnelManagerLayer,
+  remoteApiTunnelManagerLayer,
   type PairedNodeRuntimeAdapter,
   PairedNodeRuntimeAdapterLayer,
+  type ResourceTunnelCarrier,
+  ResourceTunnelCarrierLayer,
   type SealantRuntime,
   SealantRuntimeLayer,
   type BoatConfigError,
@@ -311,6 +317,40 @@ const pairedNodeRuntimeAdapterLayer = PairedNodeRuntimeAdapterLayer.layer.pipe(
 );
 
 /**
+ * Shared WireGuard-over-WSS resource tunnel carrier and paired-node tunnel manager.
+ * When `SEALANT_WORKER_IMAGE_SOURCE_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are set
+ * (multi-process production deployment where the worker owns the Docker resource gateways), API
+ * reads durable Postgres custody + live hub attachment directly and forwards rotate/close commands
+ * to the authoritative worker over the internal bridge. In single-process dev/test mode, falls
+ * back to the local Postgres-backed manager.
+ */
+const resourceTunnelCarrierLayer = ResourceTunnelCarrierLayer.layer;
+const localPairedNodeResourceTunnelManagerLayer =
+  PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        nodePairingServiceLayer,
+        nodeWssClientLayer,
+        resourceTunnelCarrierLayer,
+        layerUnavailableGateway,
+        credentialCipher,
+        controlPlaneEventBusLayer,
+      ),
+    ),
+  );
+const pairedNodeResourceTunnelManagerLayer = Layer.unwrap(
+  Effect.map(ApiEnv, (env) =>
+    env.SEALANT_WORKER_IMAGE_SOURCE_URL !== undefined &&
+    env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN !== undefined
+      ? remoteApiTunnelManagerLayer({
+          baseUrl: env.SEALANT_WORKER_IMAGE_SOURCE_URL,
+          internalToken: env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN,
+        }).pipe(Layer.provide(Layer.merge(nodePairingServiceLayer, nodeWssHubLayer)))
+      : localPairedNodeResourceTunnelManagerLayer,
+  ),
+);
+
+/**
  * OCI image source for `/v1/nodes/images/:digest/*`: streams from the worker's internal image
  * server when `SEALANT_WORKER_IMAGE_SOURCE_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are set
  * (shipped self-host Compose where only the worker mounts `/var/run/docker.sock`), falling back to
@@ -358,7 +398,9 @@ export type RequestServices =
   | NodePairingService
   | NodeWssHub
   | NodeImageSource
-  | PairedNodeRuntimeAdapter;
+  | PairedNodeRuntimeAdapter
+  | ResourceTunnelCarrier
+  | PairedNodeResourceTunnelManager;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -406,6 +448,8 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     nodeWssHubLayer,
     nodeImageSourceLayer,
     pairedNodeRuntimeAdapterLayer,
+    resourceTunnelCarrierLayer,
+    pairedNodeResourceTunnelManagerLayer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

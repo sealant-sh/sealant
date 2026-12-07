@@ -117,6 +117,13 @@ export interface BoatTunnelInput {
   readonly listenPort: number;
   readonly link: ResourceWorkspaceLink | undefined;
   readonly instances: readonly ResourceInstanceRecord[];
+  /**
+   * When `true` (used by paired-node key rotation), an existing container that passes the exact
+   * `OWNER === binding` check but carries an older keypair config digest is replaced in place
+   * while preserving the run's owned egress and reach networks. Default `false` (Boat fails closed
+   * with `ownership-conflict` on any config digest mismatch).
+   */
+  readonly replaceOnRekey?: boolean;
 }
 
 /** Endpoint acknowledgement only. This never establishes guest connectivity or daemon readiness. */
@@ -236,9 +243,13 @@ export class DockerBoatTunnel implements BoatTunnel {
        * relays the carried tunnel. The port is never on a public interface.
        */
       readonly publishHost: string;
+      /** Optional command runner override for unit tests; production uses `createDockerCommandRunner`. */
+      readonly runner?: DockerCommandRunner;
     },
   ) {
-    this.docker = createDockerCommandRunner(options.dockerSocketPath ?? "/var/run/docker.sock");
+    this.docker =
+      options.runner ??
+      createDockerCommandRunner(options.dockerSocketPath ?? "/var/run/docker.sock");
   }
   private run(args: readonly string[], input?: string, timeoutMs = 15_000) {
     return this.docker("docker", [...args], {
@@ -372,14 +383,22 @@ export class DockerBoatTunnel implements BoatTunnel {
         );
         await this.ensureNetwork(egress, "egress", name, binding);
         await this.ensureNetwork(reachNetworkName(name), "reach", name, binding);
-        const owned = async () => {
+        const owned = async (allowReplace = false) => {
           const found = await this.ownedContainer(name, binding);
           const label = found?.Config.Labels[CONFIG];
-          if (found !== undefined && label !== configDigest && label !== dialledDigest)
+          if (found !== undefined && label !== configDigest && label !== dialledDigest) {
+            if (allowReplace && input.replaceOnRekey === true) {
+              // Strictly ownership-checked (`this.ownedContainer` already verified `OWNER === binding`):
+              // remove only this exact owned container so a fresh container with the rotated
+              // WireGuard keys can boot on the existing owned egress + reach networks.
+              await this.run(["rm", "-f", found.Id]);
+              return undefined;
+            }
             throw new BoatTunnelError({ code: "ownership-conflict" });
+          }
           return found;
         };
-        let container = await owned();
+        let container = await owned(true);
         if (container === undefined) {
           try {
             await this.run(
