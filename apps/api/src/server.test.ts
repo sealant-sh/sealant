@@ -42,9 +42,15 @@ describe("the API root", () => {
             const openapi = yield* client.get("/openapi.json");
             const docs = yield* client.get("/docs");
             const unauthedNodeConnect = yield* client.get("/v1/nodes/connect");
-            expect([openapi.status, docs.status, unauthedNodeConnect.status]).toEqual([
-              200, 200, 401,
-            ]);
+            const unauthedNodeImage = yield* client.get(
+              `/v1/nodes/images/sha256:${"a".repeat(64)}/manifest`,
+            );
+            expect([
+              openapi.status,
+              docs.status,
+              unauthedNodeConnect.status,
+              unauthedNodeImage.status,
+            ]).toEqual([200, 200, 401, 401]);
           }).pipe(Effect.provideContext(context)),
         ),
       );

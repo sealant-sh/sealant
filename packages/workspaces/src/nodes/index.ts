@@ -78,3 +78,21 @@ export {
 } from "./hub/service.js";
 export * as NodeWssHubLayer from "./hub/layer.js";
 export * as NodeWssHubMemory from "./hub/memory.js";
+
+export {
+  DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT,
+  DEFAULT_MAX_CONCURRENT_IMAGE_PULLS,
+  DEFAULT_MAX_NODE_IMAGE_ARCHIVE_BYTES,
+  isStrictSha256Digest,
+  NodeImageBusyError,
+  NodeImageInvalidDigestError,
+  NodeImageNotFoundError,
+  NodeImageSource,
+  NodeImageStreamError,
+  STRICT_SHA256_DIGEST_RE,
+  type NodeImageError,
+  type NodeImageManifest,
+  type NodeImageSourceService,
+} from "./images/service.js";
+export * as NodeImageSourceLayer from "./images/layer.js";
+export * as NodeImageSourceMemory from "./images/memory.js";

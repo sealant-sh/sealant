@@ -7,6 +7,7 @@ import { BoatAccountsHandlers } from "./boat-accounts/boat-accounts.http-api.js"
 import { ConnectedAccountsHandlers } from "./connected-accounts/connected-accounts.http-api.js";
 import { GitHubHandlers } from "./github/github.http-api.js";
 import { InferenceHandlers } from "./inference/inference.http-api.js";
+import { NodesHandlers } from "./nodes/nodes.http-api.js";
 import { PackagesHandlers } from "./packages/packages.http-api.js";
 import { ProfilesHandlers } from "./profiles/profiles.http-api.js";
 import { RegistriesHandlers } from "./registries/registries.http-api.js";
@@ -36,6 +37,7 @@ const ControlPlaneHandlers = Layer.mergeAll(
   GitHubHandlers,
   UsersHandlers,
   BoatAccountsHandlers,
+  NodesHandlers,
   ResourceDomainsHandlers,
   ResourceInstancesHandlers,
 );

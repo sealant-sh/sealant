@@ -205,8 +205,12 @@ export const notRunning = (workspaceId: string) =>
 export const targetFor = Effect.fnUntraced(function* (
   workspaceId: string,
   instance: WorkspaceRuntimeInstance,
+  ownerUserId?: string,
 ) {
-  const target = sealantTargetForRuntimeInstance(instance, yield* requestTargetOptions);
+  const target = sealantTargetForRuntimeInstance(
+    ownerUserId === undefined ? instance : { ...instance, ownerUserId },
+    yield* requestTargetOptions,
+  );
   return yield* target === undefined
     ? Effect.fail(
         new WorkspaceServiceUnavailableError({
@@ -513,7 +517,7 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
         code: "home-held",
       });
     }
-    const target = yield* targetFor(input.workspaceId, instance);
+    const target = yield* targetFor(input.workspaceId, instance, workspace.ownerUserId);
 
     const channel = input.homeChannel ?? liveHomeCredentialChannel;
     const homes = yield* WorkspaceCredentialHomeRepo;
@@ -770,7 +774,9 @@ export const releaseWorkspaceCredentials = Effect.fn("sealant.credential.release
     const running = instance.status === "ready";
     if (running) yield* requireNotLaunchHome(input.workspaceId, home, instance);
     // A stopped executor took its files with it: only the record is left to delete.
-    const target = running ? yield* targetFor(input.workspaceId, instance) : undefined;
+    const target = running
+      ? yield* targetFor(input.workspaceId, instance, workspace.ownerUserId)
+      : undefined;
 
     const channel = input.homeChannel ?? liveHomeCredentialChannel;
     const homes = yield* WorkspaceCredentialHomeRepo;
@@ -889,7 +895,7 @@ export const pruneWorkspaceCredentials = Effect.fn("sealant.credential.prune_wor
     });
     if (instance?.status !== "ready") return yield* notRunning(input.workspaceId);
     yield* requireNotLaunchHome(input.workspaceId, home, instance);
-    const target = yield* targetFor(input.workspaceId, instance);
+    const target = yield* targetFor(input.workspaceId, instance, workspace.ownerUserId);
     const placements = yield* CredentialPlacementRepo;
     const key = { runId: instance.runId, home };
     const pruned = yield* withRunPermit(

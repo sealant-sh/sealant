@@ -56,6 +56,7 @@ export const computeNodeRepoOperationSchema = Schema.Literals([
   "updateNodeCapabilities",
   "revokeNodeForOwner",
   "revokeAllNodesForOwner",
+  "isDigestAuthorizedForOwner",
 ]);
 
 export class ComputeNodeRepoInvariantError extends Schema.TaggedError<ComputeNodeRepoInvariantError>()(
@@ -157,6 +158,16 @@ export interface ComputeNodesRepoService {
     readonly ownerUserId: string;
     readonly at: Date;
   }) => Effect.Effect<readonly string[], ComputeNodeRepoError>;
+  /**
+   * Returns `true` ONLY if `digest` (`sha256:<64 hex>`) was published by a succeeded workspace
+   * image build belonging to `ownerUserId` whose workspace attempt is not cancelled. Used to
+   * authorize single-box OCI image pulls so a node can never exfiltrate foreign or arbitrary host
+   * Docker images.
+   */
+  readonly isDigestAuthorizedForOwner: (input: {
+    readonly ownerUserId: string;
+    readonly digest: string;
+  }) => Effect.Effect<boolean, ComputeNodeRepoError>;
 }
 
 export class ComputeNodesRepo extends Context.Service<ComputeNodesRepo, ComputeNodesRepoService>()(

@@ -27,8 +27,10 @@ import {
   servicePrincipalMiddleware,
   type PrincipalRateLimit,
 } from "../../services/service-principals.js";
+import { controlPlaneRoutes } from "../control-plane.fixture.js";
 import { captureUpgradeHeads } from "../workspaces/forward-upgrade.js";
-import { MAX_NODE_PAIRING_BODY_BYTES, NodeManagementRoutes } from "./nodes.routes.js";
+import { NodesHandlers } from "./nodes.http-api.js";
+import { MAX_NODE_PAIRING_BODY_BYTES, NodeExchangeRoute } from "./nodes.routes.js";
 import { NodeConnectRoute } from "./nodes.ws.js";
 
 const decodeMinted = Schema.decodeUnknownSync(
@@ -68,9 +70,16 @@ const startNodesServer = (options?: {
     const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
     const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
 
-    const routesLayer = Layer.merge(NodeConnectRoute, NodeManagementRoutes).pipe(
-      HttpRouter.provideRequest(Layer.merge(pairingLayer, hubLayer)),
+    const requestServices = Layer.merge(pairingLayer, hubLayer);
+    const apiRoutes = controlPlaneRoutes({
+      groups: ["nodes"],
+      handlers: NodesHandlers,
+      provides: requestServices,
+    });
+    const rawRoutes = Layer.merge(NodeConnectRoute, NodeExchangeRoute).pipe(
+      HttpRouter.provideRequest(requestServices),
     );
+    const routesLayer = Layer.merge(apiRoutes, rawRoutes);
 
     const authGate = servicePrincipalMiddleware(
       makeServicePrincipals(
@@ -283,6 +292,35 @@ describe("paired compute node HTTP and WebSocket routes", () => {
           expect(listed.nodes[0]?.status).toBe("online");
           expect(listed.nodes[0]?.connected).toBe(true);
           expect(listed.nodes[0]?.capabilities?.runtimes).toEqual(["docker", "host-vm"]);
+
+          // GET /v1/nodes/:nodeId returns live node for owner and 404 for foreign owner.
+          const getOwnedRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/${exchanged.node.id}?ownerUserId=usr_alice`, {
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(getOwnedRes.status).toBe(200);
+          const gotOwned = Schema.decodeUnknownSync(
+            Schema.Struct({
+              node: Schema.Struct({
+                id: Schema.String,
+                status: Schema.String,
+                connected: Schema.Boolean,
+              }),
+            }),
+          )(yield* Effect.promise(() => getOwnedRes.json()));
+          expect(gotOwned.node).toEqual({
+            id: exchanged.node.id,
+            status: "online",
+            connected: true,
+          });
+
+          const getForeignRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/${exchanged.node.id}?ownerUserId=usr_bob`, {
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(getForeignRes.status).toBe(404);
 
           // Live RPC and multiplexed forward stream over the real WebSocket.
           const rpcAnswer = yield* hub.callRpc({

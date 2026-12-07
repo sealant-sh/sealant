@@ -8,8 +8,9 @@ import { randomUUID } from "node:crypto";
 
 import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
-import { eq } from "drizzle-orm";
-import { Cause, Effect, Layer, Queue, Redacted, Stream } from "effect";
+import { newWorkspaceSchema } from "@sealant/validators";
+import { eq, inArray } from "drizzle-orm";
+import { Cause, Effect, Layer, Queue, Redacted, Schema, Stream } from "effect";
 
 import * as SealantDBLayer from "../../client/layer.js";
 import { SealantDB } from "../../client/service.js";
@@ -19,6 +20,8 @@ import {
   type ControlPlaneBusEvent,
 } from "../../control-plane-events/service.js";
 import { user } from "../../schema/auth.js";
+import { workspaceAttempts } from "../../schema/control-plane.js";
+import { ociImageBuildJobs } from "../../schema/workspace-build-jobs.js";
 import { ownPgClient } from "../../testing/own-pg-client.js";
 import * as ComputeNodesRepoLayer from "./layer.js";
 import { ComputeNodesRepo } from "./service.js";
@@ -378,5 +381,117 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodesRepo (Postgres)", () =>
       }).pipe(Effect.scoped, Effect.provide(BusTestLayer));
     },
     30_000,
+  );
+
+  it.live("authorizes only the owner's non-cancelled succeeded build digests", () =>
+    Effect.gen(function* () {
+      const db = yield* SealantDB;
+      const repo = yield* ComputeNodesRepo;
+      const alice = yield* seedOwner;
+      const bob = yield* seedOwner;
+
+      const aliceDigest = `sha256:${"1".repeat(64)}`;
+      const cancelledDigest = `sha256:${"2".repeat(64)}`;
+      const failedDigest = `sha256:${"3".repeat(64)}`;
+      const unknownDigest = `sha256:${"9".repeat(64)}`;
+
+      const okRunId = `run_ok_${randomUUID()}`;
+      const cancelledRunId = `run_cancel_${randomUUID()}`;
+      const failedRunId = `run_fail_${randomUUID()}`;
+
+      yield* db.insert(workspaceAttempts).values([
+        { id: okRunId, ownerUserId: alice, status: "running", triggerType: "api" },
+        { id: cancelledRunId, ownerUserId: alice, status: "cancelled", triggerType: "api" },
+        { id: failedRunId, ownerUserId: alice, status: "failed", triggerType: "api" },
+      ]);
+
+      const minimalSpec = Schema.decodeUnknownSync(newWorkspaceSchema)({
+        version: "1",
+        sources: {
+          workspace: {
+            kind: "git",
+            provider: "generic",
+            url: "https://example.test/r.git",
+          },
+        },
+        harness: { id: "claude-code" },
+        customization: { enableSealantd: true },
+        target: {
+          os: { family: "ubuntu", mode: "prefer" },
+          runtime: { family: "paired-node", mode: "require" },
+        },
+        lifecycle: {
+          startup: {
+            foreground: { kind: "command", run: "sleep infinity", shell: "bash" },
+          },
+        },
+      });
+
+      const okJobId = `job_ok_${randomUUID()}`;
+      const cancelledJobId = `job_cancel_${randomUUID()}`;
+      const failedJobId = `job_fail_${randomUUID()}`;
+      const jobIds = [okJobId, cancelledJobId, failedJobId];
+      yield* Effect.addFinalizer(() =>
+        Effect.orDie(
+          db.delete(ociImageBuildJobs).where(inArray(ociImageBuildJobs.id, jobIds)),
+        ).pipe(Effect.ignore),
+      );
+
+      yield* db.insert(ociImageBuildJobs).values([
+        {
+          id: okJobId,
+          runId: okRunId,
+          status: "succeeded",
+          registryId: "local",
+          repository: "repo",
+          tag: "v1",
+          requestPayload: minimalSpec,
+          publishedReference: "local/repo:v1",
+          publishedDigestReference: `local/repo@${aliceDigest}`,
+          publishedDigest: aliceDigest,
+        },
+        {
+          id: cancelledJobId,
+          runId: cancelledRunId,
+          status: "succeeded",
+          registryId: "local",
+          repository: "repo",
+          tag: "v2",
+          requestPayload: minimalSpec,
+          publishedReference: "local/repo:v2",
+          publishedDigestReference: `local/repo@${cancelledDigest}`,
+          publishedDigest: cancelledDigest,
+        },
+        {
+          id: failedJobId,
+          runId: failedRunId,
+          status: "failed",
+          registryId: "local",
+          repository: "repo",
+          tag: "v3",
+          requestPayload: minimalSpec,
+          publishedDigest: failedDigest,
+        },
+      ]);
+
+      // Alice's succeeded build digest is authorized for Alice, never for Bob.
+      expect(
+        yield* repo.isDigestAuthorizedForOwner({ ownerUserId: alice, digest: aliceDigest }),
+      ).toBe(true);
+      expect(
+        yield* repo.isDigestAuthorizedForOwner({ ownerUserId: bob, digest: aliceDigest }),
+      ).toBe(false);
+
+      // Cancelled attempt, failed build, and unknown host image digests are refused.
+      expect(
+        yield* repo.isDigestAuthorizedForOwner({ ownerUserId: alice, digest: cancelledDigest }),
+      ).toBe(false);
+      expect(
+        yield* repo.isDigestAuthorizedForOwner({ ownerUserId: alice, digest: failedDigest }),
+      ).toBe(false);
+      expect(
+        yield* repo.isDigestAuthorizedForOwner({ ownerUserId: alice, digest: unknownDigest }),
+      ).toBe(false);
+    }).pipe(Effect.scoped, Effect.provide(TestLayer)),
   );
 });

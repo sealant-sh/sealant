@@ -1,38 +1,27 @@
 /**
- * Paired compute node pairing and management routes (ADR 0030):
- * - `POST /v1/nodes/pairings`: service-key-protected mint of a 5-min single-use pairing code.
+ * Paired compute node pairing exchange route (ADR 0030):
  * - `POST /v1/nodes/pairings/exchange`: single-use code exchange returning the node bearer once.
- * - `GET /v1/nodes?ownerUserId=...`: service-key-protected list merged with live `NodeWssHub` state.
- * - `DELETE /v1/nodes/:nodeId?ownerUserId=...`: revokes credentials and severs live WSS (4001).
+ *
+ * Service-key-protected management routes (`POST /v1/nodes/pairings`, `GET /v1/nodes`,
+ * `GET /v1/nodes/:nodeId`, `DELETE /v1/nodes/:nodeId`) live in `nodes.http-api.ts` as part of
+ * `ControlPlaneAPI`.
  */
 import { NodeHttpServerRequest } from "@effect/platform-node";
+import type { ComputeNodeWire } from "@sealant/api-contracts";
 import type { ComputeNode } from "@sealant/db";
 import {
-  NODE_WS_CLOSE_REVOKED,
-  NodeNotFoundError,
   NodePairingInvalidError,
   NodePairingService,
-  NodeWssHub,
   type NodeConnectionSnapshot,
 } from "@sealant/workspaces";
 import { Effect, Layer, Option, Redacted, Result, Schema } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
-
-import { admitRawRequest, requireServiceKeyOr } from "../../services/service-principals.js";
-
-const createPairingBodySchema = Schema.Struct({
-  ownerUserId: Schema.NonEmptyString,
-  organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
-  name: Schema.NonEmptyString,
-  ttlSeconds: Schema.optionalKey(Schema.Int),
-});
 
 const exchangePairingBodySchema = Schema.Struct({
   code: Schema.NonEmptyString,
   name: Schema.optionalKey(Schema.NonEmptyString),
 });
 
-const decodeCreateBody = Schema.decodeUnknownOption(createPairingBodySchema);
 const decodeExchangeBody = Schema.decodeUnknownOption(exchangePairingBodySchema);
 
 /** Strict byte cap for pairing HTTP JSON bodies (including chunked requests without content-length). */
@@ -148,83 +137,43 @@ const bodyErrorResponse = (reason: "too-large" | "invalid-json") =>
         { status: 400 },
       );
 
-const unauthorizedResponse = () =>
-  HttpServerResponse.jsonUnsafe(
-    { error: "UnauthorizedError", message: "This route requires a service key." },
-    { status: 401 },
-  );
+export const formatComputeNodeWire = (
+  node: ComputeNode,
+  live: NodeConnectionSnapshot | undefined,
+): ComputeNodeWire => {
+  const caps = live?.capabilities ?? node.capabilitiesJson ?? null;
+  return {
+    id: node.id,
+    ownerUserId: node.ownerUserId,
+    organizationId: node.organizationId,
+    name: node.name,
+    status: node.revokedAt !== null ? "revoked" : live !== undefined ? "online" : node.status,
+    connected: live !== undefined,
+    capabilities:
+      caps === null
+        ? null
+        : {
+            runtimes: [...caps.runtimes],
+            os: caps.os,
+            arch: caps.arch,
+            cpuCount: caps.cpuCount,
+            memoryBytes: caps.memoryBytes,
+            diskFreeBytes: caps.diskFreeBytes,
+            cachedImageDigests: [...caps.cachedImageDigests],
+            nodeAgentVersion: caps.nodeAgentVersion,
+          },
+    lastSeenAt: (live?.lastHeartbeatAt ?? node.lastSeenAt)?.toISOString() ?? null,
+    revokedAt: node.revokedAt?.toISOString() ?? null,
+    createdAt: node.createdAt.toISOString(),
+    updatedAt: node.updatedAt.toISOString(),
+  };
+};
 
-const formatNodeView = (node: ComputeNode, live: NodeConnectionSnapshot | undefined) => ({
-  id: node.id,
-  ownerUserId: node.ownerUserId,
-  organizationId: node.organizationId,
-  name: node.name,
-  status: node.revokedAt !== null ? "revoked" : live !== undefined ? "online" : node.status,
-  connected: live !== undefined,
-  capabilities: live?.capabilities ?? node.capabilitiesJson ?? null,
-  lastSeenAt: (live?.lastHeartbeatAt ?? node.lastSeenAt)?.toISOString() ?? null,
-  revokedAt: node.revokedAt?.toISOString() ?? null,
-  createdAt: node.createdAt.toISOString(),
-  updatedAt: node.updatedAt.toISOString(),
-});
-
-const CreatePairingRoute = HttpRouter.add("POST", "/v1/nodes/pairings", (request) =>
-  Effect.gen(function* () {
-    const authCheck = yield* Effect.result(requireServiceKeyOr(() => "unauthorized" as const));
-    if (Result.isFailure(authCheck)) return unauthorizedResponse();
-
-    const body = yield* readBoundedJsonBody(request, MAX_NODE_PAIRING_BODY_BYTES);
-    if (!body.ok) return bodyErrorResponse(body.reason);
-    const decoded = decodeCreateBody(body.value);
-    if (Option.isNone(decoded)) {
-      return HttpServerResponse.jsonUnsafe(
-        { error: "BadRequestError", message: "Invalid node pairing request payload." },
-        { status: 400 },
-      );
-    }
-    const payload = decoded.value;
-    const budgetRefusal = yield* admitRawRequest(payload.ownerUserId);
-    if (budgetRefusal !== undefined) return budgetRefusal;
-
-    const pairing = yield* NodePairingService;
-    const createdResult = yield* Effect.result(
-      pairing.createPairing({
-        ownerUserId: payload.ownerUserId,
-        ...(payload.organizationId === undefined ? {} : { organizationId: payload.organizationId }),
-        name: payload.name,
-        ...(payload.ttlSeconds === undefined ? {} : { ttlSeconds: payload.ttlSeconds }),
-      }),
-    );
-    if (Result.isFailure(createdResult)) {
-      const failure = createdResult.failure;
-      const status = failure instanceof NodePairingInvalidError ? 400 : 500;
-      return HttpServerResponse.jsonUnsafe(
-        {
-          error:
-            failure instanceof NodePairingInvalidError
-              ? "NodePairingInvalidError"
-              : "InternalError",
-          message: failure.message,
-        },
-        { status },
-      );
-    }
-    const created = createdResult.success;
-    return HttpServerResponse.jsonUnsafe(
-      {
-        pairingId: created.pairingId,
-        ownerUserId: created.ownerUserId,
-        organizationId: created.organizationId,
-        name: created.name,
-        code: Redacted.value(created.code),
-        expiresAt: created.expiresAt.toISOString(),
-      },
-      { status: 201 },
-    );
-  }),
-);
-
-const ExchangePairingRoute = HttpRouter.add("POST", "/v1/nodes/pairings/exchange", (request) =>
+export const NodeExchangeRoute: Layer.Layer<
+  never,
+  never,
+  HttpRouter.HttpRouter | HttpRouter.Request<"Requires", NodePairingService>
+> = HttpRouter.add("POST", "/v1/nodes/pairings/exchange", (request) =>
   Effect.gen(function* () {
     const body = yield* readBoundedJsonBody(request, MAX_NODE_PAIRING_BODY_BYTES);
     if (!body.ok) return bodyErrorResponse(body.reason);
@@ -265,7 +214,7 @@ const ExchangePairingRoute = HttpRouter.add("POST", "/v1/nodes/pairings/exchange
     const exchanged = exchangedResult.success;
     return HttpServerResponse.jsonUnsafe(
       {
-        node: formatNodeView(exchanged.node, undefined),
+        node: formatComputeNodeWire(exchanged.node, undefined),
         tokenId: exchanged.tokenId,
         token: Redacted.value(exchanged.token),
       },
@@ -273,90 +222,3 @@ const ExchangePairingRoute = HttpRouter.add("POST", "/v1/nodes/pairings/exchange
     );
   }),
 );
-
-const ListNodesRoute = HttpRouter.add("GET", "/v1/nodes", (request) =>
-  Effect.gen(function* () {
-    const authCheck = yield* Effect.result(requireServiceKeyOr(() => "unauthorized" as const));
-    if (Result.isFailure(authCheck)) return unauthorizedResponse();
-
-    const url = new URL(request.url, "http://localhost");
-    const ownerUserId = url.searchParams.get("ownerUserId")?.trim() ?? "";
-    if (ownerUserId.length === 0) {
-      return HttpServerResponse.jsonUnsafe(
-        { error: "BadRequestError", message: "Query parameter 'ownerUserId' is required." },
-        { status: 400 },
-      );
-    }
-    const budgetRefusal = yield* admitRawRequest(ownerUserId);
-    if (budgetRefusal !== undefined) return budgetRefusal;
-
-    const pairing = yield* NodePairingService;
-    const hub = yield* NodeWssHub;
-    const listedResult = yield* Effect.result(pairing.listNodes(ownerUserId));
-    if (Result.isFailure(listedResult)) {
-      return HttpServerResponse.jsonUnsafe(
-        { error: "InternalError", message: listedResult.failure.message },
-        { status: 500 },
-      );
-    }
-    const nodes = yield* Effect.forEach(listedResult.success, (node) =>
-      Effect.map(hub.connectionInfo(node.id), (live) => formatNodeView(node, live)),
-    );
-    return HttpServerResponse.jsonUnsafe({ nodes }, { status: 200 });
-  }),
-);
-
-const RevokeNodeRoute = HttpRouter.add("DELETE", "/v1/nodes/:nodeId", (request) =>
-  Effect.gen(function* () {
-    const authCheck = yield* Effect.result(requireServiceKeyOr(() => "unauthorized" as const));
-    if (Result.isFailure(authCheck)) return unauthorizedResponse();
-
-    const url = new URL(request.url, "http://localhost");
-    const ownerUserId = url.searchParams.get("ownerUserId")?.trim() ?? "";
-    if (ownerUserId.length === 0) {
-      return HttpServerResponse.jsonUnsafe(
-        { error: "BadRequestError", message: "Query parameter 'ownerUserId' is required." },
-        { status: 400 },
-      );
-    }
-    const budgetRefusal = yield* admitRawRequest(ownerUserId);
-    if (budgetRefusal !== undefined) return budgetRefusal;
-
-    const params = yield* HttpRouter.params;
-    const nodeId = params["nodeId"] ?? "";
-    if (nodeId.length === 0) {
-      return HttpServerResponse.jsonUnsafe(
-        { error: "BadRequestError", message: "Path parameter 'nodeId' is required." },
-        { status: 400 },
-      );
-    }
-
-    const pairing = yield* NodePairingService;
-    const hub = yield* NodeWssHub;
-    const revokedResult = yield* Effect.result(pairing.revokeNode({ nodeId, ownerUserId }));
-    if (Result.isFailure(revokedResult)) {
-      const failure = revokedResult.failure;
-      const status = failure instanceof NodeNotFoundError ? 404 : 500;
-      return HttpServerResponse.jsonUnsafe(
-        {
-          error: failure instanceof NodeNotFoundError ? "NodeNotFoundError" : "InternalError",
-          message: failure.message,
-        },
-        { status },
-      );
-    }
-    const disconnected = yield* hub.disconnectNode(nodeId, NODE_WS_CLOSE_REVOKED, "revoked");
-    return HttpServerResponse.jsonUnsafe(
-      { node: formatNodeView(revokedResult.success, undefined), disconnected },
-      { status: 200 },
-    );
-  }),
-);
-
-export const NodeManagementRoutes: Layer.Layer<
-  never,
-  never,
-  | HttpRouter.HttpRouter
-  | HttpRouter.Request<"Requires", NodePairingService>
-  | HttpRouter.Request<"Requires", NodeWssHub>
-> = Layer.mergeAll(CreatePairingRoute, ExchangePairingRoute, ListNodesRoute, RevokeNodeRoute);

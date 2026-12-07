@@ -4,6 +4,7 @@ export * from "./core-api/endpoint-url.js";
 export * from "./core-api/events.js";
 export * from "./core-api/github.js";
 export * from "./core-api/inference.js";
+export * from "./core-api/nodes.js";
 export * from "./core-api/packages.js";
 export * from "./core-api/person-id.js";
 export * from "./core-api/profiles.js";

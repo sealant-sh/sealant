@@ -54,6 +54,7 @@ export const runtimeAdapterIds = [
   "microvm",
   "boat",
   "host-vm",
+  "paired-node",
 ] as const;
 
 /** Policy and secret refusals name the field they are about; they never hold a secret's value. */
@@ -440,6 +441,11 @@ export const createWorkspaceRequestSchema = Schema.Struct({
    * control plane reports it takes this with `features.workspaceSshUser`; an older one ignores it.
    */
   sshAsOwner: Schema.optional(Schema.Boolean),
+  /**
+   * Paired personal compute node id (`mend node`, ADR 0030) to run this workspace on. Strictly
+   * owner-scoped: the node must exist, be unrevoked, and belong to `ownerUserId`.
+   */
+  nodeId: Schema.optional(NonEmptyString),
 });
 export type CreateWorkspaceRequest = typeof createWorkspaceRequestSchema.Type;
 

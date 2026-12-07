@@ -1,0 +1,416 @@
+import { describe, expect, it } from "@effect/vitest";
+/**
+ * Workspace creation tests for `nodeId` / `paired-node` admission:
+ * - fail-closed 404 on missing, revoked, or foreign owner's compute node
+ * - fail-closed 422 when `host-vm` / `requireVmIsolation` is requested on a Docker-only node
+ * - 400 on conflicting `nodeId` / runtime combinations
+ * - queues a `paired-node` build job with `runtime.nodeId` for a valid owned node
+ */
+import type { CreateWorkspaceRequest } from "@sealant/api-contracts";
+import {
+  WorkspaceBadRequestError,
+  WorkspaceNotFoundError,
+  WorkspaceRuntimeRequirementUnsupportedError,
+} from "@sealant/api-contracts";
+import { CredentialCipherLayer } from "@sealant/credentials";
+import {
+  BoatAccountRemovalRepo,
+  BoatAccountRepo,
+  BoatInstallRepo,
+  BoatObjectWalletRepo,
+  BoatWalletRepo,
+  ComputeNodesRepo,
+  ComputeNodesRepoMemory,
+  ConnectedAccountBindingRepo,
+  ConnectedAccountRepo,
+  ConnectedAccountSyncRepo,
+  ControlPlaneEventBusLayer,
+  DatabaseTransaction,
+  GitHubInstallationRepo,
+  GitHubInstallationRepositoryCacheRepo,
+  ProfileRepo,
+  ResourceDomainRepo,
+  UserRepo,
+  WorkspaceAttemptRepo,
+  WorkspaceBuildJobRepo,
+  WorkspaceBuildJobStateRepo,
+  WorkspaceCaptureDeletionRepo,
+  WorkspaceCaptureDrainRepo,
+  WorkspaceCaptureObservationRepo,
+  WorkspaceCaptureRecoveryRepo,
+  WorkspaceCreateReservationRepo,
+  WorkspaceEgressRepo,
+  WorkspaceRepo,
+  WorkspaceRuntimeInstanceRepo,
+  WorkspaceRuntimeLaunchRepo,
+  WorkspaceRuntimeRemainsRepo,
+  type WorkspaceAttemptRepoService,
+  type WorkspaceBuildJobRepoService,
+  type WorkspaceRepoService,
+} from "@sealant/db";
+import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
+import { NodePairingService, NodePairingServiceLayer, NodeWssHubLayer } from "@sealant/workspaces";
+import { Effect, Layer, Result } from "effect";
+
+import { testApiEnv } from "../../config/api-env.fixture.js";
+import { BoatSettingsLayer } from "../../services/boat-availability.js";
+import { WorkspaceBuildJobPublisherService } from "../../services/control-plane-capabilities/service.js";
+import { createWorkspace } from "../workspaces/workspaces.create.js";
+
+const makeSpec = (overrides?: Readonly<Record<string, unknown>>) => ({
+  version: "1",
+  sources: {
+    workspace: {
+      kind: "git",
+      provider: "generic",
+      url: "https://example.test/repo.git",
+    },
+  },
+  harness: { id: "claude-code" },
+  customization: { enableSealantd: true },
+  target: {
+    os: { family: "ubuntu", mode: "prefer" },
+    runtime: { family: "auto", mode: "prefer" },
+  },
+  lifecycle: {
+    startup: { foreground: { kind: "command", run: "sleep infinity", shell: "bash" } },
+  },
+  ...overrides,
+});
+
+const makeCreatePayload = (
+  ownerUserId: string,
+  overrides?: Partial<CreateWorkspaceRequest>,
+): CreateWorkspaceRequest => ({
+  ownerUserId,
+  registryId: "local",
+  repository: "test-repo",
+  tag: "v1",
+  spec: makeSpec(),
+  ...overrides,
+});
+
+const makeCreateTestLayer = (recordedJobs: Array<unknown>) => {
+  const backing = Layer.mergeAll(
+    ComputeNodesRepoMemory.layerMemory,
+    ControlPlaneEventBusLayer.layerMemory,
+  );
+  const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backing));
+  const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backing));
+  const envLayer = testApiEnv({ REGISTRY_NAME: "local" });
+
+  return Layer.mergeAll(
+    envLayer,
+    BoatSettingsLayer.pipe(Layer.provide(envLayer)),
+    CredentialCipherLayer.layerUnconfigured,
+    backing,
+    pairingLayer,
+    hubLayer,
+    Layer.mock(ConnectedAccountRepo, {}),
+    Layer.mock(ConnectedAccountSyncRepo, {}),
+    Layer.mock(ConnectedAccountBindingRepo, {}),
+    Layer.mock(BoatAccountRepo, {}),
+    Layer.mock(BoatAccountRemovalRepo, {}),
+    Layer.mock(BoatWalletRepo, {}),
+    Layer.mock(BoatObjectWalletRepo, {}),
+    Layer.mock(BoatInstallRepo, {}),
+    Layer.mock(GitHubInstallationRepo, {}),
+    Layer.mock(GitHubInstallationRepositoryCacheRepo, {}),
+    Layer.mock(GitHubSourceIntegrationService, {
+      isConfigured: () => false,
+      isWebhookVerificationConfigured: () => false,
+      verifyWebhookSignature: () => false,
+    }),
+    Layer.mock(ProfileRepo, {}),
+    Layer.mock(UserRepo, {}),
+    Layer.mock(ResourceDomainRepo, {}),
+    Layer.mock(WorkspaceCaptureDrainRepo, {}),
+    Layer.mock(WorkspaceCaptureObservationRepo, {}),
+    Layer.mock(WorkspaceCaptureDeletionRepo, {}),
+    Layer.mock(WorkspaceCaptureRecoveryRepo, {}),
+    Layer.mock(WorkspaceRuntimeInstanceRepo, {}),
+    Layer.mock(WorkspaceRuntimeLaunchRepo, {}),
+    Layer.mock(WorkspaceRuntimeRemainsRepo, {}),
+    Layer.mock(WorkspaceCreateReservationRepo, {}),
+    Layer.mock(WorkspaceBuildJobStateRepo, {}),
+    Layer.mock(WorkspaceEgressRepo, {
+      putPolicy: (input) =>
+        Effect.succeed({
+          workspaceId: input.workspaceId,
+          networkPolicy: input.networkPolicy ?? null,
+          brokeredSecrets: input.brokeredSecrets,
+          brokeredValuesSealed: input.brokeredValuesSealed ?? null,
+          encryptionKeyId: input.encryptionKeyId ?? null,
+          policyRevision: 1,
+          revocationWatermark: 0,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        }),
+    }),
+    Layer.succeed(DatabaseTransaction, {
+      run: <A, E, R>(effect: Effect.Effect<A, E, R>) => effect,
+    }),
+    Layer.succeed(WorkspaceBuildJobPublisherService, {
+      publishRequested: () => Effect.succeed("msg_1"),
+    }),
+    Layer.mock(WorkspaceRepo, {
+      listWorkspaces: () => Effect.succeed([]),
+      createWorkspace: (input) =>
+        Effect.succeed({
+          id: input.id,
+          name: input.name,
+          ownerUserId: input.ownerUserId,
+          repositoryId: input.repositoryId ?? null,
+          requestedByUserId: input.requestedByUserId ?? null,
+          status: input.status ?? "queued",
+          latestRunId: null,
+          expiresAt: input.expiresAt ?? null,
+          idempotencyKey: input.idempotencyKey ?? null,
+          sshUser: input.sshUser ?? null,
+          archivedAt: null,
+          binds: [],
+          profileRevisionId: null,
+          repositoryProfileRevisionId: null,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        }),
+      linkWorkspaceAttempt: (input) =>
+        Effect.succeed({
+          workspaceId: input.workspaceId,
+          runId: input.attemptId,
+          relation: "launch" as const,
+          linkedAt: new Date(0),
+        }),
+    } satisfies Partial<WorkspaceRepoService>),
+    Layer.mock(WorkspaceAttemptRepo, {
+      createQueuedAttempt: (input) =>
+        Effect.succeed({
+          id: input.id,
+          ownerUserId: input.ownerUserId,
+          repositoryId: input.repositoryId ?? null,
+          repositoryProfileRevisionId: null,
+          profileRevisionId: null,
+          status: "queued" as const,
+          triggerType: "api" as const,
+          triggerRef: null,
+          requestedByUserId: input.requestedByUserId ?? null,
+          retryOfRunId: null,
+          cancelReason: null,
+          queuedAt: new Date(0),
+          startedAt: null,
+          finishedAt: null,
+          durationMs: null,
+          launchId: input.launchId ?? null,
+          controlScope: input.controlScope ?? null,
+          createdAt: new Date(0),
+          updatedAt: new Date(0),
+        }),
+      setAttemptSnapshot: (input) =>
+        Effect.succeed({
+          runId: input.runId,
+          specPayload: input.specPayload,
+          blueprintPayload: input.specPayload,
+          resolvedSpecPayload: input.specPayload,
+          userSpecPayload: input.specPayload,
+          profileConfigSnapshot: null,
+          repositoryProfileConfigSnapshot: null,
+          createdAt: new Date(0),
+        }),
+    } satisfies Partial<WorkspaceAttemptRepoService>),
+    Layer.mock(WorkspaceBuildJobRepo, {
+      insertQueuedJob: (input) =>
+        Effect.sync(() => {
+          recordedJobs.push(input.requestPayload);
+          return {
+            id: input.id,
+            runId: input.runId ?? null,
+            status: "queued" as const,
+            registryId: input.registryId,
+            repository: input.repository,
+            tag: input.tag,
+            imageScope: input.imageScope ?? null,
+            publicationId: null,
+            publication: null,
+            requestPayload: input.requestPayload,
+            secretEnvSealed: null,
+            idempotencyKey: null,
+            attemptCount: 0,
+            maxAttempts: 3,
+            availableAt: new Date(0),
+            claimedAt: null,
+            leaseExpiresAt: null,
+            workerId: null,
+            startedAt: null,
+            finishedAt: null,
+            builderId: null,
+            resultPayload: null,
+            progress: null,
+            publishedReference: null,
+            publishedDigestReference: null,
+            publishedDigest: null,
+            errorCode: null,
+            errorMessage: null,
+            createdAt: new Date(0),
+            updatedAt: new Date(0),
+          };
+        }),
+    } satisfies Partial<WorkspaceBuildJobRepoService>),
+  );
+};
+
+describe("createWorkspace with paired compute nodeId", () => {
+  it.live(
+    "enforces owner-scoped nodeId admission, refuses missing host-vm, and queues owned creates",
+    () => {
+      const recordedJobs: Array<unknown> = [];
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const pairing = yield* NodePairingService;
+          const minted = yield* pairing.createPairing({
+            ownerUserId: "usr_alice",
+            name: "alice-pc",
+          });
+          const exchanged = yield* pairing.exchangePairing({ code: minted.code });
+          const aliceNodeId = exchanged.node.id;
+
+          // 1. Missing nodeId for paired-node runtime -> 400.
+          const missingNodeId = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                spec: makeSpec({
+                  target: {
+                    os: { family: "ubuntu", mode: "prefer" },
+                    runtime: { family: "paired-node", mode: "require" },
+                  },
+                }),
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(missingNodeId)).toBe(true);
+          if (Result.isFailure(missingNodeId)) {
+            expect(missingNodeId.failure).toBeInstanceOf(WorkspaceBadRequestError);
+          }
+
+          // 2. Conflicting runtime family with nodeId -> 400.
+          const badRuntime = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                nodeId: aliceNodeId,
+                spec: makeSpec({
+                  target: {
+                    os: { family: "ubuntu", mode: "prefer" },
+                    runtime: { family: "docker", mode: "require" },
+                  },
+                }),
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(badRuntime)).toBe(true);
+          if (Result.isFailure(badRuntime)) {
+            expect(badRuntime.failure).toBeInstanceOf(WorkspaceBadRequestError);
+          }
+
+          // 3. Foreign owner (Bob) targeting Alice's node -> uniform 404.
+          const bobCreate = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_bob", { nodeId: aliceNodeId }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(bobCreate)).toBe(true);
+          if (Result.isFailure(bobCreate)) {
+            expect(bobCreate.failure).toBeInstanceOf(WorkspaceNotFoundError);
+          }
+
+          // 4. Unknown node -> 404.
+          const unknownNode = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", { nodeId: "node_does_not_exist" }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(unknownNode)).toBe(true);
+          if (Result.isFailure(unknownNode)) {
+            expect(unknownNode.failure).toBeInstanceOf(WorkspaceNotFoundError);
+          }
+
+          // 5. Alice creating on her own node succeeds and pins target.runtime + runtime.nodeId.
+          const created = yield* createWorkspace({
+            payload: makeCreatePayload("usr_alice", { nodeId: aliceNodeId }),
+            headers: {},
+          });
+          expect(created.status).toBe("queued");
+          expect(recordedJobs).toHaveLength(1);
+          expect(recordedJobs[0]).toMatchObject({
+            target: { runtime: { family: "paired-node", mode: "require" } },
+            runtime: { nodeId: aliceNodeId },
+          });
+
+          // 6. Revoking Alice's node causes subsequent creates to fail closed with 404.
+          yield* pairing.revokeNode({ nodeId: aliceNodeId, ownerUserId: "usr_alice" });
+          const revokedCreate = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", { nodeId: aliceNodeId }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(revokedCreate)).toBe(true);
+          if (Result.isFailure(revokedCreate)) {
+            expect(revokedCreate.failure).toBeInstanceOf(WorkspaceNotFoundError);
+          }
+        }),
+      ).pipe(Effect.provide(makeCreateTestLayer(recordedJobs)));
+    },
+  );
+
+  it.live(
+    "refuses host-vm / requireVmIsolation early with 422 when the paired node only supports docker",
+    () => {
+      const recordedJobs: Array<unknown> = [];
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const pairing = yield* NodePairingService;
+          const repo = yield* ComputeNodesRepo;
+          const minted = yield* pairing.createPairing({
+            ownerUserId: "usr_alice",
+            name: "docker-only-pc",
+          });
+          const exchanged = yield* pairing.exchangePairing({ code: minted.code });
+          yield* repo.markNodeOnline({
+            nodeId: exchanged.node.id,
+            seenAt: new Date(),
+            connectionId: "conn_1",
+            capabilities: {
+              runtimes: ["docker"],
+              os: "linux",
+              arch: "x86_64",
+              cpuCount: 8,
+              memoryBytes: 16 * 1024 ** 3,
+              diskFreeBytes: 100 * 1024 ** 3,
+              cachedImageDigests: [],
+              nodeAgentVersion: "0.1.0",
+            },
+          });
+
+          const refusedVm = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                nodeId: exchanged.node.id,
+                spec: makeSpec({
+                  runtime: { nodeRuntime: "host-vm" },
+                }),
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(refusedVm)).toBe(true);
+          if (Result.isFailure(refusedVm)) {
+            expect(refusedVm.failure).toBeInstanceOf(WorkspaceRuntimeRequirementUnsupportedError);
+          }
+        }),
+      ).pipe(Effect.provide(makeCreateTestLayer(recordedJobs)));
+    },
+  );
+});

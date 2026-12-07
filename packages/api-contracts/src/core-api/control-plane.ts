@@ -6,6 +6,7 @@ import { RequestBudget } from "./budgets.js";
 import { ConnectedAccountsGroup } from "./connected-accounts.js";
 import { GitHubGroup } from "./github.js";
 import { InferenceGroup } from "./inference.js";
+import { NodesGroup } from "./nodes.js";
 import { PackagesGroup } from "./packages.js";
 import { ProfilesGroup } from "./profiles.js";
 import { RegistriesGroup } from "./registries.js";
@@ -34,6 +35,7 @@ export const ControlPlaneAPI = HttpApi.make("sealantControlPlaneApi")
   .add(GitHubGroup.prefix("/v1/github"))
   .add(UsersGroup.prefix("/v1/users"))
   .add(BoatAccountsGroup.prefix("/v1/boat-accounts"))
+  .add(NodesGroup.prefix("/v1/nodes"))
   .add(ResourceDomainsGroup.prefix("/v1/resource-domains"))
   .add(ResourceInstancesGroup.prefix("/v1/resource-domains"))
   // Last, so it reaches every endpoint above (`HttpApi.middleware` skips endpoints added after it).

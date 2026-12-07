@@ -88,6 +88,9 @@ export type {
   SessionsShape,
 } from "./sessions/service.js";
 export * as SessionsLayer from "./sessions/layer.js";
+export { Nodes } from "./nodes/service.js";
+export type { NodesShape, PairNodeOptions } from "./nodes/service.js";
+export * as NodesLayer from "./nodes/layer.js";
 
 // The composed layers.
 export { SealantLayer, SealantLayerNoInfra } from "./sealant-layer.js";
@@ -170,6 +173,10 @@ export {
   InferenceInternalServerError,
   InferenceNotFoundError,
   InferenceUnavailableError,
+  NodeBadRequestError,
+  NodeInternalServerError,
+  NodeNotFoundError,
+  NodeUnauthorizedError,
   RunBadRequestError,
   RunInternalServerError,
   RunNotFoundError,
@@ -185,4 +192,12 @@ export {
   WorkspaceRuntimeRequirementUnsupportedError,
   WorkspaceServiceUnavailableError,
   WorkspaceUnauthorizedError,
+} from "@sealant/api-contracts";
+export type {
+  ComputeNodeCapabilitiesWire,
+  ComputeNodeRuntimeWire,
+  ComputeNodeStatusWire,
+  ComputeNodeWire,
+  CreateNodePairingResponse,
+  RevokeNodeResponse,
 } from "@sealant/api-contracts";

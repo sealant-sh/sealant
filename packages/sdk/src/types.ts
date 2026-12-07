@@ -1076,6 +1076,17 @@ export interface CreateOptions {
    */
   readonly boatAccountId?: string;
   /**
+   * Paired personal compute node id (`Nodes.list()`) to launch this workspace on via the
+   * `"paired-node"` runtime (ADR 0030). The node must belong to the acting owner; naming a missing,
+   * revoked, or another owner's node is refused with 404.
+   */
+  readonly nodeId?: string;
+  /**
+   * Optional local runtime preference on the paired compute node (`"docker"` or `"host-vm"`).
+   * Requesting `"host-vm"` on a node without `host-vm` support fails closed with 422.
+   */
+  readonly nodeRuntime?: "docker" | "host-vm";
+  /**
    * Connect the executor to the channels you serve in its control scope (`controlScope`), on
    * Docker. A `host-vm` executor always relays both (vsock 1025 to `capture.sock`, 1027 to
    * `session.sock`) and needs neither.
@@ -1201,7 +1212,15 @@ export interface WorkspaceRuntimeInfo {
    * Recorded runtime family. Boat records remain readable while execution is unavailable.
    * `host-vm`: each workspace in its own microVM on the deployment's Linux KVM host.
    */
-  readonly kind: "docker" | "k8s" | "k3s" | "cloudflare" | "microvm" | "boat" | "host-vm";
+  readonly kind:
+    | "docker"
+    | "k8s"
+    | "k3s"
+    | "cloudflare"
+    | "microvm"
+    | "boat"
+    | "host-vm"
+    | "paired-node";
   /** The executor's id on its runtime: the container id, the Pod name, the MicroVM id. */
   readonly resourceId: string;
   /** The runtime's name for it (container name, Pod name, MicroVM id). */

@@ -15,11 +15,18 @@
  *      `SealantSession.exec`, and drains the telemetry `Stream` — accumulating STDOUT `ioChunk`
  *      bytes — until `processExited`.
  */
+import type { Duplex } from "node:stream";
+
 import { StreamKind } from "@sealant/runtime-client";
 import type { EventEnvelope } from "@sealant/runtime-protocol";
 import type { RuntimeAdapterId } from "@sealant/validators";
-import { Duration, Effect, Redacted, Schema, Stream } from "effect";
+import { Duration, Effect, Redacted, Schema, type Scope, Stream } from "effect";
 
+import {
+  formatPairedNodeEndpoint,
+  parsePairedNodeEndpoint,
+  parsePairedNodeResourceId,
+} from "../runtime/paired-node/service.js";
 import {
   type ConnectMaterialError,
   SealantRuntime,
@@ -40,6 +47,7 @@ export const DEFAULT_CONTROL_SOCKET_PATH = "/run/sealant/control.sock";
  */
 export interface RuntimeInstanceTargetSource {
   readonly runId?: string;
+  readonly ownerUserId?: string | null;
   readonly adapter: RuntimeAdapterId | null;
   readonly resourceId: string | null;
   readonly endpoint: string | null;
@@ -87,6 +95,16 @@ export interface SealantTargetDerivationOptions {
   readonly microvmConnectMaterial?: (
     microvmId: string,
   ) => Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError>;
+  /**
+   * Opens a scoped control `Duplex` over `NodeWssHub` for a workspace running on a paired personal
+   * compute node (`paired-node`, ADR 0030). Without it a paired-node instance yields no target.
+   */
+  readonly pairedNodeControl?: (input: {
+    readonly nodeId: string;
+    readonly ownerUserId: string;
+    readonly resourceId: string;
+    readonly runId: string;
+  }) => Effect.Effect<Duplex, ConnectMaterialError, Scope.Scope>;
 }
 
 const UNIX_ENDPOINT_PREFIX = "unix://";
@@ -225,6 +243,35 @@ export const sealantTargetForRuntimeInstance = (
         prepare: resolved.microvmConnectMaterial(instance.resourceId),
       };
     }
+    case "paired-node": {
+      const ownerUserId = instance.ownerUserId?.trim();
+      if (
+        resolved.pairedNodeControl === undefined ||
+        instance.runId === undefined ||
+        ownerUserId === undefined ||
+        ownerUserId.length === 0
+      ) {
+        return undefined;
+      }
+      const parsed =
+        (endpoint !== undefined ? parsePairedNodeEndpoint(endpoint) : undefined) ??
+        (instance.resourceId !== null ? parsePairedNodeResourceId(instance.resourceId) : undefined);
+      if (parsed === undefined) {
+        return undefined;
+      }
+      const openControl = resolved.pairedNodeControl;
+      const runId = instance.runId;
+      return {
+        kind: "duplex",
+        identity: formatPairedNodeEndpoint(parsed.nodeId, parsed.localResourceId),
+        open: openControl({
+          nodeId: parsed.nodeId,
+          ownerUserId,
+          resourceId: parsed.localResourceId,
+          runId,
+        }),
+      };
+    }
     case null:
       return undefined;
   }
@@ -263,6 +310,19 @@ export const describeUnaddressableRuntimeInstance = (
     return instance.resourceId === null || instance.resourceId.length === 0
       ? "the microvm instance has no MicroVM id recorded"
       : "the microvm instance has no wss:// endpoint recorded";
+  }
+  if (instance.adapter === "paired-node") {
+    if (options.pairedNodeControl === undefined) {
+      return "the paired-node instance needs a live NodeWssHub control channel which is not configured";
+    }
+    if (
+      instance.ownerUserId === undefined ||
+      instance.ownerUserId === null ||
+      instance.ownerUserId.trim().length === 0
+    ) {
+      return "the paired-node instance has no owner user id to authorize the node connection";
+    }
+    return "the paired-node instance has no node:// endpoint or paired resource id recorded";
   }
   if (options.websocketTls === undefined) {
     return `the ${instance.adapter} instance needs client TLS material (SEALANT_CONTROL_CLIENT_CERT_PATH / _KEY_PATH / SEALANT_CONTROL_CA_PATH) which is not configured`;

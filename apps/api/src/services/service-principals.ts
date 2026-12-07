@@ -191,6 +191,13 @@ const isNodePairingExchange = (method: string, pathname: string): boolean =>
 const isNodeConnectRoute = (method: string, pathname: string): boolean =>
   method === "GET" && pathname === "/v1/nodes/connect";
 
+/**
+ * Authenticated read-only OCI image pull proxy for paired compute nodes (ADR 0030, SLNT-1583).
+ * Authenticated strictly via `Authorization: Bearer <node-token>` (never `?token=`).
+ */
+const isNodeImagePullRoute = (method: string, pathname: string): boolean =>
+  method === "GET" && /^\/v1\/nodes\/images\/[^/]+\/(?:manifest|archive)$/.test(pathname);
+
 /** The session surface: a scoped user access token is a complete credential here. */
 const isSessionSurface = (pathname: string): boolean =>
   pathname.startsWith("/v1/sessions") || /^\/v1\/workspaces\/[^/]+\/forward$/.test(pathname);
@@ -482,7 +489,9 @@ export const servicePrincipalMiddleware = (
       }
       if (
         secret !== undefined &&
-        (isSessionSurface(pathname) || isNodeConnectRoute(request.method, pathname))
+        (isSessionSurface(pathname) ||
+          isNodeConnectRoute(request.method, pathname) ||
+          isNodeImagePullRoute(request.method, pathname))
       ) {
         return yield* as({ kind: "bearer" }, bearerSubject(secret));
       }

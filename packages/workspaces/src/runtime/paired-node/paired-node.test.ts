@@ -1,0 +1,570 @@
+/**
+ * Unit and integration tests for `PairedNodeRuntimeAdapter` (ADR 0030, SLNT-1583):
+ * - strict `ActingOwner === node.ownerUserId` fail-closed enforcement across all operations
+ * - fail-closed `unsupported-runtime` refusal when `host-vm` is requested/required on a Docker-only node
+ * - full lifecycle (`launch`, `inspect`, `locate`, `recover`, two-phase `stop`, `watchExits`)
+ * - multiplexed `openControlChannel` and `openForwardChannel` Node `Duplex` bridges
+ * - `sealantTargetForRuntimeInstance` `"paired-node"` target resolution & fail-closed owner check
+ */
+import { EventEmitter } from "node:events";
+
+import { describe, expect, it } from "@effect/vitest";
+import { ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import { Duration, Effect, Layer, Queue, Result, Schema } from "effect";
+
+import {
+  NodePairingService,
+  NodePairingServiceLayer,
+  NodeWssHub,
+  NodeWssHubLayer,
+  decodeJsonPayload,
+  decodeNodeFrame,
+  encodeJsonPayload,
+  encodeNodeFrame,
+  type NodeCapabilities,
+  type NodeFrame,
+  type NodeSocket,
+} from "../../nodes/index.js";
+import { sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
+import {
+  runtimeAdapterBlueprintSchema,
+  type RuntimeAdapterBlueprint,
+  type RuntimeAdapterExitEvent,
+} from "../runtime-adapter.js";
+import * as PairedNodeRuntimeAdapterLayer from "./layer.js";
+import {
+  PairedNodeRuntimeAdapter,
+  formatPairedNodeEndpoint,
+  formatPairedNodeResourceId,
+} from "./service.js";
+
+const decodeRpcReq = Schema.decodeUnknownSync(
+  Schema.Struct({
+    method: Schema.String,
+    params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+);
+
+class FakeAdapterSocket extends EventEmitter implements NodeSocket {
+  bufferedAmount = 0;
+  readyState = 1;
+  private readonly onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void;
+
+  constructor(onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void) {
+    super();
+    this.onFrame = onFrame;
+  }
+
+  pushToHub = (frame: NodeFrame): void => {
+    if (this.readyState === 1) {
+      this.emit("message", encodeNodeFrame(frame), true);
+    }
+  };
+
+  send(data: Uint8Array, cb?: (error?: Error | null) => void): void {
+    if (this.readyState !== 1) {
+      cb?.(new Error("socket closed"));
+      return;
+    }
+    cb?.(null);
+    const decoded = decodeNodeFrame(data);
+    if (decoded.ok) {
+      this.onFrame(decoded.frame, this.pushToHub);
+    }
+  }
+
+  ping(): void {
+    if (this.readyState === 1) {
+      this.emit("pong");
+    }
+  }
+
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit("close", code, Buffer.from(reason));
+  }
+
+  terminate(): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit("close", 1006, Buffer.from("terminated"));
+  }
+}
+
+const createFakeNodeSocket = (
+  onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void,
+) => {
+  const socket = new FakeAdapterSocket(onFrame);
+  return { socket, pushToHub: socket.pushToHub };
+};
+
+const makeTestLayer = () => {
+  const backing = Layer.mergeAll(
+    ComputeNodesRepoMemory.layerMemory,
+    ControlPlaneEventBusLayer.layerMemory,
+  );
+  const shared = Layer.mergeAll(
+    NodePairingServiceLayer.layerNoDeps,
+    NodeWssHubLayer.layerNoDeps,
+  ).pipe(Layer.provide(backing));
+  return PairedNodeRuntimeAdapterLayer.layer.pipe(Layer.provideMerge(shared));
+};
+
+const makeBlueprint = (
+  nodeId: string,
+  extra?: {
+    readonly nodeRuntime?: "docker" | "host-vm";
+    readonly requireVmIsolation?: boolean;
+  },
+): RuntimeAdapterBlueprint =>
+  Schema.decodeUnknownSync(runtimeAdapterBlueprintSchema)({
+    version: "1",
+    sources: {
+      workspace: { kind: "git", provider: "generic", url: "https://example.test/repo.git" },
+    },
+    harness: { id: "claude-code" },
+    customization: { enableSealantd: true },
+    runtime: {
+      nodeId,
+      ...(extra?.nodeRuntime === undefined ? {} : { nodeRuntime: extra.nodeRuntime }),
+    },
+    ...(extra?.requireVmIsolation === true
+      ? {
+          networkPolicy: {
+            mode: "standard" as const,
+            requireVmIsolation: true,
+            policyHash: "a".repeat(64),
+          },
+        }
+      : {}),
+    target: {
+      os: { family: "ubuntu", mode: "prefer" },
+      runtime: { family: "paired-node", mode: "require" },
+    },
+    lifecycle: {
+      startup: { foreground: { kind: "command", run: "sleep infinity", shell: "bash" } },
+    },
+  });
+
+const ociPublication = {
+  kind: "oci" as const,
+  publicationId: "pub_paired_1",
+  image: {
+    repository: "sealant/ubuntu",
+    tag: "latest",
+    reference: "sealant/ubuntu:latest",
+    digest: `sha256:${"a".repeat(64)}`,
+    digestReference: `sealant/ubuntu@sha256:${"a".repeat(64)}`,
+  },
+  evidence: {},
+};
+
+const pairAndConnect = (input: {
+  readonly ownerUserId: string;
+  readonly capabilities: NodeCapabilities;
+  readonly onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void;
+}) =>
+  Effect.gen(function* () {
+    const pairing = yield* NodePairingService;
+    const hub = yield* NodeWssHub;
+    const minted = yield* pairing.createPairing({
+      ownerUserId: input.ownerUserId,
+      name: `${input.ownerUserId}-pc`,
+    });
+    const exchanged = yield* pairing.exchangePairing({ code: minted.code });
+    const fake = createFakeNodeSocket(input.onFrame);
+    yield* Effect.forkScoped(
+      hub.attachConnection({
+        nodeId: exchanged.node.id,
+        ownerUserId: exchanged.node.ownerUserId,
+        organizationId: exchanged.node.organizationId,
+        socket: fake.socket,
+      }),
+    );
+    yield* Effect.sleep(Duration.millis(20));
+    fake.pushToHub({
+      kind: "event",
+      streamId: 0,
+      payload: encodeJsonPayload({
+        type: "heartbeat",
+        capabilities: input.capabilities,
+      }),
+    });
+    yield* Effect.sleep(Duration.millis(20));
+    return { node: exchanged.node, pushToHub: fake.pushToHub };
+  });
+
+const dockerOnlyCaps: NodeCapabilities = {
+  runtimes: ["docker"],
+  os: "linux",
+  arch: "x86_64",
+  cpuCount: 16,
+  memoryBytes: 64 * 1024 ** 3,
+  diskFreeBytes: 500 * 1024 ** 3,
+  cachedImageDigests: [],
+  nodeAgentVersion: "0.1.0",
+};
+
+const dockerAndVmCaps: NodeCapabilities = {
+  ...dockerOnlyCaps,
+  runtimes: ["docker", "host-vm"],
+};
+
+describe("PairedNodeRuntimeAdapter", () => {
+  it.live(
+    "enforces strict owner isolation, fails closed on missing host-vm, and completes full lifecycle",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const rpcCalls: Array<{
+            readonly method: string;
+            readonly params?: Readonly<Record<string, unknown>> | undefined;
+          }> = [];
+          const { node, pushToHub } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            capabilities: dockerOnlyCaps,
+            onFrame: (frame, push) => {
+              if (frame.kind === "rpc-request") {
+                const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+                rpcCalls.push({ method: req.method, params: req.params });
+                if (req.method === "launch") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        resourceId: "ctr_local_42",
+                        reference: ociPublication.image.digestReference,
+                        status: "ready",
+                      },
+                    }),
+                  });
+                } else if (req.method === "inspect") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        state: "running",
+                      },
+                    }),
+                  });
+                } else if (req.method === "locate") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        resourceId: "ctr_local_42",
+                        reference: ociPublication.image.digestReference,
+                      },
+                    }),
+                  });
+                } else if (req.method === "recover") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        outcome: "restarted",
+                      },
+                    }),
+                  });
+                } else if (req.method === "stop") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+                  });
+                }
+              } else if (frame.kind === "control-data" || frame.kind === "forward-data") {
+                // Echo back payload bytes on multiplexed streams.
+                push({
+                  kind: frame.kind,
+                  streamId: frame.streamId,
+                  payload: frame.payload,
+                });
+              }
+            },
+          });
+
+          const paired = yield* PairedNodeRuntimeAdapter;
+          const rawAdapter = paired.adapter;
+          const aliceAdapter = paired.forOwner("usr_alice");
+          const bobAdapter = paired.forOwner("usr_bob");
+
+          // 1. Missing owner (no bound owner & no principalId) fails closed on launch.
+          const missingOwnerLaunch = yield* Effect.result(
+            rawAdapter.launch({
+              runId: "run_no_owner",
+              blueprint: makeBlueprint(node.id),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(missingOwnerLaunch)).toBe(true);
+
+          // 2. Foreign owner (Bob) fails closed on Alice's node across launch, control, and forward.
+          const bobLaunch = yield* Effect.result(
+            bobAdapter.launch({
+              runId: "run_bob",
+              blueprint: makeBlueprint(node.id),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(bobLaunch)).toBe(true);
+
+          const bobControl = yield* Effect.result(
+            paired.openControlChannel({
+              nodeId: node.id,
+              ownerUserId: "usr_bob",
+              resourceId: "ctr_local_42",
+              runId: "run_bob",
+            }),
+          );
+          expect(Result.isFailure(bobControl)).toBe(true);
+
+          const bobForward = yield* Effect.result(
+            paired.openForwardChannel({
+              nodeId: node.id,
+              ownerUserId: "usr_bob",
+              resourceId: "ctr_local_42",
+              port: 3000,
+              protocol: "tcp",
+            }),
+          );
+          expect(Result.isFailure(bobForward)).toBe(true);
+
+          // 3. Explicit host-vm or requireVmIsolation on a Docker-only node fails closed with unsupported-runtime.
+          const vmLaunch = yield* Effect.result(
+            aliceAdapter.launch({
+              runId: "run_vm_refused",
+              blueprint: makeBlueprint(node.id, { requireVmIsolation: true }),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(vmLaunch)).toBe(true);
+          if (Result.isFailure(vmLaunch)) {
+            expect(vmLaunch.failure.message).toContain("host-vm");
+          }
+
+          const explicitVmLaunch = yield* Effect.result(
+            aliceAdapter.launch({
+              runId: "run_vm_explicit_refused",
+              blueprint: makeBlueprint(node.id, { nodeRuntime: "host-vm" }),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(explicitVmLaunch)).toBe(true);
+          if (Result.isFailure(explicitVmLaunch)) {
+            expect(explicitVmLaunch.failure.message).toContain("host-vm");
+          }
+
+          // 4. Alice's launch succeeds (using principalId on rawAdapter), fires onStarted, and returns paired resourceId + node:// endpoint.
+          const startedEvents: Array<{ readonly resourceId: string; readonly endpoint?: string }> =
+            [];
+          const launched = yield* rawAdapter.launch(
+            {
+              runId: "run_alice_1",
+              principalId: "usr_alice",
+              blueprint: makeBlueprint(node.id),
+              publication: ociPublication,
+            },
+            {
+              onStarted: (identity) =>
+                Effect.sync(() => {
+                  startedEvents.push({
+                    resourceId: identity.resourceId,
+                    ...(identity.endpoint === undefined ? {} : { endpoint: identity.endpoint }),
+                  });
+                }),
+            },
+          );
+          const expectedResourceId = formatPairedNodeResourceId(node.id, "ctr_local_42");
+          const expectedEndpoint = formatPairedNodeEndpoint(node.id, "ctr_local_42");
+          expect(launched.adapter).toBe("paired-node");
+          expect(launched.resourceId).toBe(expectedResourceId);
+          expect(launched.endpoint).toBe(expectedEndpoint);
+          expect(launched.status).toBe("ready");
+          expect(startedEvents).toEqual([
+            { resourceId: expectedResourceId, endpoint: expectedEndpoint },
+          ]);
+
+          // 5. Inspect, locate, and recover through owner-scoped adapter.
+          if (
+            aliceAdapter.inspect === undefined ||
+            aliceAdapter.locate === undefined ||
+            aliceAdapter.recover === undefined ||
+            aliceAdapter.watchExits === undefined
+          ) {
+            throw new Error(
+              "Expected paired-node adapter to implement inspect/locate/recover/watchExits",
+            );
+          }
+          const inspected = yield* aliceAdapter.inspect({
+            resourceId: expectedResourceId,
+          });
+          expect(inspected).toEqual({ state: "running" });
+
+          const located = yield* aliceAdapter.locate({ runId: "run_alice_1" });
+          expect(located?.resourceId).toBe(expectedResourceId);
+
+          const recovered = yield* aliceAdapter.recover({
+            runId: "run_alice_1",
+            resourceId: expectedResourceId,
+          });
+          expect(recovered).toEqual({ outcome: "restarted" });
+
+          // 6. Control and forward Duplex bridges echo bytes over NodeWssHub.
+          const controlDuplex = yield* paired.openControlChannel({
+            nodeId: node.id,
+            ownerUserId: "usr_alice",
+            resourceId: "ctr_local_42",
+            runId: "run_alice_1",
+          });
+          const controlEcho = yield* Effect.promise(
+            () =>
+              new Promise<Uint8Array>((resolve, reject) => {
+                controlDuplex.once("data", (chunk: Buffer) => resolve(new Uint8Array(chunk)));
+                controlDuplex.once("error", reject);
+                controlDuplex.write(new Uint8Array([1, 2, 3, 4]));
+              }),
+          );
+          expect([...controlEcho]).toEqual([1, 2, 3, 4]);
+
+          const forwardDuplex = yield* paired.openForwardChannel({
+            nodeId: node.id,
+            ownerUserId: "usr_alice",
+            resourceId: "ctr_local_42",
+            port: 8080,
+            protocol: "tcp",
+          });
+          const forwardEcho = yield* Effect.promise(
+            () =>
+              new Promise<Uint8Array>((resolve, reject) => {
+                forwardDuplex.once("data", (chunk: Buffer) => resolve(new Uint8Array(chunk)));
+                forwardDuplex.once("error", reject);
+                forwardDuplex.write(new Uint8Array([5, 6, 7]));
+              }),
+          );
+          expect([...forwardEcho]).toEqual([5, 6, 7]);
+
+          // 7. watchExits forwards node `runtime-exit` events with formatted paired resourceId.
+          const exitQueue = yield* Queue.unbounded<RuntimeAdapterExitEvent>();
+          yield* aliceAdapter.watchExits({
+            onExit: (event) => {
+              void Effect.runPromise(Queue.offer(exitQueue, event));
+            },
+          });
+          pushToHub({
+            kind: "event",
+            streamId: 0,
+            payload: encodeJsonPayload({
+              type: "runtime-exit",
+              resourceId: "ctr_local_42",
+              state: "exited",
+              exitCode: 0,
+            }),
+          });
+          const observedExit = yield* Queue.take(exitQueue);
+          expect(observedExit.resourceId).toBe(expectedResourceId);
+          expect(observedExit.result).toEqual({ state: "exited", exitCode: 0 });
+
+          // 8. Two-phase stop sends phase: "end" then phase: "remove".
+          yield* aliceAdapter.stop({
+            resourceId: expectedResourceId,
+            phase: "end",
+          });
+          yield* aliceAdapter.stop({
+            resourceId: expectedResourceId,
+            phase: "remove",
+          });
+          const stopPhases = rpcCalls
+            .filter((call) => call.method === "stop")
+            .map((call) => call.params?.["phase"]);
+          expect(stopPhases).toEqual(["end", "remove"]);
+
+          // 9. Target derivation requires ownerUserId and pairedNodeControl (fails closed otherwise).
+          expect(
+            sealantTargetForRuntimeInstance(
+              {
+                runId: "run_alice_1",
+                adapter: "paired-node",
+                resourceId: expectedResourceId,
+                endpoint: expectedEndpoint,
+              },
+              {
+                pairedNodeControl: ({ nodeId, ownerUserId, resourceId, runId }) =>
+                  paired
+                    .openControlChannel({ nodeId, ownerUserId, resourceId, runId })
+                    .pipe(Effect.orDie),
+              },
+            ),
+          ).toBeUndefined();
+
+          const derivedTarget = sealantTargetForRuntimeInstance(
+            {
+              runId: "run_alice_1",
+              ownerUserId: "usr_alice",
+              adapter: "paired-node",
+              resourceId: expectedResourceId,
+              endpoint: expectedEndpoint,
+            },
+            {
+              pairedNodeControl: ({ nodeId, ownerUserId, resourceId, runId }) =>
+                paired
+                  .openControlChannel({ nodeId, ownerUserId, resourceId, runId })
+                  .pipe(Effect.orDie),
+            },
+          );
+          expect(derivedTarget?.kind).toBe("duplex");
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.live("allows explicit host-vm launch when the connected node advertises host-vm", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        let receivedRuntime: string | undefined;
+        const { node } = yield* pairAndConnect({
+          ownerUserId: "usr_alice",
+          capabilities: dockerAndVmCaps,
+          onFrame: (frame, push) => {
+            if (frame.kind === "rpc-request") {
+              const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+              if (req.method === "launch") {
+                const rt = req.params?.["runtime"];
+                receivedRuntime = typeof rt === "string" ? rt : undefined;
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({
+                    ok: true,
+                    result: {
+                      resourceId: "vm_local_1",
+                      reference: ociPublication.image.digestReference,
+                      status: "ready",
+                    },
+                  }),
+                });
+              }
+            }
+          },
+        });
+
+        const paired = yield* PairedNodeRuntimeAdapter;
+        const result = yield* paired.forOwner("usr_alice").launch({
+          runId: "run_vm_ok",
+          blueprint: makeBlueprint(node.id, { nodeRuntime: "host-vm" }),
+          publication: ociPublication,
+        });
+        expect(receivedRuntime).toBe("host-vm");
+        expect(result.resourceId).toBe(formatPairedNodeResourceId(node.id, "vm_local_1"));
+      }),
+    ).pipe(Effect.provide(makeTestLayer())),
+  );
+});

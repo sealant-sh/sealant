@@ -235,5 +235,7 @@ export const openControlTransport = (
       return openDockerExec(target);
     case "websocket":
       return openWebSocket(target, options);
+    case "duplex":
+      throw new Error("Duplex control targets require the Effect SealantRuntime transport.");
   }
 };

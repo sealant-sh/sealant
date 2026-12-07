@@ -145,7 +145,7 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
         code: "home-held",
       });
     }
-    const target = yield* targetFor(input.workspaceId, instance);
+    const target = yield* targetFor(input.workspaceId, instance, workspace.ownerUserId);
     const channel = input.stageChannel ?? liveDotfilesStageChannel;
     const runId = `run_${randomUUID()}`;
     const who = { user: payload.user, home: payload.home };

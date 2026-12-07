@@ -478,6 +478,25 @@ const openTarget = (target: SealantTarget) => {
       return openDockerExec(target);
     case "websocket":
       return openWebSocket(target);
+    case "duplex":
+      return target.open.pipe(
+        Effect.mapError(
+          (cause) =>
+            new TransportError({
+              operation: "open",
+              message: cause.message,
+              cause,
+            }),
+        ),
+        Effect.map(
+          (duplex): OpenTransport => ({
+            duplex,
+            close: () => {
+              if (!duplex.destroyed) duplex.destroy();
+            },
+          }),
+        ),
+      );
   }
 };
 

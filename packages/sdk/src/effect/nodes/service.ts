@@ -1,0 +1,45 @@
+/**
+ * `Nodes`: owner-scoped paired personal compute nodes (`mend node`, ADR 0030) as Effects, acting
+ * for `ActingOwner` (else the configured owner).
+ */
+import type {
+  ComputeNodeWire,
+  CreateNodePairingResponse,
+  RevokeNodeResponse,
+} from "@sealant/api-contracts";
+import { Context, type Effect } from "effect";
+
+import type { EndpointError } from "../endpoint.js";
+
+export interface PairNodeOptions {
+  /** Human-readable name for the paired machine (e.g. `"workstation"`). */
+  readonly name: string;
+  /** Optional organization scope for the node record. */
+  readonly organizationId?: string | null | undefined;
+  /** Optional lifetime for the single-use pairing code in seconds. */
+  readonly ttlSeconds?: number | undefined;
+}
+
+export interface NodesShape {
+  /** Mint a short-lived single-use pairing code (`slnt_pair_...`) for the acting owner. */
+  readonly pair: (
+    options: PairNodeOptions,
+  ) => Effect.Effect<CreateNodePairingResponse, EndpointError<"nodes", "createNodePairing">>;
+  /** List the acting owner's paired compute nodes merged with live connection status. */
+  readonly list: () => Effect.Effect<
+    ReadonlyArray<ComputeNodeWire>,
+    EndpointError<"nodes", "listNodes">
+  >;
+  /** Inspect one paired compute node owned by the acting owner. */
+  readonly get: (
+    nodeId: string,
+  ) => Effect.Effect<ComputeNodeWire, EndpointError<"nodes", "getNode">>;
+  /** Revoke a paired compute node's credentials and sever any live connection (close code 4001). */
+  readonly revoke: (
+    nodeId: string,
+  ) => Effect.Effect<RevokeNodeResponse, EndpointError<"nodes", "revokeNode">>;
+}
+
+export class Nodes extends Context.Service<Nodes, NodesShape>()(
+  "@sealant/sdk/effect/nodes/Nodes",
+) {}
