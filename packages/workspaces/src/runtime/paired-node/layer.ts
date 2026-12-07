@@ -5,7 +5,7 @@ import {
   NodeOfflineError,
   NodeOwnershipError,
   NodePairingService,
-  NodeWssHub,
+  NodeWssClient,
 } from "../../nodes/index.js";
 import {
   abandonLaunch,
@@ -143,10 +143,10 @@ export interface PairedNodeRuntimeAdapterOptions {
 
 export const makeWith = (
   options: PairedNodeRuntimeAdapterOptions = {},
-): Effect.Effect<PairedNodeRuntimeAdapter["Service"], never, NodePairingService | NodeWssHub> =>
+): Effect.Effect<PairedNodeRuntimeAdapter["Service"], never, NodePairingService | NodeWssClient> =>
   Effect.gen(function* () {
     const pairing = yield* NodePairingService;
-    const hub = yield* NodeWssHub;
+    const hub = yield* NodeWssClient;
     const ownerResolver = options.ownerResolver;
 
     const assertOwnedAndConnected = (nodeId: string, ownerUserId: string) =>
@@ -345,8 +345,20 @@ export const makeWith = (
 
         // Once the remote node has created the executor, apply the standard preservation policy on
         // any post-start failure, defect, or interruption (failLaunch / abandonLaunch, A23).
+        // `completeReadyLaunch` already runs `failLaunch` on typed `onReady` failures, so only
+        // `reportStartedLaunch` is wrapped with `Effect.catch(failLaunch)` to avoid duplicate calls.
         return yield* Effect.gen(function* () {
-          yield* reportStartedLaunch(hooks, identity);
+          yield* reportStartedLaunch(hooks, identity).pipe(
+            Effect.catch((error) =>
+              failLaunch({
+                blueprint: input.blueprint,
+                identity,
+                runtime: "running",
+                error,
+                cleanup,
+              }),
+            ),
+          );
           if (launched.status === "ready") {
             return yield* completeReadyLaunch({
               blueprint: input.blueprint,
@@ -358,15 +370,6 @@ export const makeWith = (
           }
           return result;
         }).pipe(
-          Effect.catch((error) =>
-            failLaunch({
-              blueprint: input.blueprint,
-              identity,
-              runtime: "running",
-              error,
-              cleanup,
-            }),
-          ),
           Effect.onError((cause) =>
             Cause.hasFails(cause)
               ? Effect.void
@@ -640,19 +643,22 @@ export const makeWith = (
 export const make: Effect.Effect<
   PairedNodeRuntimeAdapter["Service"],
   never,
-  NodePairingService | NodeWssHub
+  NodePairingService | NodeWssClient
 > = makeWith();
 
 export const layerWith = (
   options: PairedNodeRuntimeAdapterOptions,
-): Layer.Layer<PairedNodeRuntimeAdapter, never, NodePairingService | NodeWssHub> =>
+): Layer.Layer<PairedNodeRuntimeAdapter, never, NodePairingService | NodeWssClient> =>
   Layer.effect(PairedNodeRuntimeAdapter, makeWith(options));
 
 export const layerNoDeps: Layer.Layer<
   PairedNodeRuntimeAdapter,
   never,
-  NodePairingService | NodeWssHub
+  NodePairingService | NodeWssClient
 > = Layer.effect(PairedNodeRuntimeAdapter, make);
 
-export const layer: Layer.Layer<PairedNodeRuntimeAdapter, never, NodePairingService | NodeWssHub> =
-  layerNoDeps;
+export const layer: Layer.Layer<
+  PairedNodeRuntimeAdapter,
+  never,
+  NodePairingService | NodeWssClient
+> = layerNoDeps;

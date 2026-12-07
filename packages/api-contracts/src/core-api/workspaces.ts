@@ -446,6 +446,13 @@ export const createWorkspaceRequestSchema = Schema.Struct({
    * owner-scoped: the node must exist, be unrevoked, and belong to `ownerUserId`.
    */
   nodeId: Schema.optional(NonEmptyString),
+  /**
+   * Optional top-level runtime selector (ADR 0030). When paired with `nodeId`, `"docker"` or
+   * `"host-vm"` selects the local runtime on that paired node (`paired-node` +
+   * `spec.runtime.nodeRuntime`); without `nodeId`, sets `spec.target.runtime.family` unless it
+   * conflicts with a nested selector.
+   */
+  runtime: Schema.optional(Schema.Literals(["auto", ...runtimeAdapterIds])),
 });
 export type CreateWorkspaceRequest = typeof createWorkspaceRequestSchema.Type;
 

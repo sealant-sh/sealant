@@ -63,6 +63,7 @@ export {
   NodeRpcError,
   NodeRpcTimeoutError,
   NodeStreamClosedError,
+  NodeWssClient,
   NodeWssHub,
   type AttachNodeConnectionInput,
   type NodeConnectionSnapshot,
@@ -73,13 +74,14 @@ export {
   type NodeMultiplexedStream,
   type NodeResourceDatagramEnvelope,
   type NodeSocket,
+  type NodeWssClientService,
   type NodeWssHubService,
   type OpenNodeStreamInput,
 } from "./hub/service.js";
 export * as NodeWssHubLayer from "./hub/layer.js";
 export * as NodeWssHubMemory from "./hub/memory.js";
-export * as NodeWssHubRemote from "./hub/remote.js";
-export type { RemoteNodeWssHubOptions } from "./hub/remote.js";
+export * as NodeWssClientRemote from "./hub/remote.js";
+export type { RemoteNodeWssClientOptions } from "./hub/remote.js";
 
 export {
   DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT,

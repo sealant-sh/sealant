@@ -29,11 +29,11 @@ export const MAX_NODE_PAIRING_BODY_BYTES = 4096;
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-type BoundedJsonBodyResult =
+export type BoundedJsonBodyResult =
   | { readonly ok: true; readonly value: unknown }
   | { readonly ok: false; readonly reason: "too-large" | "invalid-json" };
 
-const readBoundedJsonBody = (
+export const readBoundedJsonBody = (
   request: HttpServerRequest.HttpServerRequest,
   maxBytes: number,
 ): Effect.Effect<BoundedJsonBodyResult> =>

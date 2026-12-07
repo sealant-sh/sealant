@@ -81,6 +81,7 @@ import {
 } from "../runtime/index.js";
 import {
   hostDirectoryLaunchMaterialStager,
+  passThroughLaunchMaterialStager,
   type LaunchMaterialStager,
 } from "../runtime/launch-material.js";
 import type { RuntimeLaunch } from "../runtime/runtime-adapter.js";
@@ -1256,7 +1257,12 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
   const publication = prepared.publication;
 
   // Phase B: launch the runtime instance and record its state.
-  const stager = options.launchMaterialStager ?? hostDirectoryLaunchMaterialStager;
+  // Paired compute nodes carry `secretEnv` (including capture tokens) over their authenticated
+  // WSS RPC rather than bind-mounting a worker host directory.
+  const stager =
+    prepared.adapterId === "paired-node"
+      ? passThroughLaunchMaterialStager
+      : (options.launchMaterialStager ?? hostDirectoryLaunchMaterialStager);
   // What the launch boots from, recorded with its first row: every stop path decides whether to
   // drain from it (a capture-sourced executor holds unsaved work).
   const sourceKind = spec.sources.workspace.kind;

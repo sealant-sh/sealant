@@ -27,6 +27,7 @@ import {
   type NodeMultiplexedStream,
   type NodeSocket,
 } from "../../nodes/index.js";
+import { ConnectMaterialError } from "../../sealantd/runtime/service.js";
 import { sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
 import { LaunchHookError, LaunchRetainedError } from "../launch-retention.js";
 import {
@@ -109,10 +110,10 @@ const makeTestLayer = (ownerResolver?: PairedNodeOwnerResolver) => {
     ComputeNodesRepoMemory.layerMemory,
     ControlPlaneEventBusLayer.layerMemory,
   );
-  const shared = Layer.mergeAll(
-    NodePairingServiceLayer.layerNoDeps,
-    NodeWssHubLayer.layerNoDeps,
-  ).pipe(Layer.provide(backing));
+  const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backing));
+  const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backing));
+  const clientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
+  const shared = Layer.mergeAll(pairingLayer, hubLayer, clientLayer);
   const adapterLayer =
     ownerResolver === undefined
       ? PairedNodeRuntimeAdapterLayer.layer
@@ -543,6 +544,96 @@ describe("PairedNodeRuntimeAdapter", () => {
             },
           );
           expect(derivedTarget?.kind).toBe("duplex");
+
+          // 10. Persisted runtime-instance row WITHOUT ownerUserId resolves owner via pairedNodeResolveOwner,
+          //     opening a working duplex for Alice and failing closed for foreign/missing owners.
+          const openControlOption = ({
+            nodeId,
+            ownerUserId,
+            resourceId,
+            runId,
+          }: {
+            readonly nodeId: string;
+            readonly ownerUserId: string;
+            readonly resourceId: string;
+            readonly runId: string;
+          }) =>
+            paired
+              .openControlChannel({ nodeId, ownerUserId, resourceId, runId })
+              .pipe(
+                Effect.mapError(
+                  (cause) => new ConnectMaterialError({ message: cause.message, cause }),
+                ),
+              );
+
+          const resolvedTarget = sealantTargetForRuntimeInstance(
+            {
+              runId: "run_alice_1",
+              adapter: "paired-node",
+              resourceId: expectedResourceId,
+              endpoint: expectedEndpoint,
+            },
+            {
+              pairedNodeControl: openControlOption,
+              pairedNodeResolveOwner: ({ runId }) =>
+                Effect.succeed(runId === "run_alice_1" ? "usr_alice" : undefined),
+            },
+          );
+          expect(resolvedTarget?.kind).toBe("duplex");
+          if (resolvedTarget?.kind === "duplex") {
+            const resolvedDuplex = yield* resolvedTarget.open;
+            const pingEcho = yield* Effect.promise(
+              () =>
+                new Promise<Uint8Array>((resolve, reject) => {
+                  resolvedDuplex.once("data", (chunk: Buffer) => resolve(new Uint8Array(chunk)));
+                  resolvedDuplex.once("error", reject);
+                  resolvedDuplex.write(new Uint8Array([42, 43]));
+                }),
+            );
+            expect([...pingEcho]).toEqual([42, 43]);
+          }
+
+          const foreignResolvedTarget = sealantTargetForRuntimeInstance(
+            {
+              runId: "run_alice_1",
+              adapter: "paired-node",
+              resourceId: expectedResourceId,
+              endpoint: expectedEndpoint,
+            },
+            {
+              pairedNodeControl: openControlOption,
+              pairedNodeResolveOwner: () => Effect.succeed("usr_bob"),
+            },
+          );
+          expect(foreignResolvedTarget?.kind).toBe("duplex");
+          if (foreignResolvedTarget?.kind === "duplex") {
+            const failed = yield* Effect.result(foreignResolvedTarget.open);
+            expect(Result.isFailure(failed)).toBe(true);
+            if (Result.isFailure(failed)) {
+              expect(failed.failure).toBeInstanceOf(ConnectMaterialError);
+            }
+          }
+
+          const missingResolvedTarget = sealantTargetForRuntimeInstance(
+            {
+              runId: "run_unknown",
+              adapter: "paired-node",
+              resourceId: expectedResourceId,
+              endpoint: expectedEndpoint,
+            },
+            {
+              pairedNodeControl: openControlOption,
+              pairedNodeResolveOwner: () => Effect.succeed(undefined),
+            },
+          );
+          expect(missingResolvedTarget?.kind).toBe("duplex");
+          if (missingResolvedTarget?.kind === "duplex") {
+            const failed = yield* Effect.result(missingResolvedTarget.open);
+            expect(Result.isFailure(failed)).toBe(true);
+            if (Result.isFailure(failed)) {
+              expect(failed.failure).toBeInstanceOf(ConnectMaterialError);
+            }
+          }
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );
@@ -826,6 +917,28 @@ describe("PairedNodeRuntimeAdapter", () => {
             expect(captureFailed.failure.cause).toBeInstanceOf(LaunchRetainedError);
           }
           expect(stoppedResources).toEqual(["ctr_fail_1"]);
+
+          // 3. Git-sourced workspace: onReady failure runs failLaunch/cleanup EXACTLY ONCE (no duplicate).
+          const readyFailed = yield* Effect.result(
+            aliceAdapter.launch(
+              {
+                runId: "run_ready_fail",
+                blueprint: makeBlueprint(node.id),
+                publication: ociPublication,
+              },
+              {
+                onReady: () =>
+                  Effect.fail(
+                    new LaunchHookError({
+                      message: "ready hook failed",
+                      cause: new Error("ready hook failed"),
+                    }),
+                  ),
+              },
+            ),
+          );
+          expect(Result.isFailure(readyFailed)).toBe(true);
+          expect(stoppedResources).toEqual(["ctr_fail_1", "ctr_fail_3"]);
         }),
       ).pipe(Effect.provide(makeTestLayer())),
   );

@@ -80,6 +80,7 @@ export const make = (
           fetch(`${base}/internal/nodes/images/${encodeURIComponent(digest)}/manifest`, {
             method: "GET",
             headers: authHeaders(),
+            redirect: "error",
             signal,
           }),
         catch: (cause) =>
@@ -154,6 +155,7 @@ export const make = (
           fetch(`${base}/internal/nodes/images/${encodeURIComponent(digest)}/archive`, {
             method: "GET",
             headers: authHeaders(),
+            redirect: "error",
             signal: controller.signal,
           }),
         catch: (cause) =>

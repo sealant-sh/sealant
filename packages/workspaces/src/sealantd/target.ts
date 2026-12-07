@@ -26,9 +26,10 @@ import {
   formatPairedNodeEndpoint,
   parsePairedNodeEndpoint,
   parsePairedNodeResourceId,
+  type PairedNodeOwnerResolver,
 } from "../runtime/paired-node/service.js";
 import {
-  type ConnectMaterialError,
+  ConnectMaterialError,
   SealantRuntime,
   type SealantError,
   type SealantTarget,
@@ -96,8 +97,9 @@ export interface SealantTargetDerivationOptions {
     microvmId: string,
   ) => Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError>;
   /**
-   * Opens a scoped control `Duplex` over `NodeWssHub` for a workspace running on a paired personal
-   * compute node (`paired-node`, ADR 0030). Without it a paired-node instance yields no target.
+   * Opens a scoped control `Duplex` over `NodeWssClient` for a workspace running on a paired
+   * personal compute node (`paired-node`, ADR 0030). Without it a paired-node instance yields no
+   * target.
    */
   readonly pairedNodeControl?: (input: {
     readonly nodeId: string;
@@ -105,6 +107,12 @@ export interface SealantTargetDerivationOptions {
     readonly resourceId: string;
     readonly runId: string;
   }) => Effect.Effect<Duplex, ConnectMaterialError, Scope.Scope>;
+  /**
+   * Authoritative persisted workspace owner resolver (e.g. Postgres `workspace_attempts`), used
+   * by worker drains, stops, and recovery sweeps whose `workspace_runtime_instances` rows carry no
+   * `ownerUserId` column. Fails closed if absent and `instance.ownerUserId` is unset.
+   */
+  readonly pairedNodeResolveOwner?: PairedNodeOwnerResolver;
 }
 
 const UNIX_ENDPOINT_PREFIX = "unix://";
@@ -244,12 +252,13 @@ export const sealantTargetForRuntimeInstance = (
       };
     }
     case "paired-node": {
-      const ownerUserId = instance.ownerUserId?.trim();
+      const explicitOwner = instance.ownerUserId?.trim();
+      const hasExplicitOwner = explicitOwner !== undefined && explicitOwner.length > 0;
+      const resolveOwner = resolved.pairedNodeResolveOwner;
       if (
         resolved.pairedNodeControl === undefined ||
         instance.runId === undefined ||
-        ownerUserId === undefined ||
-        ownerUserId.length === 0
+        (!hasExplicitOwner && resolveOwner === undefined)
       ) {
         return undefined;
       }
@@ -261,14 +270,28 @@ export const sealantTargetForRuntimeInstance = (
       }
       const openControl = resolved.pairedNodeControl;
       const runId = instance.runId;
+      const fullResourceId = instance.resourceId ?? undefined;
       return {
         kind: "duplex",
         identity: formatPairedNodeEndpoint(parsed.nodeId, parsed.localResourceId),
-        open: openControl({
-          nodeId: parsed.nodeId,
-          ownerUserId,
-          resourceId: parsed.localResourceId,
-          runId,
+        open: Effect.gen(function* () {
+          const ownerUserId = hasExplicitOwner
+            ? explicitOwner
+            : yield* resolveOwner!({
+                runId,
+                ...(fullResourceId === undefined ? {} : { resourceId: fullResourceId }),
+              });
+          if (ownerUserId === undefined || ownerUserId.trim().length === 0) {
+            return yield* new ConnectMaterialError({
+              message: `Paired node control target for run '${runId}' has no authoritative workspace ownerUserId.`,
+            });
+          }
+          return yield* openControl({
+            nodeId: parsed.nodeId,
+            ownerUserId,
+            resourceId: parsed.localResourceId,
+            runId,
+          });
         }),
       };
     }
@@ -313,12 +336,13 @@ export const describeUnaddressableRuntimeInstance = (
   }
   if (instance.adapter === "paired-node") {
     if (options.pairedNodeControl === undefined) {
-      return "the paired-node instance needs a live NodeWssHub control channel which is not configured";
+      return "the paired-node instance needs a live NodeWssClient control channel which is not configured";
     }
     if (
-      instance.ownerUserId === undefined ||
-      instance.ownerUserId === null ||
-      instance.ownerUserId.trim().length === 0
+      (instance.ownerUserId === undefined ||
+        instance.ownerUserId === null ||
+        instance.ownerUserId.trim().length === 0) &&
+      options.pairedNodeResolveOwner === undefined
     ) {
       return "the paired-node instance has no owner user id to authorize the node connection";
     }

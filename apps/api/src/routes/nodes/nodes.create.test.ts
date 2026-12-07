@@ -1,13 +1,18 @@
+import { EventEmitter } from "node:events";
+
 import { describe, expect, it } from "@effect/vitest";
 /**
  * Workspace creation tests for `nodeId` / `paired-node` admission:
  * - fail-closed 404 on missing, revoked, or foreign owner's compute node
- * - fail-closed 422 when `host-vm` / `requireVmIsolation` is requested on a Docker-only node
+ * - fail-closed 422 when `host-vm` / `requireVmIsolation` is requested on a Docker-only node or
+ *   a freshly reconnected live node with `capabilities: null` (never falling back to stale DB caps)
+ * - top-level `runtime` + `nodeId` decoded through the real HTTP `POST /v1/workspaces` contract
  * - 400 on conflicting `nodeId` / runtime combinations
  * - queues a `paired-node` build job with `runtime.nodeId` for a valid owned node
  */
-import type { CreateWorkspaceRequest } from "@sealant/api-contracts";
 import {
+  ControlPlaneAPI,
+  type CreateWorkspaceRequest,
   WorkspaceBadRequestError,
   WorkspaceNotFoundError,
   WorkspaceRuntimeRequirementUnsupportedError,
@@ -48,14 +53,47 @@ import {
   type WorkspaceBuildJobRepoService,
   type WorkspaceRepoService,
 } from "@sealant/db";
+import { logFailure } from "@sealant/observability";
 import { GitHubSourceIntegrationService } from "@sealant/source-integrations";
-import { NodePairingService, NodePairingServiceLayer, NodeWssHubLayer } from "@sealant/workspaces";
-import { Effect, Layer, Result } from "effect";
+import {
+  NodePairingService,
+  NodePairingServiceLayer,
+  NodeWssHub,
+  NodeWssHubLayer,
+  type NodeSocket,
+} from "@sealant/workspaces";
+import { Duration, Effect, Layer, Result } from "effect";
+import { HttpRouter, HttpServer } from "effect/http";
+import { HttpApi, HttpApiBuilder, HttpApiGroup } from "effect/http-api";
 
 import { testApiEnv } from "../../config/api-env.fixture.js";
 import { BoatSettingsLayer } from "../../services/boat-availability.js";
 import { WorkspaceBuildJobPublisherService } from "../../services/control-plane-capabilities/service.js";
+import {
+  admitEveryOwner,
+  CurrentPrincipal,
+  RequestOwnerAdmission,
+} from "../../services/service-principals.js";
+import { RequestBudgetLayer } from "../request-budget.js";
+import { RequestRefusalLayer } from "../request-refusal.js";
 import { createWorkspace } from "../workspaces/workspaces.create.js";
+
+class IdleNodeSocket extends EventEmitter implements NodeSocket {
+  bufferedAmount = 0;
+  readyState = 1;
+  send(_data: Uint8Array, cb?: (error?: Error | null) => void): void {
+    cb?.(null);
+  }
+  ping(): void {}
+  close(code = 1000, reason = ""): void {
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    this.emit("close", code, Buffer.from(reason));
+  }
+  terminate(): void {
+    this.close(1006, "terminated");
+  }
+}
 
 const makeSpec = (overrides?: Readonly<Record<string, unknown>>) => ({
   version: "1",
@@ -511,8 +549,162 @@ describe("createWorkspace with paired compute nodeId", () => {
             target: { runtime: { family: "paired-node", mode: "require" } },
             runtime: { nodeId: exchanged.node.id, nodeRuntime: "host-vm" },
           });
+
+          // Reconnect with a live connection whose capabilities are still null (pre-heartbeat):
+          // MUST NOT fall back to the stale DB capabilities that previously listed host-vm!
+          const hub = yield* NodeWssHub;
+          const liveSocket = new IdleNodeSocket();
+          yield* Effect.forkScoped(
+            hub
+              .attachConnection({
+                nodeId: exchanged.node.id,
+                ownerUserId: "usr_alice",
+                organizationId: null,
+                socket: liveSocket,
+              })
+              .pipe(logFailure("nodes.create test attachConnection failed")),
+          );
+          yield* Effect.sleep(Duration.millis(25));
+          const liveSnap = yield* hub.connectionInfo(exchanged.node.id);
+          expect(liveSnap?.capabilities).toBeNull();
+
+          const refusedStaleFallback = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                nodeId: exchanged.node.id,
+                runtime: "host-vm",
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(refusedStaleFallback)).toBe(true);
+          if (Result.isFailure(refusedStaleFallback)) {
+            expect(refusedStaleFallback.failure).toBeInstanceOf(
+              WorkspaceRuntimeRequirementUnsupportedError,
+            );
+          }
+          liveSocket.close();
         }),
       ).pipe(Effect.provide(makeCreateTestLayer(recordedJobs)));
+    },
+  );
+
+  it.live(
+    "decodes top-level `runtime` + `nodeId` on raw HTTP POST /v1/workspaces and rejects conflicts",
+    () => {
+      const recordedJobs: Array<unknown> = [];
+      return Effect.scoped(
+        Effect.gen(function* () {
+          const sharedRepo = yield* ComputeNodesRepoMemory.makeMemory;
+          const sharedRepoLayer = Layer.succeed(ComputeNodesRepo, sharedRepo);
+          const sharedPairing = yield* NodePairingServiceLayer.make.pipe(
+            Effect.provideService(ComputeNodesRepo, sharedRepo),
+          );
+          const minted = yield* sharedPairing.createPairing({
+            ownerUserId: "usr_alice",
+            name: "http-node",
+          });
+          const exchanged = yield* sharedPairing.exchangePairing({ code: minted.code });
+          const nodeId = exchanged.node.id;
+
+          const base = makeCreateTestLayer(recordedJobs);
+          const provides = Layer.mergeAll(
+            base,
+            sharedRepoLayer,
+            Layer.succeed(NodePairingService, sharedPairing),
+          );
+          const createOnlyApi = HttpApi.make("testCreateWorkspaceApi").add(
+            HttpApiGroup.make("workspaces").add(
+              ControlPlaneAPI.groups.workspaces.endpoints.createWorkspace,
+            ),
+          );
+          const createOnlyHandlers = HttpApiBuilder.group(createOnlyApi, "workspaces", (handlers) =>
+            handlers.handle("createWorkspace", (input) => createWorkspace(input)),
+          );
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(createOnlyApi).pipe(
+              Layer.provide(createOnlyHandlers),
+              Layer.provide(RequestRefusalLayer),
+              Layer.provide(RequestBudgetLayer),
+              HttpRouter.provideRequest(provides),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            {
+              middleware: (app) =>
+                app.pipe(
+                  Effect.provideService(CurrentPrincipal, { kind: "service" }),
+                  Effect.provideService(RequestOwnerAdmission, admitEveryOwner),
+                ),
+            },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+
+          // 1. Raw HTTP POST /v1/workspaces with top-level `{ nodeId, runtime: "docker" }` succeeds!
+          const okRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://sealant.invalid/v1/workspaces", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  ownerUserId: "usr_alice",
+                  registryId: "local",
+                  repository: "test-repo",
+                  tag: "v1",
+                  nodeId,
+                  runtime: "docker",
+                  spec: makeSpec(),
+                }),
+              }),
+            ),
+          );
+          expect(okRes.status).toBe(202);
+          expect(recordedJobs).toHaveLength(1);
+          expect(recordedJobs[0]).toMatchObject({
+            target: { runtime: { family: "paired-node", mode: "require" } },
+            runtime: { nodeId, nodeRuntime: "docker" },
+          });
+
+          // 2. Conflicting top-level `runtime: "docker"` + nested `spec.runtime.nodeRuntime: "host-vm"` -> 400.
+          const conflictRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://sealant.invalid/v1/workspaces", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  ownerUserId: "usr_alice",
+                  registryId: "local",
+                  repository: "test-repo",
+                  tag: "v1",
+                  nodeId,
+                  runtime: "docker",
+                  spec: makeSpec({ runtime: { nodeRuntime: "host-vm" } }),
+                }),
+              }),
+            ),
+          );
+          expect(conflictRes.status).toBe(400);
+
+          // 3. Invalid non-node top-level `runtime: "boat"` with `nodeId` -> 400.
+          const boatRes = yield* Effect.promise(() =>
+            handler(
+              new Request("http://sealant.invalid/v1/workspaces", {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({
+                  ownerUserId: "usr_alice",
+                  registryId: "local",
+                  repository: "test-repo",
+                  tag: "v1",
+                  nodeId,
+                  runtime: "boat",
+                  spec: makeSpec(),
+                }),
+              }),
+            ),
+          );
+          expect(boatRes.status).toBe(400);
+        }),
+      );
     },
   );
 });

@@ -8,7 +8,10 @@ import type { PairedNodeRuntimeAdapter } from "./service.js";
 /** In-memory paired-node runtime adapter sharing one memory repo and memory event bus. */
 export const layerMemory: Layer.Layer<PairedNodeRuntimeAdapter> = layerNoDeps.pipe(
   Layer.provide(
-    Layer.mergeAll(NodePairingServiceLayer.layerNoDeps, NodeWssHubLayer.layerNoDeps).pipe(
+    Layer.mergeAll(
+      NodePairingServiceLayer.layerNoDeps,
+      NodeWssHubLayer.clientLayer.pipe(Layer.provide(NodeWssHubLayer.layerNoDeps)),
+    ).pipe(
       Layer.provide(
         Layer.mergeAll(ComputeNodesRepoMemory.layerMemory, ControlPlaneEventBusLayer.layerMemory),
       ),

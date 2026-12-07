@@ -33,8 +33,8 @@ import {
   NodeImageSourceRemote,
   NodePairingService,
   NodePairingServiceLayer,
+  NodeWssClientRemote,
   NodeWssHubLayer,
-  NodeWssHubRemote,
   PairedNodeRuntimeAdapter,
   PairedNodeRuntimeAdapterLayer,
   runtimeAdapterBlueprintSchema,
@@ -43,7 +43,7 @@ import {
 } from "@sealant/workspaces";
 import { Duration, Effect, Layer, Queue, Redacted, Result, Schema } from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 
 import {
   makeServicePrincipals,
@@ -53,7 +53,7 @@ import { controlPlaneRoutes } from "../control-plane.fixture.js";
 import { captureUpgradeHeads } from "../workspaces/forward-upgrade.js";
 import { NodesHandlers } from "./nodes.http-api.js";
 import { NodeImagesRoute } from "./nodes.images.js";
-import { NodeInternalBridgeRoutes } from "./nodes.internal.js";
+import { MAX_INTERNAL_RPC_BODY_BYTES, NodeInternalBridgeRoutes } from "./nodes.internal.js";
 import { NodeExchangeRoute } from "./nodes.routes.js";
 import { NodeConnectRoute } from "./nodes.ws.js";
 
@@ -378,10 +378,10 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           expect(listed).toHaveLength(1);
           expect(listed[0]?.connected).toBe(true);
 
-          // 6. Build the Worker-side PairedNodeRuntimeAdapter over NodeWssHubRemote (exactly like
+          // 6. Build the Worker-side PairedNodeRuntimeAdapter over NodeWssClientRemote (exactly like
           //    apps/worker/src/workers/workspaces/targets/layer.ts!).
           const expectedResourceId = formatPairedNodeResourceId(nodeId, "ctr_e2e_1");
-          const workerHubLayer = NodeWssHubRemote.layer({
+          const workerClientLayer = NodeWssClientRemote.layer({
             baseUrl: apiBaseUrl,
             internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
           });
@@ -392,7 +392,7 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
                   ? "usr_alice"
                   : undefined,
               ),
-          }).pipe(Layer.provide(Layer.merge(pairingLayer, workerHubLayer)));
+          }).pipe(Layer.provide(Layer.merge(pairingLayer, workerClientLayer)));
 
           const workerPaired = yield* Effect.provide(PairedNodeRuntimeAdapter, workerAdapterLayer);
 
@@ -470,6 +470,57 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           );
           expect([...echoed]).toEqual([10, 20, 30, 40]);
 
+          // Ordered, lossless multi-frame stream across Worker <-> API <-> WS node (64 frames * 1 KiB).
+          const frameCount = 64;
+          const frameSize = 1024;
+          const burstPayload = new Uint8Array(frameCount * frameSize);
+          for (let i = 0; i < frameCount; i += 1) {
+            burstPayload.fill(i & 0xff, i * frameSize, (i + 1) * frameSize);
+          }
+          const receivedBurst = yield* Effect.promise(
+            () =>
+              new Promise<Uint8Array>((resolve, reject) => {
+                const chunks: Array<Buffer> = [];
+                let total = 0;
+                const onData = (chunk: Buffer) => {
+                  chunks.push(chunk);
+                  total += chunk.byteLength;
+                  if (total >= burstPayload.byteLength) {
+                    duplex.off("data", onData);
+                    resolve(new Uint8Array(Buffer.concat(chunks)));
+                  }
+                };
+                duplex.on("data", onData);
+                duplex.once("error", reject);
+                duplex.once("end", () => {
+                  if (total < burstPayload.byteLength) {
+                    reject(
+                      new Error(
+                        `Duplex ended early after ${String(total)}/${String(burstPayload.byteLength)} bytes`,
+                      ),
+                    );
+                  }
+                });
+                for (let i = 0; i < frameCount; i += 1) {
+                  duplex.write(burstPayload.subarray(i * frameSize, (i + 1) * frameSize));
+                }
+              }),
+          );
+          expect([...receivedBurst]).toEqual([...burstPayload]);
+
+          // Oversized internal RPC body (> MAX_INTERNAL_RPC_BODY_BYTES) is rejected with 413.
+          const oversizedRpc = yield* Effect.promise(() =>
+            fetch(`${apiBaseUrl}/internal/nodes/${encodeURIComponent(nodeId)}/rpc`, {
+              method: "POST",
+              headers: {
+                [INTERNAL_NODE_BRIDGE_HEADER]: INTERNAL_BRIDGE_TOKEN,
+                "content-type": "application/json",
+              },
+              body: Buffer.alloc(MAX_INTERNAL_RPC_BODY_BYTES + 16, 0x20),
+            }),
+          );
+          expect(oversizedRpc.status).toBe(413);
+
           // Emit runtime-exit from the connected WS node -> arrives at Worker via SSE bridge!
           ws.send(
             encodeNodeFrame({
@@ -533,6 +584,63 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           );
           expect(unauthDigestRes.status).toBe(404);
           expect(workerImages.getInspectCalls()).toBe(inspectCallsBefore);
+        }),
+      ),
+  );
+
+  it.live(
+    "NodeWssClientRemote preserves all 200 frames in exact order past the 128-frame queue cap under slow reader",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const totalFrames = 200;
+          const wss = yield* Effect.acquireRelease(
+            Effect.promise(
+              () =>
+                new Promise<WebSocketServer>((resolve, reject) => {
+                  const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+                  server.once("listening", () => resolve(server));
+                  server.once("error", reject);
+                }),
+            ),
+            (server) => Effect.sync(() => server.close()),
+          );
+          wss.on("connection", (socket) => {
+            socket.once("message", () => {
+              socket.send(JSON.stringify({ ok: true, streamId: 1 }));
+              // Push 200 sequential binary frames immediately before the worker reads any.
+              for (let i = 0; i < totalFrames; i += 1) {
+                socket.send(new Uint8Array([(i >> 8) & 0xff, i & 0xff]), { binary: true });
+              }
+            });
+          });
+          const address = wss.address();
+          if (address === null || typeof address === "string") {
+            throw new Error("Expected TCP address");
+          }
+
+          const client = yield* NodeWssClientRemote.make({
+            baseUrl: `http://127.0.0.1:${address.port}`,
+            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+          });
+          const stream = yield* client.openStream({
+            nodeId: "node_bp",
+            ownerUserId: "usr_alice",
+            kind: "control",
+            open: { resourceId: "ctr_bp", runId: "run_bp" },
+          });
+
+          // Simulate a slow reader: wait before draining so all 200 frames hit backpressure.
+          yield* Effect.sleep(Duration.millis(50));
+
+          const received: Array<number> = [];
+          for (let i = 0; i < totalFrames; i += 1) {
+            const chunk = yield* Queue.take(stream.incoming).pipe(
+              Effect.timeout(Duration.seconds(5)),
+            );
+            received.push(((chunk[0] ?? 0) << 8) | (chunk[1] ?? 0));
+          }
+          expect(received).toEqual(Array.from({ length: totalFrames }, (_, i) => i));
         }),
       ),
   );

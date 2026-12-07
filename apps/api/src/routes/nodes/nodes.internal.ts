@@ -12,6 +12,9 @@
 import { NodeHttpServerRequest } from "@effect/platform-node";
 import { logFailure, servicesOf } from "@sealant/observability";
 import {
+  NODE_MAX_FRAME_PAYLOAD_BYTES,
+  NODE_STREAM_MAX_PENDING_BYTES,
+  NODE_STREAM_QUEUE_CAPACITY,
   NodeOfflineError,
   NodeOwnershipError,
   NodeRpcError,
@@ -41,10 +44,19 @@ import { HttpRouter, HttpServerResponse } from "effect/http";
 import { WebSocketServer } from "ws";
 
 import { CurrentPrincipal } from "../../services/service-principals.js";
-import { acceptWebSocket } from "../web-sockets.js";
+import { acceptWebSocket, boundedSend, keepAlive, WebSocketLiveness } from "../web-sockets.js";
 import { upgradeHeadOf } from "../workspaces/forward-upgrade.js";
+import { readBoundedJsonBody } from "./nodes.routes.js";
 
-const bridgeSockets = new WebSocketServer({ noServer: true, clientTracking: false });
+/** Maximum body size accepted on `/internal/nodes/:nodeId/rpc` (matches 4 MiB node frame cap). */
+export const MAX_INTERNAL_RPC_BODY_BYTES = NODE_MAX_FRAME_PAYLOAD_BYTES;
+
+const bridgeSockets = new WebSocketServer({
+  noServer: true,
+  clientTracking: false,
+  perMessageDeflate: false,
+  maxPayload: NODE_MAX_FRAME_PAYLOAD_BYTES,
+});
 
 const rpcBridgeBodySchema = Schema.Struct({
   ownerUserId: Schema.NonEmptyString,
@@ -122,14 +134,20 @@ const RpcRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/rpc", (request)
         { status: 400 },
       );
     }
-    const rawBody = yield* Effect.result(request.json);
-    if (Result.isFailure(rawBody)) {
+    const boundedBody = yield* readBoundedJsonBody(request, MAX_INTERNAL_RPC_BODY_BYTES);
+    if (!boundedBody.ok) {
+      if (boundedBody.reason === "too-large") {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "PayloadTooLargeError", message: "Internal node RPC body exceeds size limit." },
+          { status: 413, headers: { connection: "close" } },
+        );
+      }
       return HttpServerResponse.jsonUnsafe(
         { error: "BadRequestError", message: "Request body must be valid JSON." },
         { status: 400 },
       );
     }
-    const decoded = decodeRpcBody(rawBody.success);
+    const decoded = decodeRpcBody(boundedBody.value);
     if (Option.isNone(decoded)) {
       return HttpServerResponse.jsonUnsafe(
         { error: "BadRequestError", message: "Invalid internal node RPC payload." },
@@ -328,26 +346,111 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
         }
 
         const stream = opened.success;
+        const liveness = yield* WebSocketLiveness;
+        yield* keepAlive(ws, liveness.pingEvery);
+        const sendToWorker = boundedSend(ws, liveness);
         ws.send(JSON.stringify({ ok: true, streamId: stream.streamId }));
 
-        const fibers = yield* FiberSet.make<void, never>();
-        const run = yield* FiberSet.runtime(fibers)().pipe(Effect.updateContext(servicesOf<never>));
+        // Single ordered bounded queue + single writer fiber for worker -> node frames, with
+        // lossless pause/resume backpressure and fail-closed overflow cap (no per-message fibers).
+        const outboundToNode = yield* Queue.bounded<Uint8Array, Cause.Done>(
+          NODE_STREAM_QUEUE_CAPACITY,
+        );
+        const overflowFibers = yield* FiberSet.make<void, never>();
+        const runOverflow = yield* FiberSet.runtime(overflowFibers)().pipe(
+          Effect.updateContext(servicesOf<never>),
+        );
+        const overflow: Array<Uint8Array> = [];
+        let overflowBytes = 0;
+        let drainingOverflow = false;
+        let inboundClosed = false;
+
+        const failInbound = (code: number, reason: string) => {
+          if (inboundClosed) return;
+          inboundClosed = true;
+          overflow.length = 0;
+          overflowBytes = 0;
+          ws.close(code, reason);
+          Queue.endUnsafe(outboundToNode);
+        };
+
+        const isInboundClosed = () => inboundClosed;
+        const drainOverflow = Effect.gen(function* () {
+          try {
+            while (!isInboundClosed() && overflow.length > 0) {
+              const next = overflow.shift();
+              if (next === undefined) break;
+              overflowBytes = Math.max(0, overflowBytes - next.byteLength);
+              yield* Queue.offer(outboundToNode, next);
+            }
+          } finally {
+            drainingOverflow = false;
+            if (!isInboundClosed() && overflow.length === 0 && ws.readyState === 1) {
+              ws.resume();
+            }
+          }
+        }).pipe(
+          Effect.onError(() => Effect.sync(() => failInbound(1011, "bridge inbound closed"))),
+          Effect.ignoreCause,
+        );
+
+        ws.once("close", () => {
+          inboundClosed = true;
+          Queue.endUnsafe(outboundToNode);
+        });
+        ws.once("error", () => {
+          inboundClosed = true;
+          Queue.endUnsafe(outboundToNode);
+        });
 
         ws.on("message", (data, isBinary) => {
-          if (!isBinary) return;
+          if (inboundClosed) return;
+          if (!isBinary) {
+            failInbound(1002, "unexpected text frame on binary stream");
+            return;
+          }
           const bytes = Buffer.isBuffer(data)
             ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
             : new Uint8Array(0);
-          run(
-            stream.write(bytes).pipe(
-              logFailure("InternalNodeBridge: stream write failed"),
-              Effect.onError(() => Effect.sync(() => ws.close(1011, "write failed"))),
-              Effect.ignoreCause,
-            ),
-          );
+          const copy = new Uint8Array(bytes);
+          if (
+            !drainingOverflow &&
+            overflow.length === 0 &&
+            Queue.offerUnsafe(outboundToNode, copy)
+          ) {
+            return;
+          }
+          overflowBytes += copy.byteLength;
+          if (overflowBytes > NODE_STREAM_MAX_PENDING_BYTES) {
+            failInbound(1009, "bridge backpressure overflow");
+            return;
+          }
+          overflow.push(copy);
+          ws.pause();
+          if (!drainingOverflow) {
+            drainingOverflow = true;
+            runOverflow(drainOverflow);
+          }
         });
         ws.resume();
 
+        // Ordered worker -> node writer fiber.
+        yield* Effect.gen(function* () {
+          for (;;) {
+            const next = yield* Queue.take(outboundToNode).pipe(Effect.exit);
+            if (Exit.isFailure(next)) return;
+            const written = yield* Effect.result(stream.write(next.value));
+            if (Result.isFailure(written)) {
+              failInbound(1011, "write failed");
+              return;
+            }
+          }
+        }).pipe(
+          logFailure("InternalNodeBridge: ordered worker->node write pump failed"),
+          Effect.forkScoped,
+        );
+
+        // Bounded node -> worker reader pump using `boundedSend` (respects highWaterBytes + stallLimit).
         yield* Effect.gen(function* () {
           for (;;) {
             const next = yield* Queue.take(stream.incoming).pipe(Effect.exit);
@@ -360,9 +463,15 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
               return;
             }
             if (ws.readyState !== 1) return;
-            ws.send(next.value, { binary: true });
+            const sent = yield* Effect.result(sendToWorker(next.value));
+            if (Result.isFailure(sent)) {
+              return;
+            }
           }
-        }).pipe(logFailure("InternalNodeBridge: stream read pump failed"), Effect.forkScoped);
+        }).pipe(
+          logFailure("InternalNodeBridge: bounded node->worker read pump failed"),
+          Effect.forkScoped,
+        );
 
         yield* Deferred.await(closedDeferred);
         return HttpServerResponse.empty();

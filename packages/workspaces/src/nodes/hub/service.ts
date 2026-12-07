@@ -173,19 +173,12 @@ export interface NodeResourceDatagramEnvelope {
   readonly datagram: Uint8Array;
 }
 
-export interface NodeWssHubService {
-  /**
-   * Registers an authenticated outbound node WebSocket and holds until it closes or is replaced.
-   * Replaces any earlier connection for the same `nodeId` with close code 1012 and updates the
-   * node's online/offline state in storage cleanly.
-   */
-  readonly attachConnection: (input: AttachNodeConnectionInput) => Effect.Effect<void>;
-  /** Immediately closes an active connection for `nodeId` (e.g. close code 4001 on revocation). */
-  readonly disconnectNode: (
-    nodeId: string,
-    code?: number,
-    reason?: string,
-  ) => Effect.Effect<boolean>;
+/**
+ * Client-side control surface over live paired compute nodes: connection lookup, framed RPCs,
+ * multiplexed bidirectional streams, and event subscriptions. Satisfied directly by {@link NodeWssHub}
+ * inside the API process and by `NodeWssClientRemote` inside the worker process (A11).
+ */
+export interface NodeWssClientService {
   readonly isConnected: (nodeId: string) => Effect.Effect<boolean>;
   readonly connectionInfo: (nodeId: string) => Effect.Effect<NodeConnectionSnapshot | undefined>;
   /**
@@ -209,15 +202,34 @@ export interface NodeWssHubService {
     NodeOfflineError | NodeOwnershipError | NodeStreamClosedError,
     Scope.Scope
   >;
+  readonly subscribeEvents: (
+    handler: (envelope: NodeHubEventEnvelope) => Effect.Effect<void>,
+  ) => Effect.Effect<void, never, Scope.Scope>;
+}
+
+export class NodeWssClient extends Context.Service<NodeWssClient, NodeWssClientService>()(
+  "@sealant/workspaces/nodes/hub/NodeWssClient",
+) {}
+
+export interface NodeWssHubService extends NodeWssClientService {
+  /**
+   * Registers an authenticated outbound node WebSocket and holds until it closes or is replaced.
+   * Replaces any earlier connection for the same `nodeId` with close code 1012 and updates the
+   * node's online/offline state in storage cleanly.
+   */
+  readonly attachConnection: (input: AttachNodeConnectionInput) => Effect.Effect<void>;
+  /** Immediately closes an active connection for `nodeId` (e.g. close code 4001 on revocation). */
+  readonly disconnectNode: (
+    nodeId: string,
+    code?: number,
+    reason?: string,
+  ) => Effect.Effect<boolean>;
   readonly sendResourceDatagram: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
     readonly streamId: number;
     readonly datagram: Uint8Array;
   }) => Effect.Effect<void, NodeOfflineError | NodeOwnershipError | NodeStreamClosedError>;
-  readonly subscribeEvents: (
-    handler: (envelope: NodeHubEventEnvelope) => Effect.Effect<void>,
-  ) => Effect.Effect<void, never, Scope.Scope>;
   readonly subscribeResourceDatagrams: (
     handler: (envelope: NodeResourceDatagramEnvelope) => Effect.Effect<void>,
   ) => Effect.Effect<void, never, Scope.Scope>;

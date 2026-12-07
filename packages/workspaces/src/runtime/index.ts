@@ -153,6 +153,7 @@ export {
   dotfilesStagingRoot,
   hasDotfilesArchives,
   hostDirectoryLaunchMaterialStager,
+  passThroughLaunchMaterialStager,
   removeStagedDotfilesArchives,
   removeStagedSecretEnv,
   type DotfilesArchiveManifestEntry,

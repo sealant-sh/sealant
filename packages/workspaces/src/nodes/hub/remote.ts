@@ -1,7 +1,8 @@
 /**
- * Remote `NodeWssHub` client for `apps/worker`: proxies lifecycle RPCs, connection lookups,
- * runtime-exit event subscriptions (SSE), and multiplexed control/forward streams (WebSocket) to
- * the API process's live `NodeWssHub` over `x-sealant-internal-token`.
+ * Remote `NodeWssClient` for `apps/worker`: proxies connection lookups, lifecycle RPCs,
+ * multiplexed control/forward streams (WebSocket with lossless ordered backpressure and explicit
+ * `maxPayload`), and runtime-exit event subscriptions (SSE) to the API process's live `NodeWssHub`
+ * over `x-sealant-internal-token`.
  */
 import { logFailure, servicesOf } from "@sealant/observability";
 import {
@@ -10,6 +11,7 @@ import {
   Duration,
   Effect,
   Exit,
+  FiberSet,
   Layer,
   Option,
   Queue,
@@ -26,18 +28,20 @@ import {
   nodeEventSchema,
 } from "../protocol.js";
 import {
+  DEFAULT_NODE_HUB_LIVENESS,
   DEFAULT_NODE_RPC_TIMEOUT,
+  NODE_STREAM_MAX_PENDING_BYTES,
   NODE_STREAM_QUEUE_CAPACITY,
   NodeOfflineError,
   NodeOwnershipError,
   NodeRpcError,
   NodeRpcTimeoutError,
   NodeStreamClosedError,
-  NodeWssHub,
+  NodeWssClient,
   type NodeConnectionSnapshot,
   type NodeHubEventEnvelope,
   type NodeMultiplexedStream,
-  type NodeWssHubService,
+  type NodeWssClientService,
 } from "./service.js";
 
 const connectionInfoWireSchema = Schema.Struct({
@@ -83,13 +87,15 @@ const eventEnvelopeWireSchema = Schema.Struct({
 });
 const decodeEventEnvelope = Schema.decodeUnknownOption(eventEnvelopeWireSchema);
 
-export interface RemoteNodeWssHubOptions {
+export interface RemoteNodeWssClientOptions {
+  /** Base URL of the API server serving `/internal/nodes/*` (e.g. `http://api:4000`). */
   readonly baseUrl: string;
+  /** Shared secret matching `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` on the API server. */
   readonly internalToken: Redacted.Redacted;
 }
 
-const toWsUrl = (httpBase: string, path: string): string => {
-  const url = new URL(path, httpBase.endsWith("/") ? httpBase : `${httpBase}/`);
+const toWsUrl = (baseUrl: string, path: string): string => {
+  const url = new URL(path, baseUrl.endsWith("/") ? baseUrl : `${baseUrl}/`);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   return url.toString();
 };
@@ -102,7 +108,9 @@ const readJsonSafe = async (response: Response): Promise<unknown> => {
   }
 };
 
-export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub["Service"]> =>
+export const make = (
+  options: RemoteNodeWssClientOptions,
+): Effect.Effect<NodeWssClient["Service"]> =>
   Effect.sync(() => {
     const base = options.baseUrl.replace(/\/+$/, "");
     const authHeaders = (): Record<string, string> => ({
@@ -116,7 +124,7 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
         try: async (signal) => {
           const response = await fetch(
             `${base}/internal/nodes/${encodeURIComponent(nodeId)}/connection`,
-            { method: "GET", headers: authHeaders(), signal },
+            { method: "GET", headers: authHeaders(), redirect: "error", signal },
           );
           if (!response.ok) return undefined;
           const decoded = decodeConnectionInfo(await readJsonSafe(response));
@@ -142,14 +150,7 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
         Effect.catch(() => Effect.succeed(undefined)),
       );
 
-    const service: NodeWssHubService = {
-      attachConnection: (input) =>
-        Effect.die(
-          new Error(`attachConnection(${input.nodeId}) is only supported on the API hub process.`),
-        ),
-
-      disconnectNode: () => Effect.succeed(false),
-
+    const service: NodeWssClientService = {
       isConnected: (nodeId) => Effect.map(fetchConnectionSnapshot(nodeId), (s) => s !== undefined),
 
       connectionInfo: (nodeId) => fetchConnectionSnapshot(nodeId),
@@ -173,6 +174,7 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
                   request: input.request,
                   timeoutMs,
                 }),
+                redirect: "error",
                 signal,
               }),
             catch: (cause) =>
@@ -246,12 +248,17 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
             number,
             NodeOfflineError | NodeOwnershipError | NodeStreamClosedError
           >();
+          const inboundFibers = yield* FiberSet.make<void, never>();
+          const runInbound = yield* FiberSet.runtime(inboundFibers)().pipe(
+            Effect.updateContext(servicesOf<never>),
+          );
 
           const ws = yield* Effect.acquireRelease(
             Effect.sync(
               () =>
                 new WebSocket(wsUrl, {
                   headers: authHeaders(),
+                  maxPayload: NODE_MAX_FRAME_PAYLOAD_BYTES,
                 }),
             ),
             (socket) =>
@@ -267,6 +274,46 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
 
           let acked = false;
           let streamId = 0;
+
+          // Lossless ordered backpressure: when the bounded incoming queue is full, pause the
+          // bridge socket and drain any frames already decoded from the same TCP chunk in order
+          // before resuming. If buffered overflow ever exceeds the byte cap, close fail-closed
+          // rather than silently dropping bytes.
+          const overflow: Array<Uint8Array> = [];
+          let overflowBytes = 0;
+          let drainingOverflow = false;
+          let inboundFailed = false;
+
+          const failInboundBackpressure = (code: number, reason: string) => {
+            if (inboundFailed) return;
+            inboundFailed = true;
+            overflow.length = 0;
+            overflowBytes = 0;
+            ws.close(code, reason);
+            Queue.endUnsafe(incoming);
+          };
+
+          const isInboundFailed = () => inboundFailed;
+          const drainOverflow = Effect.gen(function* () {
+            try {
+              while (!isInboundFailed() && overflow.length > 0) {
+                const next = overflow.shift();
+                if (next === undefined) break;
+                overflowBytes = Math.max(0, overflowBytes - next.byteLength);
+                yield* Queue.offer(incoming, next);
+              }
+            } finally {
+              drainingOverflow = false;
+              if (!isInboundFailed() && overflow.length === 0 && ws.readyState === WebSocket.OPEN) {
+                ws.resume();
+              }
+            }
+          }).pipe(
+            Effect.onError(() =>
+              Effect.sync(() => failInboundBackpressure(1011, "inbound queue closed")),
+            ),
+            Effect.ignoreCause,
+          );
 
           ws.once("open", () => {
             ws.send(
@@ -338,14 +385,40 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
               Deferred.doneUnsafe(ackDeferred, Exit.succeed(streamId));
               return;
             }
-            if (!isBinary) return;
+            if (inboundFailed) return;
+            if (!isBinary) {
+              failInboundBackpressure(1002, "unexpected text frame on binary stream");
+              return;
+            }
             const bytes = Buffer.isBuffer(data)
               ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
               : new Uint8Array(0);
-            Queue.offerUnsafe(incoming, new Uint8Array(bytes));
+            const copy = new Uint8Array(bytes);
+            if (!drainingOverflow && overflow.length === 0 && Queue.offerUnsafe(incoming, copy)) {
+              return;
+            }
+            overflowBytes += copy.byteLength;
+            if (overflowBytes > NODE_STREAM_MAX_PENDING_BYTES) {
+              failInboundBackpressure(1009, "bridge backpressure overflow");
+              return;
+            }
+            overflow.push(copy);
+            ws.pause();
+            if (!drainingOverflow) {
+              drainingOverflow = true;
+              runInbound(drainOverflow);
+            }
           });
 
+          let sendWaiters: Array<() => void> = [];
+          const wakeSendWaiters = () => {
+            const pending = sendWaiters;
+            sendWaiters = [];
+            for (const wake of pending) wake();
+          };
+
           ws.once("error", (error) => {
+            wakeSendWaiters();
             if (!acked) {
               acked = true;
               Deferred.doneUnsafe(
@@ -362,6 +435,7 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
           });
 
           ws.once("close", (_code, reason) => {
+            wakeSendWaiters();
             if (!acked) {
               acked = true;
               Deferred.doneUnsafe(
@@ -390,6 +464,34 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
             }),
           );
 
+          const hasSendRoom = () =>
+            ws.readyState !== WebSocket.OPEN ||
+            ws.bufferedAmount <= DEFAULT_NODE_HUB_LIVENESS.highWaterBytes;
+
+          const waitSendRoom = Effect.callback<void>((resume) => {
+            const check = () => (hasSendRoom() ? resume(Effect.void) : sendWaiters.push(check));
+            check();
+            return Effect.sync(() => {
+              sendWaiters = sendWaiters.filter((waiter) => waiter !== check);
+            });
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: DEFAULT_NODE_HUB_LIVENESS.stallLimit,
+              orElse: () =>
+                Effect.sync(() => ws.terminate()).pipe(
+                  Effect.andThen(
+                    Effect.fail(
+                      new NodeStreamClosedError({
+                        nodeId: input.nodeId,
+                        streamId: resolvedStreamId,
+                        reason: "Internal node stream bridge stalled on outbound backpressure.",
+                      }),
+                    ),
+                  ),
+                ),
+            }),
+          );
+
           const write = (chunk: Uint8Array): Effect.Effect<void, NodeStreamClosedError> =>
             Effect.gen(function* () {
               if (ws.readyState !== WebSocket.OPEN) {
@@ -404,12 +506,23 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
                 offset < chunk.byteLength;
                 offset += NODE_MAX_FRAME_PAYLOAD_BYTES
               ) {
+                if (!hasSendRoom()) {
+                  yield* waitSendRoom;
+                }
+                if (ws.readyState !== WebSocket.OPEN) {
+                  return yield* new NodeStreamClosedError({
+                    nodeId: input.nodeId,
+                    streamId: resolvedStreamId,
+                    reason: "Internal node stream bridge closed while waiting for backpressure.",
+                  });
+                }
                 const slice = chunk.subarray(
                   offset,
                   Math.min(chunk.byteLength, offset + NODE_MAX_FRAME_PAYLOAD_BYTES),
                 );
                 yield* Effect.callback<void, NodeStreamClosedError>((resume) => {
-                  ws.send(slice, (err) => {
+                  ws.send(slice, { binary: true }, (err) => {
+                    wakeSendWaiters();
                     if (err) {
                       resume(
                         Effect.fail(
@@ -445,14 +558,6 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
           } satisfies NodeMultiplexedStream;
         }),
 
-      sendResourceDatagram: (input) =>
-        Effect.fail(
-          new NodeOfflineError({
-            nodeId: input.nodeId,
-            message: "sendResourceDatagram is not supported over remote worker hub bridge.",
-          }),
-        ),
-
       subscribeEvents: (handler): Effect.Effect<void, never, Scope.Scope> =>
         Effect.gen(function* () {
           const controller = yield* Effect.acquireRelease(
@@ -469,6 +574,7 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
                     ...authHeaders(),
                     accept: "text/event-stream",
                   },
+                  redirect: "error",
                   signal: controller.signal,
                 }),
               catch: (cause) => cause,
@@ -524,18 +630,16 @@ export const make = (options: RemoteNodeWssHubOptions): Effect.Effect<NodeWssHub
             }
           }).pipe(
             Effect.updateContext(servicesOf<never>),
-            logFailure("RemoteNodeWssHub: SSE event bridge loop failed"),
+            logFailure("RemoteNodeWssClient: SSE event bridge loop failed"),
             Effect.ignoreCause,
           );
 
           yield* Effect.forkScoped(loop);
         }),
-
-      subscribeResourceDatagrams: () => Effect.void,
     };
 
-    return NodeWssHub.of(service);
+    return NodeWssClient.of(service);
   });
 
-export const layer = (options: RemoteNodeWssHubOptions): Layer.Layer<NodeWssHub> =>
-  Layer.effect(NodeWssHub, make(options));
+export const layer = (options: RemoteNodeWssClientOptions): Layer.Layer<NodeWssClient> =>
+  Layer.effect(NodeWssClient, make(options));

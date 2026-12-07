@@ -8,10 +8,11 @@ import {
   microvmRuntimeConfigFromEnv,
   NodePairingService,
   NodePairingServiceLayer,
-  NodeWssHub,
-  NodeWssHubRemote,
+  NodeWssClient,
+  NodeWssClientRemote,
   PairedNodeRuntimeAdapterLayer,
   targetDerivationOptionsFromEnv,
+  type PairedNodeOwnerResolver,
 } from "@sealant/workspaces";
 import { Effect, Layer, Option, Redacted, type Scope } from "effect";
 
@@ -40,30 +41,30 @@ export const make: Effect.Effect<
           return { api, tokens };
         });
 
-  // Paired compute nodes: connect to the API's live NodeWssHub over the internal bridge token so
-  // the worker can launch, stream control duplex channels, reconcile exits, recover, and stop
-  // paired-node workspaces using authoritative Postgres workspace ownership.
+  const ownerResolver: PairedNodeOwnerResolver = (input) =>
+    computeNodesRepo.getWorkspaceOwnerForRuntime(input).pipe(
+      Effect.tapError((error) =>
+        Effect.logError("Failed to resolve paired-node workspace owner", error),
+      ),
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+
+  // Paired compute nodes: connect to the API's live NodeWssHub via the narrow `NodeWssClient`
+  // bridge so the worker can launch, stream control duplex channels, reconcile exits, recover,
+  // and stop paired-node workspaces using authoritative Postgres workspace ownership.
   const pairedNode =
     env.SEALANT_INTERNAL_API_URL === undefined ||
     env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN === undefined
       ? undefined
       : yield* Effect.gen(function* () {
           const pairing = yield* NodePairingServiceLayer.make;
-          const hub = yield* NodeWssHubRemote.make({
+          const client = yield* NodeWssClientRemote.make({
             baseUrl: env.SEALANT_INTERNAL_API_URL!,
             internalToken: Redacted.make(env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN!),
           });
-          return yield* PairedNodeRuntimeAdapterLayer.makeWith({
-            ownerResolver: (input) =>
-              computeNodesRepo.getWorkspaceOwnerForRuntime(input).pipe(
-                Effect.tapError((error) =>
-                  Effect.logError("Failed to resolve paired-node workspace owner", error),
-                ),
-                Effect.catch(() => Effect.succeed(undefined)),
-              ),
-          }).pipe(
+          return yield* PairedNodeRuntimeAdapterLayer.makeWith({ ownerResolver }).pipe(
             Effect.provideService(NodePairingService, pairing),
-            Effect.provideService(NodeWssHub, hub),
+            Effect.provideService(NodeWssClient, client),
           );
         });
 
@@ -82,6 +83,7 @@ export const make: Effect.Effect<
                   }),
               ),
             ),
+          pairedNodeResolveOwner: ownerResolver,
         };
 
   return WorkspaceTargets.of({

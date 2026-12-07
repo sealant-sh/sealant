@@ -303,10 +303,11 @@ const daemonPoolLayer: Layer.Layer<DaemonConnections> = DaemonConnectionsLayer.l
 /** One pairing service and one outbound WSS hub per process, shared with the paired-node adapter. */
 const nodePairingServiceLayer = NodePairingServiceLayer.layer;
 const nodeWssHubLayer = NodeWssHubLayer.layer.pipe(Layer.provide(controlPlaneEventBusLayer));
+const nodeWssClientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(nodeWssHubLayer));
 
 /** Paired-node runtime adapter backed by the process's single `NodeWssHub` and `NodePairingService`. */
 const pairedNodeRuntimeAdapterLayer = PairedNodeRuntimeAdapterLayer.layer.pipe(
-  Layer.provide(Layer.merge(nodeWssHubLayer, nodePairingServiceLayer)),
+  Layer.provide(Layer.merge(nodeWssClientLayer, nodePairingServiceLayer)),
 );
 
 /**
