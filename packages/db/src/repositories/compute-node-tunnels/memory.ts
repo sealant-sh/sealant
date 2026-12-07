@@ -4,6 +4,8 @@ import type { ComputeNodeTunnel } from "../../schema.js";
 import {
   ComputeNodeTunnelRepoInvariantError,
   ComputeNodeTunnelsRepo,
+  PAIRED_NODE_GATEWAY_PORTS,
+  PAIRED_NODE_PREPARE_LEASE_MS,
   type ComputeNodeTunnelsRepoService,
 } from "./service.js";
 
@@ -22,16 +24,48 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
             }),
           );
         }
+        const gatewayHostId = input.gatewayHostId ?? "default";
+        const takenPorts = new Set<number>();
         for (const existing of rows.values()) {
-          if (
-            existing.state !== "closed" &&
-            existing.nodeId === input.nodeId &&
-            existing.streamId === input.streamId
-          ) {
+          if (existing.state === "closed") continue;
+          if (existing.nodeId === input.nodeId && existing.streamId === input.streamId) {
             return Effect.fail(
               new ComputeNodeTunnelRepoInvariantError({
                 operation: "createPreparing",
                 message: `StreamId ${String(input.streamId)} is already in use on node '${input.nodeId}'.`,
+              }),
+            );
+          }
+          if (existing.gatewayHostId === gatewayHostId) {
+            takenPorts.add(existing.gatewayPort);
+          }
+        }
+        let gatewayPort = input.gatewayPort;
+        if (gatewayPort !== undefined) {
+          if (takenPorts.has(gatewayPort)) {
+            return Effect.fail(
+              new ComputeNodeTunnelRepoInvariantError({
+                operation: "createPreparing",
+                message: `Gateway UDP port ${String(gatewayPort)} is already in use on host '${gatewayHostId}'.`,
+              }),
+            );
+          }
+        } else {
+          for (
+            let candidate = PAIRED_NODE_GATEWAY_PORTS.first;
+            candidate <= PAIRED_NODE_GATEWAY_PORTS.last;
+            candidate += 1
+          ) {
+            if (!takenPorts.has(candidate)) {
+              gatewayPort = candidate;
+              break;
+            }
+          }
+          if (gatewayPort === undefined) {
+            return Effect.fail(
+              new ComputeNodeTunnelRepoInvariantError({
+                operation: "createPreparing",
+                message: `No free paired-node gateway UDP ports remain on host '${gatewayHostId}'.`,
               }),
             );
           }
@@ -46,8 +80,10 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           keyGeneration: input.keyGeneration,
           reachSubnet: input.reachSubnet,
           aliasesJson: [...input.aliases],
+          peerAckedAliasesJson: null,
+          gatewayHostId,
           gatewayHost: input.gatewayHost,
-          gatewayPort: input.gatewayPort,
+          gatewayPort,
           gatewayPublicKey: input.gatewayPublicKey,
           clientPublicKey: input.clientPublicKey,
           sealedKeys: input.sealedKeys,
@@ -56,6 +92,8 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           pendingClientPublicKey: null,
           pendingSealedKeys: null,
           state: "preparing",
+          prepareLeaseUntil:
+            input.prepareLeaseUntil ?? new Date(input.now.getTime() + PAIRED_NODE_PREPARE_LEASE_MS),
           gatewayRemovedAt: null,
           peerTornDownAt: null,
           createdAt: input.now,
@@ -91,8 +129,15 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
         const updated: ComputeNodeTunnel = {
           ...existing,
           state: "active",
+          prepareLeaseUntil: null,
           reachSubnet: input.reachSubnet,
           aliasesJson: [...input.aliases],
+          peerAckedAliasesJson:
+            input.peerAckedAliases === undefined
+              ? [...input.aliases]
+              : input.peerAckedAliases === null
+                ? null
+                : [...input.peerAckedAliases],
           gatewayHost: input.gatewayHost,
           gatewayPort: input.gatewayPort,
           updatedAt: input.now,
@@ -110,6 +155,49 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           aliasesJson: [...input.aliases],
           gatewayHost: input.gatewayHost,
           gatewayPort: input.gatewayPort,
+          updatedAt: input.now,
+        };
+        rows.set(input.runId, updated);
+        return updated;
+      }),
+
+    markPeerAliasesAcked: (input) =>
+      Effect.sync(() => {
+        const existing = rows.get(input.runId);
+        if (existing === undefined || existing.state !== "active") return null;
+        const updated: ComputeNodeTunnel = {
+          ...existing,
+          peerAckedAliasesJson: [...input.aliases],
+          updatedAt: input.now,
+        };
+        rows.set(input.runId, updated);
+        return updated;
+      }),
+
+    claimAbandonedPreparing: (input) =>
+      Effect.sync(() => {
+        const existing = rows.get(input.runId);
+        if (
+          existing === undefined ||
+          existing.state !== "preparing" ||
+          existing.reservationId !== input.expectedReservationId
+        ) {
+          return null;
+        }
+        if (
+          existing.prepareLeaseUntil !== null &&
+          existing.prepareLeaseUntil.getTime() > input.now.getTime()
+        ) {
+          return null;
+        }
+        const updated: ComputeNodeTunnel = {
+          ...existing,
+          state: "teardown_pending",
+          prepareLeaseUntil: null,
+          pendingKeyGeneration: null,
+          pendingGatewayPublicKey: null,
+          pendingClientPublicKey: null,
+          pendingSealedKeys: null,
           updatedAt: input.now,
         };
         rows.set(input.runId, updated);
@@ -221,6 +309,10 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
           gatewayPublicKey: existing.pendingGatewayPublicKey,
           clientPublicKey: existing.pendingClientPublicKey,
           sealedKeys: existing.pendingSealedKeys,
+          peerAckedAliasesJson:
+            input.peerAckedAliases === undefined
+              ? existing.peerAckedAliasesJson
+              : [...input.peerAckedAliases],
           pendingKeyGeneration: null,
           pendingGatewayPublicKey: null,
           pendingClientPublicKey: null,
@@ -246,6 +338,7 @@ export const makeMemory: Effect.Effect<ComputeNodeTunnelsRepo["Service"]> = Effe
         const updated: ComputeNodeTunnel = {
           ...existing,
           state: "teardown_pending",
+          prepareLeaseUntil: null,
           pendingKeyGeneration: null,
           pendingGatewayPublicKey: null,
           pendingClientPublicKey: null,

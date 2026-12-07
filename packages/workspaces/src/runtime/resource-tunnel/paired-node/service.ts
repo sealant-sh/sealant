@@ -29,6 +29,10 @@ export class PairedNodeResourceTunnelError extends Schema.TaggedError<PairedNode
  * host (worker in production, or test gateway in unit/E2E tests).
  */
 export interface PairedNodeGatewayControllerService {
+  /** Logical gateway host identifier used to scope collision-free UDP port allocation in Postgres. */
+  readonly gatewayHostId?: string;
+  /** Host IP/address the gateway publishes WireGuard UDP on (e.g. `127.0.0.1`). */
+  readonly relayHost?: string;
   readonly ensureGateway: (input: {
     readonly runId: string;
     readonly nodeId: string;
@@ -111,6 +115,13 @@ export interface PreparedPairedNodeResourceTunnel {
   readonly peerConfig: PairedNodeLocalGatewayConfig;
 }
 
+export interface ClosePairedNodeResourceTunnelResult {
+  /** `true` ONLY when BOTH server gateway removal and PC teardown have settled (`state === "closed"`). */
+  readonly closed: boolean;
+  /** `true` when durable `teardown_pending` is recorded and at least one side is still settling. */
+  readonly pending: boolean;
+}
+
 export interface PairedNodeResourceTunnelManagerService {
   /**
    * Prepares (or idempotently re-applies) a per-run encrypted resource tunnel for a paired node:
@@ -152,7 +163,7 @@ export interface PairedNodeResourceTunnelManagerService {
     readonly nodeId: string;
     readonly ownerUserId: string;
     readonly notifyNode?: boolean;
-  }) => Effect.Effect<boolean, PairedNodeResourceTunnelError>;
+  }) => Effect.Effect<ClosePairedNodeResourceTunnelResult, PairedNodeResourceTunnelError>;
   /** Immediately tears down all active/pending tunnels and server gateways for a revoked node. */
   readonly revokeNode: (nodeId: string) => Effect.Effect<number>;
   /**

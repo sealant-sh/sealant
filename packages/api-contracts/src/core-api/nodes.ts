@@ -138,6 +138,7 @@ export const closeNodeTunnelResponseSchema = Schema.Struct({
   runId: NonEmptyString,
   nodeId: NonEmptyString,
   closed: Schema.Boolean,
+  pending: Schema.Boolean,
 });
 export type CloseNodeTunnelResponse = typeof closeNodeTunnelResponseSchema.Type;
 

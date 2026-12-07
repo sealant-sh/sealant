@@ -266,7 +266,24 @@ export const callNodeRpc = (
   Effect.gen(function* () {
     const streamId = allocateStreamId(conn);
     const deferred = yield* Deferred.make<unknown, NodeOfflineError | Error>();
-    conn.pendingRpcs.set(streamId, { method: input.request.method, deferred });
+    const expectedTunnelAck =
+      input.request.method === "resource-tunnel.configure"
+        ? {
+            runId: input.request.params.runId,
+            streamId: input.request.params.streamId,
+            keyGeneration: input.request.params.keyGeneration,
+          }
+        : input.request.method === "resource-tunnel.teardown"
+          ? {
+              runId: input.request.params.runId,
+              streamId: input.request.params.streamId,
+            }
+          : undefined;
+    conn.pendingRpcs.set(streamId, {
+      method: input.request.method,
+      ...(expectedTunnelAck === undefined ? {} : { expectedTunnelAck }),
+      deferred,
+    });
 
     const cleanup = Effect.sync(() => {
       conn.pendingRpcs.delete(streamId);

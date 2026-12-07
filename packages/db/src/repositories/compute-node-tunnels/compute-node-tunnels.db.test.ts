@@ -83,16 +83,91 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
           keyGeneration: 1,
           reachSubnet: "172.16.4.32/27",
           aliases: ["postgres"],
+          gatewayHostId: "gw-host-a",
           gatewayHost: "127.0.0.1",
-          gatewayPort: 61520,
           gatewayPublicKey: "A".repeat(43) + "=",
           clientPublicKey: "B".repeat(43) + "=",
           sealedKeys: "sealed-gen-1",
+          prepareLeaseUntil: new Date(now.getTime() + 60_000),
           now,
         });
         expect(preparing.state).toBe("preparing");
         expect(preparing.workspaceId).toBe(workspaceId);
+        expect(preparing.gatewayHostId).toBe("gw-host-a");
+        expect(preparing.gatewayPort).toBeGreaterThanOrEqual(61_512);
+        expect(preparing.gatewayPort).toBeLessThanOrEqual(61_999);
         expect((yield* repo.listAllPreparing()).some((row) => row.runId === runId)).toBe(true);
+
+        // Lease-protected preparing row MUST NOT be claimed before its lease expires!
+        expect(
+          yield* repo.claimAbandonedPreparing({
+            runId,
+            expectedReservationId: preparing.reservationId,
+            now,
+          }),
+        ).toBeNull();
+
+        // A second concurrent prepare on the SAME gateway host allocates a DISTINCT collision-free port!
+        const runIdOther = `run_${randomUUID()}`;
+        const preparing2 = yield* repo.createPreparing({
+          runId: runIdOther,
+          workspaceId,
+          nodeId,
+          ownerUserId: owner,
+          reservationId: randomUUID(),
+          streamId: 43,
+          keyGeneration: 1,
+          reachSubnet: "172.16.5.32/27",
+          aliases: ["redis"],
+          gatewayHostId: "gw-host-a",
+          gatewayHost: "127.0.0.1",
+          gatewayPublicKey: "K".repeat(43) + "=",
+          clientPublicKey: "L".repeat(43) + "=",
+          sealedKeys: "sealed-gen-other",
+          prepareLeaseUntil: new Date(now.getTime() - 1_000),
+          now,
+        });
+        expect(preparing2.gatewayPort).not.toBe(preparing.gatewayPort);
+
+        // Explicit duplicate `(gatewayHostId, gatewayPort)` while live is rejected by partial unique index.
+        const dupPort = yield* Effect.result(
+          repo.createPreparing({
+            runId: `run_${randomUUID()}`,
+            workspaceId,
+            nodeId,
+            ownerUserId: owner,
+            reservationId: randomUUID(),
+            streamId: 44,
+            keyGeneration: 1,
+            reachSubnet: "172.16.6.32/27",
+            aliases: ["api"],
+            gatewayHostId: "gw-host-a",
+            gatewayHost: "127.0.0.1",
+            gatewayPort: preparing.gatewayPort,
+            gatewayPublicKey: "M".repeat(43) + "=",
+            clientPublicKey: "N".repeat(43) + "=",
+            sealedKeys: "sealed-dup-port",
+            now,
+          }),
+        );
+        expect(Result.isFailure(dupPort)).toBe(true);
+
+        // Expired preparing row IS claimed only when reservationId matches!
+        expect(
+          yield* repo.claimAbandonedPreparing({
+            runId: runIdOther,
+            expectedReservationId: "wrong-reservation",
+            now,
+          }),
+        ).toBeNull();
+        const claimedExpired = yield* repo.claimAbandonedPreparing({
+          runId: runIdOther,
+          expectedReservationId: preparing2.reservationId,
+          now,
+        });
+        expect(claimedExpired?.state).toBe("teardown_pending");
+        yield* repo.markGatewayRemoved({ runId: runIdOther, now });
+        yield* repo.markPeerTornDown({ runId: runIdOther, now });
 
         // Duplicate live `(nodeId, streamId)` is rejected by the partial unique index.
         const dupStream = yield* Effect.result(
@@ -106,8 +181,8 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
             keyGeneration: 1,
             reachSubnet: "192.168.10.64/27",
             aliases: ["redis"],
+            gatewayHostId: "gw-host-a",
             gatewayHost: "127.0.0.1",
-            gatewayPort: 61521,
             gatewayPublicKey: "C".repeat(43) + "=",
             clientPublicKey: "D".repeat(43) + "=",
             sealedKeys: "sealed-dup",
@@ -121,7 +196,7 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
           reachSubnet: "172.16.4.32/27",
           aliases: ["postgres", "redis"],
           gatewayHost: "127.0.0.1",
-          gatewayPort: 61520,
+          gatewayPort: preparing.gatewayPort,
           sealedKeys: "sealed-gen-1-updated",
           now: new Date(now.getTime() + 50),
         });
@@ -131,12 +206,28 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodeTunnelsRepo (Postgres)",
           runId,
           reachSubnet: "172.16.4.32/27",
           aliases: ["postgres", "redis"],
+          peerAckedAliases: ["postgres"],
           gatewayHost: "127.0.0.1",
-          gatewayPort: 61520,
+          gatewayPort: preparing.gatewayPort,
           now: new Date(now.getTime() + 100),
         });
         expect(active?.state).toBe("active");
         expect(active?.aliasesJson).toEqual(["postgres", "redis"]);
+        expect(active?.peerAckedAliasesJson).toEqual(["postgres"]);
+        // Claiming an already-committed active row returns null (prepare vs sweep safety).
+        expect(
+          yield* repo.claimAbandonedPreparing({
+            runId,
+            expectedReservationId: preparing.reservationId,
+            now: new Date(now.getTime() + 120_000),
+          }),
+        ).toBeNull();
+        const ackedRow = yield* repo.markPeerAliasesAcked({
+          runId,
+          aliases: ["postgres", "redis"],
+          now: new Date(now.getTime() + 150),
+        });
+        expect(ackedRow?.peerAckedAliasesJson).toEqual(["postgres", "redis"]);
         expect((yield* repo.listActiveForWorkspace(workspaceId)).map((r) => r.runId)).toEqual([
           runId,
         ]);

@@ -192,7 +192,7 @@ describe("worker internal node-images HTTP routes", () => {
                   createdAt: new Date("2026-12-07T00:00:00.000Z"),
                   rotatedAt: new Date("2026-12-07T00:05:00.000Z"),
                 }),
-          close: () => Effect.succeed(true),
+          close: () => Effect.succeed({ closed: true, pending: false }),
         };
         const routes = makeNodeTunnelControlRoutes({
           expectedToken: Redacted.make(BRIDGE_TOKEN),
@@ -258,7 +258,10 @@ describe("worker internal node-images HTTP routes", () => {
           }),
         );
         expect(okClose.status).toBe(200);
-        expect(yield* Effect.promise(() => okClose.json())).toEqual({ closed: true });
+        expect(yield* Effect.promise(() => okClose.json())).toEqual({
+          closed: true,
+          pending: false,
+        });
 
         const okRevoke = yield* Effect.promise(() =>
           fetch(`${baseUrl}/internal/nodes/node_1/tunnels/revoke`, {

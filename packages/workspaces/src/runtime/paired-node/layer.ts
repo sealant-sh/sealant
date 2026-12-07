@@ -15,27 +15,21 @@ import {
   type RuntimeLaunchIdentity,
 } from "../launch-retention.js";
 import {
-  parseRuntimeAdapterInspectResult,
   parseRuntimeAdapterLaunchInput,
-  parseRuntimeAdapterStopInput,
   parseRuntimeAdapterSupportInput,
-  runtimeAdapterInspectInputSchema,
   type RuntimeAdapter,
   type RuntimeAdapterLaunchInput,
   type RuntimeAdapterLaunchResult,
-  type RuntimeAdapterRecoverResult,
-  type RuntimeAdapterStopInput,
-  type RuntimeAdapterStopResult,
   type RuntimeAdapterSupport,
   type RuntimeAdapterSupportInput,
 } from "../runtime-adapter.js";
 import { adapterFail, type RuntimeAdapterError, runtimeAdapterError } from "../runtime-call.js";
 import { nodeStreamToDuplex } from "./duplex.js";
+import { buildPairedNodeLifecycleOps } from "./lifecycle-ops.js";
 import {
   formatPairedNodeEndpoint,
   formatPairedNodeResourceId,
   PairedNodeRuntimeAdapter,
-  parsePairedNodeResourceId,
   type PairedNodeOwnerResolver,
   type PairedNodeResourceTunnelLifecycle,
   type PairedNodeRunIdResolver,
@@ -53,30 +47,7 @@ const nodeLaunchRpcResultSchema = Schema.Struct({
   controlScope: Schema.optionalKey(Schema.NonEmptyString),
 });
 
-const nodeStopRpcResultSchema = Schema.Struct({
-  outcome: Schema.Literals(["stopped", "not-found"]),
-});
-
-const nodeRecoverRpcResultSchema = Schema.Union([
-  Schema.Struct({ outcome: Schema.Literals(["restarted", "running", "missing"]) }),
-  Schema.Struct({
-    outcome: Schema.Literals(["unsupported", "nothing-to-save"]),
-    detail: Schema.NonEmptyString,
-  }),
-]);
-
-const nodeLocateRpcResultSchema = Schema.NullOr(
-  Schema.Struct({
-    resourceId: Schema.NonEmptyString,
-    reference: Schema.NonEmptyString,
-    controlScope: Schema.optionalKey(Schema.NonEmptyString),
-  }),
-);
-
 const decodeLaunchRpcResult = Schema.decodeUnknownOption(nodeLaunchRpcResultSchema);
-const decodeStopRpcResult = Schema.decodeUnknownOption(nodeStopRpcResultSchema);
-const decodeRecoverRpcResult = Schema.decodeUnknownOption(nodeRecoverRpcResultSchema);
-const decodeLocateRpcResult = Schema.decodeUnknownOption(nodeLocateRpcResultSchema);
 
 const codedError = (code: string, message: string): Error & { readonly code: string } =>
   Object.assign(new Error(message), { code });
@@ -165,12 +136,14 @@ export const makeWith = (
       }
     };
 
-    const resolveRunIdForResource = (resourceId: string): Effect.Effect<string | undefined> =>
+    const resolveRunIdForResource = (
+      resourceId: string,
+    ): Effect.Effect<string | undefined, RuntimeAdapterError> =>
       Effect.gen(function* () {
         const cached = runIdByResourceId.get(resourceId);
         if (cached !== undefined) return cached;
         if (runIdResolver === undefined) return undefined;
-        return yield* runIdResolver(resourceId).pipe(Effect.catch(() => Effect.succeed(undefined)));
+        return yield* runIdResolver(resourceId).pipe(Effect.mapError(runtimeAdapterError));
       });
 
     const assertOwned = (nodeId: string, ownerUserId: string) =>
@@ -260,10 +233,21 @@ export const makeWith = (
         return ownerUserId;
       });
 
+    const lifecycleDeps = {
+      pairing,
+      hub,
+      ownerResolver,
+      resourceTunnel,
+      runIdByResourceId,
+      resolveRunIdForResource,
+      assertOwnedAndConnected,
+      resolveOwnedOwner,
+      resolveAuthorizedOwner,
+    };
+
     const buildAdapter = (boundOwnerUserId?: string): RuntimeAdapter => ({
       id: "paired-node",
       keepsRemains: true,
-
       supports: supportsBlueprint,
 
       launch: Effect.fn("sealant.node.launch_workspace")(function* (
@@ -335,11 +319,13 @@ export const makeWith = (
         const teardownPreparedTunnel: Effect.Effect<void> =
           preparedTunnel === undefined || resourceTunnel === undefined || input.runId === undefined
             ? Effect.void
-            : resourceTunnel.teardownForStop({
-                runId: input.runId,
-                nodeId,
-                ownerUserId,
-              });
+            : resourceTunnel
+                .teardownForStop({
+                  runId: input.runId,
+                  nodeId,
+                  ownerUserId,
+                })
+                .pipe(Effect.ignore);
 
         const rpcAnswer = yield* hub
           .callRpc({
@@ -420,10 +406,6 @@ export const makeWith = (
           ...(launched.controlScope === undefined ? {} : { controlScope: launched.controlScope }),
         };
 
-        // Once the remote node has created the executor, apply the standard preservation policy on
-        // any post-start failure, defect, or interruption (failLaunch / abandonLaunch, A23).
-        // `completeReadyLaunch` already runs `failLaunch` on typed `onReady` failures, so only
-        // `reportStartedLaunch` is wrapped with `Effect.catch(failLaunch)` to avoid duplicate calls.
         return yield* Effect.gen(function* () {
           yield* reportStartedLaunch(hooks, identity).pipe(
             Effect.catch((error) =>
@@ -460,267 +442,7 @@ export const makeWith = (
         );
       }),
 
-      stop: Effect.fn("sealant.node.stop_workspace")(function* (rawInput: RuntimeAdapterStopInput) {
-        const input = yield* Effect.try({
-          try: () => parseRuntimeAdapterStopInput(rawInput),
-          catch: runtimeAdapterError,
-        });
-        const parsed = parsePairedNodeResourceId(input.resourceId);
-        if (parsed === undefined) {
-          return {
-            adapter: "paired-node",
-            resourceId: input.resourceId,
-            outcome: "not-found",
-          } satisfies RuntimeAdapterStopResult;
-        }
-        const ownerUserId = yield* resolveOwnedOwner({
-          nodeId: parsed.nodeId,
-          ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
-          ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
-          resourceId: input.resourceId,
-        });
-        const resolvedRunId =
-          resourceTunnel === undefined
-            ? undefined
-            : yield* resolveRunIdForResource(input.resourceId);
-        const teardownTunnel: Effect.Effect<void> =
-          resourceTunnel === undefined || resolvedRunId === undefined
-            ? Effect.void
-            : resourceTunnel.teardownForStop({
-                runId: resolvedRunId,
-                nodeId: parsed.nodeId,
-                ownerUserId,
-              });
-
-        // Always persist `teardown_pending` and tear down the server-side gateway even when the
-        // paired PC is offline or the stop RPC fails, so gateway removal happens immediately and
-        // PC teardown converges when the node reconnects.
-        const decoded = yield* Effect.gen(function* () {
-          yield* assertOwnedAndConnected(parsed.nodeId, ownerUserId).pipe(
-            Effect.mapError(runtimeAdapterError),
-          );
-          const rpcAnswer = yield* hub
-            .callRpc({
-              nodeId: parsed.nodeId,
-              ownerUserId,
-              timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
-              request: {
-                method: "stop",
-                params: {
-                  resourceId: parsed.localResourceId,
-                  ...(input.fence === undefined ? {} : { fence: input.fence }),
-                  ...(input.phase === undefined ? {} : { phase: input.phase }),
-                },
-              },
-            })
-            .pipe(Effect.mapError(runtimeAdapterError));
-
-          const parsedStop = decodeStopRpcResult(rpcAnswer);
-          if (Option.isNone(parsedStop)) {
-            return yield* adapterFail("Paired node returned a malformed stop response.");
-          }
-          return parsedStop.value;
-        }).pipe(Effect.ensuring(teardownTunnel));
-
-        runIdByResourceId.delete(input.resourceId);
-        return {
-          adapter: "paired-node",
-          resourceId: input.resourceId,
-          outcome: decoded.outcome,
-        } satisfies RuntimeAdapterStopResult;
-      }),
-
-      inspect: Effect.fn("sealant.node.inspect_workspace")(function* (rawInput) {
-        const input = yield* Effect.try({
-          try: () => Schema.decodeUnknownSync(runtimeAdapterInspectInputSchema)(rawInput),
-          catch: runtimeAdapterError,
-        });
-        const parsed = parsePairedNodeResourceId(input.resourceId);
-        if (parsed === undefined) {
-          return { state: "missing", detail: "Unrecognized paired-node resource id." } as const;
-        }
-        const ownerUserId = yield* resolveAuthorizedOwner({
-          nodeId: parsed.nodeId,
-          ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
-          ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
-          resourceId: input.resourceId,
-        });
-        const rpcAnswer = yield* hub
-          .callRpc({
-            nodeId: parsed.nodeId,
-            ownerUserId,
-            timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
-            request: {
-              method: "inspect",
-              params: { resourceId: parsed.localResourceId },
-            },
-          })
-          .pipe(Effect.mapError(runtimeAdapterError));
-
-        return yield* Effect.try({
-          try: () => parseRuntimeAdapterInspectResult(rpcAnswer),
-          catch: runtimeAdapterError,
-        });
-      }),
-
-      recover: Effect.fn("sealant.node.recover_workspace")(function* (input) {
-        const parsed = parsePairedNodeResourceId(input.resourceId);
-        if (parsed === undefined) {
-          return { outcome: "missing" } satisfies RuntimeAdapterRecoverResult;
-        }
-        const ownerUserId = yield* resolveAuthorizedOwner({
-          nodeId: parsed.nodeId,
-          ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
-          ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
-          ...(input.runId === undefined ? {} : { runId: input.runId }),
-          resourceId: input.resourceId,
-        });
-        const rpcAnswer = yield* hub
-          .callRpc({
-            nodeId: parsed.nodeId,
-            ownerUserId,
-            timeout: PAIRED_NODE_LAUNCH_TIMEOUT,
-            request: {
-              method: "recover",
-              params: {
-                resourceId: parsed.localResourceId,
-                ...(input.runId === undefined ? {} : { runId: input.runId }),
-                ...(input.secretEnv === undefined ? {} : { secretEnv: input.secretEnv }),
-                ...(input.daemonRecoveryBoot === undefined
-                  ? {}
-                  : { daemonRecoveryBoot: input.daemonRecoveryBoot }),
-              },
-            },
-          })
-          .pipe(Effect.mapError(runtimeAdapterError));
-
-        const decoded = decodeRecoverRpcResult(rpcAnswer);
-        if (Option.isNone(decoded)) {
-          return yield* adapterFail("Paired node returned a malformed recover response.");
-        }
-        const resolvedRunId =
-          input.runId ??
-          (resourceTunnel === undefined
-            ? undefined
-            : yield* resolveRunIdForResource(input.resourceId));
-        if (resourceTunnel !== undefined && resolvedRunId !== undefined) {
-          if (decoded.value.outcome === "restarted" || decoded.value.outcome === "running") {
-            yield* resourceTunnel
-              .prepareForLaunch({
-                runId: resolvedRunId,
-                nodeId: parsed.nodeId,
-                ownerUserId,
-              })
-              .pipe(Effect.mapError((error) => runtimeAdapterError(new Error(error.message))));
-          } else if (decoded.value.outcome === "missing") {
-            yield* resourceTunnel.teardownForStop({
-              runId: resolvedRunId,
-              nodeId: parsed.nodeId,
-              ownerUserId,
-            });
-          }
-        }
-        return decoded.value satisfies RuntimeAdapterRecoverResult;
-      }),
-
-      locate: Effect.fn("sealant.node.locate_workspace")(function* (input) {
-        const direct = boundOwnerUserId?.trim() || input.ownerUserId?.trim();
-        const ownerUserId =
-          direct !== undefined && direct.length > 0
-            ? direct
-            : ownerResolver === undefined
-              ? undefined
-              : yield* ownerResolver({ runId: input.runId });
-        if (ownerUserId === undefined || ownerUserId.trim().length === 0) {
-          return yield* adapterFail(
-            new NodeOwnershipError({
-              nodeId: "*",
-              message:
-                "Paired node locate requires an explicit or persisted workspace ownerUserId.",
-            }),
-          );
-        }
-
-        // Always revalidate active, unrevoked ownership directly from storage (no stale cache).
-        const owned = yield* pairing
-          .listNodes(ownerUserId)
-          .pipe(Effect.mapError(runtimeAdapterError));
-
-        for (const node of owned) {
-          if (node.revokedAt !== null) continue;
-          if (!(yield* hub.isConnected(node.id))) continue;
-          const rpcAnswer = yield* hub
-            .callRpc({
-              nodeId: node.id,
-              ownerUserId,
-              timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
-              request: { method: "locate", params: { runId: input.runId } },
-            })
-            .pipe(Effect.mapError(runtimeAdapterError));
-
-          const decoded = decodeLocateRpcResult(rpcAnswer);
-          if (Option.isNone(decoded)) {
-            return yield* adapterFail("Paired node returned a malformed locate response.");
-          }
-          const found = decoded.value;
-          if (found !== null) {
-            return {
-              adapter: "paired-node",
-              resourceId: formatPairedNodeResourceId(node.id, found.resourceId),
-              reference: found.reference,
-              endpoint: formatPairedNodeEndpoint(node.id, found.resourceId),
-              ...(found.controlScope === undefined ? {} : { controlScope: found.controlScope }),
-            } satisfies RuntimeLaunchIdentity;
-          }
-        }
-        return undefined;
-      }),
-
-      watchExits: (watchInput) => {
-        const allowed =
-          watchInput.resourceIds === undefined ? undefined : new Set(watchInput.resourceIds);
-        const reported = new Set<string>();
-        const rememberReported = (resourceId: string) => {
-          reported.add(resourceId);
-          if (allowed === undefined && reported.size > MAX_WATCH_REPORTED_ENTRIES) {
-            const oldest = reported.values().next().value;
-            if (oldest !== undefined) reported.delete(oldest);
-          }
-        };
-        return hub.subscribeEvents((envelope) =>
-          Effect.sync(() => {
-            if (boundOwnerUserId !== undefined && envelope.ownerUserId !== boundOwnerUserId) return;
-            if (envelope.event.type !== "runtime-exit") return;
-            const resourceId = formatPairedNodeResourceId(
-              envelope.nodeId,
-              envelope.event.resourceId,
-            );
-            if (allowed !== undefined && !allowed.has(resourceId)) return;
-            if (reported.has(resourceId)) return;
-            rememberReported(resourceId);
-            watchInput.onExit({
-              resourceId,
-              result:
-                envelope.event.state === "missing"
-                  ? {
-                      state: "missing",
-                      ...(envelope.event.detail === undefined
-                        ? {}
-                        : { detail: envelope.event.detail }),
-                    }
-                  : {
-                      state: "exited",
-                      ...(envelope.event.exitCode === undefined
-                        ? {}
-                        : { exitCode: envelope.event.exitCode }),
-                      ...(envelope.event.detail === undefined
-                        ? {}
-                        : { detail: envelope.event.detail }),
-                    },
-            });
-          }),
-        );
-      },
+      ...buildPairedNodeLifecycleOps(lifecycleDeps, boundOwnerUserId),
     });
 
     const defaultAdapter = buildAdapter();

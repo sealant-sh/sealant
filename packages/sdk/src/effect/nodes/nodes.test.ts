@@ -250,10 +250,18 @@ describe("Nodes Effect service", () => {
             if (request.method === "DELETE" && url.pathname === "/v1/nodes/node_1/tunnels/run_1") {
               return HttpClientResponse.fromWeb(
                 request,
-                new Response(JSON.stringify({ runId: "run_1", nodeId: "node_1", closed: true }), {
-                  status: 200,
-                  headers: { "content-type": "application/json" },
-                }),
+                new Response(
+                  JSON.stringify({
+                    runId: "run_1",
+                    nodeId: "node_1",
+                    closed: true,
+                    pending: false,
+                  }),
+                  {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                  },
+                ),
               );
             }
             return HttpClientResponse.fromWeb(request, new Response(null, { status: 404 }));
@@ -292,6 +300,7 @@ describe("Nodes Effect service", () => {
             .closeTunnel("node_1", "run_1")
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
           expect(closed.closed).toBe(true);
+          expect(closed.pending).toBe(false);
         }).pipe(Effect.provide(testLayer));
 
         expect(seen).toEqual([

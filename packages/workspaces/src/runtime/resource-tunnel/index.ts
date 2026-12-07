@@ -50,6 +50,7 @@ export {
   PairedNodeResourceTunnelError,
   PairedNodeResourceTunnelManager,
   pairedNodeResourceTunnelErrorCodeSchema,
+  type ClosePairedNodeResourceTunnelResult,
   type PairedNodeGatewayControllerService,
   type PairedNodeResourceTunnelErrorCode,
   type PairedNodeResourceTunnelManagerService,
@@ -58,12 +59,12 @@ export {
   type PreparePairedNodeResourceTunnelInput,
 } from "./paired-node/service.js";
 export {
+  layerPassthroughGateway,
+  layerUnavailableGateway,
   makeDockerPairedNodeGatewayController,
   makePassthroughGatewayController,
   makeUnavailableGatewayController,
   pairedNodeBoatTarget,
-  passthroughGatewayLayer,
-  unavailableGatewayLayer,
   type DockerPairedNodeGatewayOptions,
 } from "./paired-node/docker-gateway.js";
 export {
@@ -71,5 +72,8 @@ export {
   remoteApiTunnelManagerLayer,
   type RemotePairedNodeTunnelClientOptions,
 } from "./paired-node/remote-client.js";
-export { makePairedNodeResourceTunnelLifecycle } from "./paired-node/lifecycle.js";
+export {
+  makePairedNodeResourceTunnelLifecycle,
+  makeUnavailableResourceTunnelLifecycle,
+} from "./paired-node/lifecycle.js";
 export * as PairedNodeResourceTunnelManagerLayer from "./paired-node/layer.js";

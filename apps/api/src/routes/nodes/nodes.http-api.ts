@@ -225,14 +225,19 @@ export const NodesHandlers: Layer.Layer<
       Effect.gen(function* () {
         yield* requireServiceKey;
         const manager = yield* PairedNodeResourceTunnelManager;
-        const closed = yield* manager
+        const outcome = yield* manager
           .close({
             nodeId: params.nodeId,
             runId: params.runId,
             ownerUserId: query.ownerUserId,
           })
           .pipe(Effect.mapError(mapTunnelReadError));
-        return { runId: params.runId, nodeId: params.nodeId, closed };
+        return {
+          runId: params.runId,
+          nodeId: params.nodeId,
+          closed: outcome.closed,
+          pending: outcome.pending,
+        };
       }),
     ),
 ).pipe(

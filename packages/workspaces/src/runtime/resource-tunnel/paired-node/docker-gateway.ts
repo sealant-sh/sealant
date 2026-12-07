@@ -26,9 +26,6 @@ import {
   type PairedNodeGatewayControllerService,
 } from "./service.js";
 
-/** Dedicated UDP listen-port range for paired-node server gateways (disjoint from Boat 61000..61511). */
-const PAIRED_NODE_GATEWAY_PORT_MIN = 61_512;
-const PAIRED_NODE_GATEWAY_PORT_SPAN = 488;
 const SANDBOX_ALPHABET = "23456789abcdefghjkmnpqrstuvwxyz";
 
 const deterministicSandboxId = (seed: string): string => {
@@ -43,12 +40,6 @@ const deterministicSandboxId = (seed: string): string => {
 const deterministicUuid = (seed: string): string => {
   const hex = createHash("sha256").update(seed).digest("hex");
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
-};
-
-const deterministicListenPort = (seed: string): number => {
-  const digest = createHash("sha256").update(seed).digest();
-  const offset = digest.readUInt32BE(0) % PAIRED_NODE_GATEWAY_PORT_SPAN;
-  return PAIRED_NODE_GATEWAY_PORT_MIN + offset;
 };
 
 /**
@@ -74,6 +65,8 @@ export const pairedNodeBoatTarget = (input: {
 });
 
 export interface DockerPairedNodeGatewayOptions {
+  /** Logical gateway host id (`SEALANT_BOAT_GATEWAY_HOST_ID`) scoping Postgres UDP port allocation. */
+  readonly gatewayHostId?: string;
   readonly relayHost: string;
   readonly gatewayImage: string;
   readonly subnets: ResourceSubnets;
@@ -88,8 +81,9 @@ export interface DockerPairedNodeGatewayOptions {
  * Production server-side WireGuard gateway controller for paired compute nodes:
  * - Reuses Boat's hardened `DockerBoatTunnel` (`gateway.py` + `dnsmasq` + RFC1918 `/27` reach
  *   subnet) with opt-in ownership-checked container replacement on key rotation (`replaceOnRekey`).
- * - Derives and validates DNS aliases strictly from `desiredAttachments(...).map(a => a.alias)`
- *   BEFORE mutating Docker (handling Mend worktree keys like `postgres@wt_123` cleanly).
+ * - Always validates the DNS aliases of the actual `desiredAttachments` passed to Docker BEFORE
+ *   mutating Docker (handling Mend worktree keys like `postgres@wt_123` cleanly).
+ * - Requires a DB-allocated UDP listen port (`input.gateway.port`) — never hashes into a port pool.
  * - Removes gateways using the persisted `workspaceId` independent of live resource links.
  */
 export const makeDockerPairedNodeGatewayController = (
@@ -108,8 +102,31 @@ export const makeDockerPairedNodeGatewayController = (
     });
 
   return {
+    gatewayHostId: options.gatewayHostId ?? options.relayHost,
+    relayHost: options.relayHost,
+
     ensureGateway: (input) =>
       Effect.gen(function* () {
+        if (input.gateway === undefined) {
+          return yield* new PairedNodeResourceTunnelError({
+            code: "gateway-failed",
+            message: "Server-side WireGuard gateway requires a pre-allocated host UDP port.",
+          });
+        }
+        const listenPort = input.gateway.port;
+        const validatedGateway = yield* validateGatewayRelayEndpoint({
+          host: options.relayHost,
+          port: listenPort,
+        }).pipe(
+          Effect.mapError(
+            (error) =>
+              new PairedNodeResourceTunnelError({
+                code: "invalid-policy",
+                message: error.message,
+              }),
+          ),
+        );
+
         const link = yield* options.links.linkOfRun(input.runId).pipe(
           Effect.mapError(
             () =>
@@ -145,14 +162,15 @@ export const makeDockerPairedNodeGatewayController = (
         });
         const ownerName = boatTunnelName(target);
 
-        // Derive DNS aliases strictly from `desiredAttachments` (using `spec.alias`, NEVER the
-        // compound `definitionId@worktreeId` instance key) and validate BEFORE mutating Docker.
+        // Always derive AND validate the aliases of the actual attachments passed to Docker
+        // (using `spec.alias`, NEVER compound `definitionId@worktreeId` keys) BEFORE mutating Docker.
         const attachments =
           link === undefined
             ? []
             : desiredAttachments([{ ...link, executor: ownerName }], runningInstances);
-        const derivedAliases = input.aliases ?? attachments.map((attachment) => attachment.alias);
-        const validatedAliases = yield* validateResourceAliases(derivedAliases).pipe(
+        const validatedAttachmentAliases = yield* validateResourceAliases(
+          attachments.map((attachment) => attachment.alias),
+        ).pipe(
           Effect.mapError(
             (error) =>
               new PairedNodeResourceTunnelError({
@@ -161,20 +179,18 @@ export const makeDockerPairedNodeGatewayController = (
               }),
           ),
         );
-
-        const listenPort = input.gateway?.port ?? deterministicListenPort(input.reservationId);
-        const validatedGateway = yield* validateGatewayRelayEndpoint({
-          host: options.relayHost,
-          port: listenPort,
-        }).pipe(
-          Effect.mapError(
-            (error) =>
-              new PairedNodeResourceTunnelError({
-                code: "invalid-policy",
-                message: error.message,
-              }),
-          ),
-        );
+        const validatedAliases =
+          input.aliases === undefined
+            ? validatedAttachmentAliases
+            : yield* validateResourceAliases(input.aliases).pipe(
+                Effect.mapError(
+                  (error) =>
+                    new PairedNodeResourceTunnelError({
+                      code: "invalid-policy",
+                      message: error.message,
+                    }),
+                ),
+              );
 
         yield* Effect.tryPromise({
           try: () =>
@@ -280,7 +296,7 @@ export const makeUnavailableGatewayController = (): PairedNodeGatewayControllerS
     ),
 });
 
-export const unavailableGatewayLayer: Layer.Layer<PairedNodeGatewayController> = Layer.succeed(
+export const layerUnavailableGateway: Layer.Layer<PairedNodeGatewayController> = Layer.succeed(
   PairedNodeGatewayController,
   makeUnavailableGatewayController(),
 );
@@ -362,7 +378,7 @@ export const makePassthroughGatewayController = (hooks?: {
   removeGateway: (input) => (hooks?.onRemove === undefined ? Effect.void : hooks.onRemove(input)),
 });
 
-export const passthroughGatewayLayer: Layer.Layer<PairedNodeGatewayController> = Layer.succeed(
+export const layerPassthroughGateway: Layer.Layer<PairedNodeGatewayController> = Layer.succeed(
   PairedNodeGatewayController,
   makePassthroughGatewayController(),
 );

@@ -15,6 +15,7 @@ import {
   makeDockerPairedNodeGatewayController,
   makePairedNodeResourceTunnelLifecycle,
   makeUnavailableGatewayController,
+  makeUnavailableResourceTunnelLifecycle,
   microvmEndpointTokensForConfig,
   microvmRuntimeConfigFromEnv,
   NodePairingService,
@@ -59,6 +60,7 @@ export const make: Effect.Effect<
   const boatControl = Option.getOrUndefined(yield* BoatLaunching)?.control;
   const resourceHost = Option.getOrUndefined(yield* ResourceHost);
   const computeNodesRepo = yield* ComputeNodesRepo;
+  const computeNodeTunnelsRepo = yield* ComputeNodeTunnelsRepo;
   const resourceLinks = yield* ResourceLinkRepo;
   const resourceInstances = yield* ResourceInstanceRepo;
 
@@ -82,12 +84,13 @@ export const make: Effect.Effect<
       Effect.catch(() => Effect.succeed(undefined)),
     );
 
+  // Propagate DB lookup errors so stop/recover NEVER silently skip resource-tunnel lifecycle.
   const runIdResolver: PairedNodeRunIdResolver = (resourceId) =>
     computeNodesRepo.getRunIdForRuntimeResource(resourceId).pipe(
       Effect.tapError((error) =>
         Effect.logError("Failed to resolve paired-node workspace runId", error),
       ),
-      Effect.catch(() => Effect.succeed(undefined)),
+      Effect.mapError((error) => new Error(error.message)),
     );
 
   // Paired compute nodes: connect to the API's live NodeWssHub via the narrow `NodeWssClient`
@@ -121,6 +124,8 @@ export const make: Effect.Effect<
               env.SEALANT_BOAT_GATEWAY_RELAY_HOST !== undefined &&
               env.SEALANT_BOAT_GATEWAY_IMAGE !== undefined
                 ? makeDockerPairedNodeGatewayController({
+                    gatewayHostId:
+                      env.SEALANT_BOAT_GATEWAY_HOST_ID ?? env.SEALANT_BOAT_GATEWAY_RELAY_HOST,
                     relayHost: env.SEALANT_BOAT_GATEWAY_RELAY_HOST,
                     gatewayImage: env.SEALANT_BOAT_GATEWAY_IMAGE,
                     subnets: resourceHost.subnets,
@@ -140,9 +145,15 @@ export const make: Effect.Effect<
             );
           }
 
+          // Always install the resource-link lifecycle check so linked workspaces fail closed
+          // whenever custody (SEALANT_CREDENTIALS_KEY) or gateway host is absent, while unlinked
+          // paired-node runs continue working normally.
           const resourceTunnel =
             pairedNodeTunnelManager === undefined
-              ? undefined
+              ? makeUnavailableResourceTunnelLifecycle({
+                  links: resourceLinks,
+                  tunnelsRepo: computeNodeTunnelsRepo,
+                })
               : makePairedNodeResourceTunnelLifecycle({
                   links: resourceLinks,
                   manager: pairedNodeTunnelManager,
@@ -151,7 +162,7 @@ export const make: Effect.Effect<
           return yield* PairedNodeRuntimeAdapterLayer.makeWith({
             ownerResolver,
             runIdResolver,
-            ...(resourceTunnel === undefined ? {} : { resourceTunnel }),
+            resourceTunnel,
           }).pipe(
             Effect.provideService(NodePairingService, pairing),
             Effect.provideService(NodeWssClient, client),

@@ -1,7 +1,7 @@
 {
   "version": "8",
   "dialect": "postgres",
-  "id": "bf8841ea-d039-4fbb-a53d-918a0cf219eb",
+  "id": "6492fe9e-e904-4998-8195-efcea3ad3ea0",
   "prevIds": ["e3950c10-997c-479d-97c5-599c3aaa5612"],
   "ddl": [
     {
@@ -9148,6 +9148,32 @@
       "table": "compute_node_tunnels"
     },
     {
+      "type": "jsonb",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "peer_acked_aliases_json",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "compute_node_tunnels"
+    },
+    {
+      "type": "text",
+      "typeSchema": null,
+      "notNull": true,
+      "dimensions": 0,
+      "default": "'default'",
+      "generated": null,
+      "identity": null,
+      "name": "gateway_host_id",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "compute_node_tunnels"
+    },
+    {
       "type": "text",
       "typeSchema": null,
       "notNull": true,
@@ -9273,6 +9299,19 @@
       "generated": null,
       "identity": null,
       "name": "state",
+      "entityType": "columns",
+      "schema": "public",
+      "table": "compute_node_tunnels"
+    },
+    {
+      "type": "timestamp with time zone",
+      "typeSchema": null,
+      "notNull": false,
+      "dimensions": 0,
+      "default": null,
+      "generated": null,
+      "identity": null,
+      "name": "prepare_lease_until",
       "entityType": "columns",
       "schema": "public",
       "table": "compute_node_tunnels"
@@ -14020,6 +14059,34 @@
       "method": "btree",
       "concurrently": false,
       "name": "compute_node_tunnels_node_stream_live_idx",
+      "entityType": "indexes",
+      "schema": "public",
+      "table": "compute_node_tunnels"
+    },
+    {
+      "nameExplicit": true,
+      "columns": [
+        {
+          "value": "gateway_host_id",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        },
+        {
+          "value": "gateway_port",
+          "isExpression": false,
+          "asc": true,
+          "nullsFirst": false,
+          "opclass": null
+        }
+      ],
+      "isUnique": true,
+      "where": "\"state\" <> 'closed'",
+      "with": "",
+      "method": "btree",
+      "concurrently": false,
+      "name": "compute_node_tunnels_host_port_live_idx",
       "entityType": "indexes",
       "schema": "public",
       "table": "compute_node_tunnels"

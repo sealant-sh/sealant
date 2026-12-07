@@ -41,8 +41,15 @@ const decodeTeardownTunnelAck = Schema.decodeUnknownOption(nodeResourceTunnelTea
 const isSensitiveTunnelRpcMethod = (method: NodeRpcRequest["method"]): boolean =>
   method === "resource-tunnel.configure" || method === "resource-tunnel.teardown";
 
+export interface PendingRpcExpectation {
+  readonly runId: string;
+  readonly streamId: number;
+  readonly keyGeneration?: number;
+}
+
 export interface PendingRpcEntry {
   readonly method: NodeRpcRequest["method"];
+  readonly expectedTunnelAck?: PendingRpcExpectation;
   readonly deferred: Deferred.Deferred<unknown, NodeOfflineError | Error>;
 }
 
@@ -603,7 +610,15 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
   if (response.ok) {
     if (pending.method === "resource-tunnel.configure") {
       const ack = decodeConfigureTunnelAck(response.result);
-      if (Option.isNone(ack)) {
+      const expected = pending.expectedTunnelAck;
+      if (
+        Option.isNone(ack) ||
+        expected === undefined ||
+        expected.keyGeneration === undefined ||
+        ack.value.runId !== expected.runId ||
+        ack.value.streamId !== expected.streamId ||
+        ack.value.keyGeneration !== expected.keyGeneration
+      ) {
         Deferred.doneUnsafe(
           pending.deferred,
           Exit.fail(
@@ -617,21 +632,27 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
         );
         return;
       }
-      // Strictly project only schema-validated fields so arbitrary node payloads never propagate.
+      // Strictly return the request's validated identifiers so node-supplied strings never echo.
       Deferred.doneUnsafe(
         pending.deferred,
         Exit.succeed({
           accepted: ack.value.accepted,
-          runId: ack.value.runId,
-          streamId: ack.value.streamId,
-          keyGeneration: ack.value.keyGeneration,
+          runId: expected.runId,
+          streamId: expected.streamId,
+          keyGeneration: expected.keyGeneration,
         }),
       );
       return;
     }
     if (pending.method === "resource-tunnel.teardown") {
       const ack = decodeTeardownTunnelAck(response.result);
-      if (Option.isNone(ack)) {
+      const expected = pending.expectedTunnelAck;
+      if (
+        Option.isNone(ack) ||
+        expected === undefined ||
+        ack.value.runId !== expected.runId ||
+        ack.value.streamId !== expected.streamId
+      ) {
         Deferred.doneUnsafe(
           pending.deferred,
           Exit.fail(
@@ -649,8 +670,8 @@ export const resolveRpcResponseFrame = (conn: ActiveNodeConnection, frame: NodeF
         pending.deferred,
         Exit.succeed({
           tornDown: ack.value.tornDown,
-          runId: ack.value.runId,
-          streamId: ack.value.streamId,
+          runId: expected.runId,
+          streamId: expected.streamId,
         }),
       );
       return;

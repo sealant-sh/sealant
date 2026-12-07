@@ -323,16 +323,13 @@ export const makeNodeTunnelControlRoutes = (
       if (Result.isFailure(result)) {
         return mapTunnelControlFailure(result.failure);
       }
-      return HttpServerResponse.jsonUnsafe(
-        { closed: result.success },
-        {
-          status: 200,
-          headers: {
-            "cache-control": "private, no-store",
-            "x-content-type-options": "nosniff",
-          },
+      return HttpServerResponse.jsonUnsafe(result.success, {
+        status: 200,
+        headers: {
+          "cache-control": "private, no-store",
+          "x-content-type-options": "nosniff",
         },
-      );
+      });
     }),
   );
 

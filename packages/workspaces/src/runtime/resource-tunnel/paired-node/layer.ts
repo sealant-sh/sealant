@@ -12,11 +12,12 @@ import { NodeNotFoundError, NodePairingService, NodeWssClient } from "../../../n
 import * as ResourceTunnelCarrierLayer from "../carrier/layer.js";
 import { ResourceTunnelCarrier } from "../carrier/service.js";
 import { makeKeyedLock, makeRevocationTracker, tunnelRowToStatus } from "./custody.js";
-import { unavailableGatewayLayer } from "./docker-gateway.js";
+import { layerUnavailableGateway } from "./docker-gateway.js";
 import {
   prepareTunnelOperation,
   refreshWorkspaceLinksOperation,
   rotateTunnelKeysOperation,
+  syncActiveTunnelToPeerOperation,
   type TunnelOperationDeps,
 } from "./operations.js";
 import { handleControlPlaneBusEvent, reconcileAllTunnels, settleTeardownRow } from "./reconcile.js";
@@ -24,6 +25,7 @@ import {
   PairedNodeGatewayController,
   PairedNodeResourceTunnelError,
   PairedNodeResourceTunnelManager,
+  type ClosePairedNodeResourceTunnelResult,
   type PairedNodeResourceTunnelManagerService,
 } from "./service.js";
 
@@ -60,7 +62,6 @@ export const make: Effect.Effect<
 
   const withRunLock = makeKeyedLock();
   const revocations = makeRevocationTracker();
-  const inFlightPrepares = new Set<string>();
   const currentDate = Effect.map(clock.currentTimeMillis, (ms) => new Date(ms));
 
   const assertOwner = (
@@ -107,13 +108,28 @@ export const make: Effect.Effect<
       .markNodeRevoked({ nodeId, now })
       .pipe(Effect.catch(() => Effect.succeed([] as readonly ComputeNodeTunnel[])));
     yield* carrier.releaseNode(nodeId);
+    // Serialize every server gateway removal under its per-run lock so revocation never races
+    // with an in-flight `ensureGateway` or interrupted prepare rollback on the same run.
     for (const row of affected) {
       if (row.state !== "closed") {
-        yield* settleTeardownRow(opDeps, row, { notifyNode: false }).pipe(Effect.ignore);
+        yield* withRunLock(
+          row.runId,
+          Effect.gen(function* () {
+            const latest = yield* tunnelsRepo
+              .getByRunId(row.runId)
+              .pipe(Effect.catch(() => Effect.succeed(row)));
+            if (latest !== undefined && latest.state !== "closed") {
+              yield* settleTeardownRow(opDeps, latest, { notifyNode: false });
+            }
+          }),
+        ).pipe(Effect.ignore);
       }
     }
     return affected.length;
   });
+
+  const syncActiveTunnelToPeer = (row: ComputeNodeTunnel): Effect.Effect<void> =>
+    syncActiveTunnelToPeerOperation(opDeps, row);
 
   const opDeps: TunnelOperationDeps = {
     nodesRepo,
@@ -122,10 +138,9 @@ export const make: Effect.Effect<
     carrier,
     gatewayController,
     cipher,
-    inFlightPrepares,
-    inFlightPreparesMutable: inFlightPrepares,
     currentDate,
     ensureCarrierForRow,
+    syncActiveTunnelToPeer,
     revokeNode,
     assertOwner,
     toStatus,
@@ -200,14 +215,17 @@ export const make: Effect.Effect<
             })
             .pipe(Effect.mapError(mapStorageError));
           if (pendingRow === null) {
-            return false;
+            return { closed: false, pending: false } satisfies ClosePairedNodeResourceTunnelResult;
           }
-          yield* settleTeardownRow(
+          const settled = yield* settleTeardownRow(
             opDeps,
             pendingRow,
             input.notifyNode === undefined ? {} : { notifyNode: input.notifyNode },
           );
-          return true;
+          return {
+            closed: settled.state === "closed",
+            pending: settled.state === "teardown_pending",
+          } satisfies ClosePairedNodeResourceTunnelResult;
         }),
       ),
     ),
@@ -245,5 +263,5 @@ export const layer: Layer.Layer<
   | CredentialCipher
   | ControlPlaneEventBus
 > = layerNoDeps.pipe(
-  Layer.provide(Layer.merge(ResourceTunnelCarrierLayer.layer, unavailableGatewayLayer)),
+  Layer.provide(Layer.merge(ResourceTunnelCarrierLayer.layer, layerUnavailableGateway)),
 );

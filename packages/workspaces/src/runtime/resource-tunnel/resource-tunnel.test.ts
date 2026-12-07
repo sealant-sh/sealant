@@ -604,7 +604,7 @@ describe("shared WireGuard-over-WSS resource tunnel primitives", () => {
               nodeId: aliceNode.node.id,
               ownerUserId: "usr_alice",
             });
-            expect(closedWhileOffline).toBe(true);
+            expect(closedWhileOffline).toEqual({ closed: false, pending: true });
             expect((yield* tunnelsRepo.getByRunId("run_rot"))?.state).toBe("teardown_pending");
             expect(gatewayEvents).toContain("remove:run_rot");
 

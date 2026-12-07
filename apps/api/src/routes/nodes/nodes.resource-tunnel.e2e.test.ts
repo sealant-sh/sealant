@@ -609,7 +609,10 @@ describe("paired-node WireGuard-over-WSS resource tunnel production multi-proces
                 ...input,
                 reachSubnet: input.reachSubnet ?? reachSubnet.cidr,
                 aliases: input.aliases ?? ["postgres"],
-                gateway: input.gateway ?? { host: "127.0.0.1", port: serverGateway.port },
+                gateway:
+                  input.runId === "run_e2e_prod"
+                    ? { host: "127.0.0.1", port: serverGateway.port }
+                    : (input.gateway ?? { host: "127.0.0.1", port: serverGateway.port }),
               }),
             removeGateway: workerGatewayController.removeGateway,
           };
@@ -698,7 +701,7 @@ describe("paired-node WireGuard-over-WSS resource tunnel production multi-proces
                 if (Result.isFailure(res)) {
                   return HttpServerResponse.jsonUnsafe({ code: res.failure.code }, { status: 500 });
                 }
-                return HttpServerResponse.jsonUnsafe({ closed: res.success }, { status: 200 });
+                return HttpServerResponse.jsonUnsafe(res.success, { status: 200 });
               }),
           );
           const workerRevokeRoute = HttpRouter.add(
@@ -1089,6 +1092,7 @@ describe("paired-node WireGuard-over-WSS resource tunnel production multi-proces
             .closeTunnel(aliceExchanged.node.id, "run_e2e_api_close")
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
           expect(closedViaApi.closed).toBe(true);
+          expect(closedViaApi.pending).toBe(false);
           expect(serverGateway.removedRuns).toContain("run_e2e_api_close");
           expect(aliceNode.teardownRpcs.some((rpc) => rpc["runId"] === "run_e2e_api_close")).toBe(
             true,

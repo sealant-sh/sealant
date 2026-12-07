@@ -151,6 +151,10 @@ export const computeNodeTunnels = pgTable(
     keyGeneration: integer("key_generation").notNull().default(1),
     reachSubnet: text("reach_subnet").notNull(),
     aliasesJson: jsonb("aliases_json").$type<readonly string[]>().notNull(),
+    /** Last alias set confirmed acknowledged by the paired PC (`null` until peer acks). */
+    peerAckedAliasesJson: jsonb("peer_acked_aliases_json").$type<readonly string[] | null>(),
+    /** Logical gateway host identifier used to scope collision-free host UDP port allocation. */
+    gatewayHostId: text("gateway_host_id").notNull().default("default"),
     gatewayHost: text("gateway_host").notNull(),
     gatewayPort: integer("gateway_port").notNull(),
     gatewayPublicKey: text("gateway_public_key").notNull(),
@@ -163,6 +167,8 @@ export const computeNodeTunnels = pgTable(
     pendingClientPublicKey: text("pending_client_public_key"),
     pendingSealedKeys: text("pending_sealed_keys"),
     state: text("state").$type<ComputeNodeTunnelState>().notNull().default("preparing"),
+    /** Expiring lease protecting an in-flight `preparing` row from concurrent sweep reclamation. */
+    prepareLeaseUntil: timestamp("prepare_lease_until", { mode: "date", withTimezone: true }),
     /** Set only once server-side Docker gateway removal is verified complete. */
     gatewayRemovedAt: timestamp("gateway_removed_at", { mode: "date", withTimezone: true }),
     /** Set only once PC confirms `tornDown: true` or the node is permanently revoked. */
@@ -182,6 +188,9 @@ export const computeNodeTunnels = pgTable(
     index("compute_node_tunnels_workspace_state_idx").on(table.workspaceId, table.state),
     uniqueIndex("compute_node_tunnels_node_stream_live_idx")
       .on(table.nodeId, table.streamId)
+      .where(sql`${table.state} <> 'closed'`),
+    uniqueIndex("compute_node_tunnels_host_port_live_idx")
+      .on(table.gatewayHostId, table.gatewayPort)
       .where(sql`${table.state} <> 'closed'`),
     check(
       "compute_node_tunnels_state_check",

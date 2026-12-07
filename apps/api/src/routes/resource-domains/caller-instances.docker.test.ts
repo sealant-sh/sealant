@@ -143,7 +143,7 @@ describe.skipIf(!enabled)("caller instances through the public SDK on real Docke
               new PairedNodeResourceTunnelError({ code: "not-found", message: "unused" }),
             ),
           listForNode: () => Effect.succeed([]),
-          close: () => Effect.succeed(false),
+          close: () => Effect.succeed({ closed: false, pending: false }),
           revokeNode: () => Effect.succeed(0),
           refreshWorkspaceLinks: () => Effect.succeed(0),
           reconcile: () => Effect.void,

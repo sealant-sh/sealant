@@ -20,6 +20,8 @@ import {
 } from "@sealant/api-contracts";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
+  ComputeNodeRepoUnexpectedError,
+  ComputeNodesRepo,
   ComputeNodesRepoMemory,
   ComputeNodeTunnelsRepo,
   ComputeNodeTunnelsRepoMemory,
@@ -62,7 +64,10 @@ import {
   pairedNodeBoatTarget,
 } from "./paired-node/docker-gateway.js";
 import * as PairedNodeResourceTunnelManagerLayer from "./paired-node/layer.js";
-import { makePairedNodeResourceTunnelLifecycle } from "./paired-node/lifecycle.js";
+import {
+  makePairedNodeResourceTunnelLifecycle,
+  makeUnavailableResourceTunnelLifecycle,
+} from "./paired-node/lifecycle.js";
 import {
   PairedNodeGatewayController,
   PairedNodeResourceTunnelError,
@@ -535,6 +540,7 @@ describe("paired-node resource tunnel audit regressions", () => {
           gatewayPrivateKey: gw1.privateKey,
           gatewayPublicKey: gw1.publicKey,
           clientPublicKey: peer1.publicKey,
+          gateway: { host: "127.0.0.1", port: 61_512 },
         });
         expect(ensured1.aliases).toEqual(["postgres"]);
         expect(docker.containers.size).toBe(1);
@@ -850,14 +856,15 @@ describe("paired-node resource tunnel audit regressions", () => {
             ]);
 
             // 4. `tornDown: false` AND failed Docker removal BOTH keep row in `teardown_pending`
-            //    until both sides actually succeed!
+            //    and `close` returns `{ closed: false, pending: true }` until both sides settle!
             failRemove = true;
             teardownResult = false;
-            yield* manager.close({
+            const closePending = yield* manager.close({
               runId: "run_live_links",
               nodeId: node.node.id,
               ownerUserId: "usr_alice",
             });
+            expect(closePending).toEqual({ closed: false, pending: true });
             const stuckBoth = yield* tunnelsRepo.getByRunId("run_live_links");
             expect(stuckBoth?.state).toBe("teardown_pending");
             expect(stuckBoth?.gatewayRemovedAt).toBeNull();
@@ -876,8 +883,27 @@ describe("paired-node resource tunnel audit regressions", () => {
             yield* manager.reconcile();
             expect((yield* tunnelsRepo.getByRunId("run_live_links"))?.state).toBe("closed");
 
-            // 5. Stranded `preparing` row (simulating worker crash mid-prepare) -> `reconcile()`
-            //    transitions it to `teardown_pending`, removes gateway, tears down PC, closes!
+            // 5. Lease-protected `preparing` row is NOT touched by sweep, while lease-expired
+            //    stranded `preparing` row IS atomically claimed, removed, torn down, and closed!
+            const now = new Date();
+            yield* tunnelsRepo.createPreparing({
+              runId: "run_active_prep_lease",
+              workspaceId: "ws_active_prep",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              reservationId: "res_active_prep",
+              streamId: 98,
+              keyGeneration: 1,
+              reachSubnet: "172.16.41.0/27",
+              aliases: ["postgres"],
+              gatewayHost: "127.0.0.1",
+              gatewayPort: 61_601,
+              gatewayPublicKey: gwKey.publicKey,
+              clientPublicKey: peerKey.publicKey,
+              sealedKeys: "sealed",
+              prepareLeaseUntil: new Date(now.getTime() + 60_000),
+              now,
+            });
             yield* tunnelsRepo.createPreparing({
               runId: "run_stranded_prep",
               workspaceId: "ws_stranded",
@@ -893,11 +919,16 @@ describe("paired-node resource tunnel audit regressions", () => {
               gatewayPublicKey: gwKey.publicKey,
               clientPublicKey: peerKey.publicKey,
               sealedKeys: "sealed",
-              now: new Date(),
+              prepareLeaseUntil: new Date(now.getTime() - 1_000),
+              now,
             });
             yield* manager.reconcile();
+            expect((yield* tunnelsRepo.getByRunId("run_active_prep_lease"))?.state).toBe(
+              "preparing",
+            );
             expect((yield* tunnelsRepo.getByRunId("run_stranded_prep"))?.state).toBe("closed");
             expect(removedRuns).toContain("run_stranded_prep:ws_stranded");
+            yield* tunnelsRepo.abortPrepare("run_active_prep_lease");
 
             // 6. Revocation while worker is down: `markNodeRevoked` stamps `peerTornDownAt` and
             //    leaves `teardown_pending` (`gatewayRemovedAt === null`) so restarted worker's
@@ -1152,6 +1183,376 @@ describe("paired-node resource tunnel audit regressions", () => {
             if (Result.isFailure(recoverOutcome)) {
               expect(recoverOutcome.failure.message).toContain("gateway down during recover");
             }
+
+            // 3. `runIdResolver` storage failure MUST fail `stop` (never silently skip teardown!).
+            const failingLookupAdapter = yield* PairedNodeRuntimeAdapterLayer.makeWith({
+              ownerResolver: () => Effect.succeed("usr_alice"),
+              runIdResolver: () => Effect.fail(new Error("postgres lookup timeout")),
+              resourceTunnel: lifecycle,
+            });
+            const lookupFailStop = yield* Effect.result(
+              failingLookupAdapter.adapter.stop({
+                resourceId: resourceIdStop,
+                ownerUserId: "usr_alice",
+              }),
+            );
+            expect(Result.isFailure(lookupFailStop)).toBe(true);
+            if (Result.isFailure(lookupFailStop)) {
+              expect(lookupFailStop.failure.message).toContain("postgres lookup timeout");
+            }
+
+            // 4. `makeUnavailableResourceTunnelLifecycle`: allows unlinked runs, fails closed for
+            //    linked runs and for stopping runs with active tunnels!
+            const unavailLifecycle = makeUnavailableResourceTunnelLifecycle({
+              links,
+              tunnelsRepo,
+            });
+            expect(
+              yield* unavailLifecycle.prepareForLaunch({
+                runId: "run_unlinked_ok",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+              }),
+            ).toBeUndefined();
+            const linkedBlocked = yield* Effect.result(
+              unavailLifecycle.prepareForLaunch({
+                runId: "run_offline_stop",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+              }),
+            );
+            expect(Result.isFailure(linkedBlocked)).toBe(true);
+            const activeStopBlocked = yield* Effect.result(
+              unavailLifecycle.teardownForStop({
+                runId: "run_offline_stop",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+              }),
+            );
+            expect(Result.isFailure(activeStopBlocked)).toBe(true);
+          }).pipe(Effect.provide(envLayer));
+        }),
+      ),
+  );
+
+  it.live(
+    "preserves healthy tunnels on storage lookup errors, rejects mismatched hub ack identity, converges offline link updates on reconnect, and resumes interrupted key rotations",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const gatewayUdp = yield* Effect.promise(() => openUdpGateway());
+          const memNodes = yield* ComputeNodesRepoMemory.makeMemory;
+          let failNodeLookups = false;
+          const flakyNodesLayer = Layer.succeed(ComputeNodesRepo, {
+            ...memNodes,
+            getNodeById: (nodeId) =>
+              failNodeLookups
+                ? Effect.fail(
+                    new ComputeNodeRepoUnexpectedError({
+                      operation: "getNodeById",
+                      message: "transient postgres error",
+                      cause: new Error("ECONNRESET"),
+                    }),
+                  )
+                : memNodes.getNodeById(nodeId),
+          });
+          const backing = Layer.mergeAll(
+            flakyNodesLayer,
+            ComputeNodeTunnelsRepoMemory.layer,
+            ControlPlaneEventBusLayer.layerMemory,
+          );
+          const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backing));
+          const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backing));
+          const clientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
+          const cipherLayer = CredentialCipherLayer.layerFromOptions({
+            key: Buffer.alloc(32, 55).toString("base64"),
+          });
+          const carrierLayer = ResourceTunnelCarrierLayer.layer.pipe(
+            Layer.provide(fastCarrierConfig),
+          );
+
+          let dynamicAliases: ReadonlyArray<string> = ["postgres"];
+          const ensuredGens: Array<number> = [];
+          const customGateway: PairedNodeGatewayControllerService = {
+            gatewayHostId: "gw-test-host",
+            relayHost: "127.0.0.1",
+            ensureGateway: (input) =>
+              Effect.sync(() => {
+                ensuredGens.push(input.keyGeneration);
+                return {
+                  gateway: input.gateway ?? { host: "127.0.0.1", port: gatewayUdp.port },
+                  reachSubnet: input.reachSubnet ?? "172.16.60.32/27",
+                  aliases: input.aliases ?? dynamicAliases,
+                };
+              }),
+            removeGateway: () => Effect.void,
+          };
+
+          const managerLayer = PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                backing,
+                pairingLayer,
+                clientLayer,
+                carrierLayer,
+                Layer.succeed(PairedNodeGatewayController, customGateway),
+                cipherLayer,
+              ),
+            ),
+          );
+          const envLayer = Layer.mergeAll(
+            backing,
+            pairingLayer,
+            hubLayer,
+            carrierLayer,
+            managerLayer,
+          );
+
+          yield* Effect.gen(function* () {
+            const hub = yield* NodeWssHub;
+            const pairing = yield* NodePairingService;
+            const tunnelsRepo = yield* ComputeNodeTunnelsRepo;
+            const manager = yield* PairedNodeResourceTunnelManager;
+
+            const mint = yield* pairing.createPairing({
+              ownerUserId: "usr_alice",
+              name: "alice-pc",
+            });
+            const node = yield* pairing.exchangePairing({ code: mint.code });
+
+            let spoofWrongRunIdAck = false;
+            const configuredPushes: Array<{
+              readonly keyGeneration: number;
+              readonly aliases: ReadonlyArray<string>;
+            }> = [];
+
+            const attachSocket = () => {
+              const sock = new FakeNodeSocket();
+              sock.onFrame = (frame) => {
+                if (frame.kind !== "rpc-request") return;
+                const decoded = decodeTestRpcRequest(decodeJsonPayload(frame.payload));
+                if (Option.isNone(decoded)) return;
+                const params = decoded.value.params ?? {};
+                if (decoded.value.method === "resource-tunnel.configure") {
+                  const aliases = Array.isArray(params["aliases"])
+                    ? params["aliases"].filter((x): x is string => typeof x === "string")
+                    : [];
+                  const keyGeneration =
+                    typeof params["keyGeneration"] === "number" ? params["keyGeneration"] : 1;
+                  configuredPushes.push({ keyGeneration, aliases });
+                  sock.emitFrame(
+                    encodeNodeFrame({
+                      kind: "rpc-response",
+                      streamId: frame.streamId,
+                      payload: encodeJsonPayload({
+                        ok: true,
+                        result: {
+                          accepted: true,
+                          runId: spoofWrongRunIdAck ? "SPOOFED_RUN_ID" : params["runId"],
+                          streamId: params["streamId"],
+                          keyGeneration,
+                        },
+                      }),
+                    }),
+                  );
+                } else if (decoded.value.method === "resource-tunnel.teardown") {
+                  sock.emitFrame(
+                    encodeNodeFrame({
+                      kind: "rpc-response",
+                      streamId: frame.streamId,
+                      payload: encodeJsonPayload({
+                        ok: true,
+                        result: {
+                          tornDown: true,
+                          runId: spoofWrongRunIdAck ? "SPOOFED_RUN_ID" : params["runId"],
+                          streamId: params["streamId"],
+                        },
+                      }),
+                    }),
+                  );
+                }
+              };
+              return sock;
+            };
+
+            const sock1 = attachSocket();
+            yield* Effect.forkScoped(
+              hub.attachConnection({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                organizationId: null,
+                socket: sock1,
+              }),
+            );
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+
+            // 1. Hub RPC ack identity mismatch is rejected with `invalid-ack` inside NodeWssHub!
+            const gwKey = generateWireGuardKeyPair();
+            const peerKey = generateWireGuardKeyPair();
+            spoofWrongRunIdAck = true;
+            const spoofedConfigure = yield* Effect.result(
+              hub.callRpc({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                request: {
+                  method: "resource-tunnel.configure",
+                  params: {
+                    format: "sealant-node-resource-tunnel-v1",
+                    runId: "run_expected_id",
+                    nodeId: node.node.id,
+                    streamId: 7,
+                    keyGeneration: 1,
+                    tunnelCidr: "100.127.255.252/30",
+                    gatewayIp: "100.127.255.253",
+                    clientIp: "100.127.255.254",
+                    dnsIp: "100.127.255.253",
+                    mtu: 1380,
+                    keepaliveSeconds: 25,
+                    gatewayPublicKey: gwKey.publicKey,
+                    clientPublicKey: peerKey.publicKey,
+                    clientPrivateKey: Redacted.value(peerKey.privateKey),
+                    reachSubnet: "172.16.60.32/27",
+                    allowedIps: ["172.16.60.32/27", "100.127.255.253/32"],
+                    aliases: ["postgres"],
+                  },
+                },
+              }),
+            );
+            expect(Result.isFailure(spoofedConfigure)).toBe(true);
+            if (Result.isFailure(spoofedConfigure)) {
+              expect(spoofedConfigure.failure).toBeInstanceOf(NodeRpcError);
+              if (spoofedConfigure.failure instanceof NodeRpcError) {
+                expect(spoofedConfigure.failure.code).toBe("invalid-ack");
+              }
+            }
+            const spoofedTeardown = yield* Effect.result(
+              hub.callRpc({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                request: {
+                  method: "resource-tunnel.teardown",
+                  params: {
+                    runId: "run_expected_id",
+                    nodeId: node.node.id,
+                    streamId: 7,
+                    keyGeneration: 1,
+                  },
+                },
+              }),
+            );
+            expect(Result.isFailure(spoofedTeardown)).toBe(true);
+            if (Result.isFailure(spoofedTeardown)) {
+              expect(spoofedTeardown.failure).toBeInstanceOf(NodeRpcError);
+              if (spoofedTeardown.failure instanceof NodeRpcError) {
+                expect(spoofedTeardown.failure.code).toBe("invalid-ack");
+              }
+            }
+            spoofWrongRunIdAck = false;
+
+            // 2. Prepare active tunnel -> simulate transient storage error on `getNodeById` ->
+            //    `reconcile()` MUST NOT revoke or destroy the healthy active tunnel!
+            yield* manager.prepare({
+              runId: "run_resilient",
+              workspaceId: "ws_resilient",
+              nodeId: node.node.id,
+              ownerUserId: "usr_alice",
+              reachSubnet: "172.16.60.32/27",
+              gateway: { host: "127.0.0.1", port: gatewayUdp.port },
+            });
+            failNodeLookups = true;
+            yield* manager.reconcile();
+            expect((yield* tunnelsRepo.getByRunId("run_resilient"))?.state).toBe("active");
+            failNodeLookups = false;
+
+            // 3. Offline link update: PC disconnects, aliases change to ["postgres", "redis"],
+            //    `refreshWorkspaceLinks` updates gateway & `aliasesJson` while `peerAckedAliasesJson`
+            //    stays ["postgres"]; on reconnect + reconcile, PC receives the missed update!
+            sock1.close(1001, "offline");
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => !ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+            dynamicAliases = ["postgres", "redis"];
+            yield* manager.refreshWorkspaceLinks("ws_resilient");
+            const afterOfflineLink = yield* tunnelsRepo.getByRunId("run_resilient");
+            expect(afterOfflineLink?.aliasesJson).toEqual(["postgres", "redis"]);
+            expect(afterOfflineLink?.peerAckedAliasesJson).toEqual(["postgres"]);
+
+            const sock2 = attachSocket();
+            yield* Effect.forkScoped(
+              hub.attachConnection({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                organizationId: null,
+                socket: sock2,
+              }),
+            );
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+            yield* manager.reconcile();
+            const afterReconnectLink = yield* tunnelsRepo.getByRunId("run_resilient");
+            expect(afterReconnectLink?.peerAckedAliasesJson).toEqual(["postgres", "redis"]);
+            expect(configuredPushes[configuredPushes.length - 1]).toEqual({
+              keyGeneration: 1,
+              aliases: ["postgres", "redis"],
+            });
+
+            // 4. Interrupted key rotation while PC is offline: server gateway rotates to gen 2,
+            //    PC configure fails offline; offline `refreshWorkspaceLinks` MUST NOT downgrade
+            //    gateway back to gen 1; on reconnect + reconcile, pending gen 2 resumes & commits!
+            sock2.close(1001, "offline-for-rotate");
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => !ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+            const offlineRotate = yield* Effect.result(
+              manager.rotateKeys({
+                runId: "run_resilient",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+              }),
+            );
+            expect(Result.isFailure(offlineRotate)).toBe(true);
+            expect((yield* tunnelsRepo.getByRunId("run_resilient"))?.pendingKeyGeneration).toBe(2);
+
+            const gensBeforeOfflineRefresh = ensuredGens.length;
+            yield* manager.refreshWorkspaceLinks("ws_resilient");
+            // Did NOT downgrade gateway back to gen 1 while pending gen 2 awaits PC reconnect!
+            expect(ensuredGens.slice(gensBeforeOfflineRefresh)).not.toContain(1);
+
+            const sock3 = attachSocket();
+            yield* Effect.forkScoped(
+              hub.attachConnection({
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                organizationId: null,
+                socket: sock3,
+              }),
+            );
+            yield* hub
+              .isConnected(node.node.id)
+              .pipe(
+                Effect.repeat({ until: (ok) => ok, schedule: Schedule.spaced("10 millis") }),
+                Effect.timeout("5 seconds"),
+              );
+            yield* manager.reconcile();
+            const afterResumedRotate = yield* tunnelsRepo.getByRunId("run_resilient");
+            expect(afterResumedRotate?.keyGeneration).toBe(2);
+            expect(afterResumedRotate?.pendingKeyGeneration).toBeNull();
+            expect(configuredPushes[configuredPushes.length - 1]?.keyGeneration).toBe(2);
           }).pipe(Effect.provide(envLayer));
         }),
       ),

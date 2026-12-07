@@ -27,7 +27,9 @@ export type PairedNodeOwnerResolver = (input: {
 }) => Effect.Effect<string | undefined>;
 
 /** Authoritative persisted runId lookup for a paired-node compound `resourceId`. */
-export type PairedNodeRunIdResolver = (resourceId: string) => Effect.Effect<string | undefined>;
+export type PairedNodeRunIdResolver = (
+  resourceId: string,
+) => Effect.Effect<string | undefined, Error>;
 
 /**
  * Production lifecycle hooks integrating `PairedNodeResourceTunnelManager` into
@@ -60,13 +62,14 @@ export interface PairedNodeResourceTunnelLifecycle {
     { readonly message: string }
   >;
   /**
-   * Tears down any active paired-node resource tunnel for `runId` (idempotent when none exists).
+   * Tears down any active paired-node resource tunnel for `runId` (idempotent when none exists),
+   * failing if durable `teardown_pending` intent cannot be recorded.
    */
   readonly teardownForStop: (input: {
     readonly runId: string;
     readonly nodeId: string;
     readonly ownerUserId: string;
-  }) => Effect.Effect<void>;
+  }) => Effect.Effect<void, { readonly message: string }>;
 }
 
 /** Encodes `(nodeId, localResourceId)` as a restart-safe compound `RuntimeAdapter` resourceId. */

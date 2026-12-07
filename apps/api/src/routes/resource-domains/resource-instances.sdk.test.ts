@@ -206,7 +206,7 @@ describe.skipIf(DATABASE_URL === undefined)("a scope's instances through the SDK
       get: () =>
         Effect.fail(new PairedNodeResourceTunnelError({ code: "not-found", message: "unused" })),
       listForNode: () => Effect.succeed([]),
-      close: () => Effect.succeed(false),
+      close: () => Effect.succeed({ closed: false, pending: false }),
       revokeNode: () => Effect.succeed(0),
       refreshWorkspaceLinks: () => Effect.succeed(0),
       reconcile: () => Effect.void,

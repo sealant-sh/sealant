@@ -42,6 +42,7 @@ const decodeRotateResponse = Schema.decodeUnknownOption(remoteRotateResponseSche
 
 const remoteCloseResponseSchema = Schema.Struct({
   closed: Schema.Boolean,
+  pending: Schema.Boolean,
 });
 const decodeCloseResponse = Schema.decodeUnknownOption(remoteCloseResponseSchema);
 
@@ -298,7 +299,10 @@ export const makeRemoteApiTunnelManager = (
               message: "Worker returned a malformed resource tunnel close response.",
             });
           }
-          return decoded.value.closed;
+          return {
+            closed: decoded.value.closed,
+            pending: decoded.value.pending,
+          };
         }),
 
       revokeNode: (nodeId) =>

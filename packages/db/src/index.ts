@@ -772,6 +772,8 @@ export {
   ComputeNodeTunnelsRepo,
   computeNodeTunnelRepoErrorSchema,
   computeNodeTunnelRepoOperationSchema,
+  PAIRED_NODE_GATEWAY_PORTS,
+  PAIRED_NODE_PREPARE_LEASE_MS,
   type ComputeNodeTunnelRepoError,
   type ComputeNodeTunnelRepoOperation,
   type ComputeNodeTunnelsRepoService,

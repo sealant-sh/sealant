@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import type { CredentialCipherService } from "@sealant/credentials";
 import type { ComputeNodeTunnel } from "@sealant/db";
-import { Effect, Exit } from "effect";
+import { Effect, Exit, Result } from "effect";
 
 import { NodeOwnershipError } from "../../../nodes/index.js";
 import { sealTunnelKeyPairs } from "../crypto.js";
@@ -28,16 +28,11 @@ import {
 
 export interface TunnelOperationDeps extends PairedNodeTunnelReconcilerDeps {
   readonly cipher: CredentialCipherService;
-  readonly inFlightPreparesMutable: Set<string>;
   readonly assertOwner: (
     nodeId: string,
     ownerUserId: string,
   ) => Effect.Effect<void, PairedNodeResourceTunnelError>;
   readonly toStatus: (row: ComputeNodeTunnel) => Effect.Effect<PairedNodeResourceTunnelStatus>;
-  readonly withRunLock: <A, E, R>(
-    key: string,
-    effect: Effect.Effect<A, E, R>,
-  ) => Effect.Effect<A, E, R>;
   readonly trackRevocation: <A, E, R>(
     nodeId: string,
     run: (wasRevoked: () => boolean) => Effect.Effect<A, E, R>,
@@ -56,12 +51,119 @@ const mapPolicyError = (error: { readonly message: string }) =>
     message: error.message,
   });
 
+const aliasesEqual = (
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined,
+): boolean => {
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  if (a.length !== b.length) return false;
+  return a.every((alias, idx) => b[idx] === alias);
+};
+
+/**
+ * Resumes a staged pending key rotation for `current` (caller must hold `withRunLock(current.runId)`).
+ * Ensures the server gateway with `replaceOnRekey: true` (healing any interruption between old
+ * container removal and new startup), pushes `resource-tunnel.configure` with the pending generation
+ * and latest aliases to the connected PC, and commits ONLY on verified ack.
+ */
+const resumePendingRotationLocked = (
+  deps: TunnelOperationDeps,
+  current: ComputeNodeTunnel,
+): Effect.Effect<ComputeNodeTunnel | undefined> =>
+  Effect.gen(function* () {
+    if (current.state !== "active" || current.pendingKeyGeneration === null) {
+      return undefined;
+    }
+    if (!(yield* deps.wssClient.isConnected(current.nodeId))) {
+      return undefined;
+    }
+    const pendingKeys = yield* unsealTunnelRowKeys({
+      cipher: deps.cipher,
+      row: current,
+      pending: true,
+    }).pipe(Effect.catch(() => Effect.succeed(undefined)));
+    if (pendingKeys === undefined) return undefined;
+
+    const ensuredResult = yield* Effect.result(
+      deps.gatewayController.ensureGateway({
+        runId: current.runId,
+        nodeId: current.nodeId,
+        ownerUserId: current.ownerUserId,
+        workspaceId: current.workspaceId,
+        reservationId: current.reservationId,
+        keyGeneration: pendingKeys.keyGeneration,
+        gatewayPrivateKey: pendingKeys.gateway.privateKey,
+        gatewayPublicKey: pendingKeys.gateway.publicKey,
+        clientPublicKey: pendingKeys.peer.publicKey,
+        reachSubnet: current.reachSubnet,
+        gateway: { host: current.gatewayHost, port: current.gatewayPort },
+        replaceOnRekey: true,
+      }),
+    );
+    if (Result.isFailure(ensuredResult)) return undefined;
+    const ensured = ensuredResult.success;
+
+    const peerConfigResult = yield* Effect.result(
+      buildPairedNodeLocalGatewayConfig({
+        runId: current.runId,
+        nodeId: current.nodeId,
+        streamId: current.streamId,
+        keyGeneration: pendingKeys.keyGeneration,
+        gatewayPublicKey: pendingKeys.gateway.publicKey,
+        clientPublicKey: pendingKeys.peer.publicKey,
+        clientPrivateKey: pendingKeys.peer.privateKey,
+        reachSubnet: ensured.reachSubnet,
+        aliases: ensured.aliases,
+      }),
+    );
+    if (Result.isFailure(peerConfigResult)) return undefined;
+
+    const pushResult = yield* Effect.result(
+      pushConfigureTunnelRpc({
+        wssClient: deps.wssClient,
+        ownerUserId: current.ownerUserId,
+        peerConfig: peerConfigResult.success,
+      }),
+    );
+    if (Result.isFailure(pushResult)) return undefined;
+
+    const now = yield* deps.currentDate;
+    const committed = yield* deps.tunnelsRepo
+      .commitPendingRotation({
+        runId: current.runId,
+        expectedPendingKeyGeneration: pendingKeys.keyGeneration,
+        peerAckedAliases: ensured.aliases,
+        now,
+      })
+      .pipe(Effect.catch(() => Effect.succeed(null)));
+    if (committed === null) return undefined;
+
+    const aliasesChanged = !aliasesEqual(committed.aliasesJson, ensured.aliases);
+    const endpointChanged =
+      ensured.gateway.host !== committed.gatewayHost ||
+      ensured.gateway.port !== committed.gatewayPort;
+    if (aliasesChanged || endpointChanged) {
+      const updated = yield* deps.tunnelsRepo
+        .updateActiveConfig({
+          runId: committed.runId,
+          aliases: ensured.aliases,
+          gatewayHost: ensured.gateway.host,
+          gatewayPort: ensured.gateway.port,
+          now,
+        })
+        .pipe(Effect.catch(() => Effect.succeed(null)));
+      return updated ?? committed;
+    }
+    return committed;
+  });
+
 /**
  * Prepares (or idempotently updates) a paired-node resource tunnel:
- * - Persists the durable `preparing` row with immutable `(runId, nodeId, workspaceId, streamId)`
- *   BEFORE any Docker or paired-PC mutation so crashes/cancellations can never orphan gateways.
+ * - Allocates a collision-free host UDP port in Postgres and persists the durable `preparing` row
+ *   with an expiring lease and immutable `(runId, nodeId, workspaceId, streamId)` BEFORE any
+ *   Docker or paired-PC mutation so crashes/cancellations can never orphan gateways or collide ports.
  * - Any failure/interruption after host mutation transitions the row to `teardown_pending` and
- *   settles BOTH Docker gateway removal and PC teardown durably.
+ *   settles BOTH Docker gateway removal and PC teardown durably under the per-run lock.
  */
 export const prepareTunnelOperation = (
   deps: TunnelOperationDeps,
@@ -109,32 +211,39 @@ export const prepareTunnelOperation = (
               message: `Resource tunnel for run '${input.runId}' is already bound to a different node, owner, or subnet.`,
             });
           }
-          const opened = yield* unsealTunnelRowKeys({ cipher: deps.cipher, row: existing });
+          // If an earlier key rotation was interrupted, resume it FIRST so re-prepare never
+          // downgrades the server gateway back to an older generation.
+          const currentRow =
+            existing.pendingKeyGeneration !== null
+              ? ((yield* resumePendingRotationLocked(deps, existing)) ?? existing)
+              : existing;
+          const opened = yield* unsealTunnelRowKeys({ cipher: deps.cipher, row: currentRow });
           const ensured = yield* deps.gatewayController.ensureGateway({
-            runId: existing.runId,
-            nodeId: existing.nodeId,
-            ownerUserId: existing.ownerUserId,
-            workspaceId: existing.workspaceId,
-            reservationId: existing.reservationId,
-            keyGeneration: existing.keyGeneration,
+            runId: currentRow.runId,
+            nodeId: currentRow.nodeId,
+            ownerUserId: currentRow.ownerUserId,
+            workspaceId: currentRow.workspaceId,
+            reservationId: currentRow.reservationId,
+            keyGeneration: currentRow.keyGeneration,
             gatewayPrivateKey: opened.gateway.privateKey,
-            gatewayPublicKey: existing.gatewayPublicKey,
-            clientPublicKey: existing.clientPublicKey,
-            reachSubnet: existing.reachSubnet,
-            aliases: validatedInputAliases ?? existing.aliasesJson,
+            gatewayPublicKey: currentRow.gatewayPublicKey,
+            clientPublicKey: currentRow.clientPublicKey,
+            reachSubnet: currentRow.reachSubnet,
+            // Omit stale stored aliases so `docker-gateway` always derives & validates fresh links.
+            ...(validatedInputAliases === undefined ? {} : { aliases: validatedInputAliases }),
             gateway: validatedInputGateway ?? {
-              host: existing.gatewayHost,
-              port: existing.gatewayPort,
+              host: currentRow.gatewayHost,
+              port: currentRow.gatewayPort,
             },
             replaceOnRekey: false,
           });
           const peerConfig = yield* buildPairedNodeLocalGatewayConfig({
-            runId: existing.runId,
-            nodeId: existing.nodeId,
-            streamId: existing.streamId,
-            keyGeneration: existing.keyGeneration,
-            gatewayPublicKey: existing.gatewayPublicKey,
-            clientPublicKey: existing.clientPublicKey,
+            runId: currentRow.runId,
+            nodeId: currentRow.nodeId,
+            streamId: currentRow.streamId,
+            keyGeneration: currentRow.keyGeneration,
+            gatewayPublicKey: currentRow.gatewayPublicKey,
+            clientPublicKey: currentRow.clientPublicKey,
             clientPrivateKey: opened.peer.privateKey,
             reachSubnet: ensured.reachSubnet,
             aliases: ensured.aliases,
@@ -148,25 +257,33 @@ export const prepareTunnelOperation = (
             });
           }
           if (wasRevoked()) {
-            yield* deps.revokeNode(input.nodeId);
             return yield* new PairedNodeResourceTunnelError({
               code: "unauthorized",
               message: "Compute node was revoked while preparing its resource tunnel.",
             });
           }
+          const now = yield* deps.currentDate;
           const updated =
             (yield* deps.tunnelsRepo
               .updateActiveConfig({
-                runId: existing.runId,
+                runId: currentRow.runId,
                 aliases: ensured.aliases,
                 gatewayHost: ensured.gateway.host,
                 gatewayPort: ensured.gateway.port,
-                now: yield* deps.currentDate,
+                now,
               })
-              .pipe(Effect.mapError(mapStorageError))) ?? existing;
-          yield* deps.ensureCarrierForRow(updated);
+              .pipe(Effect.mapError(mapStorageError))) ?? currentRow;
+          const acked =
+            (yield* deps.tunnelsRepo
+              .markPeerAliasesAcked({
+                runId: updated.runId,
+                aliases: ensured.aliases,
+                now,
+              })
+              .pipe(Effect.mapError(mapStorageError))) ?? updated;
+          yield* deps.ensureCarrierForRow(acked);
           return {
-            status: yield* deps.toStatus(updated),
+            status: yield* deps.toStatus(acked),
             gatewayPrivateKey: opened.gateway.privateKey,
             peerConfig,
           } satisfies PreparedPairedNodeResourceTunnel;
@@ -206,8 +323,12 @@ export const prepareTunnelOperation = (
           reachSubnet: provisionalSubnet,
         });
 
-        // Persist the `preparing` row with immutable gateway identity BEFORE any host/PC mutation
-        // so crashes or cancellations can always find and clean up both sides durably.
+        const gatewayHostId = deps.gatewayController.gatewayHostId ?? "default";
+        const gatewayHost =
+          validatedInputGateway?.host ?? deps.gatewayController.relayHost ?? "127.0.0.1";
+
+        // Allocate a collision-free UDP listen port and persist the `preparing` row with an
+        // expiring lease BEFORE any Docker or paired-PC mutation.
         let preparingRow = yield* deps.tunnelsRepo
           .createPreparing({
             runId: input.runId,
@@ -219,8 +340,11 @@ export const prepareTunnelOperation = (
             keyGeneration: 1,
             reachSubnet: provisionalSubnet,
             aliases: validatedInputAliases ?? [],
-            gatewayHost: validatedInputGateway?.host ?? "127.0.0.1",
-            gatewayPort: validatedInputGateway?.port ?? 61_512,
+            gatewayHostId,
+            gatewayHost,
+            ...(validatedInputGateway?.port === undefined
+              ? {}
+              : { gatewayPort: validatedInputGateway.port }),
             gatewayPublicKey: initialKeys.gateway.publicKey,
             clientPublicKey: initialKeys.peer.publicKey,
             sealedKeys: initialKeys.sealedKeys,
@@ -231,7 +355,6 @@ export const prepareTunnelOperation = (
         let committed = false;
         let hostMutated = false;
         let peerContacted = false;
-        deps.inFlightPreparesMutable.add(input.runId);
 
         const rollbackPrepare = Effect.gen(function* () {
           yield* deps.carrier.release(input.runId).pipe(Effect.ignore);
@@ -239,9 +362,8 @@ export const prepareTunnelOperation = (
             yield* deps.tunnelsRepo.abortPrepare(input.runId).pipe(Effect.ignore);
             return;
           }
-          // Transition the preparing row to `teardown_pending` and settle BOTH sides; if either
-          // Docker removal or PC teardown is temporarily unavailable, the durable row stays
-          // `teardown_pending` until resync/reconnect finishes cleanup.
+          // Transition the preparing row to `teardown_pending` and settle BOTH sides while STILL
+          // holding `withRunLock(input.runId)` so gateway removal never races with revocation.
           const pendingRow = yield* deps.tunnelsRepo
             .markTeardownPending({
               runId: input.runId,
@@ -271,7 +393,7 @@ export const prepareTunnelOperation = (
             clientPublicKey: initialKeys.peer.publicKey,
             ...(validatedInputSubnet === undefined ? {} : { reachSubnet: validatedInputSubnet }),
             ...(validatedInputAliases === undefined ? {} : { aliases: validatedInputAliases }),
-            ...(validatedInputGateway === undefined ? {} : { gateway: validatedInputGateway }),
+            gateway: { host: preparingRow.gatewayHost, port: preparingRow.gatewayPort },
             replaceOnRekey: false,
           });
 
@@ -356,6 +478,7 @@ export const prepareTunnelOperation = (
               runId: preparingRow.runId,
               reachSubnet: ensured.reachSubnet,
               aliases: ensured.aliases,
+              peerAckedAliases: ensured.aliases,
               gatewayHost: ensured.gateway.host,
               gatewayPort: ensured.gateway.port,
               now: yield* deps.currentDate,
@@ -376,11 +499,7 @@ export const prepareTunnelOperation = (
           } satisfies PreparedPairedNodeResourceTunnel;
         }).pipe(
           Effect.onExit((exit) =>
-            Effect.sync(() => {
-              deps.inFlightPreparesMutable.delete(input.runId);
-            }).pipe(
-              Effect.andThen(!committed || Exit.isFailure(exit) ? rollbackPrepare : Effect.void),
-            ),
+            !committed || Exit.isFailure(exit) ? rollbackPrepare : Effect.void,
           ),
         );
       }),
@@ -389,7 +508,8 @@ export const prepareTunnelOperation = (
 
 /**
  * Rotates WireGuard keys atomically across BOTH the server-side Docker gateway (`replaceOnRekey:
- * true`) and the paired PC, retaining pending keys in Postgres so a lost ack retries idempotently.
+ * true`) and the paired PC, retaining pending keys in Postgres so a lost ack or offline PC
+ * resumes and converges automatically on retry or reconnect.
  */
 export const rotateTunnelKeysOperation = (
   deps: TunnelOperationDeps,
@@ -417,13 +537,14 @@ export const rotateTunnelKeysOperation = (
         if (existing.nodeId !== input.nodeId || existing.ownerUserId !== input.ownerUserId) {
           return yield* new PairedNodeResourceTunnelError({
             code: "unauthorized",
-            message: "Resource tunnel does not belong to the acting owner.",
+            message: "Compute node is not owned by the acting owner or is revoked.",
           });
         }
 
+        const now = yield* deps.currentDate;
         let stagedRow = existing;
         if (stagedRow.pendingKeyGeneration === null) {
-          const nextGeneration = existing.keyGeneration + 1;
+          const nextGen = existing.keyGeneration + 1;
           const generated = yield* generateAndSealTunnelKeys({
             cipher: deps.cipher,
             runId: existing.runId,
@@ -431,29 +552,29 @@ export const rotateTunnelKeysOperation = (
             ownerUserId: existing.ownerUserId,
             reservationId: existing.reservationId,
             streamId: existing.streamId,
-            keyGeneration: nextGeneration,
+            keyGeneration: nextGen,
             reachSubnet: existing.reachSubnet,
           });
-          const persisted = yield* deps.tunnelsRepo
+          const staged = yield* deps.tunnelsRepo
             .stagePendingRotation({
               runId: existing.runId,
               nodeId: existing.nodeId,
               ownerUserId: existing.ownerUserId,
               expectedKeyGeneration: existing.keyGeneration,
-              pendingKeyGeneration: nextGeneration,
+              pendingKeyGeneration: nextGen,
               pendingGatewayPublicKey: generated.gateway.publicKey,
               pendingClientPublicKey: generated.peer.publicKey,
               pendingSealedKeys: generated.sealedKeys,
-              now: yield* deps.currentDate,
+              now,
             })
             .pipe(Effect.mapError(mapStorageError));
-          if (persisted === null) {
+          if (staged === null) {
             return yield* new PairedNodeResourceTunnelError({
               code: "not-found",
-              message: `No active resource tunnel found for run '${input.runId}'.`,
+              message: `Resource tunnel '${input.runId}' was closed before key rotation began.`,
             });
           }
-          stagedRow = persisted;
+          stagedRow = staged;
         }
 
         const pendingKeys = yield* unsealTunnelRowKeys({
@@ -461,20 +582,9 @@ export const rotateTunnelKeysOperation = (
           row: stagedRow,
           pending: true,
         });
-        const peerConfig = yield* buildPairedNodeLocalGatewayConfig({
-          runId: stagedRow.runId,
-          nodeId: stagedRow.nodeId,
-          streamId: stagedRow.streamId,
-          keyGeneration: pendingKeys.keyGeneration,
-          gatewayPublicKey: pendingKeys.gateway.publicKey,
-          clientPublicKey: pendingKeys.peer.publicKey,
-          clientPrivateKey: pendingKeys.peer.privateKey,
-          reachSubnet: stagedRow.reachSubnet,
-          aliases: stagedRow.aliasesJson,
-        }).pipe(Effect.mapError(mapPolicyError));
 
-        // 1. Replace/rekey and verify the authoritative server-side gateway FIRST.
-        yield* deps.gatewayController.ensureGateway({
+        // 1. Replace and verify the server-side WireGuard gateway with the new generation first.
+        const ensured = yield* deps.gatewayController.ensureGateway({
           runId: stagedRow.runId,
           nodeId: stagedRow.nodeId,
           ownerUserId: stagedRow.ownerUserId,
@@ -485,10 +595,21 @@ export const rotateTunnelKeysOperation = (
           gatewayPublicKey: pendingKeys.gateway.publicKey,
           clientPublicKey: pendingKeys.peer.publicKey,
           reachSubnet: stagedRow.reachSubnet,
-          aliases: stagedRow.aliasesJson,
           gateway: { host: stagedRow.gatewayHost, port: stagedRow.gatewayPort },
           replaceOnRekey: true,
         });
+
+        const peerConfig = yield* buildPairedNodeLocalGatewayConfig({
+          runId: stagedRow.runId,
+          nodeId: stagedRow.nodeId,
+          streamId: stagedRow.streamId,
+          keyGeneration: pendingKeys.keyGeneration,
+          gatewayPublicKey: pendingKeys.gateway.publicKey,
+          clientPublicKey: pendingKeys.peer.publicKey,
+          clientPrivateKey: pendingKeys.peer.privateKey,
+          reachSubnet: ensured.reachSubnet,
+          aliases: ensured.aliases,
+        }).pipe(Effect.mapError(mapPolicyError));
 
         // 2. Push and verify the new generation on the paired PC before committing.
         if (input.pushToNode !== false) {
@@ -500,7 +621,6 @@ export const rotateTunnelKeysOperation = (
         }
 
         if (wasRevoked()) {
-          yield* deps.revokeNode(input.nodeId);
           return yield* new PairedNodeResourceTunnelError({
             code: "unauthorized",
             message: "Compute node was revoked during tunnel key rotation.",
@@ -508,11 +628,13 @@ export const rotateTunnelKeysOperation = (
         }
 
         // 3. Both sides applied and verified -> atomically commit the new generation.
+        const commitTime = yield* deps.currentDate;
         const committed = yield* deps.tunnelsRepo
           .commitPendingRotation({
             runId: stagedRow.runId,
             expectedPendingKeyGeneration: pendingKeys.keyGeneration,
-            now: yield* deps.currentDate,
+            peerAckedAliases: ensured.aliases,
+            now: commitTime,
           })
           .pipe(Effect.mapError(mapStorageError));
         if (committed === null) {
@@ -521,16 +643,100 @@ export const rotateTunnelKeysOperation = (
             message: `Resource tunnel '${input.runId}' was closed before key rotation committed.`,
           });
         }
+        const finalRow =
+          !aliasesEqual(committed.aliasesJson, ensured.aliases) ||
+          ensured.gateway.host !== committed.gatewayHost ||
+          ensured.gateway.port !== committed.gatewayPort
+            ? ((yield* deps.tunnelsRepo
+                .updateActiveConfig({
+                  runId: committed.runId,
+                  aliases: ensured.aliases,
+                  gatewayHost: ensured.gateway.host,
+                  gatewayPort: ensured.gateway.port,
+                  now: commitTime,
+                })
+                .pipe(Effect.mapError(mapStorageError))) ?? committed)
+            : committed;
 
-        yield* deps.ensureCarrierForRow(committed);
-        return yield* deps.toStatus(committed);
+        yield* deps.ensureCarrierForRow(finalRow);
+        return yield* deps.toStatus(finalRow);
       }),
     ),
   );
 
 /**
+ * Reconciles one active tunnel toward a connected PC:
+ * 1. If a pending key rotation is staged (e.g. PC was offline or interrupted during rekey),
+ *    resumes and commits it BEFORE any ordinary refresh.
+ * 2. Otherwise, if `peerAckedAliasesJson` lags behind `aliasesJson` (e.g. a link update arrived
+ *    while the PC was offline or an earlier configure RPC failed), pushes `resource-tunnel.configure`
+ *    and stamps `peerAckedAliasesJson` ONLY on verified ack.
+ */
+export const syncActiveTunnelToPeerOperation = (
+  deps: TunnelOperationDeps,
+  row: ComputeNodeTunnel,
+): Effect.Effect<void> =>
+  deps.withRunLock(
+    row.runId,
+    Effect.gen(function* () {
+      const current = yield* deps.tunnelsRepo
+        .getByRunId(row.runId)
+        .pipe(Effect.catch(() => Effect.succeed(undefined)));
+      if (current === undefined || current.state !== "active") return;
+      if (!(yield* deps.wssClient.isConnected(current.nodeId))) return;
+
+      if (current.pendingKeyGeneration !== null) {
+        yield* resumePendingRotationLocked(deps, current);
+        return;
+      }
+
+      if (aliasesEqual(current.peerAckedAliasesJson, current.aliasesJson)) {
+        return;
+      }
+
+      const opened = yield* unsealTunnelRowKeys({ cipher: deps.cipher, row: current }).pipe(
+        Effect.catch(() => Effect.succeed(undefined)),
+      );
+      if (opened === undefined) return;
+
+      const peerConfigResult = yield* Effect.result(
+        buildPairedNodeLocalGatewayConfig({
+          runId: current.runId,
+          nodeId: current.nodeId,
+          streamId: current.streamId,
+          keyGeneration: current.keyGeneration,
+          gatewayPublicKey: current.gatewayPublicKey,
+          clientPublicKey: current.clientPublicKey,
+          clientPrivateKey: opened.peer.privateKey,
+          reachSubnet: current.reachSubnet,
+          aliases: current.aliasesJson,
+        }),
+      );
+      if (Result.isFailure(peerConfigResult)) return;
+
+      const pushed = yield* Effect.result(
+        pushConfigureTunnelRpc({
+          wssClient: deps.wssClient,
+          ownerUserId: current.ownerUserId,
+          peerConfig: peerConfigResult.success,
+        }),
+      );
+      if (Result.isSuccess(pushed)) {
+        yield* deps.tunnelsRepo
+          .markPeerAliasesAcked({
+            runId: current.runId,
+            aliases: current.aliasesJson,
+            now: yield* deps.currentDate,
+          })
+          .pipe(Effect.ignore);
+      }
+    }),
+  );
+
+/**
  * Re-applies live resource links (`desiredAttachments`) to every active paired-node gateway
- * belonging to `workspaceId` and updates the paired PC's alias list if online.
+ * belonging to `workspaceId`, preserving staged pending rotations and only stamping peer-acked
+ * aliases once the paired PC explicitly acknowledges `resource-tunnel.configure`.
  */
 export const refreshWorkspaceLinksOperation = (
   deps: TunnelOperationDeps,
@@ -548,6 +754,17 @@ export const refreshWorkspaceLinksOperation = (
           Effect.gen(function* () {
             const current = yield* deps.tunnelsRepo.getByRunId(row.runId);
             if (current === undefined || current.state !== "active") return;
+
+            // Never downgrade a gateway with a staged pending rotation back to its old generation!
+            if (current.pendingKeyGeneration !== null) {
+              const resumed = yield* resumePendingRotationLocked(deps, current);
+              if (resumed !== undefined) {
+                yield* deps.ensureCarrierForRow(resumed).pipe(Effect.ignore);
+                refreshed += 1;
+              }
+              return;
+            }
+
             const opened = yield* unsealTunnelRowKeys({ cipher: deps.cipher, row: current });
             const ensured = yield* deps.gatewayController.ensureGateway({
               runId: current.runId,
@@ -563,25 +780,29 @@ export const refreshWorkspaceLinksOperation = (
               gateway: { host: current.gatewayHost, port: current.gatewayPort },
               replaceOnRekey: false,
             });
-            const aliasesChanged =
-              ensured.aliases.length !== current.aliasesJson.length ||
-              ensured.aliases.some((alias, idx) => current.aliasesJson[idx] !== alias);
+            const aliasesChanged = !aliasesEqual(current.aliasesJson, ensured.aliases);
             const endpointChanged =
               ensured.gateway.host !== current.gatewayHost ||
               ensured.gateway.port !== current.gatewayPort;
+            const now = yield* deps.currentDate;
             if (aliasesChanged || endpointChanged) {
               const updated = yield* deps.tunnelsRepo.updateActiveConfig({
                 runId: current.runId,
                 aliases: ensured.aliases,
                 gatewayHost: ensured.gateway.host,
                 gatewayPort: ensured.gateway.port,
-                now: yield* deps.currentDate,
+                now,
               });
               if (updated !== null && endpointChanged) {
                 yield* deps.ensureCarrierForRow(updated);
               }
             }
-            if (aliasesChanged && (yield* deps.wssClient.isConnected(current.nodeId))) {
+
+            // Push to PC whenever `peerAckedAliasesJson` does not match `ensured.aliases`; only
+            // stamp `peerAckedAliasesJson` on a verified configure ack so offline/failed pushes
+            // automatically converge on reconnect or the next sweep.
+            const needsPeerSync = !aliasesEqual(current.peerAckedAliasesJson, ensured.aliases);
+            if (needsPeerSync && (yield* deps.wssClient.isConnected(current.nodeId))) {
               const peerConfig = yield* buildPairedNodeLocalGatewayConfig({
                 runId: current.runId,
                 nodeId: current.nodeId,
@@ -593,11 +814,22 @@ export const refreshWorkspaceLinksOperation = (
                 reachSubnet: ensured.reachSubnet,
                 aliases: ensured.aliases,
               });
-              yield* pushConfigureTunnelRpc({
-                wssClient: deps.wssClient,
-                ownerUserId: current.ownerUserId,
-                peerConfig,
-              }).pipe(Effect.ignore);
+              const pushed = yield* Effect.result(
+                pushConfigureTunnelRpc({
+                  wssClient: deps.wssClient,
+                  ownerUserId: current.ownerUserId,
+                  peerConfig,
+                }),
+              );
+              if (Result.isSuccess(pushed)) {
+                yield* deps.tunnelsRepo
+                  .markPeerAliasesAcked({
+                    runId: current.runId,
+                    aliases: ensured.aliases,
+                    now: yield* deps.currentDate,
+                  })
+                  .pipe(Effect.ignore);
+              }
             }
             refreshed += 1;
           }),

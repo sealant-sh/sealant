@@ -2,11 +2,22 @@ import { Context, type Effect, Schema } from "effect";
 
 import type { ComputeNodeTunnel } from "../../schema.js";
 
+/** Dedicated UDP listen-port range for paired-node server gateways (disjoint from Boat 61000..61511). */
+export const PAIRED_NODE_GATEWAY_PORTS = {
+  first: 61_512,
+  last: 61_999,
+} as const;
+
+/** Default lease duration protecting an in-flight `preparing` row from sweep reclamation. */
+export const PAIRED_NODE_PREPARE_LEASE_MS = 120_000;
+
 export const computeNodeTunnelRepoOperationSchema = Schema.Literals([
   "createPreparing",
   "updatePreparingEndpoint",
   "commitPrepared",
   "updateActiveConfig",
+  "markPeerAliasesAcked",
+  "claimAbandonedPreparing",
   "abortPrepare",
   "getByRunId",
   "listActiveForNode",
@@ -57,11 +68,16 @@ export interface CreatePreparingComputeNodeTunnelInput {
   readonly keyGeneration: number;
   readonly reachSubnet: string;
   readonly aliases: readonly string[];
+  /** Gateway host identifier scoping unique UDP port allocation (defaults to `"default"`). */
+  readonly gatewayHostId?: string;
   readonly gatewayHost: string;
-  readonly gatewayPort: number;
+  /** Explicit UDP port (e.g. test gateway); if omitted, allocated collision-free in `61512..61999`. */
+  readonly gatewayPort?: number;
   readonly gatewayPublicKey: string;
   readonly clientPublicKey: string;
   readonly sealedKeys: string;
+  /** Optional explicit lease expiry; defaults to `now + PAIRED_NODE_PREPARE_LEASE_MS`. */
+  readonly prepareLeaseUntil?: Date;
   readonly now: Date;
 }
 
@@ -94,6 +110,7 @@ export interface ComputeNodeTunnelsRepoService {
     readonly runId: string;
     readonly reachSubnet: string;
     readonly aliases: readonly string[];
+    readonly peerAckedAliases?: readonly string[] | null;
     readonly gatewayHost: string;
     readonly gatewayPort: number;
     readonly now: Date;
@@ -103,6 +120,22 @@ export interface ComputeNodeTunnelsRepoService {
     readonly aliases: readonly string[];
     readonly gatewayHost: string;
     readonly gatewayPort: number;
+    readonly now: Date;
+  }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
+  /** Records that the paired PC explicitly acknowledged the given alias set. */
+  readonly markPeerAliasesAcked: (input: {
+    readonly runId: string;
+    readonly aliases: readonly string[];
+    readonly now: Date;
+  }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
+  /**
+   * Atomically claims an abandoned `preparing` row whose lease has expired, transitioning it to
+   * `teardown_pending` ONLY when it still matches `state = 'preparing'` and `reservationId`.
+   * Never touches a row that committed concurrently or holds an active lease.
+   */
+  readonly claimAbandonedPreparing: (input: {
+    readonly runId: string;
+    readonly expectedReservationId: string;
     readonly now: Date;
   }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
   readonly abortPrepare: (runId: string) => Effect.Effect<boolean, ComputeNodeTunnelRepoError>;
@@ -142,6 +175,7 @@ export interface ComputeNodeTunnelsRepoService {
   readonly commitPendingRotation: (input: {
     readonly runId: string;
     readonly expectedPendingKeyGeneration: number;
+    readonly peerAckedAliases?: readonly string[];
     readonly now: Date;
   }) => Effect.Effect<ComputeNodeTunnel | null, ComputeNodeTunnelRepoError>;
   readonly markTeardownPending: (input: {
