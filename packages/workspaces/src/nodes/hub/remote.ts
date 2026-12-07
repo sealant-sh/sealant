@@ -283,6 +283,7 @@ export const make = (
           let overflowBytes = 0;
           let drainingOverflow = false;
           let inboundFailed = false;
+          let peerClosed = false;
 
           const failInboundBackpressure = (code: number, reason: string) => {
             if (inboundFailed) return;
@@ -304,8 +305,12 @@ export const make = (
               }
             } finally {
               drainingOverflow = false;
-              if (!isInboundFailed() && overflow.length === 0 && ws.readyState === WebSocket.OPEN) {
-                ws.resume();
+              if (!isInboundFailed() && overflow.length === 0) {
+                if (peerClosed) {
+                  Queue.endUnsafe(incoming);
+                } else if (ws.readyState === WebSocket.OPEN) {
+                  ws.resume();
+                }
               }
             }
           }).pipe(
@@ -448,7 +453,10 @@ export const make = (
                 ),
               );
             }
-            Queue.endUnsafe(incoming);
+            peerClosed = true;
+            if (!drainingOverflow && overflow.length === 0) {
+              Queue.endUnsafe(incoming);
+            }
           });
 
           const resolvedStreamId = yield* Deferred.await(ackDeferred).pipe(

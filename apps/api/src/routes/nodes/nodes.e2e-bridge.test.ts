@@ -41,7 +41,18 @@ import {
   selectRuntimeAdapter,
   type RuntimeAdapterExitEvent,
 } from "@sealant/workspaces";
-import { Duration, Effect, Layer, Queue, Redacted, Result, Schema } from "effect";
+import {
+  Cause,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Layer,
+  Queue,
+  Redacted,
+  Result,
+  Schema,
+} from "effect";
 import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { WebSocket, WebSocketServer } from "ws";
 
@@ -589,11 +600,15 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
   );
 
   it.live(
-    "NodeWssClientRemote preserves all 200 frames in exact order past the 128-frame queue cap under slow reader",
+    "drains all 200 frames in exact order before EOF on immediate clean close (both directions)",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
           const totalFrames = 200;
+          const expectedSequence = Array.from({ length: totalFrames }, (_, i) => i);
+
+          // Direction 1 (API -> Worker NodeWssClientRemote): peer sends 200 numbered frames and
+          // closes cleanly immediately; slow reader drains all 200 before observing EOF.
           const wss = yield* Effect.acquireRelease(
             Effect.promise(
               () =>
@@ -608,10 +623,10 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           wss.on("connection", (socket) => {
             socket.once("message", () => {
               socket.send(JSON.stringify({ ok: true, streamId: 1 }));
-              // Push 200 sequential binary frames immediately before the worker reads any.
               for (let i = 0; i < totalFrames; i += 1) {
                 socket.send(new Uint8Array([(i >> 8) & 0xff, i & 0xff]), { binary: true });
               }
+              socket.close(1000, "eof");
             });
           });
           const address = wss.address();
@@ -630,17 +645,128 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
             open: { resourceId: "ctr_bp", runId: "run_bp" },
           });
 
-          // Simulate a slow reader: wait before draining so all 200 frames hit backpressure.
-          yield* Effect.sleep(Duration.millis(50));
+          // Slow reader waits until all 200 frames + clean close have arrived on the socket.
+          yield* Effect.sleep(Duration.millis(80));
 
-          const received: Array<number> = [];
+          const receivedFromApi: Array<number> = [];
           for (let i = 0; i < totalFrames; i += 1) {
             const chunk = yield* Queue.take(stream.incoming).pipe(
               Effect.timeout(Duration.seconds(5)),
             );
-            received.push(((chunk[0] ?? 0) << 8) | (chunk[1] ?? 0));
+            receivedFromApi.push(((chunk[0] ?? 0) << 8) | (chunk[1] ?? 0));
           }
-          expect(received).toEqual(Array.from({ length: totalFrames }, (_, i) => i));
+          expect(receivedFromApi).toEqual(expectedSequence);
+          const eofExit = yield* Queue.take(stream.incoming).pipe(
+            Effect.timeout(Duration.seconds(5)),
+            Effect.exit,
+          );
+          expect(Exit.isFailure(eofExit)).toBe(true);
+          if (Exit.isFailure(eofExit)) {
+            expect(Cause.isDone(Cause.squash(eofExit.cause))).toBe(true);
+          }
+
+          // Direction 2 (Worker -> API NodeInternalBridgeRoutes -> Connected Node): worker sends
+          // 200 numbered frames and closes cleanly immediately while node writes are slow; API
+          // flushes all 200 frames to the node in order BEFORE sending `control-close`.
+          const httpServer = captureUpgradeHeads(createServer());
+          const sharedRepo = yield* ComputeNodesRepoMemory.makeMemory;
+          const sharedRepoLayer = Layer.succeed(ComputeNodesRepo, sharedRepo);
+          const sharedPairing = yield* NodePairingServiceLayer.make.pipe(
+            Effect.provideService(ComputeNodesRepo, sharedRepo),
+          );
+          const backingLayer = Layer.mergeAll(
+            sharedRepoLayer,
+            ControlPlaneEventBusLayer.layerMemory,
+          );
+          const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
+          const requestServices = Layer.mergeAll(
+            sharedRepoLayer,
+            Layer.succeed(NodePairingService, sharedPairing),
+            hubLayer,
+          );
+          const routesLayer = Layer.merge(NodeConnectRoute, NodeInternalBridgeRoutes).pipe(
+            HttpRouter.provideRequest(requestServices),
+          );
+          const authGate = servicePrincipalMiddleware(
+            makeServicePrincipals(SERVICE_KEY),
+            undefined,
+            undefined,
+            INTERNAL_BRIDGE_TOKEN,
+          );
+          yield* Layer.build(
+            HttpRouter.serve(routesLayer, { middleware: (app) => authGate(app) }).pipe(
+              Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0, host: "127.0.0.1" })),
+            ),
+          );
+          const apiAddr = httpServer.address();
+          if (apiAddr === null || typeof apiAddr === "string") {
+            throw new Error("Expected API TCP address");
+          }
+
+          const minted = yield* sharedPairing.createPairing({
+            ownerUserId: "usr_alice",
+            name: "drain-node",
+          });
+          const exchanged = yield* sharedPairing.exchangePairing({ code: minted.code });
+          const nodeWs = yield* Effect.acquireRelease(
+            Effect.promise(() =>
+              openRealNodeWs(
+                `ws://127.0.0.1:${apiAddr.port}/v1/nodes/connect`,
+                Redacted.value(exchanged.token),
+              ),
+            ),
+            (socket) =>
+              Effect.sync(() => {
+                if (socket.readyState === WebSocket.OPEN) socket.close(1000, "done");
+              }),
+          );
+
+          const nodeReceived: Array<number> = [];
+          const nodeClosed = yield* Deferred.make<void>();
+          nodeWs.on("message", (raw) => {
+            const bytes = Buffer.isBuffer(raw) ? new Uint8Array(raw) : new Uint8Array(0);
+            const decoded = decodeNodeFrame(bytes);
+            if (!decoded.ok) return;
+            if (decoded.frame.kind === "control-data") {
+              nodeReceived.push(
+                ((decoded.frame.payload[0] ?? 0) << 8) | (decoded.frame.payload[1] ?? 0),
+              );
+            } else if (decoded.frame.kind === "control-close") {
+              Deferred.doneUnsafe(nodeClosed, Exit.void);
+            }
+          });
+          yield* Effect.sleep(Duration.millis(40));
+
+          // Connect raw worker bridge WS, open control stream, burst 200 frames, and close cleanly right away.
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                const bridgeWs = new WebSocket(
+                  `ws://127.0.0.1:${apiAddr.port}/internal/nodes/${encodeURIComponent(exchanged.node.id)}/streams`,
+                  { headers: { [INTERNAL_NODE_BRIDGE_HEADER]: INTERNAL_BRIDGE_TOKEN } },
+                );
+                bridgeWs.once("error", reject);
+                bridgeWs.once("open", () => {
+                  bridgeWs.send(
+                    JSON.stringify({
+                      ownerUserId: "usr_alice",
+                      kind: "control",
+                      open: { resourceId: "ctr_drain", runId: "run_drain" },
+                    }),
+                  );
+                });
+                bridgeWs.once("message", () => {
+                  for (let i = 0; i < totalFrames; i += 1) {
+                    bridgeWs.send(new Uint8Array([(i >> 8) & 0xff, i & 0xff]), { binary: true });
+                  }
+                  bridgeWs.close(1000, "eof");
+                  resolve();
+                });
+              }),
+          );
+
+          yield* Deferred.await(nodeClosed).pipe(Effect.timeout(Duration.seconds(5)));
+          expect(nodeReceived).toEqual(expectedSequence);
         }),
       ),
   );

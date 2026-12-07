@@ -32,6 +32,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   FiberSet,
   Layer,
   Option,
@@ -363,21 +364,22 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
         const overflow: Array<Uint8Array> = [];
         let overflowBytes = 0;
         let drainingOverflow = false;
-        let inboundClosed = false;
+        let inboundFailed = false;
+        let workerClosed = false;
 
         const failInbound = (code: number, reason: string) => {
-          if (inboundClosed) return;
-          inboundClosed = true;
+          if (inboundFailed) return;
+          inboundFailed = true;
           overflow.length = 0;
           overflowBytes = 0;
           ws.close(code, reason);
           Queue.endUnsafe(outboundToNode);
         };
 
-        const isInboundClosed = () => inboundClosed;
+        const isInboundFailed = () => inboundFailed;
         const drainOverflow = Effect.gen(function* () {
           try {
-            while (!isInboundClosed() && overflow.length > 0) {
+            while (!isInboundFailed() && overflow.length > 0) {
               const next = overflow.shift();
               if (next === undefined) break;
               overflowBytes = Math.max(0, overflowBytes - next.byteLength);
@@ -385,8 +387,12 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
             }
           } finally {
             drainingOverflow = false;
-            if (!isInboundClosed() && overflow.length === 0 && ws.readyState === 1) {
-              ws.resume();
+            if (!isInboundFailed() && overflow.length === 0) {
+              if (workerClosed) {
+                Queue.endUnsafe(outboundToNode);
+              } else if (ws.readyState === 1) {
+                ws.resume();
+              }
             }
           }
         }).pipe(
@@ -395,16 +401,20 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
         );
 
         ws.once("close", () => {
-          inboundClosed = true;
-          Queue.endUnsafe(outboundToNode);
+          workerClosed = true;
+          if (!drainingOverflow && overflow.length === 0) {
+            Queue.endUnsafe(outboundToNode);
+          }
         });
         ws.once("error", () => {
-          inboundClosed = true;
+          inboundFailed = true;
+          overflow.length = 0;
+          overflowBytes = 0;
           Queue.endUnsafe(outboundToNode);
         });
 
         ws.on("message", (data, isBinary) => {
-          if (inboundClosed) return;
+          if (inboundFailed || workerClosed) return;
           if (!isBinary) {
             failInbound(1002, "unexpected text frame on binary stream");
             return;
@@ -434,8 +444,9 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
         });
         ws.resume();
 
-        // Ordered worker -> node writer fiber.
-        yield* Effect.gen(function* () {
+        // Ordered worker -> node writer fiber; joined on clean close so accepted frames flush
+        // to the node before the stream scope closes and sends `*-close`.
+        const writerFiber = yield* Effect.gen(function* () {
           for (;;) {
             const next = yield* Queue.take(outboundToNode).pipe(Effect.exit);
             if (Exit.isFailure(next)) return;
@@ -474,6 +485,9 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
         );
 
         yield* Deferred.await(closedDeferred);
+        if (!inboundFailed) {
+          yield* Fiber.join(writerFiber).pipe(Effect.timeout(Duration.seconds(10)), Effect.ignore);
+        }
         return HttpServerResponse.empty();
       }),
     ).pipe(Effect.catchTag("SocketNeverOpened", () => Effect.succeed(HttpServerResponse.empty())));
