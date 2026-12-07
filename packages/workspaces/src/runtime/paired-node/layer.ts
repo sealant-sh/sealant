@@ -313,6 +313,7 @@ export const makeWith = (
                   ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
                   nodeId,
                   ownerUserId,
+                  expectResources: input.blueprint.runtime.resources !== "none",
                 })
                 .pipe(Effect.mapError((error) => runtimeAdapterError(new Error(error.message))));
 

@@ -1789,6 +1789,41 @@ describe("paired-node resource tunnel audit regressions", () => {
             );
             expect(Result.isFailure(recoverAttempt)).toBe(true);
             expect(recoverRpcCount).toBe(0);
+
+            // 3. `expectResources: true` prepares a tunnel BEFORE a resource link row exists
+            //    (matching Mend's createWorkspace -> linkResourceWorkspace ordering), while
+            //    `expectResources: false` skips the tunnel even when gateway is available/absent.
+            expect(
+              yield* unavailLifecycle.prepareForLaunch({
+                runId: "run_explicit_none",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                expectResources: false,
+              }),
+            ).toBeUndefined();
+            const expectResourcesWithoutCustody = yield* Effect.result(
+              unavailLifecycle.prepareForLaunch({
+                runId: "run_expect_no_custody",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                expectResources: true,
+              }),
+            );
+            expect(Result.isFailure(expectResourcesWithoutCustody)).toBe(true);
+
+            const prodLifecycle = makePairedNodeResourceTunnelLifecycle({
+              links,
+              manager,
+              tunnelsRepo,
+            });
+            expect(
+              yield* prodLifecycle.prepareForLaunch({
+                runId: "run_none_skipped",
+                nodeId: node.node.id,
+                ownerUserId: "usr_alice",
+                expectResources: false,
+              }),
+            ).toBeUndefined();
           }).pipe(Effect.provide(envLayer));
         }),
       ),
