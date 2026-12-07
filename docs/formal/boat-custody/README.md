@@ -139,7 +139,11 @@ call, guard, order or covered column changed; no model change. Read again at `ff
 only a typed failure as "not settled yet" (`Effect.result` where `Effect.exit` took any cause), so a
 defect or an interruption now ends the pass instead of waiting for the next one; that is a crash at
 that step, which the models already allow. No statement, Boat call, guard, order or covered column
-changed; no model change. `sync` moves to `ffa00af1`.
+changed; no model change. `sync` moves to `ffa00af1`. Read again at `9e921cd0` (SLNT-1583,
+2026-12-07): `process-workspace-build-job.ts` selects `passThroughLaunchMaterialStager` only when
+`prepared.adapterId === "paired-node"`, leaving Boat launches, launch-lease renewal, and every
+covered Boat statement, call, guard, order and column unchanged; no model change. `sync` moves to
+`9e921cd0`.
 
 ## The two promises
 
