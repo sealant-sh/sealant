@@ -63,6 +63,7 @@ export {
   NodeRpcError,
   NodeRpcTimeoutError,
   NodeStreamClosedError,
+  NodeWssClient,
   NodeWssHub,
   type AttachNodeConnectionInput,
   type NodeConnectionSnapshot,
@@ -73,8 +74,32 @@ export {
   type NodeMultiplexedStream,
   type NodeResourceDatagramEnvelope,
   type NodeSocket,
+  type NodeWssClientService,
   type NodeWssHubService,
   type OpenNodeStreamInput,
 } from "./hub/service.js";
 export * as NodeWssHubLayer from "./hub/layer.js";
 export * as NodeWssHubMemory from "./hub/memory.js";
+export * as NodeWssClientRemote from "./hub/remote.js";
+export type { RemoteNodeWssClientOptions } from "./hub/remote.js";
+
+export {
+  DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT,
+  DEFAULT_IMAGE_STREAM_MAX_DURATION,
+  DEFAULT_MAX_CONCURRENT_IMAGE_PULLS,
+  DEFAULT_MAX_NODE_IMAGE_ARCHIVE_BYTES,
+  isStrictSha256Digest,
+  NodeImageBusyError,
+  NodeImageInvalidDigestError,
+  NodeImageNotFoundError,
+  NodeImageSource,
+  NodeImageStreamError,
+  STRICT_SHA256_DIGEST_RE,
+  type NodeImageError,
+  type NodeImageManifest,
+  type NodeImageSourceService,
+} from "./images/service.js";
+export * as NodeImageSourceLayer from "./images/layer.js";
+export * as NodeImageSourceMemory from "./images/memory.js";
+export * as NodeImageSourceRemote from "./images/remote.js";
+export { INTERNAL_NODE_BRIDGE_HEADER, type RemoteNodeImageSourceOptions } from "./images/remote.js";

@@ -80,6 +80,8 @@ const runtimeLabel = (runtime: WorkspaceRuntimeKind): string => {
       return "Boat";
     case "host-vm":
       return "Host VM";
+    case "paired-node":
+      return "Paired node";
   }
 };
 

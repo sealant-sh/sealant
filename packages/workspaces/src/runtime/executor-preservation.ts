@@ -329,27 +329,32 @@ export const runtimeRestartsRetainedExecutors = (adapterId: string | null | unde
   adapterId === "docker" ||
   adapterId === "microvm" ||
   adapterId === "boat" ||
-  adapterId === "host-vm";
+  adapterId === "host-vm" ||
+  adapterId === "paired-node";
 
 /**
  * Whether the runtime hands the recovery boot its capture token itself (`recover({ secretEnv })`:
  * the MicroVM and Boat agents write it on the VM, the host VM adapter stages it in the recovery
- * runner's `recovery-env.json`) rather than reading a secret env file the worker stages on its
- * host again (Docker).
+ * runner's `recovery-env.json`, and paired-node forwards it over the authenticated WSS recover
+ * RPC) rather than reading a secret env file the worker stages on its host again (Docker).
  */
 export const runtimeRecoveryTakesSecretEnv = (adapterId: string | null | undefined): boolean =>
-  adapterId === "microvm" || adapterId === "boat" || adapterId === "host-vm";
+  adapterId === "microvm" ||
+  adapterId === "boat" ||
+  adapterId === "host-vm" ||
+  adapterId === "paired-node";
 
 /**
  * Whether a runtime's "nothing to save" (exit 76) is honoured only once sealant's own records say
- * no worktree ever claimed the executor (`executorClaimEvidence`). On a host VM the exit status is
- * the guest's own frame, and code that ran as root in the guest could forge it to have its disk
- * deleted; so an executor sealant knows was claimed keeps its disk until a verified final capture
- * or its owner's discard. Every other runtime reads 76 from a process the workspace never owned.
+ * no worktree ever claimed the executor (`executorClaimEvidence`). On a host VM or paired compute
+ * node the exit status comes from outside the control plane, and code that ran on the remote
+ * machine could forge it to have its disk deleted; so an executor sealant knows was claimed keeps
+ * its disk until a verified final capture or its owner's discard. Every other runtime reads 76
+ * from a process the workspace never owned.
  */
 export const runtimeChecksClaimBeforeNothingToSave = (
   adapterId: string | null | undefined,
-): boolean => adapterId === "host-vm";
+): boolean => adapterId === "host-vm" || adapterId === "paired-node";
 
 /**
  * Whether sealant's own records AFFIRMATIVELY show an executor was a standby that nobody ever

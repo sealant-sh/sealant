@@ -25,6 +25,7 @@ import {
 } from "@sealant/observability";
 import { urlForDisplay } from "@sealant/validators/url-for-display";
 import { Config, Effect, Layer, Redacted } from "effect";
+import type { HttpServerError } from "effect/http";
 import type { SqlError } from "effect/sql/SqlError";
 
 import * as DataAccess from "./data-access.js";
@@ -32,6 +33,7 @@ import * as SettingsLayer from "./settings/layer.js";
 import { WorkerConfigError, WorkerSettings } from "./settings/service.js";
 import * as Boat from "./workers/boat-assembly.js";
 import type { BoatAssemblyError } from "./workers/boat/shared.js";
+import * as NodeImagesServer from "./workers/node-images/layer.js";
 import * as Telemetry from "./workers/telemetry.js";
 import * as Workspaces from "./workers/workspaces.js";
 import type { WorkspaceAssemblyError } from "./workers/workspaces/shared.js";
@@ -127,6 +129,7 @@ export type WorkerStartupError =
   | SqlError
   | CredentialCipherError
   | JobQueueConsumerStartError
+  | HttpServerError.ServeError
   | WorkerConfigError
   | BoatAssemblyError
   | WorkspaceAssemblyError;
@@ -134,6 +137,7 @@ export type WorkerStartupError =
 export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWorker({
   workers: Layer.mergeAll(
     StartupLog,
+    NodeImagesServer.layer,
     Workspaces.ConsumersLayer,
     Workspaces.SweepsLayer,
     // The event bus LISTENs on the pool itself; the same `PgLayer` const, so one pool.

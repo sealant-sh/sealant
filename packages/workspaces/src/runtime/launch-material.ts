@@ -189,3 +189,13 @@ export const createHostDirectoryLaunchMaterialStager = (root: string): LaunchMat
 /** The stager under the system tmpdir, for a host-run worker and the paths given no stager. */
 export const hostDirectoryLaunchMaterialStager: LaunchMaterialStager =
   createHostDirectoryLaunchMaterialStager(tmpdir());
+
+/**
+ * Pass-through stager for remote runtimes (`paired-node`) that carry `secretEnv` over their own
+ * authenticated control channel rather than bind-mounting a directory from the worker host.
+ */
+export const passThroughLaunchMaterialStager: LaunchMaterialStager = {
+  stage: async (input) => (input.secretEnv === undefined ? {} : { secretEnv: input.secretEnv }),
+  removeSecretEnv: async () => undefined,
+  removeAll: async () => undefined,
+};

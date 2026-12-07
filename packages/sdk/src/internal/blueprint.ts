@@ -82,6 +82,53 @@ export const buildCreateWorkspaceRequest = (
       { code: "invalid_create_options" },
     );
   }
+  const normalizedNodeId = options.nodeId?.trim();
+  if (
+    options.nodeId !== undefined &&
+    (normalizedNodeId === undefined || normalizedNodeId.length === 0)
+  ) {
+    throw new SealantError("workspaces.create `nodeId` must be a non-empty compute node id.", {
+      code: "invalid_create_options",
+    });
+  }
+  const runtimeFromOption =
+    options.runtime === "docker" || options.runtime === "host-vm" ? options.runtime : undefined;
+  if (
+    normalizedNodeId !== undefined &&
+    options.runtime !== undefined &&
+    options.runtime !== "paired-node" &&
+    runtimeFromOption === undefined
+  ) {
+    throw new SealantError(
+      'workspaces.create `nodeId` targets a paired compute node: omit `runtime` or pass "docker", "host-vm", or "paired-node".',
+      { code: "invalid_create_options" },
+    );
+  }
+  if (options.nodeRuntime !== undefined && normalizedNodeId === undefined) {
+    throw new SealantError(
+      "workspaces.create `nodeRuntime` selects a runtime on a paired compute node and requires `nodeId`.",
+      { code: "invalid_create_options" },
+    );
+  }
+  if (
+    normalizedNodeId !== undefined &&
+    options.nodeRuntime !== undefined &&
+    runtimeFromOption !== undefined &&
+    options.nodeRuntime !== runtimeFromOption
+  ) {
+    throw new SealantError(
+      `workspaces.create \`runtime: "${runtimeFromOption}"\` conflicts with \`nodeRuntime: "${options.nodeRuntime}"\`.`,
+      { code: "invalid_create_options" },
+    );
+  }
+  const effectiveNodeRuntime =
+    normalizedNodeId === undefined ? undefined : (options.nodeRuntime ?? runtimeFromOption);
+  if (effectiveNodeRuntime === "docker" && options.networkPolicy?.requireVmIsolation === true) {
+    throw new SealantError(
+      'workspaces.create `networkPolicy.requireVmIsolation` cannot be combined with `runtime: "docker"` on a paired node; use `runtime: "host-vm"`.',
+      { code: "invalid_create_options" },
+    );
+  }
   if ((options.repository === undefined) === (options.source === undefined)) {
     throw new SealantError(
       "workspaces.create requires exactly one of `repository` (a git remote to clone) or `source` (a caller-owned mount).",
@@ -251,6 +298,8 @@ export const buildCreateWorkspaceRequest = (
     // Sent only when asked: absent is the control plane's default (the workspace may be linked).
     ...(options.resources === undefined ? {} : { resources: options.resources }),
     ...(options.boatAccountId === undefined ? {} : { boatAccountId: options.boatAccountId }),
+    ...(normalizedNodeId === undefined ? {} : { nodeId: normalizedNodeId }),
+    ...(effectiveNodeRuntime === undefined ? {} : { nodeRuntime: effectiveNodeRuntime }),
     // Sent only when it asks for a channel: absent is the control plane's default (none).
     ...(options.executorSockets?.capture === true || options.executorSockets?.session === true
       ? {
@@ -364,9 +413,11 @@ export const buildCreateWorkspaceRequest = (
           ? { family: "custom", mode: "require", baseImage: options.baseImage }
           : { family: options.os ?? "fedora", mode: "prefer" },
       runtime:
-        options.runtime === undefined
-          ? { family: "auto", mode: "prefer" }
-          : { family: options.runtime, mode: "require" },
+        normalizedNodeId !== undefined
+          ? { family: "paired-node", mode: "require" }
+          : options.runtime === undefined
+            ? { family: "auto", mode: "prefer" }
+            : { family: options.runtime, mode: "require" },
     },
     lifecycle: {
       startup: { foreground: { kind: "command", run: "sleep infinity", shell: "bash" } },
@@ -392,6 +443,7 @@ export const buildCreateWorkspaceRequest = (
       ...(options.idempotencyKey === undefined ? {} : { idempotencyKey: options.idempotencyKey }),
       ...(options.launchId === undefined ? {} : { launchId: options.launchId }),
       ...(options.controlScope === undefined ? {} : { controlScope: options.controlScope }),
+      ...(normalizedNodeId === undefined ? {} : { nodeId: normalizedNodeId }),
       ...(options.sshAsOwner === true ? { sshAsOwner: true } : {}),
       spec,
       ...(secretEnv === undefined ? {} : { secretEnv }),

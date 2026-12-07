@@ -38,12 +38,15 @@ import {
   runtimeSupport,
 } from "@sealant/validators";
 import {
+  NodeNotFoundError,
+  NodePairingService,
+  NodeWssHub,
   UnknownWorkspacePackageError,
   unknownWorkspacePackageIds,
   UnsupportedWorkspacePackageError,
   unsupportedWorkspacePackages,
 } from "@sealant/workspaces";
-import { Cause, Clock, Effect, Result, Schema } from "effect";
+import { Cause, Clock, Effect, Option, Result, Schema } from "effect";
 
 import { ApiEnv } from "../../config/service.js";
 import { requireBoatAccount, requireBoatConfigured } from "../../services/boat-availability.js";
@@ -213,7 +216,106 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
     });
   }
 
-  const parsedSpec = yield* parseWorkspaceSpec(body.spec);
+  const initialSpec = yield* parseWorkspaceSpec(body.spec);
+  const bodyNodeId = body.nodeId?.trim();
+  const specNodeId = initialSpec.runtime?.nodeId?.trim();
+  if (
+    bodyNodeId !== undefined &&
+    specNodeId !== undefined &&
+    bodyNodeId.length > 0 &&
+    specNodeId.length > 0 &&
+    bodyNodeId !== specNodeId
+  ) {
+    return yield* new WorkspaceBadRequestError({
+      message: "Request nodeId and spec.runtime.nodeId must match when both are provided.",
+    });
+  }
+  const requestedNodeId =
+    bodyNodeId !== undefined && bodyNodeId.length > 0
+      ? bodyNodeId
+      : specNodeId !== undefined && specNodeId.length > 0
+        ? specNodeId
+        : undefined;
+  const topLevelRuntime = body.runtime;
+  let parsedSpec: EditableSpec = initialSpec;
+  if (requestedNodeId !== undefined) {
+    const initialFamily = initialSpec.target.runtime.family;
+    const runtimeFromTarget =
+      initialFamily === "docker" || initialFamily === "host-vm" ? initialFamily : undefined;
+    if (
+      initialFamily !== "auto" &&
+      initialFamily !== "paired-node" &&
+      runtimeFromTarget === undefined
+    ) {
+      return yield* new WorkspaceBadRequestError({
+        message:
+          "nodeId can only be combined with 'docker', 'host-vm', 'paired-node', or 'auto' runtime.",
+      });
+    }
+    const runtimeFromTopLevel =
+      topLevelRuntime === "docker" || topLevelRuntime === "host-vm" ? topLevelRuntime : undefined;
+    if (
+      topLevelRuntime !== undefined &&
+      topLevelRuntime !== "auto" &&
+      topLevelRuntime !== "paired-node" &&
+      runtimeFromTopLevel === undefined
+    ) {
+      return yield* new WorkspaceBadRequestError({
+        message:
+          "nodeId can only be combined with 'docker', 'host-vm', 'paired-node', or 'auto' runtime.",
+      });
+    }
+    if (
+      runtimeFromTopLevel !== undefined &&
+      runtimeFromTarget !== undefined &&
+      runtimeFromTopLevel !== runtimeFromTarget
+    ) {
+      return yield* new WorkspaceBadRequestError({
+        message: `Request runtime '${runtimeFromTopLevel}' conflicts with spec.target.runtime.family '${runtimeFromTarget}'.`,
+      });
+    }
+    const nestedNodeRuntime = initialSpec.runtime?.nodeRuntime;
+    const requestedLocalRuntime = runtimeFromTopLevel ?? runtimeFromTarget;
+    if (
+      requestedLocalRuntime !== undefined &&
+      nestedNodeRuntime !== undefined &&
+      nestedNodeRuntime !== requestedLocalRuntime
+    ) {
+      return yield* new WorkspaceBadRequestError({
+        message: `Requested runtime '${requestedLocalRuntime}' conflicts with spec.runtime.nodeRuntime '${nestedNodeRuntime}'.`,
+      });
+    }
+    const effectiveNodeRuntime = nestedNodeRuntime ?? requestedLocalRuntime;
+    parsedSpec = {
+      ...initialSpec,
+      target: {
+        ...initialSpec.target,
+        runtime: { family: "paired-node", mode: "require" },
+      },
+      runtime: {
+        ...initialSpec.runtime,
+        nodeId: requestedNodeId,
+        ...(effectiveNodeRuntime === undefined ? {} : { nodeRuntime: effectiveNodeRuntime }),
+      },
+    };
+  } else if (topLevelRuntime !== undefined && topLevelRuntime !== "auto") {
+    const initialFamily = initialSpec.target.runtime.family;
+    if (initialFamily !== "auto" && initialFamily !== topLevelRuntime) {
+      return yield* new WorkspaceBadRequestError({
+        message: `Request runtime '${topLevelRuntime}' conflicts with spec.target.runtime.family '${initialFamily}'.`,
+      });
+    }
+    parsedSpec = {
+      ...initialSpec,
+      target: {
+        ...initialSpec.target,
+        runtime: {
+          family: topLevelRuntime,
+          mode: initialFamily === "auto" ? "require" : initialSpec.target.runtime.mode,
+        },
+      },
+    };
+  }
   const imageScope = yield* authorizeImageScope(body);
   const runtimeFamily =
     parsedSpec.target.runtime.family === "auto"
@@ -226,6 +328,59 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
       ? parsedSpec
       : { ...parsedSpec, sources: { ...parsedSpec.sources, workspace: { kind: "git" } } },
   );
+  if (runtimeFamily === "paired-node") {
+    if (requestedNodeId === undefined) {
+      return yield* new WorkspaceBadRequestError({
+        message: "The 'paired-node' runtime requires a target nodeId.",
+      });
+    }
+    const pairing = yield* Effect.serviceOption(NodePairingService);
+    if (Option.isNone(pairing)) {
+      return yield* new WorkspaceRuntimeRequirementUnsupportedError({
+        code: "runtime-requirement-unsupported",
+        message: "Paired compute nodes are not enabled on this control plane.",
+      });
+    }
+    const ownedResult = yield* Effect.result(
+      pairing.value.assertNodeOwner({ nodeId: requestedNodeId, ownerUserId: body.ownerUserId }),
+    );
+    if (Result.isFailure(ownedResult)) {
+      const failure = ownedResult.failure;
+      if (failure instanceof NodeNotFoundError) {
+        return yield* new WorkspaceNotFoundError({
+          message: `Compute node not found: ${requestedNodeId}`,
+        });
+      }
+      return yield* failInternal("Failed to verify compute node ownership.", failure);
+    }
+    const node = ownedResult.success;
+    if (
+      parsedSpec.runtime?.nodeRuntime === "docker" &&
+      parsedSpec.networkPolicy?.requireVmIsolation === true
+    ) {
+      return yield* new WorkspaceRuntimeRequirementUnsupportedError({
+        code: "runtime-requirement-unsupported",
+        message:
+          "VM isolation (requireVmIsolation) cannot be combined with nodeRuntime 'docker'; use 'host-vm'.",
+      });
+    }
+    const requiresHostVm =
+      parsedSpec.runtime?.nodeRuntime === "host-vm" ||
+      parsedSpec.networkPolicy?.requireVmIsolation === true;
+    if (requiresHostVm) {
+      const hub = yield* Effect.serviceOption(NodeWssHub);
+      const live = Option.isSome(hub) ? yield* hub.value.connectionInfo(node.id) : undefined;
+      // When a live connection exists (e.g. fresh reconnect before first heartbeat), require THAT
+      // live snapshot to advertise `host-vm` rather than falling back to stale DB capabilities.
+      const caps = live !== undefined ? live.capabilities : (node.capabilitiesJson ?? null);
+      if (caps === null || !caps.runtimes.includes("host-vm")) {
+        return yield* new WorkspaceRuntimeRequirementUnsupportedError({
+          code: "runtime-requirement-unsupported",
+          message: `Compute node '${node.name}' does not support host-vm isolation.`,
+        });
+      }
+    }
+  }
   if (runtimeFamily === BOAT_RUNTIME_ID) yield* requireBoatConfigured;
   yield* requireBoatAccount(parsedSpec, runtimeFamily);
   // The brokered secrets' values reach only the egress proxy: checked and sealed before

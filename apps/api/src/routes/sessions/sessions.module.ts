@@ -278,7 +278,10 @@ export const resolveDaemonInstance = Effect.fnUntraced(function* (workspaceId: s
   }
   return {
     instance,
-    target: sealantTargetForRuntimeInstance(instance, yield* requestTargetOptions),
+    target: sealantTargetForRuntimeInstance(
+      { ...instance, ownerUserId: workspace.ownerUserId },
+      yield* requestTargetOptions,
+    ),
   };
 });
 

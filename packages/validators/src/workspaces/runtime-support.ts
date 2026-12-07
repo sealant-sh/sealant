@@ -65,6 +65,7 @@ const NAMES: Readonly<Record<RuntimeAdapterId, string>> = {
   microvm: "MicroVM",
   boat: "Boat",
   "host-vm": "Host VM",
+  "paired-node": "Paired Node",
 };
 
 const allOs = (): RuntimeSupport["os"] => ({
@@ -149,7 +150,8 @@ const networkPolicyFor = (
         brokeredSecrets: SUPPORTED,
       };
     case "boat":
-    case "microvm": {
+    case "microvm":
+    case "paired-node": {
       const proxy = NO_EGRESS_PROXY(runtime);
       return {
         vmIsolation: SUPPORTED,
@@ -298,6 +300,30 @@ const supportOf = (
           charged: false,
           message:
             "A Host VM workspace runs on this deployment's own servers: sitting idle costs nothing beyond them.",
+        },
+      };
+    case "paired-node":
+      return {
+        runtime,
+        os: allOs(),
+        customImage: SUPPORTED,
+        hostDirectories: no(
+          "A paired node workspace cannot bind directories from this deployment's servers. Start the workspace from a capture or a repository instead.",
+        ),
+        docker: SUPPORTED,
+        gvisor: no(
+          "A paired node workspace cannot run under gVisor (runsc); use Docker or Host VM on the paired node instead.",
+        ),
+        clusterEnv: clusterEnvOnlyOnKubernetes(runtime),
+        gitSource: SUPPORTED,
+        dotfilesArchives: SUPPORTED,
+        screen: containerScreen(install),
+        reservedPorts: [],
+        resources,
+        idleCost: {
+          charged: false,
+          message:
+            "A paired node workspace runs on your own machine: sitting idle costs nothing on the server.",
         },
       };
     case "boat": {

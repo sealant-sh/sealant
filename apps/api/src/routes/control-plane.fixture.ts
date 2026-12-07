@@ -36,6 +36,12 @@ interface ControlPlaneOptions<Tested extends ControlPlaneGroupName, Provided> {
   readonly env?: Readonly<Record<string, string>>;
   readonly groups?: ReadonlyArray<Tested>;
   readonly reached?: (endpoint: string) => void;
+  /** Raw `HttpRouter` routes merged with the `ControlPlaneAPI` routes before `provideRequest` (A25). */
+  readonly extraRoutes?: Layer.Layer<
+    never,
+    unknown,
+    HttpRouter.HttpRouter | HttpRouter.Request.From<"Requires", Provided | ApiEnv>
+  >;
 }
 
 /** What a Node HTTP server layer provides the routes it serves. */
@@ -90,10 +96,14 @@ const controlPlane = <Tested extends ControlPlaneGroupName, Provided>(
     never,
     RequestRefusal | RequestBudget | HttpRouter.Request.From<"Requires", Provided | ApiEnv>
   > = Layer.mergeAll(Layer.empty, ...spies, options.handlers ?? Layer.empty);
-  return HttpApiBuilder.layer(ControlPlaneAPI).pipe(
+  const apiLayer = HttpApiBuilder.layer(ControlPlaneAPI).pipe(
     Layer.provide(handlers),
     Layer.provide(RequestRefusalLayer),
     Layer.provide(RequestBudgetLayer),
+  );
+  const merged =
+    options.extraRoutes === undefined ? apiLayer : Layer.merge(apiLayer, options.extraRoutes);
+  return merged.pipe(
     HttpRouter.provideRequest(Layer.merge(options.provides, testApiEnv(options.env))),
   );
 };

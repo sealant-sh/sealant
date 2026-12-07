@@ -167,9 +167,10 @@ const microvmBuilder = (): MicrovmWorkspaceImageBuilder => {
   });
 };
 
-/** The families this suite launches: every one with an adapter here. Boat has its own suite. */
-type ConformanceFamily = Exclude<RuntimeAdapterId, "boat">;
-const hasConformanceCase = (id: RuntimeAdapterId): id is ConformanceFamily => id !== "boat";
+/** The families this suite launches: every one with an adapter here. Boat and paired-node have their own suites. */
+type ConformanceFamily = Exclude<RuntimeAdapterId, "boat" | "paired-node">;
+const hasConformanceCase = (id: RuntimeAdapterId): id is ConformanceFamily =>
+  id !== "boat" && id !== "paired-node";
 
 /** A launch on a host VM, of the build's digest; the harness's directories go afterwards. */
 const hostVmLaunch = async (

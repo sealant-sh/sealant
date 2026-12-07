@@ -44,6 +44,7 @@ import {
   NODE_WS_CLOSE_REVOKED,
   NodeOfflineError,
   NodeOwnershipError,
+  NodeWssClient,
   NodeWssHub,
   type NodeHubEventEnvelope,
   type NodeResourceDatagramEnvelope,
@@ -490,3 +491,9 @@ export const layerNoDeps: Layer.Layer<NodeWssHub, never, ComputeNodesRepo | Cont
 
 export const layer: Layer.Layer<NodeWssHub, never, ComputeNodesRepo | ControlPlaneEventBus> =
   layerNoDeps;
+
+/** Exposes an in-process {@link NodeWssHub} as a {@link NodeWssClient}. */
+export const clientLayer: Layer.Layer<NodeWssClient, never, NodeWssHub> = Layer.effect(
+  NodeWssClient,
+  Effect.map(NodeWssHub, (hub) => NodeWssClient.of(hub)),
+);

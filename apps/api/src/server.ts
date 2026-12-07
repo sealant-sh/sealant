@@ -45,10 +45,15 @@ import {
   boatProviderFromEnv,
   type DaemonConnections,
   DaemonConnectionsLayer,
+  type NodeImageSource,
+  NodeImageSourceLayer,
+  NodeImageSourceRemote,
   type NodePairingService,
   NodePairingServiceLayer,
   type NodeWssHub,
   NodeWssHubLayer,
+  type PairedNodeRuntimeAdapter,
+  PairedNodeRuntimeAdapterLayer,
   type SealantRuntime,
   SealantRuntimeLayer,
   type BoatConfigError,
@@ -83,7 +88,9 @@ import * as InferenceEngineLayer from "./routes/inference/claude-engine/layer.js
 import type { InferenceEngine } from "./routes/inference/claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./routes/inference/codex-engine/layer.js";
 import type { CodexInferenceEngine } from "./routes/inference/codex-engine/service.js";
-import { NodeManagementRoutes } from "./routes/nodes/nodes.routes.js";
+import { NodeImagesRoute } from "./routes/nodes/nodes.images.js";
+import { NodeInternalBridgeRoutes } from "./routes/nodes/nodes.internal.js";
+import { NodeExchangeRoute } from "./routes/nodes/nodes.routes.js";
 import { NodeConnectRoute } from "./routes/nodes/nodes.ws.js";
 import { ResourceInstanceBackupRoute } from "./routes/resource-domains/resource-instances.backup.js";
 import { ResourceInstanceExecRoute } from "./routes/resource-domains/resource-instances.exec.js";
@@ -293,6 +300,34 @@ const daemonPoolLayer: Layer.Layer<DaemonConnections> = DaemonConnectionsLayer.l
   Layer.provide(SealantRuntimeLayer.layer),
 );
 
+/** One pairing service and one outbound WSS hub per process, shared with the paired-node adapter. */
+const nodePairingServiceLayer = NodePairingServiceLayer.layer;
+const nodeWssHubLayer = NodeWssHubLayer.layer.pipe(Layer.provide(controlPlaneEventBusLayer));
+const nodeWssClientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(nodeWssHubLayer));
+
+/** Paired-node runtime adapter backed by the process's single `NodeWssHub` and `NodePairingService`. */
+const pairedNodeRuntimeAdapterLayer = PairedNodeRuntimeAdapterLayer.layer.pipe(
+  Layer.provide(Layer.merge(nodeWssClientLayer, nodePairingServiceLayer)),
+);
+
+/**
+ * OCI image source for `/v1/nodes/images/:digest/*`: streams from the worker's internal image
+ * server when `SEALANT_WORKER_IMAGE_SOURCE_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are set
+ * (shipped self-host Compose where only the worker mounts `/var/run/docker.sock`), falling back to
+ * local Docker for single-host/dev processes.
+ */
+const nodeImageSourceLayer: Layer.Layer<NodeImageSource, never, ApiEnv> = Layer.unwrap(
+  Effect.map(ApiEnv, (env) =>
+    env.SEALANT_WORKER_IMAGE_SOURCE_URL !== undefined &&
+    env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN !== undefined
+      ? NodeImageSourceRemote.layer({
+          baseUrl: env.SEALANT_WORKER_IMAGE_SOURCE_URL,
+          internalToken: env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN,
+        })
+      : NodeImageSourceLayer.layer,
+  ),
+);
+
 /** The startup line the request services log when built; the root's build test counts it. */
 export const REQUEST_SERVICES_READY = "[api] request services ready";
 
@@ -321,7 +356,9 @@ export type RequestServices =
   | BoatKeyClients
   | ExecutorAnswers
   | NodePairingService
-  | NodeWssHub;
+  | NodeWssHub
+  | NodeImageSource
+  | PairedNodeRuntimeAdapter;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -364,9 +401,11 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     ExecutorAnswersLayer.layer,
     // How requests reach a daemon, with the process's one MicroVM endpoint-token store.
     ControlTargetOptionsLayer.layer,
-    // Paired personal compute nodes (ADR 0030): pairing credentials and one outbound WSS hub.
-    NodePairingServiceLayer.layer,
-    NodeWssHubLayer.layer.pipe(Layer.provide(controlPlaneEventBusLayer)),
+    // Paired personal compute nodes (ADR 0030): pairing, outbound WSS hub, adapter, and image pull.
+    nodePairingServiceLayer,
+    nodeWssHubLayer,
+    nodeImageSourceLayer,
+    pairedNodeRuntimeAdapterLayer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
@@ -481,8 +520,13 @@ const forwardLayer = Layer.mergeAll(WorkspaceForwardRoute, WorkspaceForwardV2Rou
 /** The raw resource instance exec (resource-instances.exec.ts): stdin streamed into the instance. */
 const resourceExecLayer = Layer.merge(ResourceInstanceExecRoute, ResourceInstanceBackupRoute);
 
-/** Paired compute node pairing, management and outbound WSS connect routes (ADR 0030). */
-const nodesLayer = Layer.merge(NodeConnectRoute, NodeManagementRoutes);
+/** Paired compute node pairing exchange, image pull proxy, internal bridge, and WSS connect routes (ADR 0030). */
+const nodesLayer = Layer.mergeAll(
+  NodeConnectRoute,
+  NodeExchangeRoute,
+  NodeImagesRoute,
+  NodeInternalBridgeRoutes,
+);
 
 /**
  * Every route group that reaches the request services, given them by ONE `provideRequest`: its
@@ -573,6 +617,7 @@ const serverMiddleware = Effect.gen(function* () {
       unownedRequestsPerMinute: limits.serviceUnownedRequestsPerMinute,
       interactiveReservePercent: env.SEALANT_BUDGET_REQUEST_INTERACTIVE_RESERVE_PERCENT,
     },
+    revealed(env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN)?.trim(),
   );
   const cors = corsMiddleware(env.CORS_ALLOWED_ORIGINS);
   return HttpMiddleware.make((app) => cors(authGate(app)));

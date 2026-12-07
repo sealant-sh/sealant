@@ -18,6 +18,8 @@ import { SealantApiClient } from "./api-client/service.js";
 import type { SealantConfig } from "./config/service.js";
 import * as SealantEventsLayer from "./events/layer.js";
 import type { SealantEvents } from "./events/service.js";
+import * as NodesLayer from "./nodes/layer.js";
+import type { Nodes } from "./nodes/service.js";
 import * as RunsLayer from "./runs/layer.js";
 import type { Runs } from "./runs/service.js";
 import * as SessionsLayer from "./sessions/layer.js";
@@ -27,7 +29,13 @@ import * as WorkspacesLayer from "./workspaces/layer.js";
 import type { Workspaces } from "./workspaces/service.js";
 
 /** Every service the SDK provides. */
-export type SealantServices = SealantApiClient | SealantEvents | Workspaces | Runs | Sessions;
+export type SealantServices =
+  | SealantApiClient
+  | SealantEvents
+  | Workspaces
+  | Runs
+  | Sessions
+  | Nodes;
 
 export const SealantLayerNoInfra: Layer.Layer<
   SealantServices,
@@ -39,6 +47,7 @@ export const SealantLayerNoInfra: Layer.Layer<
   WorkspacesLayer.layer,
   RunsLayer.layer,
   SessionsLayer.layer,
+  NodesLayer.layer,
 );
 
 export const SealantLayer: Layer.Layer<SealantServices, never, SealantConfig> =

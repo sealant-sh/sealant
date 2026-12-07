@@ -170,5 +170,7 @@ const targetIdentity = (target: SealantTarget): string => {
       return `unix-socket\u0000${target.socketPath}`;
     case "websocket":
       return `websocket\u0000${target.url}`;
+    case "duplex":
+      return `duplex\u0000${target.identity}`;
   }
 };

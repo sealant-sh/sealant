@@ -72,6 +72,7 @@ import {
 } from "@sealant/validators";
 import {
   createPackageStandardizer,
+  NodePairingService,
   planWorkspaceImageBuild,
   type PackageStandardizer,
 } from "@sealant/workspaces";
@@ -1655,17 +1656,46 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
       Schema.Struct({ workspace: Schema.Struct({ kind: Schema.String }) }),
     )(extra["sources"]);
     const kind = Result.isSuccess(sources) ? sources.success.workspace.kind : "capture";
+    const pairedNodeLayer =
+      runtime === "paired-node"
+        ? Layer.mock(NodePairingService, {
+            assertNodeOwner: ({ nodeId, ownerUserId }) =>
+              Effect.succeed({
+                id: nodeId,
+                ownerUserId,
+                organizationId: null,
+                name: "test-paired-node",
+                status: "online" as const,
+                activeConnectionId: "conn_test",
+                capabilitiesJson: {
+                  runtimes: ["docker", "host-vm"] as const,
+                  os: "linux",
+                  arch: "x86_64",
+                  cpuCount: 8,
+                  memoryBytes: 16 * 1024 ** 3,
+                  diskFreeBytes: 100 * 1024 ** 3,
+                  cachedImageDigests: [],
+                  nodeAgentVersion: "0.1.0",
+                },
+                lastSeenAt: new Date(0),
+                revokedAt: null,
+                createdAt: new Date(0),
+                updatedAt: new Date(0),
+              }),
+          })
+        : Layer.empty;
     return createWorkspace({
       payload: {
         ...uncaptured,
         ...(kind === "capture" ? { captureToken } : {}),
+        ...(runtime === "paired-node" ? { nodeId: "node_table_test" } : {}),
         spec: { ...spec, ...extra, target },
       },
       headers: {},
     })
       .pipe(
         Effect.result,
-        Effect.provide(makeRecordingLayer(state)),
+        Effect.provide(Layer.merge(makeRecordingLayer(state), pairedNodeLayer)),
         Effect.provideService(BoatConfigured, true),
       )
       .pipe(Effect.map((result) => ({ state, result })));

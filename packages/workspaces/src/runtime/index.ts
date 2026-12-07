@@ -153,6 +153,7 @@ export {
   dotfilesStagingRoot,
   hasDotfilesArchives,
   hostDirectoryLaunchMaterialStager,
+  passThroughLaunchMaterialStager,
   removeStagedDotfilesArchives,
   removeStagedSecretEnv,
   type DotfilesArchiveManifestEntry,
@@ -473,6 +474,22 @@ export {
   storedProxyPolicyDocument,
   type EgressPushOutcome,
 } from "./egress-proxy-store.js";
+export {
+  formatPairedNodeEndpoint,
+  formatPairedNodeResourceId,
+  PairedNodeRuntimeAdapter,
+  parsePairedNodeEndpoint,
+  parsePairedNodeResourceId,
+  type PairedNodeControlChannelInput,
+  type PairedNodeForwardChannelInput,
+  type PairedNodeOwnerResolver,
+  type PairedNodeRuntimeAdapterService,
+  type ParsedPairedNodeResource,
+} from "./paired-node/service.js";
+export * as PairedNodeRuntimeAdapterLayer from "./paired-node/layer.js";
+export * as PairedNodeRuntimeAdapterMemory from "./paired-node/memory.js";
+export { nodeStreamToDuplex } from "./paired-node/duplex.js";
+
 export {
   DAEMON_TELEMETRY_ENV_NAMES,
   daemonSentryConfigFromEnv,

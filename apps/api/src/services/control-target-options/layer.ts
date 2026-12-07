@@ -1,7 +1,9 @@
 import {
   boatConnectMaterial,
   BoatRunControl,
+  ConnectMaterialError,
   microvmEndpointTokensFromEnv,
+  PairedNodeRuntimeAdapter,
   type SealantTargetDerivationOptions,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
@@ -28,7 +30,20 @@ export const requestTargetOptions: Effect.Effect<SealantTargetDerivationOptions>
   function* () {
     const options = yield* ControlTargetOptions;
     const boat = yield* Effect.serviceOption(BoatRunControl);
-    if (Option.isNone(boat)) return options;
-    return { ...options, boatConnectMaterial: boatConnectMaterial(boat.value) };
+    const pairedNode = yield* Effect.serviceOption(PairedNodeRuntimeAdapter);
+    return {
+      ...options,
+      ...(Option.isSome(boat) ? { boatConnectMaterial: boatConnectMaterial(boat.value) } : {}),
+      ...(Option.isSome(pairedNode)
+        ? {
+            pairedNodeControl: ({ nodeId, ownerUserId, resourceId, runId }) =>
+              pairedNode.value
+                .openControlChannel({ nodeId, ownerUserId, resourceId, runId })
+                .pipe(
+                  Effect.mapError((error) => new ConnectMaterialError({ message: error.message })),
+                ),
+          }
+        : {}),
+    };
   },
 );

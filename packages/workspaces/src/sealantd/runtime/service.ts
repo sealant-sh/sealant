@@ -77,6 +77,17 @@ export type SealantTarget =
        * `auth` and a refreshed URL. Extra headers alone never authorize a connection.
        */
       readonly prepare?: Effect.Effect<WebSocketConnectMaterial, ConnectMaterialError> | undefined;
+    }
+  | {
+      /**
+       * A runtime-provided scoped Node `Duplex` byte stream (e.g. a multiplexed `control` stream
+       * over `NodeWssHub` to a paired personal compute node, ADR 0030).
+       */
+      readonly kind: "duplex";
+      /** Stable non-secret identity for connection pooling (`node://<nodeId>/<resourceId>`). */
+      readonly identity: string;
+      /** Opens the scoped `Duplex` carrying the daemon's protobuf stream. */
+      readonly open: Effect.Effect<Duplex, ConnectMaterialError, Scope.Scope>;
     };
 
 /** Runtime-owned connection material, refreshed for one WebSocket upgrade. */

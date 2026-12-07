@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, isNull, ne, or, sql } from "drizzle-orm";
 import { Effect, Layer } from "effect";
 
 import { SealantDB } from "../../client/service.js";
@@ -6,6 +6,9 @@ import {
   computeNodePairings,
   computeNodes,
   computeNodeTokens,
+  ociImageBuildJobs,
+  workspaceAttempts,
+  workspaceRuntimeInstances,
   type NewComputeNode,
   type NewComputeNodePairing,
   type NewComputeNodeToken,
@@ -410,6 +413,60 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
               return revoked.map((row) => row.id);
             }),
           ),
+        ),
+
+      isDigestAuthorizedForOwner: (input) =>
+        withRepoError(
+          "isDigestAuthorizedForOwner",
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .select({ id: ociImageBuildJobs.id })
+              .from(ociImageBuildJobs)
+              .innerJoin(workspaceAttempts, eq(ociImageBuildJobs.runId, workspaceAttempts.id))
+              .where(
+                and(
+                  eq(workspaceAttempts.ownerUserId, input.ownerUserId),
+                  ne(workspaceAttempts.status, "cancelled"),
+                  eq(ociImageBuildJobs.status, "succeeded"),
+                  or(
+                    eq(ociImageBuildJobs.publishedDigest, input.digest),
+                    eq(ociImageBuildJobs.publishedDigestReference, input.digest),
+                  ),
+                ),
+              )
+              .limit(1);
+            return row !== undefined;
+          }),
+        ),
+
+      getWorkspaceOwnerForRuntime: (input) =>
+        withRepoError(
+          "getWorkspaceOwnerForRuntime",
+          Effect.gen(function* () {
+            if (input.runId !== undefined) {
+              const [row] = yield* db
+                .select({ ownerUserId: workspaceAttempts.ownerUserId })
+                .from(workspaceAttempts)
+                .where(eq(workspaceAttempts.id, input.runId))
+                .limit(1);
+              if (row !== undefined) {
+                return row.ownerUserId;
+              }
+            }
+            if (input.resourceId !== undefined) {
+              const [row] = yield* db
+                .select({ ownerUserId: workspaceAttempts.ownerUserId })
+                .from(workspaceRuntimeInstances)
+                .innerJoin(
+                  workspaceAttempts,
+                  eq(workspaceRuntimeInstances.runId, workspaceAttempts.id),
+                )
+                .where(eq(workspaceRuntimeInstances.resourceId, input.resourceId))
+                .limit(1);
+              return row?.ownerUserId;
+            }
+            return undefined;
+          }),
         ),
     } satisfies ComputeNodesRepoService;
   },

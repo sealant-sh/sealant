@@ -18,6 +18,7 @@ import type {
   ConnectedAccountProvider,
   CreateConnectedAccountRequest,
   CreateBoatAccountRequest,
+  CreateNodePairingRequest,
   RotateBoatAccountKeyRequest,
   SetBoatAccountOrganizationRequest,
   CreateSshKeyRequest,
@@ -656,3 +657,21 @@ export const archiveResourceDomainOp = (resourceDomainId: string) =>
   Effect.flatMap(SealantApiClient, (client) =>
     client.resourceInstances.archiveResourceDomain({ params: { resourceDomainId } }),
   );
+
+// ---- paired compute nodes ----
+
+export const createNodePairingOp = (payload: CreateNodePairingRequest) =>
+  Effect.flatMap(SealantApiClient, (client) => client.nodes.createNodePairing({ payload }));
+
+export const listNodesOp = (ownerUserId: string) =>
+  Effect.flatMap(SealantApiClient, (client) => client.nodes.listNodes({ query: { ownerUserId } }));
+
+export const getNodeOp = (nodeId: string, ownerUserId: string) =>
+  Effect.flatMap(SealantApiClient, (client) =>
+    client.nodes.getNode({ params: { nodeId }, query: { ownerUserId } }),
+  );
+
+export const revokeNodeOp = (nodeId: string, ownerUserId: string) =>
+  Effect.flatMap(SealantApiClient, (client) =>
+    client.nodes.revokeNode({ params: { nodeId }, query: { ownerUserId } }),
+  ).pipe(Effect.provideService(CurrentRequestPriority, "interactive"));

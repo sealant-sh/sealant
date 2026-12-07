@@ -1,4 +1,5 @@
 import {
+  type ComputeNodesRepo,
   type ResourceDomainRepo,
   type ResourceInstanceRepo,
   type ResourceLinkRepo,
@@ -492,6 +493,10 @@ export const make: Effect.Effect<
         (yield* dockerBuilder({
           downloadScript: hostVmAssembly.downloadScript,
         })));
+  const pairedNodeImageBuilder =
+    targets.pairedNode === undefined
+      ? undefined
+      : (containerImageBuilder ?? imageBuilder ?? (yield* dockerBuilder()));
   const runtimes = [
     ...(containerImageBuilder === undefined
       ? []
@@ -500,6 +505,15 @@ export const make: Effect.Effect<
           adapter,
           imageBuilder: containerImageBuilder,
         }))),
+    ...(targets.pairedNode === undefined || pairedNodeImageBuilder === undefined
+      ? []
+      : [
+          {
+            kind: "oci" as const,
+            adapter: targets.pairedNode.adapter,
+            imageBuilder: pairedNodeImageBuilder,
+          },
+        ]),
     ...(hostVmAssembly === undefined || hostVmImageBuilder === undefined
       ? []
       : [
@@ -554,6 +568,7 @@ export const layer: Layer.Layer<
   | WorkerSettings
   | WorkerCredentialCipher
   | AdapterServices
+  | ComputeNodesRepo
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | ResourceNetworkRepo

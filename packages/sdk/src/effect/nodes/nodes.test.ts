@@ -1,0 +1,301 @@
+/**
+ * Tests for the Effect SDK `Nodes` service (`pair`, `list`, `get`, `revoke` acting for
+ * `ActingOwner`) and `buildCreateWorkspaceRequest` `nodeId` / `nodeRuntime` lowering.
+ */
+import { describe, expect, it } from "@effect/vitest";
+import { NodeNotFoundError } from "@sealant/api-contracts";
+import { Effect, Layer, Option, Result, Schema } from "effect";
+import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
+
+import { claudeCode } from "../../index.js";
+import { buildCreateWorkspaceRequest } from "../../internal/blueprint.js";
+import * as SealantConfigLayer from "../config/layer.js";
+import { ActingOwner } from "../context.js";
+import * as NodesLayer from "./layer.js";
+import { Nodes } from "./service.js";
+
+const BASE_URL = "http://sealant.invalid";
+
+const sampleNode = (id: string, ownerUserId: string) => ({
+  id,
+  ownerUserId,
+  organizationId: "org_sealant",
+  name: "workstation",
+  status: "online" as const,
+  connected: true,
+  capabilities: {
+    runtimes: ["docker", "host-vm"] as const,
+    os: "linux",
+    arch: "x86_64",
+    cpuCount: 16,
+    memoryBytes: 64 * 1024 ** 3,
+    diskFreeBytes: 500 * 1024 ** 3,
+    cachedImageDigests: [],
+    nodeAgentVersion: "0.40.0",
+  },
+  lastSeenAt: "2026-12-07T00:00:00.000Z",
+  revokedAt: null,
+  createdAt: "2026-12-07T00:00:00.000Z",
+  updatedAt: "2026-12-07T00:00:00.000Z",
+});
+
+const decodePairPayload = Schema.decodeUnknownSync(
+  Schema.Struct({ ownerUserId: Schema.String, name: Schema.String }),
+);
+
+describe("Nodes Effect service", () => {
+  it.effect("sends owner-scoped pair, list, get, and revoke requests for ActingOwner", () =>
+    Effect.gen(function* () {
+      const seen: Array<{
+        readonly method: string;
+        readonly url: string;
+        readonly body?: unknown;
+      }> = [];
+
+      const stubClient = HttpClient.make((request) =>
+        Effect.sync(() => {
+          const body: unknown =
+            request.body["_tag"] === "Uint8Array"
+              ? JSON.parse(new TextDecoder().decode(request.body.body))
+              : undefined;
+          const url = Option.getOrElse(
+            HttpClientRequest.toUrl(request),
+            () => new URL(request.url),
+          );
+          seen.push({ method: request.method, url: url.toString(), body });
+          if (request.method === "POST" && url.pathname === "/v1/nodes/pairings") {
+            const parsed = decodePairPayload(body);
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  pairingId: "pair_1",
+                  ownerUserId: parsed.ownerUserId,
+                  organizationId: "org_sealant",
+                  name: parsed.name,
+                  code: "slnt_pair_secret_code",
+                  expiresAt: "2026-12-07T00:05:00.000Z",
+                }),
+                { status: 201, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          if (request.method === "GET" && url.pathname === "/v1/nodes") {
+            const owner = url.searchParams.get("ownerUserId") ?? "";
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ nodes: [sampleNode("node_1", owner)] }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          if (request.method === "GET" && url.pathname === "/v1/nodes/node_missing") {
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({ _tag: "NodeNotFoundError", message: "Node not found." }),
+                { status: 404, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          if (request.method === "GET" && url.pathname === "/v1/nodes/node_1") {
+            const owner = url.searchParams.get("ownerUserId") ?? "";
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(JSON.stringify({ node: sampleNode("node_1", owner) }), {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              }),
+            );
+          }
+          if (request.method === "DELETE" && url.pathname === "/v1/nodes/node_1") {
+            const owner = url.searchParams.get("ownerUserId") ?? "";
+            return HttpClientResponse.fromWeb(
+              request,
+              new Response(
+                JSON.stringify({
+                  node: { ...sampleNode("node_1", owner), status: "revoked", connected: false },
+                  disconnected: true,
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+            );
+          }
+          return HttpClientResponse.fromWeb(request, new Response("Not found", { status: 404 }));
+        }),
+      );
+
+      const testLayer = NodesLayer.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            SealantConfigLayer.layer({ baseUrl: BASE_URL, ownerUserId: "usr_default" }),
+            Layer.succeed(HttpClient.HttpClient, stubClient),
+          ),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const nodes = yield* Nodes;
+
+        const paired = yield* nodes
+          .pair({ name: "alice-pc", organizationId: "org_sealant", ttlSeconds: 300 })
+          .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+        expect(paired.code).toBe("slnt_pair_secret_code");
+        expect(paired.ownerUserId).toBe("usr_alice");
+
+        const listed = yield* nodes.list().pipe(Effect.provideService(ActingOwner, "usr_bob"));
+        expect(listed).toHaveLength(1);
+        expect(listed[0]?.ownerUserId).toBe("usr_bob");
+
+        const got = yield* nodes
+          .get("node_1")
+          .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+        expect(got.id).toBe("node_1");
+        expect(got.connected).toBe(true);
+
+        const missing = yield* Effect.result(
+          nodes.get("node_missing").pipe(Effect.provideService(ActingOwner, "usr_alice")),
+        );
+        expect(Result.isFailure(missing)).toBe(true);
+        if (Result.isFailure(missing)) {
+          expect(missing.failure).toBeInstanceOf(NodeNotFoundError);
+        }
+
+        const revoked = yield* nodes
+          .revoke("node_1")
+          .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+        expect(revoked.disconnected).toBe(true);
+        expect(revoked.node.status).toBe("revoked");
+      }).pipe(Effect.provide(testLayer));
+
+      expect(
+        seen.map(
+          (call) => `${call.method} ${new URL(call.url).pathname}${new URL(call.url).search}`,
+        ),
+      ).toEqual([
+        "POST /v1/nodes/pairings",
+        "GET /v1/nodes?ownerUserId=usr_bob",
+        "GET /v1/nodes/node_1?ownerUserId=usr_alice",
+        "GET /v1/nodes/node_missing?ownerUserId=usr_alice",
+        "DELETE /v1/nodes/node_1?ownerUserId=usr_alice",
+      ]);
+    }),
+  );
+});
+
+describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
+  const config = {
+    hostLocal: { ownerUserId: "usr_alice", registryId: "local" },
+  };
+
+  it("lowers nodeId and nodeRuntime into paired-node target and top-level nodeId", () => {
+    const { payload } = buildCreateWorkspaceRequest(
+      {
+        repository: "github.com/sealant-sh/mend",
+        harness: claudeCode(),
+        nodeId: "node_alice_1",
+        nodeRuntime: "host-vm",
+      },
+      config,
+    );
+
+    expect(payload.nodeId).toBe("node_alice_1");
+    expect(payload.spec.target.runtime).toEqual({ family: "paired-node", mode: "require" });
+    expect(payload.spec.runtime).toMatchObject({
+      nodeId: "node_alice_1",
+      nodeRuntime: "host-vm",
+    });
+  });
+
+  it("accepts ADR 0030 syntax { nodeId, runtime: 'docker' | 'host-vm' } and lowers to paired-node", () => {
+    const dockerReq = buildCreateWorkspaceRequest(
+      {
+        repository: "github.com/sealant-sh/mend",
+        harness: claudeCode(),
+        nodeId: "node_alice_1",
+        runtime: "docker",
+      },
+      config,
+    );
+    expect(dockerReq.payload.nodeId).toBe("node_alice_1");
+    expect(dockerReq.payload.spec.target.runtime).toEqual({
+      family: "paired-node",
+      mode: "require",
+    });
+    expect(dockerReq.payload.spec.runtime).toMatchObject({
+      nodeId: "node_alice_1",
+      nodeRuntime: "docker",
+    });
+
+    const vmReq = buildCreateWorkspaceRequest(
+      {
+        repository: "github.com/sealant-sh/mend",
+        harness: claudeCode(),
+        nodeId: "node_alice_1",
+        runtime: "host-vm",
+      },
+      config,
+    );
+    expect(vmReq.payload.nodeId).toBe("node_alice_1");
+    expect(vmReq.payload.spec.target.runtime).toEqual({
+      family: "paired-node",
+      mode: "require",
+    });
+    expect(vmReq.payload.spec.runtime).toMatchObject({
+      nodeId: "node_alice_1",
+      nodeRuntime: "host-vm",
+    });
+  });
+
+  it("refuses non-node runtime with nodeId, conflicting runtime+nodeRuntime, docker+requireVmIsolation, or nodeRuntime without nodeId", () => {
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          runtime: "boat",
+          nodeId: "node_alice_1",
+        },
+        config,
+      ),
+    ).toThrow(/paired-node|docker|host-vm/);
+
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          runtime: "docker",
+          nodeRuntime: "host-vm",
+          nodeId: "node_alice_1",
+        },
+        config,
+      ),
+    ).toThrow(/conflict|nodeRuntime/);
+
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          runtime: "docker",
+          nodeId: "node_alice_1",
+          networkPolicy: { mode: "standard", requireVmIsolation: true, policyHash: "a".repeat(64) },
+        },
+        config,
+      ),
+    ).toThrow(/requireVmIsolation|host-vm/);
+
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          nodeRuntime: "host-vm",
+        },
+        config,
+      ),
+    ).toThrow(/nodeId/);
+  });
+});

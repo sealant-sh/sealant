@@ -568,6 +568,16 @@ export const workspaceSpecRuntimeSchema = StrictStruct({
    * account, the env key. Kept for the workspace's life, so a restart runs in the same account.
    */
   boatAccountId: Schema.optional(Uuid),
+  /**
+   * Paired personal compute node id (`mend node`, ADR 0030) to run this workspace on. Strictly
+   * owner-scoped: enforced against `ownerUserId` at create and launch time.
+   */
+  nodeId: Schema.optional(nonEmptyStringSchema),
+  /**
+   * Local runtime family requested on the paired compute node (`docker` or `host-vm`). When set to
+   * `host-vm`, launch fails closed (`unsupported-runtime`) if the node does not advertise `host-vm`.
+   */
+  nodeRuntime: Schema.optional(Schema.Literals(["docker", "host-vm"])),
 });
 
 export type WorkspaceEnvFromSource = typeof workspaceEnvFromSourceSchema.Type;

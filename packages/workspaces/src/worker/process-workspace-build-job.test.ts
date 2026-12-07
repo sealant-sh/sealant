@@ -4208,4 +4208,102 @@ describe("processWorkspaceBuildJobEffect: the image-build phase", () => {
       });
     }).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })));
   });
+
+  it.live(
+    "passes capture token secretEnv directly (not host secretEnvDir) for paired-node launches",
+    () => {
+      const hostStageSpy = vi.fn(async () => ({ secretEnvDir: "/tmp/should-not-be-used" }));
+      let capturedSecretEnv: Readonly<Record<string, string>> | undefined;
+      let capturedSecretEnvDir: string | undefined;
+
+      const pairedAdapter: RuntimeAdapter = {
+        id: "paired-node",
+        keepsRemains: true,
+        supports: () => ({ supported: true }),
+        launch: (input) =>
+          Effect.sync(() => {
+            capturedSecretEnv = input.secretEnv;
+            capturedSecretEnvDir = input.secretEnvDir;
+            return {
+              adapter: "paired-node" as const,
+              resourceId: "paired:node_cap_1:ctr_cap_1",
+              reference: keptImage.digestReference,
+              endpoint: "node://node_cap_1/ctr_cap_1",
+              status: "ready" as const,
+            };
+          }),
+        stop: () =>
+          Effect.succeed({
+            adapter: "paired-node" as const,
+            resourceId: "paired:node_cap_1:ctr_cap_1",
+            outcome: "stopped" as const,
+          }),
+      };
+
+      const baseSpec = createWorkspaceBuildSpec({ osFamily: "fedora" });
+      const captureSpec: NewWorkspace = {
+        ...baseSpec,
+        sources: {
+          ...baseSpec.sources,
+          workspace: {
+            kind: "capture",
+            endpoint: "https://mend.example.com/session/s_paired",
+            worktreeId: "wt_paired",
+          },
+        },
+        runtime: { ...baseSpec.runtime, nodeId: "node_cap_1" },
+        target: {
+          ...baseSpec.target,
+          runtime: { family: "paired-node", mode: "require" },
+        },
+      };
+      const sealedCaptureSecret = `sealed:${JSON.stringify({
+        SEALANT_CAPTURE_TOKEN: "cap_tok_paired_node_123",
+      })}`;
+      const pairedJob = () =>
+        buildJobRow({
+          ...job(),
+          id: "job_paired_capture",
+          runId: "run_paired_capture",
+          requestPayload: captureSpec,
+          secretEnvSealed: sealedCaptureSecret,
+        });
+      const jobs = workspaceBuildJobRepoStub({ claimJobById: pairedJob });
+      const attempts = workspaceAttemptRepoStub();
+      const runtimeInstances = workspaceRuntimeInstanceRepoStub();
+
+      const imageBuilder: WorkspaceImageBuilder = {
+        isolation: "host",
+        plan: () => planned,
+        buildAndPublish: async () => ({
+          publishedImage: keptImage,
+          build: {
+            ...createCompileResult({ id: "fedora" }),
+            metadata: { defaultArtifactName: "sealant-workspace-fedora", notes: [], planHash },
+          },
+        }),
+      };
+
+      return Effect.gen(function* () {
+        yield* processWorkspaceBuildJobEffect(
+          baseOptions({
+            jobId: "job_paired_capture",
+            imageBuilder,
+            runtimeAdapters: [pairedAdapter],
+            credentialCipher: fakeCredentialCipher,
+            launchMaterialStager: {
+              stage: hostStageSpy,
+              removeSecretEnv: async () => undefined,
+              removeAll: async () => undefined,
+            },
+          }),
+        );
+        expect(hostStageSpy).not.toHaveBeenCalled();
+        expect(capturedSecretEnvDir).toBeUndefined();
+        expect(capturedSecretEnv).toEqual({
+          SEALANT_CAPTURE_TOKEN: "cap_tok_paired_node_123",
+        });
+      }).pipe(Effect.provide(provideRepos({ jobs, runtimeInstances, attempts })));
+    },
+  );
 });
