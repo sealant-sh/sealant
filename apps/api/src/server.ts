@@ -45,6 +45,10 @@ import {
   boatProviderFromEnv,
   type DaemonConnections,
   DaemonConnectionsLayer,
+  type NodePairingService,
+  NodePairingServiceLayer,
+  type NodeWssHub,
+  NodeWssHubLayer,
   type SealantRuntime,
   SealantRuntimeLayer,
   type BoatConfigError,
@@ -79,6 +83,8 @@ import * as InferenceEngineLayer from "./routes/inference/claude-engine/layer.js
 import type { InferenceEngine } from "./routes/inference/claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./routes/inference/codex-engine/layer.js";
 import type { CodexInferenceEngine } from "./routes/inference/codex-engine/service.js";
+import { NodeManagementRoutes } from "./routes/nodes/nodes.routes.js";
+import { NodeConnectRoute } from "./routes/nodes/nodes.ws.js";
 import { ResourceInstanceBackupRoute } from "./routes/resource-domains/resource-instances.backup.js";
 import { ResourceInstanceExecRoute } from "./routes/resource-domains/resource-instances.exec.js";
 import { SessionOutputStreamRoute } from "./routes/sessions/sessions.sse.js";
@@ -313,7 +319,9 @@ export type RequestServices =
   | ResourceRuntimeHost
   | ServiceAuth
   | BoatKeyClients
-  | ExecutorAnswers;
+  | ExecutorAnswers
+  | NodePairingService
+  | NodeWssHub;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -356,6 +364,9 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     ExecutorAnswersLayer.layer,
     // How requests reach a daemon, with the process's one MicroVM endpoint-token store.
     ControlTargetOptionsLayer.layer,
+    // Paired personal compute nodes (ADR 0030): pairing credentials and one outbound WSS hub.
+    NodePairingServiceLayer.layer,
+    NodeWssHubLayer.layer.pipe(Layer.provide(controlPlaneEventBusLayer)),
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),
@@ -470,6 +481,9 @@ const forwardLayer = Layer.mergeAll(WorkspaceForwardRoute, WorkspaceForwardV2Rou
 /** The raw resource instance exec (resource-instances.exec.ts): stdin streamed into the instance. */
 const resourceExecLayer = Layer.merge(ResourceInstanceExecRoute, ResourceInstanceBackupRoute);
 
+/** Paired compute node pairing, management and outbound WSS connect routes (ADR 0030). */
+const nodesLayer = Layer.merge(NodeConnectRoute, NodeManagementRoutes);
+
 /**
  * Every route group that reaches the request services, given them by ONE `provideRequest`: its
  * middleware builds `RequestServicesLayer` once, so the contract handlers, the SSE and WebSocket
@@ -488,6 +502,7 @@ const requestRoutesLayer = Layer.mergeAll(
   wsLayer,
   forwardLayer,
   resourceExecLayer,
+  nodesLayer,
 ).pipe(HttpRouter.provideRequest(RequestServicesLayer));
 
 const appLayer = Layer.mergeAll(requestRoutesLayer, eventsLayer, docsLayer);

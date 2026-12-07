@@ -24,6 +24,8 @@ import * as BoatRunLaunchRepoLayer from "./repositories/boat-runs/launch/layer.j
 import type { BoatRunLaunchRepo } from "./repositories/boat-runs/launch/service.js";
 import * as BoatRunRepoLayer from "./repositories/boat-runs/run/layer.js";
 import type { BoatRunRepo } from "./repositories/boat-runs/run/service.js";
+import * as ComputeNodesRepoLayer from "./repositories/compute-nodes/layer.js";
+import type { ComputeNodesRepo } from "./repositories/compute-nodes/service.js";
 import * as ConnectedAccountRepoLayer from "./repositories/connected-accounts/account/layer.js";
 import type { ConnectedAccountRepo } from "./repositories/connected-accounts/account/service.js";
 import * as ConnectedAccountBindingRepoLayer from "./repositories/connected-accounts/binding/layer.js";
@@ -94,6 +96,7 @@ import type { WorkspaceRepo } from "./repositories/workspaces/service.js";
 /** Every repository service `ControlPlaneDataAccessLayer` provides. */
 export type ControlPlaneDataAccess =
   | AccessTokenRepo
+  | ComputeNodesRepo
   | BoatAccountRepo
   | BoatInstallRepo
   | BoatObjectWalletRepo
@@ -173,6 +176,7 @@ export const ControlPlaneDataAccessLayer: Layer.Layer<
   RunRepoLayer.layer,
   WorkspaceSessionRepoLayer.layer,
   AccessTokenRepoLayer.layer,
+  ComputeNodesRepoLayer.layer,
   InferenceUsageRepoLayer.layer,
   ProfileRepoLayer.layer,
   SshKeyRepoLayer.layer,

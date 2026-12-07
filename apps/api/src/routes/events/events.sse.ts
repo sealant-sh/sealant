@@ -21,7 +21,7 @@ import {
   RequestRefusedError,
   type ControlPlaneEvent,
 } from "@sealant/api-contracts";
-import { ControlPlaneEventBus } from "@sealant/db";
+import { ControlPlaneEventBus, isInternalControlPlaneBusEvent } from "@sealant/db";
 import { linkedToRequest, requestOpened } from "@sealant/observability";
 import { Cause, Effect, Exit, type Layer, Result, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
@@ -95,10 +95,10 @@ export const ControlPlaneEventsRoute: Layer.Layer<
           }).pipe(linkedToRequest(opened));
 
         const events = Stream.unwrap(bus.subscribe).pipe(
-          // The control plane's own events (a token's revocation) are never sent.
+          // The control plane's own events (token/node revocation, node replacement) are never sent.
           Stream.filter(
             (event): event is ControlPlaneEvent =>
-              event.type !== "access_token.revoked" && controlPlaneEventMatches(query, event),
+              !isInternalControlPlaneBusEvent(event) && controlPlaneEventMatches(query, event),
           ),
           Stream.zipWithIndex,
           Stream.map(([event, index]) => frame(index + 1, event)),

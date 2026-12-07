@@ -12,7 +12,10 @@ export {
   CONTROL_PLANE_EVENTS_CHANNEL,
   ControlPlaneEventBus,
   ControlPlaneEventBusTest,
+  isInternalControlPlaneBusEvent,
   type AccessTokenRevokedEvent,
+  type ComputeNodeConnectedEvent,
+  type ComputeNodeRevokedEvent,
   type ControlPlaneBusEvent,
 } from "./control-plane-events/service.js";
 export * as ControlPlaneEventBusLayer from "./control-plane-events/layer.js";
@@ -736,4 +739,27 @@ export {
   type WorkspaceEgressProxyNetwork,
   type WorkspaceEgressRevocation,
   type WorkspaceEgressRevocationKind,
+  type ComputeNode,
+  type ComputeNodeCapabilitiesRecord,
+  type ComputeNodePairing,
+  type ComputeNodeRuntime,
+  type ComputeNodeStatus,
+  type ComputeNodeToken,
+  computeNodeRuntimeValues,
+  computeNodeStatusValues,
 } from "./schema.js";
+export {
+  ComputeNodeRepoInvariantError,
+  ComputeNodeRepoUnexpectedError,
+  ComputeNodesRepo,
+  computeNodeRepoErrorSchema,
+  computeNodeRepoOperationSchema,
+  type ActiveComputeNodeToken,
+  type ComputeNodeRepoError,
+  type ComputeNodesRepoService,
+  type ConsumeComputeNodePairingInput,
+  type ConsumeComputeNodePairingResult,
+  type CreateComputeNodePairingInput,
+} from "./repositories/compute-nodes/service.js";
+export * as ComputeNodesRepoLayer from "./repositories/compute-nodes/layer.js";
+export * as ComputeNodesRepoMemory from "./repositories/compute-nodes/memory.js";
