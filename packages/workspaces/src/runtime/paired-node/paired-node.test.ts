@@ -10,7 +10,8 @@ import { EventEmitter } from "node:events";
 
 import { describe, expect, it } from "@effect/vitest";
 import { ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
-import { Duration, Effect, Layer, Queue, Result, Schema } from "effect";
+import { logFailure } from "@sealant/observability";
+import { Deferred, Duration, Effect, Exit, Layer, Queue, Result, Schema, Scope } from "effect";
 
 import {
   NodePairingService,
@@ -23,19 +24,23 @@ import {
   encodeNodeFrame,
   type NodeCapabilities,
   type NodeFrame,
+  type NodeMultiplexedStream,
   type NodeSocket,
 } from "../../nodes/index.js";
 import { sealantTargetForRuntimeInstance } from "../../sealantd/target.js";
+import { LaunchHookError, LaunchRetainedError } from "../launch-retention.js";
 import {
   runtimeAdapterBlueprintSchema,
   type RuntimeAdapterBlueprint,
   type RuntimeAdapterExitEvent,
 } from "../runtime-adapter.js";
+import { nodeStreamToDuplex } from "./duplex.js";
 import * as PairedNodeRuntimeAdapterLayer from "./layer.js";
 import {
   PairedNodeRuntimeAdapter,
   formatPairedNodeEndpoint,
   formatPairedNodeResourceId,
+  type PairedNodeOwnerResolver,
 } from "./service.js";
 
 const decodeRpcReq = Schema.decodeUnknownSync(
@@ -99,7 +104,7 @@ const createFakeNodeSocket = (
   return { socket, pushToHub: socket.pushToHub };
 };
 
-const makeTestLayer = () => {
+const makeTestLayer = (ownerResolver?: PairedNodeOwnerResolver) => {
   const backing = Layer.mergeAll(
     ComputeNodesRepoMemory.layerMemory,
     ControlPlaneEventBusLayer.layerMemory,
@@ -108,7 +113,11 @@ const makeTestLayer = () => {
     NodePairingServiceLayer.layerNoDeps,
     NodeWssHubLayer.layerNoDeps,
   ).pipe(Layer.provide(backing));
-  return PairedNodeRuntimeAdapterLayer.layer.pipe(Layer.provideMerge(shared));
+  const adapterLayer =
+    ownerResolver === undefined
+      ? PairedNodeRuntimeAdapterLayer.layer
+      : PairedNodeRuntimeAdapterLayer.layerWith({ ownerResolver });
+  return adapterLayer.pipe(Layer.provideMerge(shared));
 };
 
 const makeBlueprint = (
@@ -116,12 +125,20 @@ const makeBlueprint = (
   extra?: {
     readonly nodeRuntime?: "docker" | "host-vm";
     readonly requireVmIsolation?: boolean;
+    readonly captureSource?: boolean;
   },
 ): RuntimeAdapterBlueprint =>
   Schema.decodeUnknownSync(runtimeAdapterBlueprintSchema)({
     version: "1",
     sources: {
-      workspace: { kind: "git", provider: "generic", url: "https://example.test/repo.git" },
+      workspace:
+        extra?.captureSource === true
+          ? {
+              kind: "capture",
+              endpoint: "https://mend.example.com/session/s1",
+              worktreeId: "wt_1",
+            }
+          : { kind: "git", provider: "generic", url: "https://example.test/repo.git" },
     },
     harness: { id: "claude-code" },
     customization: { enableSealantd: true },
@@ -162,7 +179,7 @@ const ociPublication = {
 
 const pairAndConnect = (input: {
   readonly ownerUserId: string;
-  readonly capabilities: NodeCapabilities;
+  readonly capabilities?: NodeCapabilities;
   readonly onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void;
 }) =>
   Effect.gen(function* () {
@@ -175,23 +192,27 @@ const pairAndConnect = (input: {
     const exchanged = yield* pairing.exchangePairing({ code: minted.code });
     const fake = createFakeNodeSocket(input.onFrame);
     yield* Effect.forkScoped(
-      hub.attachConnection({
-        nodeId: exchanged.node.id,
-        ownerUserId: exchanged.node.ownerUserId,
-        organizationId: exchanged.node.organizationId,
-        socket: fake.socket,
-      }),
+      hub
+        .attachConnection({
+          nodeId: exchanged.node.id,
+          ownerUserId: exchanged.node.ownerUserId,
+          organizationId: exchanged.node.organizationId,
+          socket: fake.socket,
+        })
+        .pipe(logFailure("PairedNodeRuntimeAdapter test attachConnection failed")),
     );
     yield* Effect.sleep(Duration.millis(20));
-    fake.pushToHub({
-      kind: "event",
-      streamId: 0,
-      payload: encodeJsonPayload({
-        type: "heartbeat",
-        capabilities: input.capabilities,
-      }),
-    });
-    yield* Effect.sleep(Duration.millis(20));
+    if (input.capabilities !== undefined) {
+      fake.pushToHub({
+        kind: "event",
+        streamId: 0,
+        payload: encodeJsonPayload({
+          type: "heartbeat",
+          capabilities: input.capabilities,
+        }),
+      });
+      yield* Effect.sleep(Duration.millis(20));
+    }
     return { node: exchanged.node, pushToHub: fake.pushToHub };
   });
 
@@ -457,7 +478,7 @@ describe("PairedNodeRuntimeAdapter", () => {
           const exitQueue = yield* Queue.unbounded<RuntimeAdapterExitEvent>();
           yield* aliceAdapter.watchExits({
             onExit: (event) => {
-              void Effect.runPromise(Queue.offer(exitQueue, event));
+              Queue.offerUnsafe(exitQueue, event);
             },
           });
           pushToHub({
@@ -566,5 +587,286 @@ describe("PairedNodeRuntimeAdapter", () => {
         expect(result.resourceId).toBe(formatPairedNodeResourceId(node.id, "vm_local_1"));
       }),
     ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "refuses docker + requireVmIsolation and refuses host-vm when node capabilities are unknown",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // Connected node that has NOT yet advertised capabilities (capabilities === null).
+          const { node } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            onFrame: () => {},
+          });
+          const paired = yield* PairedNodeRuntimeAdapter;
+          const aliceAdapter = paired.forOwner("usr_alice");
+
+          // 1. nodeRuntime: "docker" + requireVmIsolation: true is refused by supports() and launch().
+          const conflictingBlueprint = makeBlueprint(node.id, {
+            nodeRuntime: "docker",
+            requireVmIsolation: true,
+          });
+          const support = aliceAdapter.supports({ blueprint: conflictingBlueprint });
+          expect(support.supported).toBe(false);
+          const conflictLaunch = yield* Effect.result(
+            aliceAdapter.launch({
+              runId: "run_conflict",
+              blueprint: conflictingBlueprint,
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(conflictLaunch)).toBe(true);
+
+          // 2. host-vm or requireVmIsolation on a node with unknown capabilities fails closed.
+          const unknownCapsVm = yield* Effect.result(
+            aliceAdapter.launch({
+              runId: "run_unknown_caps_vm",
+              blueprint: makeBlueprint(node.id, { nodeRuntime: "host-vm" }),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(unknownCapsVm)).toBe(true);
+          if (Result.isFailure(unknownCapsVm)) {
+            expect(unknownCapsVm.failure.message).toContain("host-vm");
+          }
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "fails closed on unbound stop/inspect/recover/locate without owner and resolves owner via ownerResolver",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let recoveredSecretEnv: unknown;
+          let recoveredBoot: unknown;
+          const { node } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            capabilities: dockerOnlyCaps,
+            onFrame: (frame, push) => {
+              if (frame.kind !== "rpc-request") return;
+              const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+              if (req.method === "inspect") {
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({ ok: true, result: { state: "running" } }),
+                });
+              } else if (req.method === "recover") {
+                recoveredSecretEnv = req.params?.["secretEnv"];
+                recoveredBoot = req.params?.["daemonRecoveryBoot"];
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({ ok: true, result: { outcome: "restarted" } }),
+                });
+              } else if (req.method === "locate") {
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({
+                    ok: true,
+                    result: {
+                      resourceId: "ctr_owned",
+                      reference: ociPublication.image.digestReference,
+                    },
+                  }),
+                });
+              } else if (req.method === "stop") {
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+                });
+              }
+            },
+          });
+
+          const resourceId = formatPairedNodeResourceId(node.id, "ctr_owned");
+
+          // 1. Unbound adapter WITHOUT ownerResolver fails closed on every lifecycle method.
+          const noResolver = yield* PairedNodeRuntimeAdapterLayer.make;
+          expect(
+            Result.isFailure(yield* Effect.result(noResolver.adapter.stop({ resourceId }))),
+          ).toBe(true);
+          expect(
+            Result.isFailure(yield* Effect.result(noResolver.adapter.inspect!({ resourceId }))),
+          ).toBe(true);
+          expect(
+            Result.isFailure(
+              yield* Effect.result(noResolver.adapter.recover!({ runId: "run_1", resourceId })),
+            ),
+          ).toBe(true);
+          expect(
+            Result.isFailure(yield* Effect.result(noResolver.adapter.locate!({ runId: "run_1" }))),
+          ).toBe(true);
+
+          // 2. Unbound adapter WITH ownerResolver returning foreign owner (Bob) fails closed.
+          const foreignResolver = yield* PairedNodeRuntimeAdapterLayer.makeWith({
+            ownerResolver: () => Effect.succeed("usr_bob"),
+          });
+          expect(
+            Result.isFailure(yield* Effect.result(foreignResolver.adapter.stop({ resourceId }))),
+          ).toBe(true);
+
+          // 3. Unbound adapter WITH authoritative ownerResolver returning Alice succeeds and forwards
+          //    secretEnv + daemonRecoveryBoot on recover().
+          const resolved = yield* PairedNodeRuntimeAdapterLayer.makeWith({
+            ownerResolver: ({ runId, resourceId: rid }) =>
+              Effect.succeed(
+                runId === "run_alice_owned" || rid === resourceId ? "usr_alice" : undefined,
+              ),
+          });
+          expect(yield* resolved.adapter.inspect!({ resourceId })).toEqual({ state: "running" });
+          expect((yield* resolved.adapter.locate!({ runId: "run_alice_owned" }))?.resourceId).toBe(
+            resourceId,
+          );
+          expect(
+            yield* resolved.adapter.recover!({
+              runId: "run_alice_owned",
+              resourceId,
+              secretEnv: { SEALANT_CAPTURE_TOKEN: "tok_secret" },
+              daemonRecoveryBoot: true,
+            }),
+          ).toEqual({ outcome: "restarted" });
+          expect(recoveredSecretEnv).toEqual({ SEALANT_CAPTURE_TOKEN: "tok_secret" });
+          expect(recoveredBoot).toBe(true);
+          expect((yield* resolved.adapter.stop({ resourceId })).outcome).toBe("stopped");
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.live(
+    "applies preservation policy on post-start hook failure: cleans up git workspaces, retains capture workspaces",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const stoppedResources: Array<string> = [];
+          let launchSeq = 0;
+          const { node } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            capabilities: dockerOnlyCaps,
+            onFrame: (frame, push) => {
+              if (frame.kind !== "rpc-request") return;
+              const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+              if (req.method === "launch") {
+                launchSeq += 1;
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({
+                    ok: true,
+                    result: {
+                      resourceId: `ctr_fail_${launchSeq}`,
+                      reference: ociPublication.image.digestReference,
+                      status: "ready",
+                    },
+                  }),
+                });
+              } else if (req.method === "stop") {
+                const rid = req.params?.["resourceId"];
+                if (typeof rid === "string") stoppedResources.push(rid);
+                push({
+                  kind: "rpc-response",
+                  streamId: frame.streamId,
+                  payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+                });
+              }
+            },
+          });
+
+          const paired = yield* PairedNodeRuntimeAdapter;
+          const aliceAdapter = paired.forOwner("usr_alice");
+
+          // 1. Git-sourced workspace: onStarted failure triggers remote stop cleanup.
+          const gitFailed = yield* Effect.result(
+            aliceAdapter.launch(
+              {
+                runId: "run_git_fail",
+                blueprint: makeBlueprint(node.id),
+                publication: ociPublication,
+              },
+              {
+                onStarted: () =>
+                  Effect.fail(
+                    new LaunchHookError({
+                      message: "db write failed",
+                      cause: new Error("db write failed"),
+                    }),
+                  ),
+              },
+            ),
+          );
+          expect(Result.isFailure(gitFailed)).toBe(true);
+          expect(stoppedResources).toEqual(["ctr_fail_1"]);
+
+          // 2. Capture-sourced workspace: onStarted failure retains remote executor (LaunchRetainedError)
+          //    and does NOT call remote stop!
+          const captureFailed = yield* Effect.result(
+            aliceAdapter.launch(
+              {
+                runId: "run_capture_fail",
+                blueprint: makeBlueprint(node.id, { captureSource: true }),
+                publication: ociPublication,
+              },
+              {
+                onStarted: () =>
+                  Effect.fail(
+                    new LaunchHookError({
+                      message: "db write failed",
+                      cause: new Error("db write failed"),
+                    }),
+                  ),
+              },
+            ),
+          );
+          expect(Result.isFailure(captureFailed)).toBe(true);
+          if (Result.isFailure(captureFailed)) {
+            expect(captureFailed.failure.cause).toBeInstanceOf(LaunchRetainedError);
+          }
+          expect(stoppedResources).toEqual(["ctr_fail_1"]);
+        }),
+      ).pipe(Effect.provide(makeTestLayer())),
+  );
+
+  it.live("nodeStreamToDuplex settles in-flight _write callback exactly once on scope close", () =>
+    Effect.gen(function* () {
+      const writeStarted = yield* Deferred.make<void>();
+      const incoming = yield* Queue.bounded<Uint8Array>(4);
+      const mockStream: NodeMultiplexedStream = {
+        nodeId: "node_duplex",
+        streamId: 7,
+        kind: "control",
+        incoming,
+        write: () => Deferred.succeed(writeStarted, undefined).pipe(Effect.andThen(Effect.never)),
+        close: () => Effect.void,
+      };
+
+      const streamScope = yield* Scope.make();
+      const duplex = yield* nodeStreamToDuplex(mockStream).pipe(
+        Effect.provideService(Scope.Scope, streamScope),
+      );
+      // Attach an error listener so Node's EventEmitter does not throw on destroy(err).
+      duplex.on("error", () => {});
+
+      const callbackResults: Array<Error | null | undefined> = [];
+      const callbackDone = yield* Deferred.make<void>();
+      duplex.write(new Uint8Array([1, 2, 3]), (err) => {
+        callbackResults.push(err);
+        Deferred.doneUnsafe(callbackDone, Exit.void);
+      });
+
+      // Wait until the underlying Effect write fiber is actually suspended inside stream.write.
+      yield* Deferred.await(writeStarted);
+
+      // Interrupt the scope mid-write: _write's callback must still settle exactly once!
+      yield* Scope.close(streamScope, Exit.void);
+      yield* Deferred.await(callbackDone).pipe(Effect.timeout(Duration.seconds(2)));
+      yield* Effect.sleep(Duration.millis(20));
+
+      expect(callbackResults).toHaveLength(1);
+      expect(callbackResults[0]).toBeInstanceOf(Error);
+    }),
   );
 });

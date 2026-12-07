@@ -7,6 +7,7 @@ import { ApiConfigError, ApiEnv, type ApiSettings } from "./service.js";
 const redactSecrets = ({
   DATABASE_URL,
   SEALANT_CREDENTIALS_KEY,
+  SEALANT_INTERNAL_NODE_BRIDGE_TOKEN,
   SEALANT_SERVICE_KEYS,
   WORKSPACE_SSH_GATEWAY_TOKEN,
   ...rest
@@ -16,6 +17,9 @@ const redactSecrets = ({
   ...(SEALANT_CREDENTIALS_KEY === undefined
     ? {}
     : { SEALANT_CREDENTIALS_KEY: Redacted.make(SEALANT_CREDENTIALS_KEY) }),
+  ...(SEALANT_INTERNAL_NODE_BRIDGE_TOKEN === undefined
+    ? {}
+    : { SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: Redacted.make(SEALANT_INTERNAL_NODE_BRIDGE_TOKEN) }),
   ...(SEALANT_SERVICE_KEYS === undefined
     ? {}
     : { SEALANT_SERVICE_KEYS: Redacted.make(SEALANT_SERVICE_KEYS) }),

@@ -91,19 +91,41 @@ export const buildCreateWorkspaceRequest = (
       code: "invalid_create_options",
     });
   }
+  const runtimeFromOption =
+    options.runtime === "docker" || options.runtime === "host-vm" ? options.runtime : undefined;
   if (
     normalizedNodeId !== undefined &&
     options.runtime !== undefined &&
-    options.runtime !== "paired-node"
+    options.runtime !== "paired-node" &&
+    runtimeFromOption === undefined
   ) {
     throw new SealantError(
-      'workspaces.create `nodeId` targets a paired compute node: combine it with `runtime: "paired-node"` or omit `runtime`.',
+      'workspaces.create `nodeId` targets a paired compute node: omit `runtime` or pass "docker", "host-vm", or "paired-node".',
       { code: "invalid_create_options" },
     );
   }
   if (options.nodeRuntime !== undefined && normalizedNodeId === undefined) {
     throw new SealantError(
       "workspaces.create `nodeRuntime` selects a runtime on a paired compute node and requires `nodeId`.",
+      { code: "invalid_create_options" },
+    );
+  }
+  if (
+    normalizedNodeId !== undefined &&
+    options.nodeRuntime !== undefined &&
+    runtimeFromOption !== undefined &&
+    options.nodeRuntime !== runtimeFromOption
+  ) {
+    throw new SealantError(
+      `workspaces.create \`runtime: "${runtimeFromOption}"\` conflicts with \`nodeRuntime: "${options.nodeRuntime}"\`.`,
+      { code: "invalid_create_options" },
+    );
+  }
+  const effectiveNodeRuntime =
+    normalizedNodeId === undefined ? undefined : (options.nodeRuntime ?? runtimeFromOption);
+  if (effectiveNodeRuntime === "docker" && options.networkPolicy?.requireVmIsolation === true) {
+    throw new SealantError(
+      'workspaces.create `networkPolicy.requireVmIsolation` cannot be combined with `runtime: "docker"` on a paired node; use `runtime: "host-vm"`.',
       { code: "invalid_create_options" },
     );
   }
@@ -277,7 +299,7 @@ export const buildCreateWorkspaceRequest = (
     ...(options.resources === undefined ? {} : { resources: options.resources }),
     ...(options.boatAccountId === undefined ? {} : { boatAccountId: options.boatAccountId }),
     ...(normalizedNodeId === undefined ? {} : { nodeId: normalizedNodeId }),
-    ...(options.nodeRuntime === undefined ? {} : { nodeRuntime: options.nodeRuntime }),
+    ...(effectiveNodeRuntime === undefined ? {} : { nodeRuntime: effectiveNodeRuntime }),
     // Sent only when it asks for a channel: absent is the control plane's default (none).
     ...(options.executorSockets?.capture === true || options.executorSockets?.session === true
       ? {

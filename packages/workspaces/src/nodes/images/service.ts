@@ -14,6 +14,9 @@ export const DEFAULT_MAX_CONCURRENT_IMAGE_PULLS = 2;
 /** Default max idle gap between streamed chunks before aborting a stalled save. */
 export const DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT = Duration.seconds(60);
 
+/** Hard wall-clock deadline for an entire image archive stream (including downstream backpressure). */
+export const DEFAULT_IMAGE_STREAM_MAX_DURATION = Duration.minutes(15);
+
 export interface NodeImageManifest {
   readonly digest: string;
   readonly mediaType: "application/x-tar";

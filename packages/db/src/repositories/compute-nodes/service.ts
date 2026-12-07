@@ -57,6 +57,7 @@ export const computeNodeRepoOperationSchema = Schema.Literals([
   "revokeNodeForOwner",
   "revokeAllNodesForOwner",
   "isDigestAuthorizedForOwner",
+  "getWorkspaceOwnerForRuntime",
 ]);
 
 export class ComputeNodeRepoInvariantError extends Schema.TaggedError<ComputeNodeRepoInvariantError>()(
@@ -168,6 +169,14 @@ export interface ComputeNodesRepoService {
     readonly ownerUserId: string;
     readonly digest: string;
   }) => Effect.Effect<boolean, ComputeNodeRepoError>;
+  /**
+   * Resolves the authoritative persisted `workspace_attempts.owner_user_id` for a workspace run
+   * or runtime `resourceId`, so worker lifecycle sweeps never infer ownership from a target node.
+   */
+  readonly getWorkspaceOwnerForRuntime: (input: {
+    readonly runId?: string;
+    readonly resourceId?: string;
+  }) => Effect.Effect<string | undefined, ComputeNodeRepoError>;
 }
 
 export class ComputeNodesRepo extends Context.Service<ComputeNodesRepo, ComputeNodesRepoService>()(

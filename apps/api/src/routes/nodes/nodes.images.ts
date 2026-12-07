@@ -9,8 +9,9 @@
  * 3. Authorized strictly against Postgres workspace image builds owned by the authenticated node's
  *    `ownerUserId` (`ComputeNodesRepo.isDigestAuthorizedForOwner`) — prevents arbitrary host Docker
  *    image exfiltration and cross-owner image access (uniform 404).
- * 4. Bounded concurrency (`503` + `Retry-After`), max archive bytes, idle timeout, and `SIGKILL`
- *    teardown when the HTTP response stream completes, fails, or the client disconnects.
+ * 4. Archive and concurrency-slot acquisition are bound directly to the HTTP request scope:
+ *    errors (`404`, `503` + `Retry-After`) return before `200`, and completion, failure, or client
+ *    disconnect closes the request scope immediately (killing `docker save` / aborting upstream).
  */
 import { ComputeNodesRepo } from "@sealant/db";
 import {
@@ -22,7 +23,7 @@ import {
   NodeImageSource,
   NodePairingService,
 } from "@sealant/workspaces";
-import { Effect, Exit, Layer, Redacted, Result, Scope, Stream } from "effect";
+import { Effect, Layer, Redacted, Result } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 
 const extractBearerHeader = (request: HttpServerRequest.HttpServerRequest): string | undefined => {
@@ -156,15 +157,10 @@ const ImageArchiveRoute = HttpRouter.add("GET", "/v1/nodes/images/:digest/archiv
     if (!checked.ok) return checked.response;
 
     const imageSource = yield* NodeImageSource;
-    const streamScope = yield* Scope.make();
-    const openedResult = yield* Effect.result(
-      imageSource.streamImageArchive(checked.digest).pipe(
-        Effect.provideService(Scope.Scope, streamScope),
-        Effect.onInterrupt(() => Scope.close(streamScope, Exit.void)),
-      ),
-    );
+    // Bound directly to the HTTP request Scope: held open while the response streams and released
+    // immediately on completion, error, or client disconnect (no detached scope leak).
+    const openedResult = yield* Effect.result(imageSource.streamImageArchive(checked.digest));
     if (Result.isFailure(openedResult)) {
-      yield* Scope.close(streamScope, Exit.void);
       const failure = openedResult.failure;
       if (failure instanceof NodeImageNotFoundError) {
         return jsonError(404, "NotFoundError", "Image not found.");
@@ -180,10 +176,7 @@ const ImageArchiveRoute = HttpRouter.add("GET", "/v1/nodes/images/:digest/archiv
       return jsonError(500, "InternalError", failure.message);
     }
 
-    const bodyStream = openedResult.success.pipe(
-      Stream.ensuring(Scope.close(streamScope, Exit.void)),
-    );
-    return HttpServerResponse.stream(bodyStream, {
+    return HttpServerResponse.stream(openedResult.success, {
       status: 200,
       contentType: "application/x-tar",
       headers: {

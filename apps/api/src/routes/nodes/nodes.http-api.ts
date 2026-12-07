@@ -10,6 +10,8 @@ import {
   NodeInternalServerError,
   NodeNotFoundError as ContractNodeNotFoundError,
   NodeUnauthorizedError,
+  type RequestBudget,
+  type RequestRefusal,
 } from "@sealant/api-contracts";
 import {
   NODE_WS_CLOSE_REVOKED,
@@ -19,6 +21,7 @@ import {
   NodeWssHub,
 } from "@sealant/workspaces";
 import { Effect, Layer, Redacted } from "effect";
+import type { HttpRouter } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { requireServiceKeyOr } from "../../services/service-principals.js";
@@ -28,7 +31,14 @@ const requireServiceKey = requireServiceKeyOr(
   () => new NodeUnauthorizedError({ message: "This route requires a service key." }),
 );
 
-export const NodesHandlers = HttpApiBuilder.group(ControlPlaneAPI, "nodes", (handlers) =>
+export const NodesHandlers: Layer.Layer<
+  HttpApiGroup.Service<"sealantControlPlaneApi", "nodes">,
+  never,
+  | RequestBudget
+  | RequestRefusal
+  | HttpRouter.Request<"Requires", NodePairingService>
+  | HttpRouter.Request<"Requires", NodeWssHub>
+> = HttpApiBuilder.group(ControlPlaneAPI, "nodes", (handlers) =>
   handlers
     .handle("createNodePairing", ({ payload }) =>
       Effect.gen(function* () {

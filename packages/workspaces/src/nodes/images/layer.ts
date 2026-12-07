@@ -2,10 +2,12 @@ import { execFile, spawn } from "node:child_process";
 import type { Readable } from "node:stream";
 import { promisify } from "node:util";
 
+import { logFailure } from "@sealant/observability";
 import { Duration, Effect, Layer, Option, Schema, Stream } from "effect";
 
 import {
   DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT,
+  DEFAULT_IMAGE_STREAM_MAX_DURATION,
   DEFAULT_MAX_CONCURRENT_IMAGE_PULLS,
   DEFAULT_MAX_NODE_IMAGE_ARCHIVE_BYTES,
   isStrictSha256Digest,
@@ -41,6 +43,7 @@ export interface NodeImageSourceOptions {
   readonly maxArchiveBytes?: number;
   readonly maxConcurrentPulls?: number;
   readonly idleTimeout?: Duration.Input;
+  readonly maxStreamDuration?: Duration.Input;
   readonly inspectDockerImage?: (digest: string) => Promise<NodeImageManifest | null>;
   readonly spawnDockerSave?: (digest: string) => SpawnedImageSaveProcess;
 }
@@ -85,20 +88,42 @@ const defaultSpawnDockerSave = (digest: string): SpawnedImageSaveProcess => {
     shell: false,
   });
   let stderr = "";
+  let spawnError: Error | undefined;
+  let exitSettled = false;
+
+  // Attach error listeners immediately on child + stdio streams so ENOENT / early destroy can
+  // never throw an uncaught EventEmitter 'error' or leave an unhandled Promise rejection.
+  child.stdout.on("error", () => {});
+  child.stderr.on("error", () => {});
   child.stderr.on("data", (chunk: Buffer | string) => {
     if (stderr.length < 4096) {
       stderr += typeof chunk === "string" ? chunk : chunk.toString("utf8");
     }
   });
+
   const exitPromise = new Promise<{ readonly code: number | null; readonly stderr: string }>(
     (resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code) => resolve({ code, stderr: stderr.trim() }));
+      child.once("error", (error) => {
+        spawnError = error;
+        if (!exitSettled) {
+          exitSettled = true;
+          reject(error);
+        }
+      });
+      child.once("close", (code) => {
+        if (!exitSettled) {
+          exitSettled = true;
+          resolve({ code, stderr: stderr.trim() });
+        }
+      });
     },
   );
+  // Prevent Node unhandledRejection when a stream is killed before `waitExit()` is awaited.
+  exitPromise.catch(() => {});
+
   return {
     stdout: child.stdout,
-    waitExit: () => exitPromise,
+    waitExit: () => (spawnError !== undefined ? Promise.reject(spawnError) : exitPromise),
     kill: () => {
       if (!child.killed && child.exitCode === null) {
         child.kill("SIGKILL");
@@ -128,7 +153,13 @@ export const makeWith = (
       1,
       options.maxConcurrentPulls ?? DEFAULT_MAX_CONCURRENT_IMAGE_PULLS,
     );
-    const idleTimeout = options.idleTimeout ?? DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT;
+    const idleTimeoutMs = Duration.toMillis(
+      Duration.fromInputUnsafe(options.idleTimeout ?? DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT),
+    );
+    const maxStreamDuration = Duration.fromInputUnsafe(
+      options.maxStreamDuration ?? DEFAULT_IMAGE_STREAM_MAX_DURATION,
+    );
+    const maxStreamDurationMs = Duration.toMillis(maxStreamDuration);
     const inspectImpl = options.inspectDockerImage ?? defaultInspectDockerImage;
     const spawnImpl = options.spawnDockerSave ?? defaultSpawnDockerSave;
     let activePulls = 0;
@@ -159,9 +190,9 @@ export const makeWith = (
       "sealant.node.stream_image",
     )(function* (rawDigest) {
       const digest = yield* requireStrictDigest(rawDigest);
-      // Confirm image presence before occupying a pull slot or sending 200 response headers.
-      yield* inspectImage(digest);
 
+      // Acquire concurrency slot BEFORE spawning `inspect` so archive floods cannot fan out
+      // unbounded concurrent Docker inspect subprocesses.
       yield* Effect.acquireRelease(
         Effect.suspend(() => {
           if (activePulls >= maxConcurrentPulls) {
@@ -181,6 +212,9 @@ export const makeWith = (
           }),
       );
 
+      // Confirm image presence before spawning `docker save` or sending 200 headers.
+      yield* inspectImage(digest);
+
       const proc = yield* Effect.acquireRelease(
         Effect.try({
           try: () => spawnImpl(digest),
@@ -194,10 +228,37 @@ export const makeWith = (
         (running) => Effect.sync(() => running.kill()),
       );
 
+      const deadlineMs = Date.now() + maxStreamDurationMs;
+      let deadlineExceeded = false;
+
+      // Hard wall-clock deadline covering downstream write stalls (even when the HTTP writer stops
+      // pulling chunks from `Stream.unfold`): kills the child process once `maxStreamDuration` passes.
+      yield* Effect.sleep(maxStreamDuration).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            deadlineExceeded = true;
+            proc.kill();
+          }),
+        ),
+        logFailure("NodeImageSource: archive stream deadline watchdog failed"),
+        Effect.forkScoped,
+      );
+
       let totalBytes = 0;
       const iterator = proc.stdout[Symbol.asyncIterator]();
-      const boundedChunks = Stream.unfold(undefined, () =>
-        Effect.tryPromise({
+      const boundedChunks = Stream.unfold(undefined, () => {
+        const remainingMs = deadlineMs - Date.now();
+        if (deadlineExceeded || remainingMs <= 0) {
+          proc.kill();
+          return Effect.fail(
+            new NodeImageStreamError({
+              digest,
+              message: "Image archive stream exceeded its maximum duration.",
+            }),
+          );
+        }
+        const waitMs = Math.max(1, Math.min(idleTimeoutMs, remainingMs));
+        return Effect.tryPromise({
           try: () => iterator.next(),
           catch: (cause) =>
             new NodeImageStreamError({
@@ -208,13 +269,16 @@ export const makeWith = (
             }),
         }).pipe(
           Effect.timeoutOrElse({
-            duration: idleTimeout,
+            duration: Duration.millis(waitMs),
             orElse: () => {
               proc.kill();
               return Effect.fail(
                 new NodeImageStreamError({
                   digest,
-                  message: "Timed out waiting for next image archive chunk.",
+                  message:
+                    Date.now() >= deadlineMs
+                      ? "Image archive stream exceeded its maximum duration."
+                      : "Timed out waiting for next image archive chunk.",
                 }),
               );
             },
@@ -226,6 +290,15 @@ export const makeWith = (
               readonly [Uint8Array, undefined] | undefined,
               NodeImageStreamError
             > => {
+              if (deadlineExceeded || Date.now() > deadlineMs) {
+                proc.kill();
+                return Effect.fail(
+                  new NodeImageStreamError({
+                    digest,
+                    message: "Image archive stream exceeded its maximum duration.",
+                  }),
+                );
+              }
               if (step.done) return Effect.succeed(undefined);
               const raw: unknown = step.value;
               const bytes: Uint8Array =
@@ -247,45 +320,57 @@ export const makeWith = (
               return Effect.succeed([bytes, undefined] as const);
             },
           ),
-        ),
-      );
+        );
+      });
 
       const verifyExit = Stream.unwrap(
-        Effect.tryPromise({
-          try: () => proc.waitExit(),
-          catch: (cause) =>
-            new NodeImageStreamError({
-              digest,
-              message: cause instanceof Error ? cause.message : "Image export process failed.",
-              cause,
-            }),
-        }).pipe(
-          Effect.timeoutOrElse({
-            duration: idleTimeout,
-            orElse: () => {
-              proc.kill();
-              return Effect.fail(
-                new NodeImageStreamError({
-                  digest,
-                  message: "Timed out waiting for image export process to exit.",
-                }),
-              );
-            },
-          }),
-          Effect.flatMap(({ code, stderr }) =>
-            code === 0
-              ? Effect.succeed(Stream.empty)
-              : Effect.fail(
+        Effect.suspend(() => {
+          if (deadlineExceeded || Date.now() > deadlineMs) {
+            proc.kill();
+            return Effect.fail(
+              new NodeImageStreamError({
+                digest,
+                message: "Image archive stream exceeded its maximum duration.",
+              }),
+            );
+          }
+          const exitWaitMs = Math.max(1, Math.min(idleTimeoutMs, deadlineMs - Date.now()));
+          return Effect.tryPromise({
+            try: () => proc.waitExit(),
+            catch: (cause) =>
+              new NodeImageStreamError({
+                digest,
+                message: cause instanceof Error ? cause.message : "Image export process failed.",
+                cause,
+              }),
+          }).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.millis(exitWaitMs),
+              orElse: () => {
+                proc.kill();
+                return Effect.fail(
                   new NodeImageStreamError({
                     digest,
-                    message:
-                      stderr.length > 0
-                        ? `Image export exited with status ${String(code)}: ${stderr}`
-                        : `Image export exited with status ${String(code)}.`,
+                    message: "Timed out waiting for image export process to exit.",
                   }),
-                ),
-          ),
-        ),
+                );
+              },
+            }),
+            Effect.flatMap(({ code, stderr }) =>
+              code === 0
+                ? Effect.succeed(Stream.empty)
+                : Effect.fail(
+                    new NodeImageStreamError({
+                      digest,
+                      message:
+                        stderr.length > 0
+                          ? `Image export exited with status ${String(code)}: ${stderr}`
+                          : `Image export exited with status ${String(code)}.`,
+                    }),
+                  ),
+            ),
+          );
+        }),
       );
 
       return Stream.concat(boundedChunks, verifyExit);

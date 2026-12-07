@@ -1,0 +1,539 @@
+/**
+ * End-to-end integration test across all three processes of the paired-node architecture
+ * (ADR 0030, SLNT-1583):
+ * - Real `@sealant/sdk/effect` `Nodes` client & `buildCreateWorkspaceRequest({ nodeId, runtime: "docker" })`
+ * - Real API HTTP/WS server (`NodesHandlers`, `NodeExchangeRoute`, `NodeConnectRoute`,
+ *   `NodeInternalBridgeRoutes`, `NodeImagesRoute` backed by `NodeImageSourceRemote`) behind
+ *   `servicePrincipalMiddleware`
+ * - Worker-side `PairedNodeRuntimeAdapter` wired over `NodeWssHubRemote` + authoritative
+ *   `ownerResolver`, plus `selectRuntimeAdapter`
+ * - Worker-side internal OCI image server (`/internal/nodes/images/:digest/{manifest,archive}`)
+ * - Real `ws` WebSocket test node handling `launch`, `control-data` duplex echo, `runtime-exit`
+ *   event propagation over SSE, two-phase `stop`, and authenticated OCI image pulls
+ */
+import { createServer } from "node:http";
+import { Readable } from "node:stream";
+
+import { NodeHttpServer } from "@effect/platform-node";
+import { describe, expect, it } from "@effect/vitest";
+import { ComputeNodesRepo, ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import { ActingOwner, Nodes, NodesLayer, SealantConfigLayer } from "@sealant/sdk/effect";
+import {
+  decodeJsonPayload,
+  decodeNodeFrame,
+  encodeJsonPayload,
+  encodeNodeFrame,
+  formatPairedNodeResourceId,
+  INTERNAL_NODE_BRIDGE_HEADER,
+  isStrictSha256Digest,
+  NODE_WS_SUBPROTOCOL,
+  NodeImageNotFoundError,
+  NodeImageSource,
+  NodeImageSourceLayer,
+  NodeImageSourceRemote,
+  NodePairingService,
+  NodePairingServiceLayer,
+  NodeWssHubLayer,
+  NodeWssHubRemote,
+  PairedNodeRuntimeAdapter,
+  PairedNodeRuntimeAdapterLayer,
+  runtimeAdapterBlueprintSchema,
+  selectRuntimeAdapter,
+  type RuntimeAdapterExitEvent,
+} from "@sealant/workspaces";
+import { Duration, Effect, Layer, Queue, Redacted, Result, Schema } from "effect";
+import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
+import { WebSocket } from "ws";
+
+import {
+  makeServicePrincipals,
+  servicePrincipalMiddleware,
+} from "../../services/service-principals.js";
+import { controlPlaneRoutes } from "../control-plane.fixture.js";
+import { captureUpgradeHeads } from "../workspaces/forward-upgrade.js";
+import { NodesHandlers } from "./nodes.http-api.js";
+import { NodeImagesRoute } from "./nodes.images.js";
+import { NodeInternalBridgeRoutes } from "./nodes.internal.js";
+import { NodeExchangeRoute } from "./nodes.routes.js";
+import { NodeConnectRoute } from "./nodes.ws.js";
+
+const SERVICE_KEY = "sk_e2e_paired_nodes_secret";
+const INTERNAL_BRIDGE_TOKEN = "bridge_e2e_internal_token_secret";
+const AUTHORIZED_DIGEST = `sha256:${"e".repeat(64)}`;
+const UNAUTHORIZED_DIGEST = `sha256:${"f".repeat(64)}`;
+const ARCHIVE_BYTES = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x01, 0x02, 0x03, 0x04]);
+
+const decodeRpcReq = Schema.decodeUnknownSync(
+  Schema.Struct({
+    method: Schema.String,
+    params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+);
+const decodeExchanged = Schema.decodeUnknownSync(
+  Schema.Struct({
+    node: Schema.Struct({ id: Schema.String, name: Schema.String }),
+    token: Schema.String,
+  }),
+);
+
+const openRealNodeWs = (url: string, bearer: string) =>
+  new Promise<WebSocket>((resolve, reject) => {
+    const ws = new WebSocket(url, [NODE_WS_SUBPROTOCOL], {
+      headers: { authorization: `Bearer ${bearer}` },
+    });
+    ws.once("open", () => resolve(ws));
+    ws.once("error", reject);
+  });
+
+/** Starts a loopback worker internal image server matching `apps/worker/src/workers/node-images/layer.ts`. */
+const startWorkerImageServer = (expectedToken: string) =>
+  Effect.gen(function* () {
+    const httpServer = createServer();
+    let inspectCalls = 0;
+    const imageSourceLayer = NodeImageSourceLayer.layerFromOptions({
+      inspectDockerImage: async (digest) => {
+        inspectCalls += 1;
+        return digest === AUTHORIZED_DIGEST
+          ? {
+              digest,
+              mediaType: "application/x-tar",
+              os: "linux",
+              architecture: "amd64",
+              sizeBytes: ARCHIVE_BYTES.byteLength,
+            }
+          : null;
+      },
+      spawnDockerSave: () => ({
+        stdout: Readable.from([ARCHIVE_BYTES]),
+        waitExit: () => Promise.resolve({ code: 0, stderr: "" }),
+        kill: () => {},
+      }),
+    });
+
+    const authOk = (header: string | undefined) => header?.trim() === expectedToken;
+    const manifestRoute = HttpRouter.add(
+      "GET",
+      "/internal/nodes/images/:digest/manifest",
+      (request) =>
+        Effect.gen(function* () {
+          if (!authOk(request.headers[INTERNAL_NODE_BRIDGE_HEADER])) {
+            return HttpServerResponse.jsonUnsafe({ error: "Unauthorized" }, { status: 401 });
+          }
+          const params = yield* HttpRouter.params;
+          const digest = decodeURIComponent(params["digest"] ?? "");
+          if (!isStrictSha256Digest(digest)) {
+            return HttpServerResponse.jsonUnsafe({ error: "BadDigest" }, { status: 400 });
+          }
+          const source = yield* NodeImageSource;
+          const res = yield* Effect.result(source.inspectImage(digest));
+          if (Result.isFailure(res)) {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "NotFound" },
+              { status: res.failure instanceof NodeImageNotFoundError ? 404 : 500 },
+            );
+          }
+          return HttpServerResponse.jsonUnsafe(res.success, { status: 200 });
+        }),
+    );
+    const archiveRoute = HttpRouter.add(
+      "GET",
+      "/internal/nodes/images/:digest/archive",
+      (request) =>
+        Effect.gen(function* () {
+          if (!authOk(request.headers[INTERNAL_NODE_BRIDGE_HEADER])) {
+            return HttpServerResponse.jsonUnsafe({ error: "Unauthorized" }, { status: 401 });
+          }
+          const params = yield* HttpRouter.params;
+          const digest = decodeURIComponent(params["digest"] ?? "");
+          if (!isStrictSha256Digest(digest)) {
+            return HttpServerResponse.jsonUnsafe({ error: "BadDigest" }, { status: 400 });
+          }
+          const source = yield* NodeImageSource;
+          const res = yield* Effect.result(source.streamImageArchive(digest));
+          if (Result.isFailure(res)) {
+            return HttpServerResponse.jsonUnsafe(
+              { error: "NotFound" },
+              { status: res.failure instanceof NodeImageNotFoundError ? 404 : 500 },
+            );
+          }
+          return HttpServerResponse.stream(res.success, {
+            status: 200,
+            contentType: "application/x-tar",
+          });
+        }),
+    );
+
+    const routes = Layer.merge(manifestRoute, archiveRoute).pipe(
+      HttpRouter.provideRequest(imageSourceLayer),
+    );
+    yield* Layer.build(
+      HttpRouter.serve(routes).pipe(
+        Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0, host: "127.0.0.1" })),
+      ),
+    );
+    const address = httpServer.address();
+    if (address === null || typeof address === "string") {
+      throw new Error("Expected worker image server TCP address");
+    }
+    return {
+      baseUrl: `http://127.0.0.1:${address.port}`,
+      getInspectCalls: () => inspectCalls,
+    };
+  });
+
+describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", () => {
+  it.live(
+    "runs full SDK pair -> WS connect -> worker remote adapter lifecycle/duplex/SSE -> API->worker image proxy",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          // 1. Start the worker's internal OCI image server.
+          const workerImages = yield* startWorkerImageServer(INTERNAL_BRIDGE_TOKEN);
+
+          // 2. Start the real API HTTP/WS server with remote image source + internal bridge routes.
+          const httpServer = captureUpgradeHeads(createServer());
+          // Build the shared storage/pairing once so API and Worker share one state (as Postgres does).
+          const sharedRepo = yield* ComputeNodesRepoMemory.makeMemoryWith({
+            authorizedDigests: [{ ownerUserId: "usr_alice", digest: AUTHORIZED_DIGEST }],
+          });
+          const sharedRepoLayer = Layer.succeed(ComputeNodesRepo, sharedRepo);
+          const sharedPairing = yield* NodePairingServiceLayer.make.pipe(
+            Effect.provideService(ComputeNodesRepo, sharedRepo),
+          );
+          const pairingLayer = Layer.succeed(NodePairingService, sharedPairing);
+          const backingLayer = Layer.mergeAll(
+            sharedRepoLayer,
+            ControlPlaneEventBusLayer.layerMemory,
+          );
+          const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
+          const remoteImageSourceLayer = NodeImageSourceRemote.layer({
+            baseUrl: workerImages.baseUrl,
+            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+          });
+
+          const requestServices = Layer.mergeAll(
+            sharedRepoLayer,
+            pairingLayer,
+            hubLayer,
+            remoteImageSourceLayer,
+          );
+          const extraRoutes = Layer.mergeAll(
+            NodeConnectRoute,
+            NodeExchangeRoute,
+            NodeImagesRoute,
+            NodeInternalBridgeRoutes,
+          );
+          const routesLayer = controlPlaneRoutes({
+            groups: ["nodes"],
+            handlers: NodesHandlers,
+            extraRoutes,
+            provides: requestServices,
+          });
+          const authGate = servicePrincipalMiddleware(
+            makeServicePrincipals(SERVICE_KEY),
+            undefined,
+            undefined,
+            INTERNAL_BRIDGE_TOKEN,
+          );
+          yield* Layer.build(
+            HttpRouter.serve(routesLayer, { middleware: (app) => authGate(app) }).pipe(
+              Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0, host: "127.0.0.1" })),
+            ),
+          );
+
+          const address = httpServer.address();
+          if (address === null || typeof address === "string") {
+            throw new Error("Expected API TCP address");
+          }
+          const apiBaseUrl = `http://127.0.0.1:${address.port}`;
+          const wsUrl = `ws://127.0.0.1:${address.port}/v1/nodes/connect`;
+
+          // 3. Internal bridge routes fail closed without the dedicated internal bridge token,
+          //    and refuse a regular service key (strict token separation).
+          const unauthBridge = yield* Effect.promise(() =>
+            fetch(`${apiBaseUrl}/internal/nodes/node_any/connection`),
+          );
+          expect(unauthBridge.status).toBe(401);
+          const serviceKeyOnBridge = yield* Effect.promise(() =>
+            fetch(`${apiBaseUrl}/internal/nodes/node_any/connection`, {
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(serviceKeyOnBridge.status).toBe(401);
+
+          // 4. Pair a node using the real @sealant/sdk/effect Nodes client!
+          const sdkLayer = NodesLayer.layer.pipe(
+            Layer.provide(
+              Layer.mergeAll(
+                SealantConfigLayer.layer({
+                  baseUrl: apiBaseUrl,
+                  apiKey: Redacted.make(SERVICE_KEY),
+                  ownerUserId: "usr_alice",
+                }),
+                FetchHttpClient.layer,
+              ),
+            ),
+          );
+
+          const paired = yield* Effect.gen(function* () {
+            const nodes = yield* Nodes;
+            return yield* nodes
+              .pair({ name: "alice-e2e-pc" })
+              .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          }).pipe(Effect.provide(sdkLayer));
+
+          const exchangeRes = yield* Effect.promise(() =>
+            fetch(`${apiBaseUrl}/v1/nodes/pairings/exchange`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code: paired.code }),
+            }),
+          );
+          expect(exchangeRes.status).toBe(201);
+          const exchanged = decodeExchanged(yield* Effect.promise(() => exchangeRes.json()));
+          const nodeId = exchanged.node.id;
+
+          // 5. Connect a real WebSocket test node to the API.
+          const ws = yield* Effect.acquireRelease(
+            Effect.promise(() => openRealNodeWs(wsUrl, exchanged.token)),
+            (socket) =>
+              Effect.sync(() => {
+                if (socket.readyState === WebSocket.OPEN) socket.close(1000, "test done");
+              }),
+          );
+
+          const observedRpcs: Array<{
+            readonly method: string;
+            readonly params?: Readonly<Record<string, unknown>> | undefined;
+          }> = [];
+          ws.on("message", (raw) => {
+            const bytes = Buffer.isBuffer(raw) ? new Uint8Array(raw) : new Uint8Array(0);
+            const decoded = decodeNodeFrame(bytes);
+            if (!decoded.ok) return;
+            const frame = decoded.frame;
+            if (frame.kind === "rpc-request") {
+              const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+              observedRpcs.push({ method: req.method, params: req.params });
+              if (req.method === "launch") {
+                ws.send(
+                  encodeNodeFrame({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        resourceId: "ctr_e2e_1",
+                        reference: `sealant/ubuntu@${AUTHORIZED_DIGEST}`,
+                        status: "ready",
+                      },
+                    }),
+                  }),
+                );
+              } else if (req.method === "stop") {
+                ws.send(
+                  encodeNodeFrame({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+                  }),
+                );
+              }
+            } else if (frame.kind === "control-data") {
+              ws.send(
+                encodeNodeFrame({
+                  kind: "control-data",
+                  streamId: frame.streamId,
+                  payload: frame.payload,
+                }),
+              );
+            }
+          });
+
+          ws.send(
+            encodeNodeFrame({
+              kind: "event",
+              streamId: 0,
+              payload: encodeJsonPayload({
+                type: "heartbeat",
+                capabilities: {
+                  runtimes: ["docker", "host-vm"],
+                  os: "linux",
+                  arch: "x86_64",
+                  cpuCount: 16,
+                  memoryBytes: 64 * 1024 ** 3,
+                  diskFreeBytes: 500 * 1024 ** 3,
+                  cachedImageDigests: [],
+                  nodeAgentVersion: "0.40.0",
+                },
+              }),
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(40));
+
+          // SDK Nodes.list() sees the live connected node.
+          const listed = yield* Effect.gen(function* () {
+            const nodes = yield* Nodes;
+            return yield* nodes.list().pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          }).pipe(Effect.provide(sdkLayer));
+          expect(listed).toHaveLength(1);
+          expect(listed[0]?.connected).toBe(true);
+
+          // 6. Build the Worker-side PairedNodeRuntimeAdapter over NodeWssHubRemote (exactly like
+          //    apps/worker/src/workers/workspaces/targets/layer.ts!).
+          const expectedResourceId = formatPairedNodeResourceId(nodeId, "ctr_e2e_1");
+          const workerHubLayer = NodeWssHubRemote.layer({
+            baseUrl: apiBaseUrl,
+            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+          });
+          const workerAdapterLayer = PairedNodeRuntimeAdapterLayer.layerWith({
+            ownerResolver: ({ resourceId, runId }) =>
+              Effect.succeed(
+                resourceId === expectedResourceId || runId === "run_e2e_1"
+                  ? "usr_alice"
+                  : undefined,
+              ),
+          }).pipe(Layer.provide(Layer.merge(pairingLayer, workerHubLayer)));
+
+          const workerPaired = yield* Effect.provide(PairedNodeRuntimeAdapter, workerAdapterLayer);
+
+          // 7. Run real `selectRuntimeAdapter` + remote `launch` + `openControlChannel` + `watchExits` + two-phase `stop`!
+          const blueprint = Schema.decodeUnknownSync(runtimeAdapterBlueprintSchema)({
+            version: "1",
+            sources: {
+              workspace: {
+                kind: "git",
+                provider: "github",
+                url: "https://github.com/sealant-sh/mend.git",
+              },
+            },
+            harness: { id: "claude-code" },
+            customization: { enableSealantd: true },
+            runtime: { nodeId, nodeRuntime: "docker" },
+            target: {
+              os: { family: "ubuntu", mode: "prefer" },
+              runtime: { family: "paired-node", mode: "require" },
+            },
+            lifecycle: {
+              startup: { foreground: { kind: "command", run: "sleep infinity", shell: "bash" } },
+            },
+          });
+          const selected = selectRuntimeAdapter({
+            blueprint,
+            adapters: [workerPaired.adapter],
+            defaultAdapterId: "docker",
+          });
+          expect(selected.adapterId).toBe("paired-node");
+
+          // Subscribe to runtime-exit events over the SSE internal bridge before launching.
+          const exitQueue = yield* Queue.unbounded<RuntimeAdapterExitEvent>();
+          yield* workerPaired.adapter.watchExits!({
+            onExit: (event) => {
+              Queue.offerUnsafe(exitQueue, event);
+            },
+          });
+          yield* Effect.sleep(Duration.millis(50));
+
+          const launched = yield* workerPaired.adapter.launch({
+            runId: "run_e2e_1",
+            principalId: "usr_alice",
+            blueprint: selected.blueprint,
+            publication: {
+              kind: "oci",
+              publicationId: "pub_e2e_1",
+              image: {
+                repository: "sealant/ubuntu",
+                tag: "latest",
+                reference: "sealant/ubuntu:latest",
+                digest: AUTHORIZED_DIGEST,
+                digestReference: `sealant/ubuntu@${AUTHORIZED_DIGEST}`,
+              },
+              evidence: {},
+            },
+          });
+          expect(launched.adapter).toBe("paired-node");
+          expect(launched.resourceId).toBe(expectedResourceId);
+
+          // Open a real control Duplex over the Worker -> API WS internal stream bridge -> real WS node!
+          const duplex = yield* workerPaired.openControlChannel({
+            nodeId,
+            ownerUserId: "usr_alice",
+            resourceId: "ctr_e2e_1",
+            runId: "run_e2e_1",
+          });
+          const echoed = yield* Effect.promise(
+            () =>
+              new Promise<Uint8Array>((resolve, reject) => {
+                duplex.once("data", (chunk: Buffer) => resolve(new Uint8Array(chunk)));
+                duplex.once("error", reject);
+                duplex.write(new Uint8Array([10, 20, 30, 40]));
+              }),
+          );
+          expect([...echoed]).toEqual([10, 20, 30, 40]);
+
+          // Emit runtime-exit from the connected WS node -> arrives at Worker via SSE bridge!
+          ws.send(
+            encodeNodeFrame({
+              kind: "event",
+              streamId: 0,
+              payload: encodeJsonPayload({
+                type: "runtime-exit",
+                resourceId: "ctr_e2e_1",
+                state: "exited",
+                exitCode: 0,
+              }),
+            }),
+          );
+          const exitEvent = yield* Queue.take(exitQueue).pipe(Effect.timeout(Duration.seconds(5)));
+          expect(exitEvent.resourceId).toBe(expectedResourceId);
+          expect(exitEvent.result).toEqual({ state: "exited", exitCode: 0 });
+
+          // Two-phase stop through unbound worker adapter using authoritative ownerResolver.
+          yield* workerPaired.adapter.stop({ resourceId: expectedResourceId, phase: "end" });
+          yield* workerPaired.adapter.stop({ resourceId: expectedResourceId, phase: "remove" });
+          expect(
+            observedRpcs.filter((r) => r.method === "stop").map((r) => r.params?.["phase"]),
+          ).toEqual(["end", "remove"]);
+
+          // 8. Node pulls authorized OCI image manifest & archive from API -> proxied to Worker image server!
+          const manifestRes = yield* Effect.promise(() =>
+            fetch(
+              `${apiBaseUrl}/v1/nodes/images/${encodeURIComponent(AUTHORIZED_DIGEST)}/manifest`,
+              {
+                headers: { authorization: `Bearer ${exchanged.token}` },
+              },
+            ),
+          );
+          expect(manifestRes.status).toBe(200);
+          expect(yield* Effect.promise(() => manifestRes.json())).toMatchObject({
+            digest: AUTHORIZED_DIGEST,
+            sizeBytes: ARCHIVE_BYTES.byteLength,
+          });
+
+          const archiveRes = yield* Effect.promise(() =>
+            fetch(
+              `${apiBaseUrl}/v1/nodes/images/${encodeURIComponent(AUTHORIZED_DIGEST)}/archive`,
+              {
+                headers: { authorization: `Bearer ${exchanged.token}` },
+              },
+            ),
+          );
+          expect(archiveRes.status).toBe(200);
+          const pulledBytes = new Uint8Array(yield* Effect.promise(() => archiveRes.arrayBuffer()));
+          expect([...pulledBytes]).toEqual([...ARCHIVE_BYTES]);
+
+          // Unauthorized digest is refused 404 by API BEFORE contacting the worker image server.
+          const inspectCallsBefore = workerImages.getInspectCalls();
+          const unauthDigestRes = yield* Effect.promise(() =>
+            fetch(
+              `${apiBaseUrl}/v1/nodes/images/${encodeURIComponent(UNAUTHORIZED_DIGEST)}/manifest`,
+              {
+                headers: { authorization: `Bearer ${exchanged.token}` },
+              },
+            ),
+          );
+          expect(unauthDigestRes.status).toBe(404);
+          expect(workerImages.getInspectCalls()).toBe(inspectCallsBefore);
+        }),
+      ),
+  );
+});

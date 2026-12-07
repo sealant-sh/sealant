@@ -17,6 +17,15 @@ export interface ParsedPairedNodeResource {
   readonly localResourceId: string;
 }
 
+/**
+ * Authoritative persisted workspace owner lookup (e.g. Postgres `workspace_attempts.owner_user_id`),
+ * used by unbound worker sweeps so ownership is NEVER inferred from the target node's own owner.
+ */
+export type PairedNodeOwnerResolver = (input: {
+  readonly runId?: string;
+  readonly resourceId?: string;
+}) => Effect.Effect<string | undefined>;
+
 /** Encodes `(nodeId, localResourceId)` as a restart-safe compound `RuntimeAdapter` resourceId. */
 export const formatPairedNodeResourceId = (nodeId: string, localResourceId: string): string =>
   `${PAIRED_RESOURCE_PREFIX}${nodeId}:${localResourceId}`;

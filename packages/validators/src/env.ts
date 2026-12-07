@@ -370,6 +370,19 @@ const bakedImagesEnvFields = {
   SEALANT_DOCKER_CLI_IMAGE: optionalText,
 };
 
+/**
+ * Internal worker <-> API bridge for paired compute nodes (ADR 0030, SLNT-1583):
+ * - `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN`: dedicated shared secret authenticating internal worker
+ *   hub bridge calls and API -> worker OCI image export calls (distinct from service keys and
+ *   SSH gateway token).
+ * - `SEALANT_WORKER_IMAGE_SOURCE_URL`: worker's internal HTTP image server URL (e.g.
+ *   `http://worker:4010`), where Docker lives in self-hosted Compose deployments.
+ */
+const apiPairedNodeBridgeEnvFields = {
+  SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: optionalText,
+  SEALANT_WORKER_IMAGE_SOURCE_URL: Schema.optionalKey(Url),
+};
+
 const appCoreEnvFields = {
   ...httpServerEnvFields,
   ...corsEnvFields,
@@ -378,6 +391,7 @@ const appCoreEnvFields = {
   ...githubEnvFields,
   ...workspaceSshGatewayEnvFields,
   ...bakedImagesEnvFields,
+  ...apiPairedNodeBridgeEnvFields,
 };
 
 const workspaceLifecycleEnvFields = {
@@ -550,6 +564,15 @@ const resourceInstancesEnvFields = {
   SEALANT_RESOURCE_K8S_NETWORK_POLICY: withDefault(Switch, "false"),
   DOCKER_SOCKET_PATH: withDefault(Text, "/var/run/docker.sock"),
   SEALANT_DOCKER_NETWORK_GUARD_IMAGE: optionalText,
+  // Internal worker <-> API bridge for paired compute nodes (ADR 0030, SLNT-1583):
+  // - `SEALANT_INTERNAL_API_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` connect the worker's
+  //   `PairedNodeRuntimeAdapter` to the API's live `NodeWssHub`.
+  // - `SEALANT_WORKER_IMAGE_SERVER_PORT` (+ optional host, default 127.0.0.1) serves authenticated
+  //   read-only Docker image inspect/save exports to the API container (which has no Docker socket).
+  SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: optionalText,
+  SEALANT_INTERNAL_API_URL: Schema.optionalKey(Url),
+  SEALANT_WORKER_IMAGE_SERVER_HOST: optionalText,
+  SEALANT_WORKER_IMAGE_SERVER_PORT: Schema.optionalKey(Port),
   SEALANT_RESOURCE_REACH_SUBNETS: withDefault(
     Schema.Trim.check(Schema.isPattern(IPV4_RANGE)),
     "10.231.0.0/16",
@@ -958,6 +981,15 @@ const workerRuntimeEnvFields = {
   // refuse the cloud metadata address (it needs busybox `ip`). Unset: a pinned busybox. Point it
   // at a mirrored copy where the Docker host cannot pull from Docker Hub.
   SEALANT_DOCKER_NETWORK_GUARD_IMAGE: optionalText,
+  // Internal worker <-> API bridge for paired compute nodes (ADR 0030, SLNT-1583):
+  // - `SEALANT_INTERNAL_API_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` connect the worker's
+  //   `PairedNodeRuntimeAdapter` to the API's live `NodeWssHub`.
+  // - `SEALANT_WORKER_IMAGE_SERVER_PORT` (+ optional host, default 127.0.0.1) serves authenticated
+  //   read-only Docker image inspect/save exports to the API container (which has no Docker socket).
+  SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: optionalText,
+  SEALANT_INTERNAL_API_URL: Schema.optionalKey(Url),
+  SEALANT_WORKER_IMAGE_SERVER_HOST: optionalText,
+  SEALANT_WORKER_IMAGE_SERVER_PORT: Schema.optionalKey(Port),
   // Optional image of the per-workspace egress proxy (`<name>-proxy`, sealantd's
   // sealant-egress-proxy) that a Docker workspace with a restricted policy or a brokered secret
   // runs behind. Used only with SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS and

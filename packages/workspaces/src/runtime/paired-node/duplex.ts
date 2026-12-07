@@ -9,12 +9,19 @@ import {
   type NodeMultiplexedStream,
 } from "../../nodes/index.js";
 
+const toError = (cause: unknown): Error => {
+  if (cause instanceof NodeStreamClosedError) return new Error(cause.reason);
+  if (cause instanceof Error) return cause;
+  return new Error(String(cause));
+};
+
 /**
  * Bridges a scoped {@link NodeMultiplexedStream} (`control` or `forward`) over `NodeWssHub` to a
  * standard Node.js `Duplex` byte stream (e.g. for `SealantClient.fromStream` or `/forward/v2`).
  *
  * All background read/write fibers live inside the caller's `Scope` and are interrupted cleanly
- * when either side closes or the scope releases.
+ * when either side closes or the scope releases. Every `_write` callback is guaranteed to settle
+ * exactly once, even under scope interruption, defects, or an already-closed `FiberSet`.
  */
 export const nodeStreamToDuplex = (
   stream: NodeMultiplexedStream,
@@ -26,6 +33,16 @@ export const nodeStreamToDuplex = (
 
     let readResume: Deferred.Deferred<void> | undefined;
     let closed = false;
+    const pendingWriteCallbacks = new Set<(error?: Error | null) => void>();
+
+    const failPendingWrites = (reason: string) => {
+      const error = new Error(reason);
+      const pending = Array.from(pendingWriteCallbacks);
+      pendingWriteCallbacks.clear();
+      for (const settle of pending) {
+        settle(error);
+      }
+    };
 
     const duplex = new Duplex({
       read() {
@@ -36,12 +53,22 @@ export const nodeStreamToDuplex = (
         }
       },
       write(chunk: Buffer | string | Uint8Array, encoding, callback) {
+        let settled = false;
+        const done = (error?: Error | null) => {
+          if (settled) return;
+          settled = true;
+          pendingWriteCallbacks.delete(done);
+          callback(error ?? undefined);
+        };
+
         if (closed) {
-          callback(
+          done(
             new Error(`Node stream ${stream.streamId} on '${stream.nodeId}' is already closed.`),
           );
           return;
         }
+        pendingWriteCallbacks.add(done);
+
         const bytes =
           chunk instanceof Uint8Array
             ? chunk
@@ -60,52 +87,73 @@ export const nodeStreamToDuplex = (
           }
         });
 
-        run(
-          writeAll.pipe(
-            Effect.matchEffect({
-              onSuccess: () => Effect.sync(() => callback()),
-              onFailure: (error) =>
-                Effect.sync(() =>
-                  callback(
-                    error instanceof NodeStreamClosedError
-                      ? new Error(error.reason)
-                      : new Error(String(error)),
-                  ),
-                ),
-            }),
-            logFailure("PairedNodeRuntimeAdapter: duplex write failed"),
-            Effect.ignore,
-          ),
-        );
+        try {
+          run(
+            writeAll.pipe(
+              logFailure("PairedNodeRuntimeAdapter: duplex write failed"),
+              Effect.onExit((exit) =>
+                Effect.sync(() => {
+                  if (Exit.isSuccess(exit)) {
+                    done(null);
+                  } else {
+                    done(toError(Cause.squash(exit.cause)));
+                  }
+                }),
+              ),
+              Effect.ignoreCause,
+            ),
+          );
+        } catch (error) {
+          done(toError(error));
+        }
       },
       final(callback) {
         closed = true;
-        run(
-          stream
-            .close()
-            .pipe(
-              Effect.ensuring(Effect.sync(() => callback())),
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          callback();
+        };
+        try {
+          run(
+            stream.close().pipe(
               logFailure("PairedNodeRuntimeAdapter: duplex final close failed"),
-              Effect.ignore,
+              Effect.onExit(() => Effect.sync(finish)),
+              Effect.ignoreCause,
             ),
-        );
+          );
+        } catch {
+          finish();
+        }
       },
       destroy(error, callback) {
         closed = true;
+        failPendingWrites(
+          error?.message ?? `Node stream ${stream.streamId} on '${stream.nodeId}' was destroyed.`,
+        );
         const pending = readResume;
         if (pending !== undefined) {
           readResume = undefined;
           Deferred.doneUnsafe(pending, Exit.void);
         }
-        run(
-          stream
-            .close()
-            .pipe(
-              Effect.ensuring(Effect.sync(() => callback(error))),
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          callback(error);
+        };
+        try {
+          run(
+            stream.close().pipe(
               logFailure("PairedNodeRuntimeAdapter: duplex destroy close failed"),
-              Effect.ignore,
+              Effect.onExit(() => Effect.sync(finish)),
+              Effect.ignoreCause,
             ),
-        );
+          );
+        } catch {
+          finish();
+        }
       },
     });
 
@@ -141,6 +189,9 @@ export const nodeStreamToDuplex = (
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => {
         closed = true;
+        failPendingWrites(
+          `Node stream ${stream.streamId} on '${stream.nodeId}' closed by scope release.`,
+        );
         const pending = readResume;
         if (pending !== undefined) {
           readResume = undefined;

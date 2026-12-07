@@ -94,6 +94,10 @@ services:
         string}${SEALANT_SERVICE_KEYS:+,${SEALANT_SERVICE_KEYS}}"
       # Mount-sourced workspaces are opt-in: the API rejects host paths outside these roots.
       SEALANT_MOUNT_ALLOWED_STORE_ROOTS: ${SEALANT_MOUNT_ALLOWED_STORE_ROOTS:-}
+      # Internal paired compute node bridge (API <-> worker): authenticates worker hub calls and
+      # streams local Docker images from the worker container (which owns /var/run/docker.sock).
+      SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: ${SEALANT_INTERNAL_NODE_BRIDGE_TOKEN:-}
+      SEALANT_WORKER_IMAGE_SOURCE_URL: http://worker:4010
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -156,6 +160,12 @@ services:
       # Optional image of the egress proxy a workspace with restricted egress or a brokered secret
       # runs behind (see "Workspaces behind their own egress proxy" in the docs).
       SEALANT_EGRESS_PROXY_IMAGE: ${SEALANT_EGRESS_PROXY_IMAGE:-}
+      # Internal paired compute node bridge (worker <-> API): reaches the API's NodeWssHub and
+      # serves authenticated read-only Docker image exports to the API container.
+      SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: ${SEALANT_INTERNAL_NODE_BRIDGE_TOKEN:-}
+      SEALANT_INTERNAL_API_URL: http://api:4000
+      SEALANT_WORKER_IMAGE_SERVER_HOST: "0.0.0.0"
+      SEALANT_WORKER_IMAGE_SERVER_PORT: "4010"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     restart: unless-stopped

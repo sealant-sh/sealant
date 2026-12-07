@@ -292,7 +292,7 @@ describe("createWorkspace with paired compute nodeId", () => {
             expect(missingNodeId.failure).toBeInstanceOf(WorkspaceBadRequestError);
           }
 
-          // 2. Conflicting runtime family with nodeId -> 400.
+          // 2. Conflicting non-node runtime family with nodeId (e.g. boat) -> 400.
           const badRuntime = yield* Effect.result(
             createWorkspace({
               payload: makeCreatePayload("usr_alice", {
@@ -300,7 +300,7 @@ describe("createWorkspace with paired compute nodeId", () => {
                 spec: makeSpec({
                   target: {
                     os: { family: "ubuntu", mode: "prefer" },
-                    runtime: { family: "docker", mode: "require" },
+                    runtime: { family: "boat", mode: "require" },
                   },
                 }),
               }),
@@ -310,6 +310,48 @@ describe("createWorkspace with paired compute nodeId", () => {
           expect(Result.isFailure(badRuntime)).toBe(true);
           if (Result.isFailure(badRuntime)) {
             expect(badRuntime.failure).toBeInstanceOf(WorkspaceBadRequestError);
+          }
+
+          // 2b. ADR 0030 syntax: { nodeId, target.runtime.family: "docker" } lowers to paired-node + nodeRuntime: "docker".
+          const dockerNodeCreate = yield* createWorkspace({
+            payload: makeCreatePayload("usr_alice", {
+              nodeId: aliceNodeId,
+              spec: makeSpec({
+                target: {
+                  os: { family: "ubuntu", mode: "prefer" },
+                  runtime: { family: "docker", mode: "require" },
+                },
+              }),
+            }),
+            headers: {},
+          });
+          expect(dockerNodeCreate.status).toBe("queued");
+          expect(recordedJobs).toHaveLength(1);
+          expect(recordedJobs[0]).toMatchObject({
+            target: { runtime: { family: "paired-node", mode: "require" } },
+            runtime: { nodeId: aliceNodeId, nodeRuntime: "docker" },
+          });
+
+          // 2c. host-vm on a never-connected node (capabilitiesJson === null) fails closed with 422.
+          const unknownCapsVm = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                nodeId: aliceNodeId,
+                spec: makeSpec({
+                  target: {
+                    os: { family: "ubuntu", mode: "prefer" },
+                    runtime: { family: "host-vm", mode: "require" },
+                  },
+                }),
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(unknownCapsVm)).toBe(true);
+          if (Result.isFailure(unknownCapsVm)) {
+            expect(unknownCapsVm.failure).toBeInstanceOf(
+              WorkspaceRuntimeRequirementUnsupportedError,
+            );
           }
 
           // 3. Foreign owner (Bob) targeting Alice's node -> uniform 404.
@@ -342,8 +384,8 @@ describe("createWorkspace with paired compute nodeId", () => {
             headers: {},
           });
           expect(created.status).toBe("queued");
-          expect(recordedJobs).toHaveLength(1);
-          expect(recordedJobs[0]).toMatchObject({
+          expect(recordedJobs).toHaveLength(2);
+          expect(recordedJobs[1]).toMatchObject({
             target: { runtime: { family: "paired-node", mode: "require" } },
             runtime: { nodeId: aliceNodeId },
           });
@@ -409,6 +451,66 @@ describe("createWorkspace with paired compute nodeId", () => {
           if (Result.isFailure(refusedVm)) {
             expect(refusedVm.failure).toBeInstanceOf(WorkspaceRuntimeRequirementUnsupportedError);
           }
+
+          // docker + requireVmIsolation is also refused with 422 even if host-vm were advertised.
+          yield* repo.markNodeOnline({
+            nodeId: exchanged.node.id,
+            seenAt: new Date(),
+            connectionId: "conn_2",
+            capabilities: {
+              runtimes: ["docker", "host-vm"],
+              os: "linux",
+              arch: "x86_64",
+              cpuCount: 8,
+              memoryBytes: 16 * 1024 ** 3,
+              diskFreeBytes: 100 * 1024 ** 3,
+              cachedImageDigests: [],
+              nodeAgentVersion: "0.1.0",
+            },
+          });
+
+          const refusedDockerWithVmIsolation = yield* Effect.result(
+            createWorkspace({
+              payload: makeCreatePayload("usr_alice", {
+                nodeId: exchanged.node.id,
+                spec: makeSpec({
+                  runtime: { nodeRuntime: "docker" },
+                  networkPolicy: {
+                    mode: "standard",
+                    requireVmIsolation: true,
+                    policyHash: "a".repeat(64),
+                  },
+                }),
+              }),
+              headers: {},
+            }),
+          );
+          expect(Result.isFailure(refusedDockerWithVmIsolation)).toBe(true);
+          if (Result.isFailure(refusedDockerWithVmIsolation)) {
+            expect(refusedDockerWithVmIsolation.failure).toBeInstanceOf(
+              WorkspaceRuntimeRequirementUnsupportedError,
+            );
+          }
+
+          // host-vm via ADR 0030 target.runtime.family succeeds once node advertises host-vm.
+          const allowedHostVm = yield* createWorkspace({
+            payload: makeCreatePayload("usr_alice", {
+              nodeId: exchanged.node.id,
+              spec: makeSpec({
+                target: {
+                  os: { family: "ubuntu", mode: "prefer" },
+                  runtime: { family: "host-vm", mode: "require" },
+                },
+              }),
+            }),
+            headers: {},
+          });
+          expect(allowedHostVm.status).toBe("queued");
+          expect(recordedJobs).toHaveLength(1);
+          expect(recordedJobs[0]).toMatchObject({
+            target: { runtime: { family: "paired-node", mode: "require" } },
+            runtime: { nodeId: exchanged.node.id, nodeRuntime: "host-vm" },
+          });
         }),
       ).pipe(Effect.provide(makeCreateTestLayer(recordedJobs)));
     },

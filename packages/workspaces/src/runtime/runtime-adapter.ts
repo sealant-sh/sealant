@@ -248,6 +248,8 @@ export const runtimeAdapterStopInputSchema = StrictStruct({
    * its disk is removed too (4 s of every Stop on Docker, 2026-10-03).
    */
   phase: Schema.optional(Schema.Literals(["end", "remove"])),
+  /** Persisted workspace owner id, required by owner-scoped runtimes such as `paired-node`. */
+  ownerUserId: Schema.optional(TrimmedNonEmpty),
 });
 
 export const runtimeAdapterStopResultSchema = StrictStruct({
@@ -308,6 +310,8 @@ export const runtimeAdapterInspectResultSchema = Schema.Union([
 
 export const runtimeAdapterInspectInputSchema = StrictStruct({
   resourceId: TrimmedNonEmpty,
+  /** Persisted workspace owner id, required by owner-scoped runtimes such as `paired-node`. */
+  ownerUserId: Schema.optional(TrimmedNonEmpty),
 });
 
 /** One exit observed by `watchExits`: the resource and what `inspect` last saw for it. */
@@ -419,6 +423,8 @@ export interface RuntimeAdapterRecoverInput {
   readonly reference?: string;
   /** The run the executor was launched for (a runtime that checks it, MicroVM). */
   readonly runId?: string;
+  /** Persisted workspace owner id, required by owner-scoped runtimes such as `paired-node`. */
+  readonly ownerUserId?: string;
   /**
    * The recovery boot's secret env (the capture token the executor was launched with), for a
    * runtime that hands it to the restarted daemon itself (MicroVM: pushed to its agent). Docker
@@ -628,6 +634,7 @@ export interface RuntimeAdapter<P extends WorkspacePublication = OciPublication>
    */
   readonly locate?: (input: {
     readonly runId: string;
+    readonly ownerUserId?: string;
   }) => Effect.Effect<RuntimeLaunchIdentity | undefined, RuntimeAdapterError>;
 }
 

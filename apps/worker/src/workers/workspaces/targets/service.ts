@@ -1,6 +1,7 @@
 import type {
   createLiveMicrovmApi,
   MicrovmEndpointTokens,
+  PairedNodeRuntimeAdapterService,
   targetDerivationOptionsFromEnv,
 } from "@sealant/workspaces";
 import { Context } from "effect";
@@ -29,6 +30,11 @@ export interface WorkspaceTargetsService {
         readonly tokens: MicrovmEndpointTokens;
       }
     | undefined;
+  /**
+   * Paired-node runtime adapter wired over the internal bridge to the API's live `NodeWssHub`,
+   * when both `SEALANT_INTERNAL_API_URL` and `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are configured.
+   */
+  readonly pairedNode: PairedNodeRuntimeAdapterService | undefined;
 }
 
 /** Read once at start from the worker's settings and its Boat. */

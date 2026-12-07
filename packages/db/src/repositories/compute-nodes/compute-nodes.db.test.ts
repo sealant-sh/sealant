@@ -21,7 +21,7 @@ import {
 } from "../../control-plane-events/service.js";
 import { user } from "../../schema/auth.js";
 import { workspaceAttempts } from "../../schema/control-plane.js";
-import { ociImageBuildJobs } from "../../schema/workspace-build-jobs.js";
+import { ociImageBuildJobs, workspaceRuntimeInstances } from "../../schema/workspace-build-jobs.js";
 import { ownPgClient } from "../../testing/own-pg-client.js";
 import * as ComputeNodesRepoLayer from "./layer.js";
 import { ComputeNodesRepo } from "./service.js";
@@ -492,6 +492,29 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodesRepo (Postgres)", () =>
       expect(
         yield* repo.isDigestAuthorizedForOwner({ ownerUserId: alice, digest: unknownDigest }),
       ).toBe(false);
+
+      // Authoritative workspace owner resolution by runId and by runtime resourceId.
+      const resourceId = `paired:node_db_${randomUUID()}:ctr_1`;
+      yield* db.insert(workspaceRuntimeInstances).values({
+        runId: okRunId,
+        status: "ready",
+        adapter: "paired-node",
+        resourceId,
+      });
+      expect(yield* repo.getWorkspaceOwnerForRuntime({ runId: okRunId })).toBe(alice);
+      expect(yield* repo.getWorkspaceOwnerForRuntime({ resourceId })).toBe(alice);
+      expect(
+        yield* repo.getWorkspaceOwnerForRuntime({
+          runId: "run_missing",
+          resourceId,
+        }),
+      ).toBe(alice);
+      expect(
+        yield* repo.getWorkspaceOwnerForRuntime({
+          runId: "run_missing",
+          resourceId: "paired:node_missing:ctr_none",
+        }),
+      ).toBeUndefined();
     }).pipe(Effect.scoped, Effect.provide(TestLayer)),
   );
 });

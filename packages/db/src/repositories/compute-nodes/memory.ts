@@ -15,6 +15,10 @@ export interface ComputeNodesRepoMemoryOptions {
     readonly ownerUserId: string;
     readonly digest: string;
   }>;
+  readonly workspaceOwners?: {
+    readonly byRunId?: Readonly<Record<string, string>>;
+    readonly byResourceId?: Readonly<Record<string, string>>;
+  };
 }
 
 /** Faithful in-memory implementation of {@link ComputeNodesRepo} for unit tests. */
@@ -28,6 +32,12 @@ export const makeMemoryWith = (
     const pairingsByHash = new Map<string, ComputeNodePairing>();
     const authorizedDigests = new Set<string>(
       (options.authorizedDigests ?? []).map((entry) => `${entry.ownerUserId}\0${entry.digest}`),
+    );
+    const ownerByRunId = new Map<string, string>(
+      Object.entries(options.workspaceOwners?.byRunId ?? {}),
+    );
+    const ownerByResourceId = new Map<string, string>(
+      Object.entries(options.workspaceOwners?.byResourceId ?? {}),
     );
 
     return {
@@ -262,6 +272,18 @@ export const makeMemoryWith = (
 
       isDigestAuthorizedForOwner: (input) =>
         Effect.sync(() => authorizedDigests.has(`${input.ownerUserId}\0${input.digest}`)),
+
+      getWorkspaceOwnerForRuntime: (input) =>
+        Effect.sync(() => {
+          if (input.runId !== undefined) {
+            const byRun = ownerByRunId.get(input.runId);
+            if (byRun !== undefined) return byRun;
+          }
+          if (input.resourceId !== undefined) {
+            return ownerByResourceId.get(input.resourceId);
+          }
+          return undefined;
+        }),
     } satisfies ComputeNodesRepoService;
   });
 

@@ -71,15 +71,12 @@ const startNodesServer = (options?: {
     const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
 
     const requestServices = Layer.merge(pairingLayer, hubLayer);
-    const apiRoutes = controlPlaneRoutes({
+    const routesLayer = controlPlaneRoutes({
       groups: ["nodes"],
       handlers: NodesHandlers,
+      extraRoutes: Layer.merge(NodeConnectRoute, NodeExchangeRoute),
       provides: requestServices,
     });
-    const rawRoutes = Layer.merge(NodeConnectRoute, NodeExchangeRoute).pipe(
-      HttpRouter.provideRequest(requestServices),
-    );
-    const routesLayer = Layer.merge(apiRoutes, rawRoutes);
 
     const authGate = servicePrincipalMiddleware(
       makeServicePrincipals(

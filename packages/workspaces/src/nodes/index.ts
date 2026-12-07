@@ -78,9 +78,12 @@ export {
 } from "./hub/service.js";
 export * as NodeWssHubLayer from "./hub/layer.js";
 export * as NodeWssHubMemory from "./hub/memory.js";
+export * as NodeWssHubRemote from "./hub/remote.js";
+export type { RemoteNodeWssHubOptions } from "./hub/remote.js";
 
 export {
   DEFAULT_IMAGE_STREAM_IDLE_TIMEOUT,
+  DEFAULT_IMAGE_STREAM_MAX_DURATION,
   DEFAULT_MAX_CONCURRENT_IMAGE_PULLS,
   DEFAULT_MAX_NODE_IMAGE_ARCHIVE_BYTES,
   isStrictSha256Digest,
@@ -96,3 +99,5 @@ export {
 } from "./images/service.js";
 export * as NodeImageSourceLayer from "./images/layer.js";
 export * as NodeImageSourceMemory from "./images/memory.js";
+export * as NodeImageSourceRemote from "./images/remote.js";
+export { INTERNAL_NODE_BRIDGE_HEADER, type RemoteNodeImageSourceOptions } from "./images/remote.js";

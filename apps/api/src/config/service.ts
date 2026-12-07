@@ -10,6 +10,7 @@ import { Context, type Redacted, Runtime, Schema } from "effect";
 export type ApiSecretSetting =
   | "DATABASE_URL"
   | "SEALANT_CREDENTIALS_KEY"
+  | "SEALANT_INTERNAL_NODE_BRIDGE_TOKEN"
   | "SEALANT_SERVICE_KEYS"
   | "WORKSPACE_SSH_GATEWAY_TOKEN";
 
@@ -17,6 +18,7 @@ export type ApiSecretSetting =
 export type ApiSettings = Omit<AppEnv, ApiSecretSetting> & {
   readonly DATABASE_URL: Redacted.Redacted;
   readonly SEALANT_CREDENTIALS_KEY?: Redacted.Redacted;
+  readonly SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?: Redacted.Redacted;
   readonly SEALANT_SERVICE_KEYS?: Redacted.Redacted;
   readonly WORKSPACE_SSH_GATEWAY_TOKEN?: Redacted.Redacted;
 };

@@ -8,6 +8,7 @@ import {
   computeNodeTokens,
   ociImageBuildJobs,
   workspaceAttempts,
+  workspaceRuntimeInstances,
   type NewComputeNode,
   type NewComputeNodePairing,
   type NewComputeNodeToken,
@@ -435,6 +436,36 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
               )
               .limit(1);
             return row !== undefined;
+          }),
+        ),
+
+      getWorkspaceOwnerForRuntime: (input) =>
+        withRepoError(
+          "getWorkspaceOwnerForRuntime",
+          Effect.gen(function* () {
+            if (input.runId !== undefined) {
+              const [row] = yield* db
+                .select({ ownerUserId: workspaceAttempts.ownerUserId })
+                .from(workspaceAttempts)
+                .where(eq(workspaceAttempts.id, input.runId))
+                .limit(1);
+              if (row !== undefined) {
+                return row.ownerUserId;
+              }
+            }
+            if (input.resourceId !== undefined) {
+              const [row] = yield* db
+                .select({ ownerUserId: workspaceAttempts.ownerUserId })
+                .from(workspaceRuntimeInstances)
+                .innerJoin(
+                  workspaceAttempts,
+                  eq(workspaceRuntimeInstances.runId, workspaceAttempts.id),
+                )
+                .where(eq(workspaceRuntimeInstances.resourceId, input.resourceId))
+                .limit(1);
+              return row?.ownerUserId;
+            }
+            return undefined;
           }),
         ),
     } satisfies ComputeNodesRepoService;

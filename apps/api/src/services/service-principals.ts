@@ -121,6 +121,7 @@ export const resolveAuthPosture = (input: {
 export type RequestPrincipal =
   | { readonly kind: "service" }
   | { readonly kind: "gateway" }
+  | { readonly kind: "internal-node-bridge" }
   | { readonly kind: "bearer" }
   | { readonly kind: "open" }
   | { readonly kind: "none" };
@@ -197,6 +198,17 @@ const isNodeConnectRoute = (method: string, pathname: string): boolean =>
  */
 const isNodeImagePullRoute = (method: string, pathname: string): boolean =>
   method === "GET" && /^\/v1\/nodes\/images\/[^/]+\/(?:manifest|archive)$/.test(pathname);
+
+/**
+ * Internal worker <-> API bridge routes for paired compute nodes (ADR 0030, SLNT-1583).
+ * Strictly authenticated by `x-sealant-internal-token` (constant-time match against
+ * `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN`), even when open dev mode is enabled.
+ */
+export const isInternalNodeBridgeRoute = (method: string, pathname: string): boolean =>
+  (method === "GET" && pathname === "/internal/nodes/events") ||
+  (method === "GET" && /^\/internal\/nodes\/[^/]+\/connection$/.test(pathname)) ||
+  (method === "POST" && /^\/internal\/nodes\/[^/]+\/rpc$/.test(pathname)) ||
+  (method === "GET" && /^\/internal\/nodes\/[^/]+\/streams$/.test(pathname));
 
 /** The session surface: a scoped user access token is a complete credential here. */
 const isSessionSurface = (pathname: string): boolean =>
@@ -330,6 +342,8 @@ export const servicePrincipalMiddleware = (
   /** `WORKSPACE_SSH_GATEWAY_TOKEN`; without one no request is a gateway's. */
   gatewayToken?: string,
   rateLimit?: PrincipalRateLimit,
+  /** `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN`; authenticates internal worker <-> API node bridge. */
+  internalNodeBridgeToken?: string,
 ) => {
   // One bounded scoped map per configured key keeps overflow from coupling different keys.
   const scopedWindows = new Map<number, { owners: RateWindow; unowned: RateWindow }>();
@@ -451,6 +465,29 @@ export const servicePrincipalMiddleware = (
           return requestBudgetResponse(budgetError(decision, "principal"));
         }
         return yield* app.pipe(Effect.provideService(RequestOwnerAdmission, admitEveryOwner));
+      }
+      // Internal worker <-> API node bridge routes ALWAYS fail closed on the dedicated internal
+      // token (even when open dev mode is enabled); never reachable by service keys or browsers.
+      if (isInternalNodeBridgeRoute(request.method, pathname)) {
+        const presentedInternal = request.headers["x-sealant-internal-token"];
+        if (
+          typeof presentedInternal === "string" &&
+          internalNodeBridgeToken !== undefined &&
+          internalNodeBridgeToken.length > 0 &&
+          secretMatches(presentedInternal, internalNodeBridgeToken)
+        ) {
+          return yield* app.pipe(
+            Effect.provideService(CurrentPrincipal, { kind: "internal-node-bridge" }),
+            Effect.provideService(RequestOwnerAdmission, admitEveryOwner),
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          {
+            _tag: "UnauthorizedError",
+            message: "Internal node bridge route requires a valid x-sealant-internal-token.",
+          },
+          { status: 401 },
+        );
       }
       if (!principals.enabled) return yield* as({ kind: "open" }, "open");
       // CORS preflight carries no credential by design; the cors middleware answers it. Public

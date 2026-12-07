@@ -481,6 +481,7 @@ export {
   parsePairedNodeResourceId,
   type PairedNodeControlChannelInput,
   type PairedNodeForwardChannelInput,
+  type PairedNodeOwnerResolver,
   type PairedNodeRuntimeAdapterService,
   type ParsedPairedNodeResource,
 } from "./paired-node/service.js";

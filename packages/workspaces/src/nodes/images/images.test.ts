@@ -79,56 +79,65 @@ describe("NodeImageSource", () => {
     ),
   );
 
-  it.live("enforces concurrency cap and releases slot on scope close", () =>
-    Effect.gen(function* () {
-      let killedCount = 0;
-      const layer = NodeImageSourceLayer.layerFromOptions({
-        maxConcurrentPulls: 1,
-        inspectDockerImage: async (digest) => ({
-          digest,
-          mediaType: "application/x-tar",
-          os: "linux",
-          architecture: "amd64",
-          sizeBytes: 100,
-        }),
-        spawnDockerSave: () => {
-          const stdout = new PassThrough();
-          return {
-            stdout,
-            waitExit: () => Promise.resolve({ code: 0, stderr: "" }),
-            kill: () => {
-              killedCount += 1;
-              stdout.destroy();
-            },
-          };
-        },
-      });
+  it.live(
+    "enforces concurrency cap BEFORE inspectDockerImage and releases slot on scope close",
+    () =>
+      Effect.gen(function* () {
+        let killedCount = 0;
+        let inspectCount = 0;
+        const layer = NodeImageSourceLayer.layerFromOptions({
+          maxConcurrentPulls: 1,
+          inspectDockerImage: async (digest) => {
+            inspectCount += 1;
+            return {
+              digest,
+              mediaType: "application/x-tar",
+              os: "linux",
+              architecture: "amd64",
+              sizeBytes: 100,
+            };
+          },
+          spawnDockerSave: () => {
+            const stdout = new PassThrough();
+            return {
+              stdout,
+              waitExit: () => Promise.resolve({ code: 0, stderr: "" }),
+              kill: () => {
+                killedCount += 1;
+                stdout.destroy();
+              },
+            };
+          },
+        });
 
-      yield* Effect.gen(function* () {
-        const source = yield* NodeImageSource;
+        yield* Effect.gen(function* () {
+          const source = yield* NodeImageSource;
 
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            yield* source.streamImageArchive(VALID_DIGEST);
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              yield* source.streamImageArchive(VALID_DIGEST);
+              expect(inspectCount).toBe(1);
 
-            // Second concurrent pull exceeds maxConcurrentPulls=1 -> NodeImageBusyError.
-            const busy = yield* Effect.result(source.streamImageArchive(VALID_DIGEST));
-            expect(Result.isFailure(busy)).toBe(true);
-            if (Result.isFailure(busy)) {
-              expect(busy.failure).toBeInstanceOf(NodeImageBusyError);
-              if (busy.failure instanceof NodeImageBusyError) {
-                expect(busy.failure.retryAfterSeconds).toBeGreaterThan(0);
+              // Second concurrent pull exceeds maxConcurrentPulls=1 -> NodeImageBusyError BEFORE inspect.
+              const busy = yield* Effect.result(source.streamImageArchive(VALID_DIGEST));
+              expect(Result.isFailure(busy)).toBe(true);
+              if (Result.isFailure(busy)) {
+                expect(busy.failure).toBeInstanceOf(NodeImageBusyError);
+                if (busy.failure instanceof NodeImageBusyError) {
+                  expect(busy.failure.retryAfterSeconds).toBeGreaterThan(0);
+                }
               }
-            }
-          }),
-        );
+              expect(inspectCount).toBe(1);
+            }),
+          );
 
-        // First scope closed -> child killed and slot released.
-        expect(killedCount).toBe(1);
-        yield* Effect.scoped(source.streamImageArchive(VALID_DIGEST));
-        expect(killedCount).toBe(2);
-      }).pipe(Effect.provide(layer));
-    }),
+          // First scope closed -> child killed and slot released.
+          expect(killedCount).toBe(1);
+          yield* Effect.scoped(source.streamImageArchive(VALID_DIGEST));
+          expect(killedCount).toBe(2);
+          expect(inspectCount).toBe(2);
+        }).pipe(Effect.provide(layer));
+      }),
   );
 
   it.live("aborts and kills child process when archive exceeds maxArchiveBytes", () =>
@@ -244,5 +253,41 @@ describe("NodeImageSource", () => {
         }
       }),
     ),
+  );
+
+  it.live(
+    "enforces hard maxStreamDuration watchdog and kills child even if downstream never pulls",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          let killed = false;
+          const stdout = new PassThrough();
+          const source = yield* NodeImageSourceLayer.makeWith({
+            idleTimeout: Duration.seconds(10),
+            maxStreamDuration: Duration.millis(50),
+            inspectDockerImage: async (digest) => ({
+              digest,
+              mediaType: "application/x-tar",
+              os: "linux",
+              architecture: "amd64",
+              sizeBytes: 100,
+            }),
+            spawnDockerSave: () => ({
+              stdout,
+              waitExit: () => new Promise(() => {}),
+              kill: () => {
+                killed = true;
+                stdout.destroy();
+              },
+            }),
+          });
+
+          // Open the archive stream without pulling from it (simulates stalled downstream TCP write).
+          yield* source.streamImageArchive(VALID_DIGEST);
+          expect(killed).toBe(false);
+          yield* Effect.sleep(Duration.millis(120));
+          expect(killed).toBe(true);
+        }),
+      ),
   );
 });

@@ -208,7 +208,72 @@ describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
     });
   });
 
-  it("refuses conflicting runtime or nodeRuntime without nodeId", () => {
+  it("accepts ADR 0030 syntax { nodeId, runtime: 'docker' | 'host-vm' } and lowers to paired-node", () => {
+    const dockerReq = buildCreateWorkspaceRequest(
+      {
+        repository: "github.com/sealant-sh/mend",
+        harness: claudeCode(),
+        nodeId: "node_alice_1",
+        runtime: "docker",
+      },
+      config,
+    );
+    expect(dockerReq.payload.nodeId).toBe("node_alice_1");
+    expect(dockerReq.payload.spec.target.runtime).toEqual({
+      family: "paired-node",
+      mode: "require",
+    });
+    expect(dockerReq.payload.spec.runtime).toMatchObject({
+      nodeId: "node_alice_1",
+      nodeRuntime: "docker",
+    });
+
+    const vmReq = buildCreateWorkspaceRequest(
+      {
+        repository: "github.com/sealant-sh/mend",
+        harness: claudeCode(),
+        nodeId: "node_alice_1",
+        runtime: "host-vm",
+      },
+      config,
+    );
+    expect(vmReq.payload.nodeId).toBe("node_alice_1");
+    expect(vmReq.payload.spec.target.runtime).toEqual({
+      family: "paired-node",
+      mode: "require",
+    });
+    expect(vmReq.payload.spec.runtime).toMatchObject({
+      nodeId: "node_alice_1",
+      nodeRuntime: "host-vm",
+    });
+  });
+
+  it("refuses non-node runtime with nodeId, conflicting runtime+nodeRuntime, docker+requireVmIsolation, or nodeRuntime without nodeId", () => {
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          runtime: "boat",
+          nodeId: "node_alice_1",
+        },
+        config,
+      ),
+    ).toThrow(/paired-node|docker|host-vm/);
+
+    expect(() =>
+      buildCreateWorkspaceRequest(
+        {
+          repository: "github.com/sealant-sh/mend",
+          harness: claudeCode(),
+          runtime: "docker",
+          nodeRuntime: "host-vm",
+          nodeId: "node_alice_1",
+        },
+        config,
+      ),
+    ).toThrow(/conflict|nodeRuntime/);
+
     expect(() =>
       buildCreateWorkspaceRequest(
         {
@@ -216,10 +281,11 @@ describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
           harness: claudeCode(),
           runtime: "docker",
           nodeId: "node_alice_1",
+          networkPolicy: { mode: "standard", requireVmIsolation: true, policyHash: "a".repeat(64) },
         },
         config,
       ),
-    ).toThrow(/paired-node/);
+    ).toThrow(/requireVmIsolation|host-vm/);
 
     expect(() =>
       buildCreateWorkspaceRequest(

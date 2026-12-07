@@ -238,14 +238,29 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
         : undefined;
   let parsedSpec: EditableSpec = initialSpec;
   if (requestedNodeId !== undefined) {
+    const initialFamily = initialSpec.target.runtime.family;
+    const runtimeFromTarget =
+      initialFamily === "docker" || initialFamily === "host-vm" ? initialFamily : undefined;
     if (
-      initialSpec.target.runtime.family !== "auto" &&
-      initialSpec.target.runtime.family !== "paired-node"
+      initialFamily !== "auto" &&
+      initialFamily !== "paired-node" &&
+      runtimeFromTarget === undefined
     ) {
       return yield* new WorkspaceBadRequestError({
-        message: "nodeId can only be combined with the 'paired-node' or 'auto' runtime.",
+        message:
+          "nodeId can only be combined with 'docker', 'host-vm', 'paired-node', or 'auto' runtime.",
       });
     }
+    if (
+      runtimeFromTarget !== undefined &&
+      initialSpec.runtime?.nodeRuntime !== undefined &&
+      initialSpec.runtime.nodeRuntime !== runtimeFromTarget
+    ) {
+      return yield* new WorkspaceBadRequestError({
+        message: `target.runtime.family '${runtimeFromTarget}' conflicts with spec.runtime.nodeRuntime '${initialSpec.runtime.nodeRuntime}'.`,
+      });
+    }
+    const effectiveNodeRuntime = initialSpec.runtime?.nodeRuntime ?? runtimeFromTarget;
     parsedSpec = {
       ...initialSpec,
       target: {
@@ -255,6 +270,7 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
       runtime: {
         ...initialSpec.runtime,
         nodeId: requestedNodeId,
+        ...(effectiveNodeRuntime === undefined ? {} : { nodeRuntime: effectiveNodeRuntime }),
       },
     };
   }
@@ -296,6 +312,16 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
       return yield* failInternal("Failed to verify compute node ownership.", failure);
     }
     const node = ownedResult.success;
+    if (
+      parsedSpec.runtime?.nodeRuntime === "docker" &&
+      parsedSpec.networkPolicy?.requireVmIsolation === true
+    ) {
+      return yield* new WorkspaceRuntimeRequirementUnsupportedError({
+        code: "runtime-requirement-unsupported",
+        message:
+          "VM isolation (requireVmIsolation) cannot be combined with nodeRuntime 'docker'; use 'host-vm'.",
+      });
+    }
     const requiresHostVm =
       parsedSpec.runtime?.nodeRuntime === "host-vm" ||
       parsedSpec.networkPolicy?.requireVmIsolation === true;
@@ -303,7 +329,7 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
       const hub = yield* Effect.serviceOption(NodeWssHub);
       const live = Option.isSome(hub) ? yield* hub.value.connectionInfo(node.id) : undefined;
       const caps = live?.capabilities ?? node.capabilitiesJson ?? null;
-      if (caps !== null && !caps.runtimes.includes("host-vm")) {
+      if (caps === null || !caps.runtimes.includes("host-vm")) {
         return yield* new WorkspaceRuntimeRequirementUnsupportedError({
           code: "runtime-requirement-unsupported",
           message: `Compute node '${node.name}' does not support host-vm isolation.`,
