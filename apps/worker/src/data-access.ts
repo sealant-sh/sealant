@@ -6,6 +6,7 @@
 import {
   type SealantDB,
   ComputeNodesRepoLayer,
+  ComputeNodeTunnelsRepoLayer,
   ConnectedAccountRepoLayer,
   ConnectedAccountSyncRepoLayer,
   ConnectedAccountBindingRepoLayer,
@@ -40,6 +41,7 @@ import { type Config, Layer } from "effect";
 
 const Repositories = Layer.mergeAll(
   ComputeNodesRepoLayer.layer,
+  ComputeNodeTunnelsRepoLayer.layer,
   ConnectedAccountRepoLayer.layer,
   ConnectedAccountSyncRepoLayer.layer,
   ConnectedAccountBindingRepoLayer.layer,

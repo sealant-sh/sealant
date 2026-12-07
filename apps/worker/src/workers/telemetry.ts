@@ -9,9 +9,8 @@
  * Boat through the hosted control relay the assembly holds. Without that relay a Boat session would
  * never record (VM 131 run 6).
  */
-import type * as PgClient from "@effect/sql-pg/PgClient";
 import {
-  ControlPlaneEventBusLayer,
+  type ControlPlaneEventBus,
   type DatabaseTransaction,
   type RunRepo,
   type SealantDB,
@@ -57,7 +56,7 @@ export const layer: Layer.Layer<
   never,
   Config.ConfigError,
   | SealantDB
-  | PgClient.PgClient
+  | ControlPlaneEventBus
   | WorkspaceTargets
   | RunRepo
   | WorkspaceRepo
@@ -71,7 +70,6 @@ export const layer: Layer.Layer<
         TelemetryIngesterLayer.layer,
         TelemetryIngest.layerRunTargets,
         TelemetryIngestLeasesLayer.layer,
-        ControlPlaneEventBusLayer.layer,
       ),
     ),
   ),

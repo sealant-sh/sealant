@@ -263,15 +263,20 @@ export {
   computeNodes,
   computeNodeStatusValues,
   computeNodeTokens,
+  computeNodeTunnels,
+  computeNodeTunnelStateValues,
   type ComputeNode,
   type ComputeNodeCapabilitiesRecord,
   type ComputeNodePairing,
   type ComputeNodeRuntime,
   type ComputeNodeStatus,
   type ComputeNodeToken,
+  type ComputeNodeTunnel,
+  type ComputeNodeTunnelState,
   type NewComputeNode,
   type NewComputeNodePairing,
   type NewComputeNodeToken,
+  type NewComputeNodeTunnel,
 } from "./compute-nodes.js";
 
 export {

@@ -14,6 +14,7 @@ import {
   Queue,
   Redacted,
   Result,
+  Schema,
   type Scope,
 } from "effect";
 import { WebSocket } from "ws";
@@ -85,16 +86,19 @@ const carrierIdentityKey = <E>(input: ResourceTunnelCarrierInput<E>): string =>
     ? `boat:${input.gateway.host}:${String(input.gateway.port)}`
     : `node:${input.nodeId}:${input.ownerUserId}:${String(input.streamId)}:${input.gateway.host}:${String(input.gateway.port)}`;
 
+class UdpConnectError extends Schema.TaggedError<UdpConnectError>()("UdpConnectError", {
+  message: Schema.String,
+}) {}
+
 const acquireConnectedUdpSocket = (
   gateway: GatewayRelayEndpoint,
   onMessage: (datagram: Buffer) => void,
-): Effect.Effect<dgram.Socket, never, Scope.Scope> =>
+): Effect.Effect<dgram.Socket, UdpConnectError, Scope.Scope> =>
   Effect.gen(function* () {
     // Connected to the run's own gateway port: the kernel hands it that peer's datagrams only.
     const udp = yield* Effect.acquireRelease(
       Effect.sync(() => {
         const socket = dgram.createSocket("udp4");
-        socket.on("error", () => {});
         socket.on("message", onMessage);
         return socket;
       }),
@@ -107,8 +111,39 @@ const acquireConnectedUdpSocket = (
           }
         }),
     );
-    yield* Effect.callback<void>((resume) => {
-      udp.connect(gateway.port, gateway.host, () => resume(Effect.void));
+    yield* Effect.callback<void, UdpConnectError>((resume) => {
+      let settled = false;
+      const onConnect = () => {
+        if (settled) return;
+        settled = true;
+        udp.off("error", onError);
+        udp.on("error", () => {});
+        resume(Effect.void);
+      };
+      const onError = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        udp.off("connect", onConnect);
+        udp.on("error", () => {});
+        resume(
+          Effect.fail(
+            new UdpConnectError({
+              message: `UDP connect to ${gateway.host}:${String(gateway.port)} failed: ${err.message}`,
+            }),
+          ),
+        );
+      };
+      udp.once("connect", onConnect);
+      udp.once("error", onError);
+      try {
+        udp.connect(gateway.port, gateway.host);
+      } catch (err) {
+        onError(err instanceof Error ? err : new Error(String(err)));
+      }
+      return Effect.sync(() => {
+        udp.off("connect", onConnect);
+        udp.off("error", onError);
+      });
     });
     return udp;
   });
@@ -131,12 +166,29 @@ const runBoatWsCarrier = <E>(
       return Effect.sleep(Duration.millis(wait));
     });
 
-    const udp = yield* acquireConnectedUdpSocket(input.gateway, (datagram) => {
-      const ws = carrier.socket;
-      if (ws?.readyState === WebSocket.OPEN && ws.bufferedAmount < RESOURCE_TUNNEL_BACKLOG_BYTES) {
-        ws.send(datagram, { binary: true });
+    let udp: dgram.Socket;
+    for (;;) {
+      const bound = yield* Effect.result(
+        acquireConnectedUdpSocket(input.gateway, (datagram) => {
+          const ws = carrier.socket;
+          if (
+            ws?.readyState === WebSocket.OPEN &&
+            ws.bufferedAmount < RESOURCE_TUNNEL_BACKLOG_BYTES
+          ) {
+            ws.send(datagram, { binary: true });
+          }
+        }),
+      );
+      if (Result.isSuccess(bound)) {
+        udp = bound.success;
+        break;
       }
-    });
+      settle();
+      yield* Effect.logWarning(
+        `Boat tunnel carrier · run ${input.runId}: ${bound.failure.message}; retrying`,
+      );
+      yield* backOff;
+    }
 
     const connectOnce = (material: BoatTunnelConnection): Effect.Effect<Closed> =>
       Effect.scoped(
@@ -267,13 +319,30 @@ const runPairedNodeCarrier = (
       (queue) => Queue.shutdown(queue),
     );
 
-    const udp = yield* acquireConnectedUdpSocket(input.gateway, (datagram) => {
-      if (!state.attached) return;
-      if (datagram.byteLength === 0 || datagram.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES) {
-        return;
+    let udp: dgram.Socket;
+    for (;;) {
+      const bound = yield* Effect.result(
+        acquireConnectedUdpSocket(input.gateway, (datagram) => {
+          if (!state.attached) return;
+          if (
+            datagram.byteLength === 0 ||
+            datagram.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES
+          ) {
+            return;
+          }
+          Queue.offerUnsafe(outboundFromGateway, new Uint8Array(datagram));
+        }),
+      );
+      if (Result.isSuccess(bound)) {
+        udp = bound.success;
+        break;
       }
-      Queue.offerUnsafe(outboundFromGateway, new Uint8Array(datagram));
-    });
+      settle();
+      yield* Effect.logWarning(
+        `Resource tunnel carrier · paired node ${input.nodeId} run ${input.runId}: ${bound.failure.message}; retrying`,
+      );
+      yield* backOff;
+    }
 
     const attachOnce = (channel: NodeResourceTunnelChannel) =>
       Effect.scoped(
@@ -281,13 +350,17 @@ const runPairedNodeCarrier = (
           state.attached = true;
           delay = options.reconnectMinMs;
           settle();
+          const pumpStopped = yield* Deferred.make<"disconnected">();
+          const signalPumpStopped = () => {
+            Deferred.doneUnsafe(pumpStopped, Exit.succeed("disconnected" as const));
+          };
           yield* Effect.addFinalizer(() =>
             Effect.sync(() => {
               state.attached = false;
-            }),
+            }).pipe(Effect.andThen(channel.close().pipe(Effect.ignore))),
           );
 
-          // Node -> Server gateway UDP pump.
+          // Node -> Server gateway UDP pump. Any unexpected exit triggers immediate re-attach.
           yield* Effect.gen(function* () {
             for (;;) {
               const next = yield* Queue.take(channel.incoming).pipe(Effect.exit);
@@ -301,13 +374,16 @@ const runPairedNodeCarrier = (
               }
             }
           }).pipe(
+            Effect.onExit((exit) =>
+              Exit.hasInterrupts(exit) ? Effect.void : Effect.sync(signalPumpStopped),
+            ),
             logFailure(
               `Resource tunnel carrier · paired node ${input.nodeId} run ${input.runId}: inbound UDP pump failed`,
             ),
             Effect.forkScoped,
           );
 
-          // Server gateway UDP -> Node WSS datagram pump.
+          // Server gateway UDP -> Node WSS datagram pump. Any exit triggers immediate re-attach.
           yield* Effect.gen(function* () {
             for (;;) {
               const next = yield* Queue.take(outboundFromGateway).pipe(Effect.exit);
@@ -316,13 +392,19 @@ const runPairedNodeCarrier = (
               if (Result.isFailure(sent)) return;
             }
           }).pipe(
+            Effect.onExit((exit) =>
+              Exit.hasInterrupts(exit) ? Effect.void : Effect.sync(signalPumpStopped),
+            ),
             logFailure(
               `Resource tunnel carrier · paired node ${input.nodeId} run ${input.runId}: outbound WSS pump failed`,
             ),
             Effect.forkScoped,
           );
 
-          return yield* Deferred.await(channel.closed);
+          return yield* Effect.raceFirst(
+            Deferred.await(channel.closed),
+            Deferred.await(pumpStopped),
+          );
         }),
       );
 
@@ -362,8 +444,10 @@ const runPairedNodeCarrier = (
         return;
       }
       if (attempt === "replaced") {
+        // The hub already admitted the paired node's replacement WSS connection (1012), so
+        // re-attach promptly instead of waiting Boat's 5-minute `replacedHoldOffMs`.
         delay = options.reconnectMinMs;
-        yield* Effect.sleep(Duration.millis(options.replacedHoldOffMs));
+        yield* Effect.sleep(Duration.millis(options.reconnectMinMs));
         continue;
       }
       yield* backOff;

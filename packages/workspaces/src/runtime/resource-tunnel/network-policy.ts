@@ -125,7 +125,7 @@ export const validateReachSubnet = (
       );
     }
     const maskInt = (0xffff_ffff << 5) >>> 0; // /27 => 32 addresses
-    if ((ipInt & maskInt) !== ipInt) {
+    if ((ipInt & maskInt) >>> 0 !== ipInt) {
       return Effect.fail(
         new ResourceTunnelPolicyError({
           code: "invalid-reach-subnet",
@@ -165,7 +165,7 @@ export const isIpv4AllowedInReachSubnet = (ip: string, subnet: ValidatedReachSub
   const parsed = parseIpv4ToUint32(ip);
   if (parsed === undefined) return false;
   if (isForbiddenIp(parsed) || !isRfc1918(parsed)) return false;
-  if ((parsed & subnet.maskInt) !== subnet.networkInt) return false;
+  if ((parsed & subnet.maskInt) >>> 0 !== subnet.networkInt) return false;
   const normalized = uint32ToIpv4(parsed);
   if (
     normalized === subnet.networkIp ||

@@ -1,33 +1,66 @@
-import { ComputeNodesRepo } from "@sealant/db";
+import { CredentialCipher } from "@sealant/credentials";
+import {
+  ComputeNodesRepo,
+  ComputeNodeTunnelsRepo,
+  ControlPlaneEventBus,
+  ResourceInstanceRepo,
+  ResourceLinkRepo,
+  type ResourceNetworkRepo,
+} from "@sealant/db";
 import {
   boatConnectMaterial,
   boatDrainConnectMaterial,
   ConnectMaterialError,
   createLiveMicrovmApi,
+  makeDockerPairedNodeGatewayController,
+  makePairedNodeResourceTunnelLifecycle,
+  makePassthroughGatewayController,
   microvmEndpointTokensForConfig,
   microvmRuntimeConfigFromEnv,
   NodePairingService,
   NodePairingServiceLayer,
   NodeWssClient,
   NodeWssClientRemote,
+  PairedNodeGatewayController,
+  PairedNodeResourceTunnelManagerLayer,
   PairedNodeRuntimeAdapterLayer,
+  ResourceTunnelCarrier,
+  ResourceTunnelCarrierLayer,
   targetDerivationOptionsFromEnv,
   type PairedNodeOwnerResolver,
+  type PairedNodeResourceTunnelManagerService,
+  type PairedNodeRunIdResolver,
 } from "@sealant/workspaces";
 import { Effect, Layer, Option, Redacted, type Scope } from "effect";
 
-import { WorkerSettings } from "../../../settings/service.js";
+import { WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import { BoatLaunching } from "../../boat/launching/service.js";
+import * as ResourceHostModule from "../../resource-host/layer.js";
+import { ResourceHost } from "../../resource-host/service.js";
+import { WorkspaceAssemblyError } from "../shared.js";
 import { WorkspaceTargets } from "./service.js";
 
 export const make: Effect.Effect<
   WorkspaceTargets["Service"],
-  never,
-  WorkerSettings | BoatLaunching | ComputeNodesRepo | Scope.Scope
+  WorkspaceAssemblyError,
+  | WorkerSettings
+  | WorkerCredentialCipher
+  | BoatLaunching
+  | ResourceHost
+  | ComputeNodesRepo
+  | ComputeNodeTunnelsRepo
+  | ResourceLinkRepo
+  | ResourceInstanceRepo
+  | ControlPlaneEventBus
+  | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
+  const workerCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
   const boatControl = Option.getOrUndefined(yield* BoatLaunching)?.control;
+  const resourceHost = Option.getOrUndefined(yield* ResourceHost);
   const computeNodesRepo = yield* ComputeNodesRepo;
+  const resourceLinks = yield* ResourceLinkRepo;
+  const resourceInstances = yield* ResourceInstanceRepo;
 
   // Lambda MicroVMs, where the build role (and the rest of the contract) is set: the adapter and
   // this worker's control connections share one endpoint-token cache.
@@ -49,9 +82,19 @@ export const make: Effect.Effect<
       Effect.catch(() => Effect.succeed(undefined)),
     );
 
+  const runIdResolver: PairedNodeRunIdResolver = (resourceId) =>
+    computeNodesRepo.getRunIdForRuntimeResource(resourceId).pipe(
+      Effect.tapError((error) =>
+        Effect.logError("Failed to resolve paired-node workspace runId", error),
+      ),
+      Effect.catch(() => Effect.succeed(undefined)),
+    );
+
   // Paired compute nodes: connect to the API's live NodeWssHub via the narrow `NodeWssClient`
-  // bridge so the worker can launch, stream control duplex channels, reconcile exits, recover,
-  // and stop paired-node workspaces using authoritative Postgres workspace ownership.
+  // bridge so the worker can launch, stream control duplex channels, manage WireGuard-over-WSS
+  // resource tunnels, reconcile exits, recover, and stop paired-node workspaces using authoritative
+  // Postgres ownership and durable tunnel custody.
+  let pairedNodeTunnelManager: PairedNodeResourceTunnelManagerService | undefined;
   const pairedNode =
     env.SEALANT_INTERNAL_API_URL === undefined ||
     env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN === undefined
@@ -62,7 +105,54 @@ export const make: Effect.Effect<
             baseUrl: env.SEALANT_INTERNAL_API_URL!,
             internalToken: Redacted.make(env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN!),
           });
-          return yield* PairedNodeRuntimeAdapterLayer.makeWith({ ownerResolver }).pipe(
+
+          if (workerCipher !== undefined) {
+            const carrier = yield* ResourceTunnelCarrierLayer.make.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new WorkspaceAssemblyError({
+                    message: "Paired-node resource tunnel carrier configuration is invalid.",
+                    cause,
+                  }),
+              ),
+            );
+            const gatewayController =
+              resourceHost?.subnets !== undefined &&
+              env.SEALANT_BOAT_GATEWAY_RELAY_HOST !== undefined &&
+              env.SEALANT_BOAT_GATEWAY_IMAGE !== undefined
+                ? makeDockerPairedNodeGatewayController({
+                    relayHost: env.SEALANT_BOAT_GATEWAY_RELAY_HOST,
+                    gatewayImage: env.SEALANT_BOAT_GATEWAY_IMAGE,
+                    subnets: resourceHost.subnets,
+                    resources: resourceHost.runtime,
+                    links: resourceLinks,
+                    instances: resourceInstances,
+                    dockerSocketPath: env.DOCKER_SOCKET_PATH,
+                  })
+                : makePassthroughGatewayController();
+
+            pairedNodeTunnelManager = yield* PairedNodeResourceTunnelManagerLayer.make.pipe(
+              Effect.provideService(NodePairingService, pairing),
+              Effect.provideService(NodeWssClient, client),
+              Effect.provideService(ResourceTunnelCarrier, carrier),
+              Effect.provideService(PairedNodeGatewayController, gatewayController),
+              Effect.provideService(CredentialCipher, workerCipher),
+            );
+          }
+
+          const resourceTunnel =
+            pairedNodeTunnelManager === undefined
+              ? undefined
+              : makePairedNodeResourceTunnelLifecycle({
+                  links: resourceLinks,
+                  manager: pairedNodeTunnelManager,
+                });
+
+          return yield* PairedNodeRuntimeAdapterLayer.makeWith({
+            ownerResolver,
+            runIdResolver,
+            ...(resourceTunnel === undefined ? {} : { resourceTunnel }),
+          }).pipe(
             Effect.provideService(NodePairingService, pairing),
             Effect.provideService(NodeWssClient, client),
           );
@@ -107,12 +197,35 @@ export const make: Effect.Effect<
     },
     microvm,
     pairedNode,
+    pairedNodeTunnelManager,
   });
 });
 
-/** Over the worker's settings, its Boat's launching, and the compute-nodes repository. */
+export const layerNoDeps: Layer.Layer<
+  WorkspaceTargets,
+  WorkspaceAssemblyError,
+  | WorkerSettings
+  | WorkerCredentialCipher
+  | BoatLaunching
+  | ResourceHost
+  | ComputeNodesRepo
+  | ComputeNodeTunnelsRepo
+  | ResourceLinkRepo
+  | ResourceInstanceRepo
+  | ControlPlaneEventBus
+> = Layer.effect(WorkspaceTargets, make);
+
+/** Over the worker's settings, resource host, Boat launching, and compute-node repositories. */
 export const layer: Layer.Layer<
   WorkspaceTargets,
-  never,
-  WorkerSettings | BoatLaunching | ComputeNodesRepo
-> = Layer.effect(WorkspaceTargets, make);
+  WorkspaceAssemblyError,
+  | WorkerSettings
+  | WorkerCredentialCipher
+  | BoatLaunching
+  | ComputeNodesRepo
+  | ComputeNodeTunnelsRepo
+  | ResourceLinkRepo
+  | ResourceInstanceRepo
+  | ResourceNetworkRepo
+  | ControlPlaneEventBus
+> = layerNoDeps.pipe(Layer.provide(ResourceHostModule.layer));

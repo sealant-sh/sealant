@@ -15,7 +15,7 @@
  */
 import * as PgClient from "@effect/sql-pg/PgClient";
 import type { CredentialCipherError } from "@sealant/credentials";
-import { SealantDBLayer } from "@sealant/db";
+import { ControlPlaneEventBusLayer, SealantDBLayer } from "@sealant/db";
 import { JobQueueLayer, type JobQueueConsumerStartError } from "@sealant/jobs";
 import {
   bundledRelease,
@@ -52,8 +52,12 @@ const SqlLayer = SealantDBLayer.layer.pipe(Layer.provide(PgLayer));
  */
 const QueueLayer = JobQueueLayer.layerConfig({ databaseUrl: DatabaseUrl });
 
+/** Single shared Postgres LISTEN event bus for telemetry ingest and paired-node tunnel sync. */
+const EventBusLayer = ControlPlaneEventBusLayer.layer.pipe(Layer.provide(PgLayer));
+
 const Infrastructure = Layer.mergeAll(
   SqlLayer,
+  EventBusLayer,
   QueueLayer,
   SettingsLayer.layer,
   SettingsLayer.layerCipher,
@@ -140,8 +144,7 @@ export const WorkerMainLayer: Layer.Layer<never, WorkerStartupError> = composeWo
     NodeImagesServer.layer,
     Workspaces.ConsumersLayer,
     Workspaces.SweepsLayer,
-    // The event bus LISTENs on the pool itself; the same `PgLayer` const, so one pool.
-    Telemetry.layer.pipe(Layer.provide(PgLayer)),
+    Telemetry.layer,
   ),
   assembly: Workspaces.layer,
   boat: Boat.layer,

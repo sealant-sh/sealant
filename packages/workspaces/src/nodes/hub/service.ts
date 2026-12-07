@@ -242,6 +242,14 @@ export interface NodeWssClientService {
     Scope.Scope
   >;
   /**
+   * Reserves a fresh, collision-free streamId directly on the authoritative hub connection for
+   * `nodeId`, verifying ownership and online status fail-closed.
+   */
+  readonly reserveResourceTunnelStreamId: (input: {
+    readonly nodeId: string;
+    readonly ownerUserId: string;
+  }) => Effect.Effect<number, NodeOfflineError | NodeOwnershipError>;
+  /**
    * Opens a scoped bidirectional WireGuard datagram channel (`ResourceDatagram` frames) to
    * `nodeId`. Fails closed on offline or owner mismatch and completes `closed` immediately on
    * revocation (`4001`), replacement (`1012`), disconnect, or scope release.
@@ -275,6 +283,8 @@ export interface NodeWssHubService extends NodeWssClientService {
     code?: number,
     reason?: string,
   ) => Effect.Effect<boolean>;
+  /** Returns true when the live node connection currently has an open resource tunnel on `streamId`. */
+  readonly isResourceTunnelAttached: (nodeId: string, streamId: number) => Effect.Effect<boolean>;
   readonly sendResourceDatagram: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;

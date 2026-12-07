@@ -10,11 +10,16 @@ import { PassThrough, Readable } from "node:stream";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { INTERNAL_NODE_BRIDGE_HEADER, NodeImageSourceLayer } from "@sealant/workspaces";
+import {
+  INTERNAL_NODE_BRIDGE_HEADER,
+  NodeImageSourceLayer,
+  PairedNodeResourceTunnelError,
+  type PairedNodeResourceTunnelManagerService,
+} from "@sealant/workspaces";
 import { Effect, Layer, Redacted } from "effect";
 import { HttpRouter } from "effect/http";
 
-import { makeNodeImagesRoutes } from "./layer.js";
+import { makeNodeImagesRoutes, makeNodeTunnelControlRoutes } from "./layer.js";
 
 const BRIDGE_TOKEN = "bridge_secret_worker_images_test";
 const VALID_DIGEST = `sha256:${"c".repeat(64)}`;
@@ -137,5 +142,135 @@ describe("worker internal node-images HTTP routes", () => {
           expect([...receivedBytes]).toEqual([...archiveBytes]);
         }),
       ),
+  );
+
+  it.live("enforces bridge token and sanitizes errors on makeNodeTunnelControlRoutes", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const httpServer = createServer();
+        const stubManager: PairedNodeResourceTunnelManagerService = {
+          prepare: () => Effect.die("unused"),
+          get: () => Effect.die("unused"),
+          listForNode: () => Effect.die("unused"),
+          revokeNode: () => Effect.succeed(0),
+          reconcile: () => Effect.void,
+          rotateKeys: ({ runId }) =>
+            runId === "run_fail"
+              ? Effect.fail(
+                  new PairedNodeResourceTunnelError({
+                    code: "configure-failed",
+                    message: "secret_should_never_echo",
+                  }),
+                )
+              : Effect.succeed({
+                  status: {
+                    runId,
+                    nodeId: "node_1",
+                    ownerUserId: "usr_alice",
+                    streamId: 10,
+                    keyGeneration: 2,
+                    reachSubnet: "172.16.0.32/27",
+                    aliases: ["postgres"],
+                    gatewayPublicKey: "A".repeat(43) + "=",
+                    clientPublicKey: "B".repeat(43) + "=",
+                    tunnelCidr: "100.127.255.252/30",
+                    gatewayIp: "100.127.255.253",
+                    clientIp: "100.127.255.254",
+                    dnsIp: "100.127.255.253",
+                    mtu: 1380,
+                    attached: true,
+                    createdAt: new Date("2026-12-07T00:00:00.000Z"),
+                    rotatedAt: new Date("2026-12-07T00:05:00.000Z"),
+                  },
+                  gatewayPrivateKey: Redacted.make("TOP_SECRET_GW_KEY"),
+                  peerConfig: {
+                    format: "sealant-node-resource-tunnel-v1",
+                    runId,
+                    nodeId: "node_1",
+                    streamId: 10,
+                    keyGeneration: 2,
+                    tunnelCidr: "100.127.255.252/30",
+                    gatewayIp: "100.127.255.253",
+                    clientIp: "100.127.255.254",
+                    dnsIp: "100.127.255.253",
+                    mtu: 1380,
+                    keepaliveSeconds: 25,
+                    gatewayPublicKey: "A".repeat(43) + "=",
+                    clientPublicKey: "B".repeat(43) + "=",
+                    clientPrivateKey: Redacted.make("TOP_SECRET_CLIENT_KEY"),
+                    reachSubnet: "172.16.0.32/27",
+                    allowedIps: ["172.16.0.32/27", "100.127.255.253/32"],
+                    aliases: ["postgres"],
+                  },
+                }),
+          close: () => Effect.succeed(true),
+        };
+        const routes = makeNodeTunnelControlRoutes({
+          expectedToken: Redacted.make(BRIDGE_TOKEN),
+          manager: stubManager,
+        });
+        yield* Layer.build(
+          HttpRouter.serve(routes).pipe(
+            Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0, host: "127.0.0.1" })),
+          ),
+        );
+        const addr = httpServer.address();
+        if (addr === null || typeof addr === "string") throw new Error("expected TCP address");
+        const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+        const unauth = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/node_1/tunnels/run_1/rotate`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ ownerUserId: "usr_alice" }),
+          }),
+        );
+        expect(unauth.status).toBe(401);
+
+        const okRotate = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/node_1/tunnels/run_1/rotate`, {
+            method: "POST",
+            headers: {
+              [INTERNAL_NODE_BRIDGE_HEADER]: BRIDGE_TOKEN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ ownerUserId: "usr_alice" }),
+          }),
+        );
+        expect(okRotate.status).toBe(200);
+        const rotateText = yield* Effect.promise(() => okRotate.text());
+        expect(rotateText).not.toContain("TOP_SECRET_GW_KEY");
+        expect(rotateText).not.toContain("TOP_SECRET_CLIENT_KEY");
+        expect(JSON.parse(rotateText)).toMatchObject({ tunnel: { keyGeneration: 2 } });
+
+        const failRotate = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/node_1/tunnels/run_fail/rotate`, {
+            method: "POST",
+            headers: {
+              [INTERNAL_NODE_BRIDGE_HEADER]: BRIDGE_TOKEN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ ownerUserId: "usr_alice" }),
+          }),
+        );
+        expect(failRotate.status).toBe(500);
+        expect(yield* Effect.promise(() => failRotate.text())).not.toContain(
+          "secret_should_never_echo",
+        );
+
+        const okClose = yield* Effect.promise(() =>
+          fetch(`${baseUrl}/internal/nodes/node_1/tunnels/run_1`, {
+            method: "DELETE",
+            headers: {
+              [INTERNAL_NODE_BRIDGE_HEADER]: BRIDGE_TOKEN,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ ownerUserId: "usr_alice" }),
+          }),
+        );
+        expect(okClose.status).toBe(200);
+        expect(yield* Effect.promise(() => okClose.json())).toEqual({ closed: true });
+      }),
+    ),
   );
 });

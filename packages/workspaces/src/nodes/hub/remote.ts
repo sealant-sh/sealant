@@ -86,6 +86,14 @@ const streamAckWireSchema = Schema.Union([
 ]);
 const decodeStreamAck = Schema.decodeUnknownOption(streamAckWireSchema);
 
+const reserveStreamResponseWireSchema = Schema.Struct({
+  streamId: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(0x7fff_ffff),
+  ),
+});
+const decodeReserveStreamResponse = Schema.decodeUnknownOption(reserveStreamResponseWireSchema);
+
 const eventEnvelopeWireSchema = Schema.Struct({
   nodeId: Schema.NonEmptyString,
   ownerUserId: Schema.NonEmptyString,
@@ -570,6 +578,51 @@ export const make = (
             write,
             close,
           } satisfies NodeMultiplexedStream;
+        }),
+
+      reserveResourceTunnelStreamId: (input) =>
+        Effect.gen(function* () {
+          const response = yield* Effect.tryPromise({
+            try: (signal) =>
+              fetch(
+                `${base}/internal/nodes/${encodeURIComponent(input.nodeId)}/resource-tunnels/reserve`,
+                {
+                  method: "POST",
+                  headers: {
+                    ...authHeaders(),
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ ownerUserId: input.ownerUserId }),
+                  redirect: "error",
+                  signal,
+                },
+              ),
+            catch: (cause) =>
+              new NodeOfflineError({
+                nodeId: input.nodeId,
+                message: `Internal node hub unreachable: ${cause instanceof Error ? cause.message : String(cause)}`,
+              }),
+          });
+          const body = yield* Effect.promise(() => readJsonSafe(response));
+          if (!response.ok) {
+            const errBody = decodeErrorBody(body);
+            const message =
+              Option.isSome(errBody) && errBody.value.message !== undefined
+                ? errBody.value.message
+                : `Internal node bridge returned HTTP ${String(response.status)}.`;
+            if (response.status === 403) {
+              return yield* new NodeOwnershipError({ nodeId: input.nodeId, message });
+            }
+            return yield* new NodeOfflineError({ nodeId: input.nodeId, message });
+          }
+          const decoded = decodeReserveStreamResponse(body);
+          if (Option.isNone(decoded)) {
+            return yield* new NodeOfflineError({
+              nodeId: input.nodeId,
+              message: "Malformed streamId reservation response from internal node hub.",
+            });
+          }
+          return decoded.value.streamId;
         }),
 
       openResourceTunnel: (input) =>

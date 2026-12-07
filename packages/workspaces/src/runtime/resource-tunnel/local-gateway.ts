@@ -20,7 +20,8 @@ const LOCAL_GATEWAY_RUN_LABEL = "sealant.node.run_id";
 const LOCAL_GATEWAY_NODE_LABEL = "sealant.node.node_id";
 const LOCAL_GATEWAY_GENERATION_LABEL = "sealant.node.key_generation";
 
-const IMMUTABLE_IMAGE_RE = /^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/;
+const IMMUTABLE_IMAGE_RE =
+  /^[a-z0-9][a-z0-9._/-]*(?::[0-9]+)?(?:\/[a-z0-9._-]+)*@sha256:[a-f0-9]{64}$/;
 const SAFE_DOCKER_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 
 /**
@@ -152,7 +153,7 @@ export const buildPairedNodeLocalGatewayConfig = (input: {
  * - Zero `--publish` flags (zero inbound host ports).
  * - Read-only rootfs, `--cap-drop ALL`, `--cap-add NET_ADMIN`, `no-new-privileges:true`.
  * - Bounded memory/CPU/PIDs, IPv6 disabled, `tmpfs` mode `0700` for runtime state.
- * - Immutable image digest required (`@sha256:...` or `sha256:...`).
+ * - Immutable image repository + `@sha256:...` digest required (rejects bare digests and leading `-`).
  */
 export const buildLocalGatewayDockerCreateArgs = (input: {
   readonly nodeId: string;
@@ -214,6 +215,7 @@ export const buildLocalGatewayDockerCreateArgs = (input: {
       "net.ipv6.conf.all.disable_ipv6=1",
       "--tmpfs",
       "/run/sealant-tunnel:rw,nosuid,nodev,noexec,size=1m,mode=0700",
+      "--",
       input.gatewayImage,
     ]);
   });

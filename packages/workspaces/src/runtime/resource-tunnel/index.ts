@@ -46,14 +46,27 @@ export {
 export * as ResourceTunnelCarrierLayer from "./carrier/layer.js";
 
 export {
+  PairedNodeGatewayController,
   PairedNodeResourceTunnelError,
   PairedNodeResourceTunnelManager,
-  type ClosePairedNodeResourceTunnelInput,
-  type PairedNodeResourceTunnelLookupInput,
+  pairedNodeResourceTunnelErrorCodeSchema,
+  type PairedNodeGatewayControllerService,
+  type PairedNodeResourceTunnelErrorCode,
   type PairedNodeResourceTunnelManagerService,
   type PairedNodeResourceTunnelStatus,
   type PreparedPairedNodeResourceTunnel,
   type PreparePairedNodeResourceTunnelInput,
-  type RotatePairedNodeResourceTunnelInput,
 } from "./paired-node/service.js";
+export {
+  makeDockerPairedNodeGatewayController,
+  makePassthroughGatewayController,
+  passthroughGatewayLayer,
+  type DockerPairedNodeGatewayOptions,
+} from "./paired-node/docker-gateway.js";
+export {
+  makeRemoteApiTunnelManager,
+  remoteApiTunnelManagerLayer,
+  type RemotePairedNodeTunnelClientOptions,
+} from "./paired-node/remote-client.js";
+export { makePairedNodeResourceTunnelLifecycle } from "./paired-node/lifecycle.js";
 export * as PairedNodeResourceTunnelManagerLayer from "./paired-node/layer.js";

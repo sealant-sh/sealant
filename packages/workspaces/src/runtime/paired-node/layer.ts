@@ -1,4 +1,4 @@
-import { Cause, Duration, Effect, Layer, Option, Result, Schema } from "effect";
+import { Cause, Duration, Effect, Exit, Layer, Option, Result, Schema } from "effect";
 
 import {
   NodeNotFoundError,
@@ -37,6 +37,8 @@ import {
   PairedNodeRuntimeAdapter,
   parsePairedNodeResourceId,
   type PairedNodeOwnerResolver,
+  type PairedNodeResourceTunnelLifecycle,
+  type PairedNodeRunIdResolver,
   type PairedNodeRuntimeAdapterService,
 } from "./service.js";
 
@@ -139,6 +141,8 @@ const supportsBlueprint = (input: RuntimeAdapterSupportInput): RuntimeAdapterSup
 
 export interface PairedNodeRuntimeAdapterOptions {
   readonly ownerResolver?: PairedNodeOwnerResolver;
+  readonly runIdResolver?: PairedNodeRunIdResolver;
+  readonly resourceTunnel?: PairedNodeResourceTunnelLifecycle;
 }
 
 export const makeWith = (
@@ -148,6 +152,26 @@ export const makeWith = (
     const pairing = yield* NodePairingService;
     const hub = yield* NodeWssClient;
     const ownerResolver = options.ownerResolver;
+    const runIdResolver = options.runIdResolver;
+    const resourceTunnel = options.resourceTunnel;
+    const runIdByResourceId = new Map<string, string>();
+
+    const rememberResourceRun = (resourceId: string, runId: string | undefined) => {
+      if (runId === undefined) return;
+      runIdByResourceId.set(resourceId, runId);
+      if (runIdByResourceId.size > MAX_WATCH_REPORTED_ENTRIES) {
+        const oldest = runIdByResourceId.keys().next().value;
+        if (oldest !== undefined) runIdByResourceId.delete(oldest);
+      }
+    };
+
+    const resolveRunIdForResource = (resourceId: string): Effect.Effect<string | undefined> =>
+      Effect.gen(function* () {
+        const cached = runIdByResourceId.get(resourceId);
+        if (cached !== undefined) return cached;
+        if (runIdResolver === undefined) return undefined;
+        return yield* runIdResolver(resourceId).pipe(Effect.catch(() => Effect.succeed(undefined)));
+      });
 
     const assertOwnedAndConnected = (nodeId: string, ownerUserId: string) =>
       Effect.gen(function* () {
@@ -274,6 +298,27 @@ export const makeWith = (
           ? "host-vm"
           : input.blueprint.runtime.nodeRuntime;
 
+        const preparedTunnel =
+          resourceTunnel === undefined || input.runId === undefined
+            ? undefined
+            : yield* resourceTunnel
+                .prepareForLaunch({
+                  runId: input.runId,
+                  ...(input.workspaceId === undefined ? {} : { workspaceId: input.workspaceId }),
+                  nodeId,
+                  ownerUserId,
+                })
+                .pipe(Effect.mapError((error) => runtimeAdapterError(new Error(error.message))));
+
+        const teardownPreparedTunnel: Effect.Effect<void> =
+          preparedTunnel === undefined || resourceTunnel === undefined || input.runId === undefined
+            ? Effect.void
+            : resourceTunnel.teardownForStop({
+                runId: input.runId,
+                nodeId,
+                ownerUserId,
+              });
+
         const rpcAnswer = yield* hub
           .callRpc({
             nodeId,
@@ -288,6 +333,7 @@ export const makeWith = (
                 ...(requestedLocalRuntime === undefined ? {} : { runtime: requestedLocalRuntime }),
                 blueprint: input.blueprint,
                 publication: input.publication,
+                ...(preparedTunnel === undefined ? {} : { resourceTunnel: preparedTunnel }),
                 ...(input.workspaceCloneAuth === undefined
                   ? {}
                   : { workspaceCloneAuth: input.workspaceCloneAuth }),
@@ -304,15 +350,20 @@ export const makeWith = (
               },
             },
           })
-          .pipe(Effect.mapError(runtimeAdapterError));
+          .pipe(
+            Effect.mapError(runtimeAdapterError),
+            Effect.onExit((exit) => (Exit.isFailure(exit) ? teardownPreparedTunnel : Effect.void)),
+          );
 
         const decoded = decodeLaunchRpcResult(rpcAnswer);
         if (Option.isNone(decoded)) {
+          yield* teardownPreparedTunnel;
           return yield* adapterFail("Paired node returned a malformed launch response.");
         }
         const launched = decoded.value;
         const resourceId = formatPairedNodeResourceId(nodeId, launched.resourceId);
         const endpoint = formatPairedNodeEndpoint(nodeId, launched.resourceId);
+        rememberResourceRun(resourceId, input.runId);
 
         const identity: RuntimeLaunchIdentity = {
           adapter: "paired-node",
@@ -332,7 +383,11 @@ export const makeWith = (
               params: { resourceId: launched.resourceId, fence: true },
             },
           })
-          .pipe(Effect.asVoid, Effect.mapError(runtimeAdapterError));
+          .pipe(
+            Effect.asVoid,
+            Effect.mapError(runtimeAdapterError),
+            Effect.ensuring(teardownPreparedTunnel),
+          );
 
         const result: RuntimeAdapterLaunchResult = {
           adapter: "paired-node",
@@ -422,6 +477,17 @@ export const makeWith = (
         if (Option.isNone(decoded)) {
           return yield* adapterFail("Paired node returned a malformed stop response.");
         }
+        if (resourceTunnel !== undefined) {
+          const runId = yield* resolveRunIdForResource(input.resourceId);
+          if (runId !== undefined) {
+            yield* resourceTunnel.teardownForStop({
+              runId,
+              nodeId: parsed.nodeId,
+              ownerUserId,
+            });
+            runIdByResourceId.delete(input.resourceId);
+          }
+        }
         return {
           adapter: "paired-node",
           resourceId: input.resourceId,
@@ -496,6 +562,23 @@ export const makeWith = (
         const decoded = decodeRecoverRpcResult(rpcAnswer);
         if (Option.isNone(decoded)) {
           return yield* adapterFail("Paired node returned a malformed recover response.");
+        }
+        if (resourceTunnel !== undefined && input.runId !== undefined) {
+          if (decoded.value.outcome === "restarted" || decoded.value.outcome === "running") {
+            yield* resourceTunnel
+              .prepareForLaunch({
+                runId: input.runId,
+                nodeId: parsed.nodeId,
+                ownerUserId,
+              })
+              .pipe(Effect.ignore);
+          } else if (decoded.value.outcome === "missing") {
+            yield* resourceTunnel.teardownForStop({
+              runId: input.runId,
+              nodeId: parsed.nodeId,
+              ownerUserId,
+            });
+          }
         }
         return decoded.value satisfies RuntimeAdapterRecoverResult;
       }),

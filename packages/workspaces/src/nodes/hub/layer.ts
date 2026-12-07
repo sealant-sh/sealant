@@ -30,6 +30,7 @@ import {
   type ActiveNodeConnection,
 } from "./connection.js";
 import {
+  allocateStreamId,
   callNodeRpc,
   createInboundMessageListener,
   handleInboundDatagramFrame,
@@ -442,6 +443,17 @@ export const make: Effect.Effect<
         return conn !== undefined && !conn.closed && conn.socket.readyState === WS_READY_STATE_OPEN;
       }),
 
+    isResourceTunnelAttached: (nodeId, streamId) =>
+      Effect.sync(() => {
+        const conn = active.get(nodeId);
+        return (
+          conn !== undefined &&
+          !conn.closed &&
+          conn.socket.readyState === WS_READY_STATE_OPEN &&
+          conn.resourceTunnels.has(streamId)
+        );
+      }),
+
     connectionInfo: (nodeId) =>
       Effect.sync(() => {
         const conn = active.get(nodeId);
@@ -465,6 +477,19 @@ export const make: Effect.Effect<
       const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
       return yield* openMultiplexedStream(conn, input);
     }),
+
+    reserveResourceTunnelStreamId: Effect.fn("sealant.node.reserve_resource_tunnel_stream")(
+      function* (input) {
+        const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+        for (let attempts = 0; attempts < 65_536; attempts += 1) {
+          const candidate = allocateStreamId(conn);
+          if (!conn.resourceTunnels.has(candidate) && !conn.streams.has(candidate)) {
+            return candidate;
+          }
+        }
+        return allocateStreamId(conn);
+      },
+    ),
 
     openResourceTunnel: Effect.fn("sealant.node.open_resource_tunnel")(function* (input) {
       const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);

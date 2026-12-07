@@ -178,20 +178,84 @@ export const nodeCapabilitiesSchema = Schema.Struct({
 });
 export type NodeCapabilities = typeof nodeCapabilitiesSchema.Type;
 
-export const nodeRpcRequestSchema = Schema.Struct({
-  method: Schema.Literals([
-    "capabilities",
-    "launch",
-    "stop",
-    "inspect",
-    "recover",
-    "locate",
-    "fence-notice",
-    "resource-tunnel.configure",
-    "resource-tunnel.teardown",
-  ]),
-  params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+export const nodeResourceTunnelConfigureParamsSchema = Schema.Struct({
+  format: Schema.Literal("sealant-node-resource-tunnel-v1"),
+  runId: Schema.NonEmptyString,
+  nodeId: Schema.NonEmptyString,
+  streamId: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(0x7fff_ffff),
+  ),
+  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  tunnelCidr: Schema.NonEmptyString,
+  gatewayIp: Schema.NonEmptyString,
+  clientIp: Schema.NonEmptyString,
+  dnsIp: Schema.NonEmptyString,
+  mtu: Schema.Int.check(Schema.isGreaterThanOrEqualTo(576), Schema.isLessThanOrEqualTo(9000)),
+  keepaliveSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  gatewayPublicKey: Schema.NonEmptyString,
+  clientPublicKey: Schema.NonEmptyString,
+  clientPrivateKey: Schema.NonEmptyString,
+  reachSubnet: Schema.NonEmptyString,
+  allowedIps: Schema.Array(Schema.NonEmptyString),
+  aliases: Schema.Array(Schema.String),
 });
+export type NodeResourceTunnelConfigureParams = typeof nodeResourceTunnelConfigureParamsSchema.Type;
+
+export const nodeResourceTunnelConfigureAckSchema = Schema.Struct({
+  accepted: Schema.Literal(true),
+  runId: Schema.NonEmptyString,
+  streamId: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(0x7fff_ffff),
+  ),
+  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type NodeResourceTunnelConfigureAck = typeof nodeResourceTunnelConfigureAckSchema.Type;
+
+export const nodeResourceTunnelTeardownParamsSchema = Schema.Struct({
+  runId: Schema.NonEmptyString,
+  nodeId: Schema.NonEmptyString,
+  streamId: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(0x7fff_ffff),
+  ),
+  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+});
+export type NodeResourceTunnelTeardownParams = typeof nodeResourceTunnelTeardownParamsSchema.Type;
+
+export const nodeResourceTunnelTeardownAckSchema = Schema.Struct({
+  tornDown: Schema.Boolean,
+  runId: Schema.NonEmptyString,
+  streamId: Schema.Int.check(
+    Schema.isGreaterThanOrEqualTo(1),
+    Schema.isLessThanOrEqualTo(0x7fff_ffff),
+  ),
+});
+export type NodeResourceTunnelTeardownAck = typeof nodeResourceTunnelTeardownAckSchema.Type;
+
+export const nodeRpcRequestSchema = Schema.Union([
+  Schema.Struct({
+    method: Schema.Literal("resource-tunnel.configure"),
+    params: nodeResourceTunnelConfigureParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("resource-tunnel.teardown"),
+    params: nodeResourceTunnelTeardownParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literals([
+      "capabilities",
+      "launch",
+      "stop",
+      "inspect",
+      "recover",
+      "locate",
+      "fence-notice",
+    ]),
+    params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
+  }),
+]);
 export type NodeRpcRequest = typeof nodeRpcRequestSchema.Type;
 
 export const nodeRpcResponseSchema = Schema.Union([

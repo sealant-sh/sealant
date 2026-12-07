@@ -17,7 +17,12 @@ import { Readable } from "node:stream";
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
-import { ComputeNodesRepo, ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import {
+  ComputeNodesRepo,
+  ComputeNodesRepoMemory,
+  ComputeNodeTunnelsRepoMemory,
+  ControlPlaneEventBusLayer,
+} from "@sealant/db";
 import { ActingOwner, Nodes, NodesLayer, SealantConfigLayer } from "@sealant/sdk/effect";
 import {
   decodeJsonPayload,
@@ -216,6 +221,7 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           const pairingLayer = Layer.succeed(NodePairingService, sharedPairing);
           const backingLayer = Layer.mergeAll(
             sharedRepoLayer,
+            ComputeNodeTunnelsRepoMemory.layer,
             ControlPlaneEventBusLayer.layerMemory,
           );
           const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
@@ -686,6 +692,7 @@ describe("paired-node E2E worker <-> API <-> connected WebSocket node bridge", (
           );
           const backingLayer = Layer.mergeAll(
             sharedRepoLayer,
+            ComputeNodeTunnelsRepoMemory.layer,
             ControlPlaneEventBusLayer.layerMemory,
           );
           const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));

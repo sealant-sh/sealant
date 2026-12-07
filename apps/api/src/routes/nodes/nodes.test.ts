@@ -7,7 +7,11 @@ import { createServer, request as httpRequest } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
-import { ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import {
+  ComputeNodesRepoMemory,
+  ComputeNodeTunnelsRepoMemory,
+  ControlPlaneEventBusLayer,
+} from "@sealant/db";
 import {
   decodeNodeFrame,
   encodeJsonPayload,
@@ -67,6 +71,7 @@ const startNodesServer = (options?: {
     const httpServer = captureUpgradeHeads(createServer());
     const backingLayer = Layer.mergeAll(
       ComputeNodesRepoMemory.layerMemory,
+      ComputeNodeTunnelsRepoMemory.layer,
       ControlPlaneEventBusLayer.layerMemory,
     );
     const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backingLayer));

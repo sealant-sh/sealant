@@ -745,8 +745,11 @@ export {
   type ComputeNodeRuntime,
   type ComputeNodeStatus,
   type ComputeNodeToken,
+  type ComputeNodeTunnel,
+  type ComputeNodeTunnelState,
   computeNodeRuntimeValues,
   computeNodeStatusValues,
+  computeNodeTunnelStateValues,
 } from "./schema.js";
 export {
   ComputeNodeRepoInvariantError,
@@ -763,3 +766,17 @@ export {
 } from "./repositories/compute-nodes/service.js";
 export * as ComputeNodesRepoLayer from "./repositories/compute-nodes/layer.js";
 export * as ComputeNodesRepoMemory from "./repositories/compute-nodes/memory.js";
+export {
+  ComputeNodeTunnelRepoInvariantError,
+  ComputeNodeTunnelRepoUnexpectedError,
+  ComputeNodeTunnelsRepo,
+  computeNodeTunnelRepoErrorSchema,
+  computeNodeTunnelRepoOperationSchema,
+  type ComputeNodeTunnelRepoError,
+  type ComputeNodeTunnelRepoOperation,
+  type ComputeNodeTunnelsRepoService,
+  type CreatePreparingComputeNodeTunnelInput,
+  type StagePendingRotationInput,
+} from "./repositories/compute-node-tunnels/service.js";
+export * as ComputeNodeTunnelsRepoLayer from "./repositories/compute-node-tunnels/layer.js";
+export * as ComputeNodeTunnelsRepoMemory from "./repositories/compute-node-tunnels/memory.js";

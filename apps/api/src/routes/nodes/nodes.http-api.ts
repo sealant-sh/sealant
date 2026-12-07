@@ -60,17 +60,24 @@ const formatTunnelWire = (
 
 const mapTunnelReadError = (failure: PairedNodeResourceTunnelError) => {
   if (failure.code === "not-found" || failure.code === "unauthorized") {
-    return new ContractNodeNotFoundError({ message: failure.message });
+    return new ContractNodeNotFoundError({ message: "Compute node resource tunnel not found." });
   }
   if (failure.code === "invalid-policy") {
-    return new NodeBadRequestError({ message: failure.message });
+    return new NodeBadRequestError({
+      message: "Resource tunnel request violated network policy.",
+    });
   }
-  return new NodeInternalServerError({ message: failure.message });
+  // Never echo internal or remote-node diagnostics in 500 responses (prevents key leakage).
+  return new NodeInternalServerError({
+    message: "Failed to process paired-node resource tunnel request.",
+  });
 };
 
 const mapTunnelRotateError = (failure: PairedNodeResourceTunnelError) => {
   if (failure.code === "offline") {
-    return new NodeServiceUnavailableError({ message: failure.message });
+    return new NodeServiceUnavailableError({
+      message: "Compute node or resource gateway is offline.",
+    });
   }
   return mapTunnelReadError(failure);
 };

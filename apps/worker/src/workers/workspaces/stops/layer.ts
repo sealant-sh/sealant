@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import type {
+  ControlPlaneEventBus,
   ResourceDomainRepo,
   ResourceInstanceRepo,
   ResourceLinkRepo,
@@ -167,6 +168,7 @@ export const layer: Layer.Layer<
   WorkspaceAssemblyError,
   | WorkerSettings
   | WorkerCredentialCipher
+  | ControlPlaneEventBus
   | ResourceInstanceRepo
   | ResourceLinkRepo
   | ResourceNetworkRepo

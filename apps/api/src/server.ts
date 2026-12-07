@@ -54,6 +54,8 @@ import {
   NodeWssHubLayer,
   type PairedNodeResourceTunnelManager,
   PairedNodeResourceTunnelManagerLayer,
+  passthroughGatewayLayer,
+  remoteApiTunnelManagerLayer,
   type PairedNodeRuntimeAdapter,
   PairedNodeRuntimeAdapterLayer,
   type ResourceTunnelCarrier,
@@ -314,17 +316,37 @@ const pairedNodeRuntimeAdapterLayer = PairedNodeRuntimeAdapterLayer.layer.pipe(
   Layer.provide(Layer.merge(nodeWssClientLayer, nodePairingServiceLayer)),
 );
 
-/** Shared WireGuard-over-WSS resource tunnel carrier and paired-node tunnel manager. */
+/**
+ * Shared WireGuard-over-WSS resource tunnel carrier and paired-node tunnel manager.
+ * When `SEALANT_WORKER_IMAGE_SOURCE_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are set
+ * (multi-process production deployment where the worker owns the Docker resource gateways), API
+ * reads durable Postgres custody + live hub attachment directly and forwards rotate/close commands
+ * to the authoritative worker over the internal bridge. In single-process dev/test mode, falls
+ * back to the local Postgres-backed manager.
+ */
 const resourceTunnelCarrierLayer = ResourceTunnelCarrierLayer.layer;
-const pairedNodeResourceTunnelManagerLayer = PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
-  Layer.provide(
-    Layer.mergeAll(
-      nodePairingServiceLayer,
-      nodeWssClientLayer,
-      resourceTunnelCarrierLayer,
-      credentialCipher,
-      controlPlaneEventBusLayer,
+const localPairedNodeResourceTunnelManagerLayer =
+  PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        nodePairingServiceLayer,
+        nodeWssClientLayer,
+        resourceTunnelCarrierLayer,
+        passthroughGatewayLayer,
+        credentialCipher,
+        controlPlaneEventBusLayer,
+      ),
     ),
+  );
+const pairedNodeResourceTunnelManagerLayer = Layer.unwrap(
+  Effect.map(ApiEnv, (env) =>
+    env.SEALANT_WORKER_IMAGE_SOURCE_URL !== undefined &&
+    env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN !== undefined
+      ? remoteApiTunnelManagerLayer({
+          baseUrl: env.SEALANT_WORKER_IMAGE_SOURCE_URL,
+          internalToken: env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN,
+        }).pipe(Layer.provide(Layer.merge(nodePairingServiceLayer, nodeWssHubLayer)))
+      : localPairedNodeResourceTunnelManagerLayer,
   ),
 );
 

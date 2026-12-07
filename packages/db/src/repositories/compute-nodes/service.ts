@@ -58,6 +58,7 @@ export const computeNodeRepoOperationSchema = Schema.Literals([
   "revokeAllNodesForOwner",
   "isDigestAuthorizedForOwner",
   "getWorkspaceOwnerForRuntime",
+  "getRunIdForRuntimeResource",
 ]);
 
 export class ComputeNodeRepoInvariantError extends Schema.TaggedError<ComputeNodeRepoInvariantError>()(
@@ -177,6 +178,13 @@ export interface ComputeNodesRepoService {
     readonly runId?: string;
     readonly resourceId?: string;
   }) => Effect.Effect<string | undefined, ComputeNodeRepoError>;
+  /**
+   * Resolves the authoritative `workspace_runtime_instances.run_id` for a paired-node `resourceId`,
+   * so worker stops can tear down the run's resource tunnel even across process restarts.
+   */
+  readonly getRunIdForRuntimeResource: (
+    resourceId: string,
+  ) => Effect.Effect<string | undefined, ComputeNodeRepoError>;
 }
 
 export class ComputeNodesRepo extends Context.Service<ComputeNodesRepo, ComputeNodesRepoService>()(

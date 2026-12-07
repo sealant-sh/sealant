@@ -26,6 +26,49 @@ export type PairedNodeOwnerResolver = (input: {
   readonly resourceId?: string;
 }) => Effect.Effect<string | undefined>;
 
+/** Authoritative persisted runId lookup for a paired-node compound `resourceId`. */
+export type PairedNodeRunIdResolver = (resourceId: string) => Effect.Effect<string | undefined>;
+
+/**
+ * Production lifecycle hooks integrating `PairedNodeResourceTunnelManager` into
+ * `PairedNodeRuntimeAdapter`'s launch, stop, and recovery flows.
+ */
+export interface PairedNodeResourceTunnelLifecycle {
+  /**
+   * Prepares (or re-ensures) the paired-node WireGuard-over-WSS resource tunnel when the run has
+   * linked Sealant resources. Returns `undefined` when the run has no linked resources.
+   */
+  readonly prepareForLaunch: (input: {
+    readonly runId: string;
+    readonly workspaceId?: string;
+    readonly nodeId: string;
+    readonly ownerUserId: string;
+  }) => Effect.Effect<
+    | {
+        readonly streamId: number;
+        readonly keyGeneration: number;
+        readonly tunnelCidr: string;
+        readonly gatewayIp: string;
+        readonly clientIp: string;
+        readonly dnsIp: string;
+        readonly mtu: number;
+        readonly reachSubnet: string;
+        readonly aliases: ReadonlyArray<string>;
+        readonly gatewayContainerName: string;
+      }
+    | undefined,
+    { readonly message: string }
+  >;
+  /**
+   * Tears down any active paired-node resource tunnel for `runId` (idempotent when none exists).
+   */
+  readonly teardownForStop: (input: {
+    readonly runId: string;
+    readonly nodeId: string;
+    readonly ownerUserId: string;
+  }) => Effect.Effect<void>;
+}
+
 /** Encodes `(nodeId, localResourceId)` as a restart-safe compound `RuntimeAdapter` resourceId. */
 export const formatPairedNodeResourceId = (nodeId: string, localResourceId: string): string =>
   `${PAIRED_RESOURCE_PREFIX}${nodeId}:${localResourceId}`;

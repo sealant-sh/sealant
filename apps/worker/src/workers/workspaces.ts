@@ -12,6 +12,7 @@
  *   for launches, stops and drains).
  */
 import {
+  type ControlPlaneEventBus,
   type ResourceDomainRepo,
   type ResourceInstanceRepo,
   type ResourceLinkRepo,
@@ -150,6 +151,7 @@ export const layer: Layer.Layer<
   WorkspaceAssemblyError,
   | WorkerSettings
   | WorkerCredentialCipher
+  | ControlPlaneEventBus
   | SealantDB
   | ResourceInstanceRepo
   | ResourceLinkRepo

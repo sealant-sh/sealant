@@ -92,6 +92,14 @@ const resourceTunnelOpenBridgeSchema = Schema.Struct({
 });
 const decodeResourceTunnelOpen = Schema.decodeUnknownOption(resourceTunnelOpenBridgeSchema);
 
+const resourceTunnelReserveBridgeSchema = Schema.Struct({
+  ownerUserId: Schema.NonEmptyString,
+});
+const decodeResourceTunnelReserve = Schema.decodeUnknownOption(resourceTunnelReserveBridgeSchema);
+
+const isSensitiveTunnelRpcMethod = (method: string): boolean =>
+  method === "resource-tunnel.configure" || method === "resource-tunnel.teardown";
+
 const requireInternalPrincipal = Effect.gen(function* () {
   const principal = yield* CurrentPrincipal;
   return principal.kind === "internal-node-bridge";
@@ -199,8 +207,13 @@ const RpcRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/rpc", (request)
         );
       }
       if (err instanceof NodeRpcError) {
+        // Never echo free-text node diagnostics from sensitive tunnel RPCs across the bridge
+        // (prevents a buggy or hostile node from reflecting `clientPrivateKey` into HTTP errors).
+        const safeMessage = isSensitiveTunnelRpcMethod(decoded.value.request.method)
+          ? "Paired compute node rejected the resource tunnel RPC."
+          : err.message;
         return HttpServerResponse.jsonUnsafe(
-          { code: err.code, message: err.message },
+          { code: err.code, message: safeMessage },
           { status: 502 },
         );
       }
@@ -702,8 +715,67 @@ const ResourceTunnelsRoute = HttpRouter.add(
     }),
 );
 
+const ResourceTunnelReserveRoute = HttpRouter.add(
+  "POST",
+  "/internal/nodes/:nodeId/resource-tunnels/reserve",
+  (request) =>
+    Effect.gen(function* () {
+      if (!(yield* requireInternalPrincipal)) return unauthorized();
+      const params = yield* HttpRouter.params;
+      const nodeId = params["nodeId"] ?? "";
+      if (nodeId.length === 0) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Missing nodeId." },
+          { status: 400 },
+        );
+      }
+      const boundedBody = yield* readBoundedJsonBody(request, 16 * 1024);
+      if (!boundedBody.ok) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Request body must be valid JSON." },
+          { status: 400 },
+        );
+      }
+      const decoded = decodeResourceTunnelReserve(boundedBody.value);
+      if (Option.isNone(decoded)) {
+        return HttpServerResponse.jsonUnsafe(
+          { error: "BadRequestError", message: "Invalid resource tunnel reserve payload." },
+          { status: 400 },
+        );
+      }
+      const hub = yield* NodeWssHub;
+      const reserved = yield* Effect.result(
+        hub.reserveResourceTunnelStreamId({
+          nodeId,
+          ownerUserId: decoded.value.ownerUserId,
+        }),
+      );
+      if (Result.isFailure(reserved)) {
+        const err = reserved.failure;
+        if (err instanceof NodeOwnershipError) {
+          return HttpServerResponse.jsonUnsafe(
+            { code: "ownership", message: err.message },
+            { status: 403 },
+          );
+        }
+        return HttpServerResponse.jsonUnsafe(
+          { code: "offline", message: err.message },
+          { status: 503 },
+        );
+      }
+      return HttpServerResponse.jsonUnsafe({ streamId: reserved.success }, { status: 200 });
+    }),
+);
+
 export const NodeInternalBridgeRoutes: Layer.Layer<
   never,
   never,
   HttpRouter.HttpRouter | HttpRouter.Request<"Requires", NodeWssHub>
-> = Layer.mergeAll(ConnectionRoute, RpcRoute, EventsRoute, StreamsRoute, ResourceTunnelsRoute);
+> = Layer.mergeAll(
+  ConnectionRoute,
+  RpcRoute,
+  EventsRoute,
+  StreamsRoute,
+  ResourceTunnelReserveRoute,
+  ResourceTunnelsRoute,
+);

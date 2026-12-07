@@ -483,6 +483,8 @@ export {
   type PairedNodeControlChannelInput,
   type PairedNodeForwardChannelInput,
   type PairedNodeOwnerResolver,
+  type PairedNodeResourceTunnelLifecycle,
+  type PairedNodeRunIdResolver,
   type PairedNodeRuntimeAdapterService,
   type ParsedPairedNodeResource,
 } from "./paired-node/service.js";

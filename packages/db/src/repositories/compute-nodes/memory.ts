@@ -284,6 +284,8 @@ export const makeMemoryWith = (
           }
           return undefined;
         }),
+
+      getRunIdForRuntimeResource: () => Effect.succeed(undefined),
     } satisfies ComputeNodesRepoService;
   });
 

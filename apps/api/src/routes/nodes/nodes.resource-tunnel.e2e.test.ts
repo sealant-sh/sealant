@@ -1,25 +1,35 @@
 /**
- * Real end-to-end paired-node WireGuard-over-WSS resource tunnel proof (`SLNT-1585`):
+ * Real multi-process production E2E proof for paired-node WireGuard-over-WSS resource tunnels
+ * (`SLNT-1585`, ADR 0030):
  *
- * Exercises the complete multi-process stack over real TCP/UDP/WebSocket sockets:
- * 1. Real server-side resource HTTP server (standing in for Mend-hosted Postgres/Redis/HTTP)
- *    behind an X25519 ECDH + AES-256-GCM authenticated UDP tunnel gateway enforcing
- *    `isIpv4AllowedInReachSubnet` (rejecting host loopback `127.0.0.1` and unauthorized subnets).
- * 2. Real Sealant API HTTP/WS server (`NodesHandlers`, `NodeConnectRoute`, `NodeExchangeRoute`,
- *    `NodeInternalBridgeRoutes`, `NodeWssHubLayer`, `PairedNodeResourceTunnelManagerLayer`).
- * 3. Real Worker-side `ResourceTunnelCarrier` wired over `NodeWssClientRemote`
- *    (`GET /internal/nodes/:nodeId/resource-tunnels`).
- * 4. Real WebSocket paired-node daemon (`sealant.node.v1`) forwarding `ResourceDatagram` frames
- *    to a local peer UDP tunnel endpoint carrying REAL HTTP/TCP requests end-to-end.
- * 5. Proves:
- *    - Real HTTP request/response traffic round-trips through the encrypted paired-node tunnel.
- *    - Fail-closed routing: loopback (`127.0.0.1`) and sibling-subnet targets are refused.
- *    - Strict per-node peer isolation: sibling/other-owner nodes cannot inject or read traffic.
- *    - Live key rotation via `@sealant/sdk/effect` `Nodes.rotateTunnelKeys`: old key generation is
- *      rejected immediately while new key generation carries fresh HTTP traffic seamlessly.
- *    - Live `4001` revocation via `@sealant/sdk/effect` `Nodes.revoke`: severs WSS on `4001`,
- *      tears down the worker carrier & internal bridge immediately, clears active tunnels, and
- *      blocks subsequent traffic fail-closed.
+ * Exercises the complete cross-process stack over real TCP/UDP/WebSocket sockets:
+ * 1. Real server-side resource HTTP server behind an X25519 ECDH + AES-256-GCM authenticated UDP
+ *    tunnel gateway enforcing `isIpv4AllowedInReachSubnet` on an RFC1918 `172.16.x.x/27` reach
+ *    subnet (rejecting `127.0.0.1` and unauthorized subnets).
+ * 2. Real **API process** HTTP/WS server (`NodesHandlers`, `NodeConnectRoute`, `NodeExchangeRoute`,
+ *    `NodeInternalBridgeRoutes`, `NodeWssHubLayer`, and `remoteApiTunnelManagerLayer` reading
+ *    shared durable tunnel custody + forwarding rotate/close to the worker's internal HTTP server).
+ * 3. Real **Worker process** (`PairedNodeRuntimeAdapterLayer` wired with
+ *    `makePairedNodeResourceTunnelLifecycle`, `PairedNodeResourceTunnelManagerLayer`,
+ *    `ResourceTunnelCarrierLayer`, `NodeWssClientRemote`, and an internal HTTP server serving
+ *    `POST /internal/nodes/:nodeId/tunnels/:runId/rotate` and
+ *    `DELETE /internal/nodes/:nodeId/tunnels/:runId`).
+ * 4. Real WebSocket paired-node daemons (`sealant.node.v1`) for Alice and Bob.
+ * 5. Proves end-to-end:
+ *    - Launching a workspace with a linked resource through `PairedNodeRuntimeAdapter.launch(...)`
+ *      automatically reserves a hub streamId, configures the server gateway, starts the worker
+ *      carrier, pushes `resource-tunnel.configure` (typed ack), commits durable custody, and passes
+ *      non-secret `resourceTunnel` metadata to the node's `launch` RPC.
+ *    - Real encrypted HTTP POST/GET traffic round-trips across the tunnel; `127.0.0.1` is refused.
+ *    - API `Nodes.listTunnels` / `Nodes.getTunnel` see the **worker-launched** tunnel with live
+ *      `attached: true` and zero private keys; Bob gets `404` and cannot spoof Alice's stream.
+ *    - API `Nodes.rotateTunnelKeys` forwards to the Worker, which updates **BOTH** the server
+ *      gateway AND Alice's PC to gen 2 atomically (gen-1 rejected immediately; gen-2 HTTP succeeds
+ *      without any manual gateway intervention).
+ *    - Internal bridge enforces strict token separation (`401` without bridge token or with service key).
+ *    - Production `PairedNodeRuntimeAdapter.stop(...)` tears down the tunnel & removes the server gateway.
+ *    - Live `Nodes.revoke` severs WSS with `4001`, tears down the worker carrier & server gateway,
+ *      and closes all tunnel rows so `getTunnel` returns `404`.
  */
 import {
   createCipheriv,
@@ -34,33 +44,48 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
-import { NodeNotFoundError } from "@sealant/api-contracts";
-import { CredentialCipherLayer } from "@sealant/credentials";
-import { ComputeNodesRepo, ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
+import { NodeNotFoundError, ResourceWorktreeKey } from "@sealant/api-contracts";
+import { CredentialCipher, CredentialCipherLayer } from "@sealant/credentials";
+import {
+  ComputeNodesRepo,
+  ComputeNodesRepoMemory,
+  ComputeNodeTunnelsRepo,
+  ComputeNodeTunnelsRepoMemory,
+  ControlPlaneEventBus,
+  ControlPlaneEventBusLayer,
+  type ResourceLinkRepoService,
+  type ResourceWorkspaceLink,
+} from "@sealant/db";
 import { ActingOwner, Nodes, NodesLayer, SealantConfigLayer } from "@sealant/sdk/effect";
 import {
   decodeJsonPayload,
   decodeNodeFrame,
   encodeJsonPayload,
   encodeNodeFrame,
+  INTERNAL_NODE_BRIDGE_HEADER,
   isIpv4AllowedInReachSubnet,
+  makePairedNodeResourceTunnelLifecycle,
+  makePassthroughGatewayController,
   NODE_WS_CLOSE_REVOKED,
   NODE_WS_SUBPROTOCOL,
   NodePairingService,
   NodePairingServiceLayer,
+  NodeWssClient,
   NodeWssClientRemote,
   NodeWssHub,
   NodeWssHubLayer,
-  PairedNodeResourceTunnelManager,
+  PairedNodeGatewayController,
   PairedNodeResourceTunnelManagerLayer,
+  PairedNodeRuntimeAdapterLayer,
+  remoteApiTunnelManagerLayer,
   ResourceTunnelCarrier,
   ResourceTunnelCarrierLayer,
+  runtimeAdapterBlueprintSchema,
   validateReachSubnet,
   type ValidatedReachSubnet,
 } from "@sealant/workspaces";
 import { ConfigProvider, Effect, Layer, Option, Redacted, Result, Schedule, Schema } from "effect";
-import { HttpRouter } from "effect/http";
-import { FetchHttpClient } from "effect/http";
+import { FetchHttpClient, HttpRouter, HttpServerResponse } from "effect/http";
 import { afterEach } from "vitest";
 import { WebSocket } from "ws";
 
@@ -186,14 +211,10 @@ const decodeNodeRpcReq = Schema.decodeUnknownOption(
   }),
 );
 
-/**
- * Server-side WireGuard-authenticated UDP gateway simulating `gateway.py` on a real UDP port:
- * - Only decrypts datagrams encrypted with the current X25519 shared secret & `keyGeneration`.
- * - Enforces `isIpv4AllowedInReachSubnet(targetIp, reachSubnet)` fail-closed (never forwards to
- *   `127.0.0.1`, bridge IP, metadata, or any sibling subnet).
- * - Forwards authorized resource requests to the live server-side resource HTTP server and returns
- *   the encrypted HTTP response over UDP to the carrier.
- */
+const decodeOwnerBody = Schema.decodeUnknownOption(
+  Schema.Struct({ ownerUserId: Schema.NonEmptyString }),
+);
+
 const startAuthenticatedServerGateway = async (input: {
   readonly reachSubnet: ValidatedReachSubnet;
   readonly allowedResourceIp: string;
@@ -202,6 +223,7 @@ const startAuthenticatedServerGateway = async (input: {
   let sharedSecret: Buffer = Buffer.alloc(32);
   let activeGeneration = 0;
   let rejectedPackets = 0;
+  const removedRuns: Array<string> = [];
 
   const socket = dgram.createSocket("udp4");
   await new Promise<void>((resolve) => socket.bind(0, "127.0.0.1", resolve));
@@ -261,9 +283,15 @@ const startAuthenticatedServerGateway = async (input: {
       sharedSecret = deriveX25519SharedSecret(gatewayPrivateKey, clientPublicKey);
       activeGeneration = generation;
     },
+    clearPeer: (runId: string) => {
+      removedRuns.push(runId);
+      sharedSecret = Buffer.alloc(32);
+      activeGeneration = 0;
+    },
     get rejectedPackets() {
       return rejectedPackets;
     },
+    removedRuns,
   };
 };
 
@@ -277,6 +305,8 @@ const connectRealPairedNode = async (wsUrl: string, token: string) => {
   });
 
   const configuredPeers: Array<Record<string, unknown>> = [];
+  const launchRpcs: Array<Record<string, unknown>> = [];
+  const teardownRpcs: Array<Record<string, unknown>> = [];
   const inboundDatagrams = new Map<number, Array<Buffer>>();
   const waiters = new Map<number, Array<(buf: Buffer) => void>>();
   const closedPromise = new Promise<{ readonly code: number; readonly reason: string }>(
@@ -293,22 +323,78 @@ const connectRealPairedNode = async (wsUrl: string, token: string) => {
     const frame = decoded.frame;
     if (frame.kind === "rpc-request") {
       const req = decodeNodeRpcReq(decodeJsonPayload(frame.payload));
-      if (
-        Option.isSome(req) &&
-        req.value.method === "resource-tunnel.configure" &&
-        req.value.params !== undefined
-      ) {
-        configuredPeers.push(req.value.params);
+      if (Option.isNone(req)) return;
+      const params = req.value.params ?? {};
+      if (req.value.method === "resource-tunnel.configure") {
+        configuredPeers.push(params);
+        ws.send(
+          encodeNodeFrame({
+            kind: "rpc-response",
+            streamId: frame.streamId,
+            payload: encodeJsonPayload({
+              ok: true,
+              result: {
+                accepted: true,
+                runId: params["runId"],
+                streamId: params["streamId"],
+                keyGeneration: params["keyGeneration"],
+              },
+            }),
+          }),
+          { binary: true },
+        );
+        return;
       }
-      ws.send(
-        encodeNodeFrame({
-          kind: "rpc-response",
-          streamId: frame.streamId,
-          payload: encodeJsonPayload({ ok: true, result: { accepted: true } }),
-        }),
-        { binary: true },
-      );
-      return;
+      if (req.value.method === "resource-tunnel.teardown") {
+        teardownRpcs.push(params);
+        ws.send(
+          encodeNodeFrame({
+            kind: "rpc-response",
+            streamId: frame.streamId,
+            payload: encodeJsonPayload({
+              ok: true,
+              result: {
+                tornDown: true,
+                runId: params["runId"],
+                streamId: params["streamId"],
+              },
+            }),
+          }),
+          { binary: true },
+        );
+        return;
+      }
+      if (req.value.method === "launch") {
+        launchRpcs.push(params);
+        const runId = typeof params["runId"] === "string" ? params["runId"] : "run";
+        ws.send(
+          encodeNodeFrame({
+            kind: "rpc-response",
+            streamId: frame.streamId,
+            payload: encodeJsonPayload({
+              ok: true,
+              result: {
+                resourceId: `ctr_${runId}`,
+                reference: `sealant/ubuntu@sha256:${"a".repeat(64)}`,
+                status: "ready",
+              },
+            }),
+          }),
+          { binary: true },
+        );
+        return;
+      }
+      if (req.value.method === "stop") {
+        ws.send(
+          encodeNodeFrame({
+            kind: "rpc-response",
+            streamId: frame.streamId,
+            payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+          }),
+          { binary: true },
+        );
+        return;
+      }
     }
     if (frame.kind === "resource-datagram") {
       const buf = Buffer.from(frame.payload);
@@ -323,15 +409,11 @@ const connectRealPairedNode = async (wsUrl: string, token: string) => {
     }
   });
 
-  cleanups.push(() => {
-    if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-      ws.close(1000);
-    }
-  });
-
   return {
     ws,
     configuredPeers,
+    launchRpcs,
+    teardownRpcs,
     closedPromise,
     sendDatagram: (streamId: number, payload: Buffer) => {
       ws.send(
@@ -363,14 +445,15 @@ const connectRealPairedNode = async (wsUrl: string, token: string) => {
   };
 };
 
-describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
+describe("paired-node WireGuard-over-WSS resource tunnel production multi-process E2E", () => {
   it.live(
-    "carries real encrypted HTTP traffic end-to-end across worker carrier, internal bridge, API hub, and paired node; enforces isolation, key rotation, and 4001 revocation",
+    "launches linked workspace via PairedNodeRuntimeAdapter, routes real encrypted HTTP over worker<->API bridge, lists/rotates/closes via public API, and tears down on 4001 revocation",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const reachSubnet = yield* validateReachSubnet("10.240.8.32/27");
-          const resourceIp = "10.240.8.35";
+          // Exercise 172.16.x.x/27 RFC1918 range end-to-end as well!
+          const reachSubnet = yield* validateReachSubnet("172.20.8.32/27");
+          const resourceIp = "172.20.8.35";
           const resourceHttp = yield* Effect.promise(() => startMockResourceHttpServer());
           const serverGateway = yield* Effect.promise(() =>
             startAuthenticatedServerGateway({
@@ -380,56 +463,72 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
             }),
           );
 
-          // 1. Start real Sealant API server with NodesHandlers + Connect/Exchange + Internal Bridge.
-          const httpServer = captureUpgradeHeads(createServer());
-          const sharedRepo = yield* ComputeNodesRepoMemory.makeMemoryWith();
-          const sharedRepoLayer = Layer.succeed(ComputeNodesRepo, sharedRepo);
+          // Shared database + control-plane event bus (modeling Postgres shared by API and Worker).
+          const sharedNodesRepo = yield* ComputeNodesRepoMemory.makeMemoryWith();
+          const sharedTunnelsRepo = yield* ComputeNodeTunnelsRepoMemory.makeMemory;
+          const busCtx = yield* Layer.build(ControlPlaneEventBusLayer.layerMemory);
+          const sharedBus = yield* Effect.provideContext(ControlPlaneEventBus, busCtx);
+          const sharedNodesRepoLayer = Layer.succeed(ComputeNodesRepo, sharedNodesRepo);
+          const sharedTunnelsRepoLayer = Layer.succeed(ComputeNodeTunnelsRepo, sharedTunnelsRepo);
+          const sharedBusLayer = Layer.succeed(ControlPlaneEventBus, sharedBus);
           const sharedPairing = yield* NodePairingServiceLayer.make.pipe(
-            Effect.provideService(ComputeNodesRepo, sharedRepo),
+            Effect.provideService(ComputeNodesRepo, sharedNodesRepo),
           );
-          const pairingLayer = Layer.succeed(NodePairingService, sharedPairing);
-          const backingLayer = Layer.mergeAll(
-            sharedRepoLayer,
-            ControlPlaneEventBusLayer.layerMemory,
+          const sharedPairingLayer = Layer.succeed(NodePairingService, sharedPairing);
+          const cipherCtx = yield* Layer.build(
+            CredentialCipherLayer.layerFromOptions({
+              key: Buffer.alloc(32, 41).toString("base64"),
+            }),
           );
-          const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
-          const hubClientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
-          const cipherLayer = CredentialCipherLayer.layerFromOptions({
-            key: Buffer.alloc(32, 41).toString("base64"),
-          });
-          const carrierLayer = ResourceTunnelCarrierLayer.layer.pipe(
+          const sharedCipher = yield* Effect.provideContext(CredentialCipher, cipherCtx);
+
+          // 1. Start Worker internal tunnel-control HTTP server placeholder (port bound first so
+          //    API's `remoteApiTunnelManagerLayer` points directly at the Worker process!).
+          const workerHttpServer = createServer();
+          const apiHttpServer = captureUpgradeHeads(createServer());
+
+          const hubCtx = yield* Layer.build(
+            NodeWssHubLayer.layerNoDeps.pipe(
+              Layer.provide(Layer.merge(sharedNodesRepoLayer, sharedBusLayer)),
+            ),
+          );
+          const sharedHub = yield* Effect.provideContext(NodeWssHub, hubCtx);
+
+          // Start API server first on ephemeral port; mount remoteApiTunnelManagerLayer after we
+          // know Worker's ephemeral port, so start Worker's internal server listener cleanly below.
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                workerHttpServer.listen(0, "127.0.0.1", resolve);
+              }),
+          );
+          const workerAddr = workerHttpServer.address();
+          if (workerAddr === null || typeof workerAddr === "string") {
+            throw new Error("expected worker TCP address");
+          }
+          const workerBaseUrl = `http://127.0.0.1:${String(workerAddr.port)}`;
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve) => {
+                workerHttpServer.close(() => resolve());
+              }),
+          );
+          const workerInternalServer = createServer();
+
+          // 2. Start API process with `remoteApiTunnelManagerLayer` (ZERO in-process tunnel map!).
+          const apiTunnelManagerLayer = remoteApiTunnelManagerLayer({
+            baseUrl: workerBaseUrl,
+            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+          }).pipe(
             Layer.provide(
-              ConfigProvider.layer(
-                ConfigProvider.fromUnknown({
-                  SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 25,
-                  SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 50,
-                  SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: 3,
-                  SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: 200,
-                  SEALANT_BOAT_TUNNEL_PING_INTERVAL_MS: 20_000,
-                }),
+              Layer.mergeAll(
+                sharedTunnelsRepoLayer,
+                sharedPairingLayer,
+                Layer.succeed(NodeWssHub, sharedHub),
               ),
             ),
           );
-          const tunnelManagerLayer = PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
-            Layer.provide(
-              Layer.mergeAll(pairingLayer, hubClientLayer, carrierLayer, cipherLayer, backingLayer),
-            ),
-          );
-
-          const runtimeCtx = yield* Layer.build(Layer.mergeAll(hubLayer, tunnelManagerLayer));
-          const sharedHub = yield* Effect.provideContext(NodeWssHub, runtimeCtx);
-          const apiManager = yield* Effect.provideContext(
-            PairedNodeResourceTunnelManager,
-            runtimeCtx,
-          );
-
-          const requestServices = Layer.mergeAll(
-            sharedRepoLayer,
-            pairingLayer,
-            Layer.succeed(NodeWssHub, sharedHub),
-            Layer.succeed(PairedNodeResourceTunnelManager, apiManager),
-          );
-          const routesLayer = controlPlaneRoutes({
+          const apiRoutesLayer = controlPlaneRoutes({
             groups: ["nodes"],
             handlers: NodesHandlers,
             extraRoutes: Layer.mergeAll(
@@ -437,7 +536,12 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               NodeExchangeRoute,
               NodeInternalBridgeRoutes,
             ),
-            provides: requestServices,
+            provides: Layer.mergeAll(
+              sharedNodesRepoLayer,
+              sharedPairingLayer,
+              Layer.succeed(NodeWssHub, sharedHub),
+              apiTunnelManagerLayer,
+            ),
           });
           const authGate = servicePrincipalMiddleware(
             makeServicePrincipals(SERVICE_KEY),
@@ -446,18 +550,217 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
             INTERNAL_BRIDGE_TOKEN,
           );
           yield* Layer.build(
-            HttpRouter.serve(routesLayer, { middleware: (app) => authGate(app) }).pipe(
-              Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0, host: "127.0.0.1" })),
+            HttpRouter.serve(apiRoutesLayer, { middleware: (app) => authGate(app) }).pipe(
+              Layer.provide(
+                NodeHttpServer.layer(() => apiHttpServer, { port: 0, host: "127.0.0.1" }),
+              ),
             ),
           );
 
-          const address = httpServer.address();
-          if (address === null || typeof address === "string") {
+          const apiAddress = apiHttpServer.address();
+          if (apiAddress === null || typeof apiAddress === "string") {
             throw new Error("expected API TCP address");
           }
-          const apiBaseUrl = `http://127.0.0.1:${String(address.port)}`;
-          const wsUrl = `ws://127.0.0.1:${String(address.port)}/v1/nodes/connect`;
+          const apiBaseUrl = `http://127.0.0.1:${String(apiAddress.port)}`;
+          const wsUrl = `ws://127.0.0.1:${String(apiAddress.port)}/v1/nodes/connect`;
 
+          // 3. Start Worker process: `NodeWssClientRemote` -> `PairedNodeResourceTunnelManager`
+          //    wired to the REAL authenticated server gateway -> `PairedNodeRuntimeAdapter`!
+          const remoteWorkerWssClient = yield* NodeWssClientRemote.make({
+            baseUrl: apiBaseUrl,
+            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+          });
+          const carrierCtx = yield* Layer.build(
+            ResourceTunnelCarrierLayer.layer.pipe(
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromUnknown({
+                    SEALANT_BOAT_TUNNEL_RECONNECT_MIN_MS: 20,
+                    SEALANT_BOAT_TUNNEL_RECONNECT_MAX_MS: 40,
+                    SEALANT_BOAT_TUNNEL_GONE_ATTEMPTS: 3,
+                    SEALANT_BOAT_TUNNEL_REPLACED_HOLD_OFF_MS: 300_000,
+                    SEALANT_BOAT_TUNNEL_PING_INTERVAL_MS: 20_000,
+                  }),
+                ),
+              ),
+            ),
+          );
+          const workerCarrier = yield* Effect.provideContext(ResourceTunnelCarrier, carrierCtx);
+          const workerGatewayController = makePassthroughGatewayController({
+            onEnsure: (input) =>
+              Effect.sync(() => {
+                // Programs the REAL server-side WireGuard gateway on EVERY prepare AND rotate!
+                serverGateway.configurePeer(
+                  Redacted.value(input.gatewayPrivateKey),
+                  input.clientPublicKey,
+                  input.keyGeneration,
+                );
+              }),
+            onRemove: (input) =>
+              Effect.sync(() => {
+                serverGateway.clearPeer(input.runId);
+              }),
+          });
+          // Supply default gateway endpoint/reachSubnet from our gateway controller so production
+          // `prepare({ runId, nodeId, ownerUserId })` works with zero manual gateway args!
+          const prodGatewayController: typeof workerGatewayController = {
+            ensureGateway: (input) =>
+              workerGatewayController.ensureGateway({
+                ...input,
+                reachSubnet: input.reachSubnet ?? reachSubnet.cidr,
+                aliases: input.aliases ?? ["postgres"],
+                gateway: input.gateway ?? { host: "127.0.0.1", port: serverGateway.port },
+              }),
+            removeGateway: workerGatewayController.removeGateway,
+          };
+
+          const workerTunnelManager = yield* PairedNodeResourceTunnelManagerLayer.make.pipe(
+            Effect.provideService(ComputeNodesRepo, sharedNodesRepo),
+            Effect.provideService(ComputeNodeTunnelsRepo, sharedTunnelsRepo),
+            Effect.provideService(NodePairingService, sharedPairing),
+            Effect.provideService(NodeWssClient, remoteWorkerWssClient),
+            Effect.provideService(ResourceTunnelCarrier, workerCarrier),
+            Effect.provideService(PairedNodeGatewayController, prodGatewayController),
+            Effect.provideService(CredentialCipher, sharedCipher),
+            Effect.provideService(ControlPlaneEventBus, sharedBus),
+          );
+
+          // Mount Worker's internal tunnel control routes (`POST .../rotate`, `DELETE ...`) on `workerBaseUrl`.
+          const workerRotateRoute = HttpRouter.add(
+            "POST",
+            "/internal/nodes/:nodeId/tunnels/:runId/rotate",
+            (request) =>
+              Effect.gen(function* () {
+                if (request.headers[INTERNAL_NODE_BRIDGE_HEADER] !== INTERNAL_BRIDGE_TOKEN) {
+                  return HttpServerResponse.jsonUnsafe({ error: "Unauthorized" }, { status: 401 });
+                }
+                const params = yield* HttpRouter.params;
+                const body = decodeOwnerBody(
+                  yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined))),
+                );
+                if (Option.isNone(body)) {
+                  return HttpServerResponse.jsonUnsafe({ code: "invalid-policy" }, { status: 400 });
+                }
+                const res = yield* Effect.result(
+                  workerTunnelManager.rotateKeys({
+                    nodeId: params["nodeId"] ?? "",
+                    runId: params["runId"] ?? "",
+                    ownerUserId: body.value.ownerUserId,
+                  }),
+                );
+                if (Result.isFailure(res)) {
+                  const status =
+                    res.failure.code === "not-found"
+                      ? 404
+                      : res.failure.code === "unauthorized"
+                        ? 403
+                        : res.failure.code === "offline"
+                          ? 503
+                          : 500;
+                  return HttpServerResponse.jsonUnsafe({ code: res.failure.code }, { status });
+                }
+                const s = res.success.status;
+                return HttpServerResponse.jsonUnsafe(
+                  {
+                    tunnel: {
+                      ...s,
+                      aliases: [...s.aliases],
+                      createdAt: s.createdAt.toISOString(),
+                      rotatedAt: s.rotatedAt === null ? null : s.rotatedAt.toISOString(),
+                    },
+                  },
+                  { status: 200 },
+                );
+              }),
+          );
+          const workerCloseRoute = HttpRouter.add(
+            "DELETE",
+            "/internal/nodes/:nodeId/tunnels/:runId",
+            (request) =>
+              Effect.gen(function* () {
+                if (request.headers[INTERNAL_NODE_BRIDGE_HEADER] !== INTERNAL_BRIDGE_TOKEN) {
+                  return HttpServerResponse.jsonUnsafe({ error: "Unauthorized" }, { status: 401 });
+                }
+                const params = yield* HttpRouter.params;
+                const body = decodeOwnerBody(
+                  yield* request.json.pipe(Effect.catch(() => Effect.succeed(undefined))),
+                );
+                if (Option.isNone(body)) {
+                  return HttpServerResponse.jsonUnsafe({ code: "invalid-policy" }, { status: 400 });
+                }
+                const res = yield* Effect.result(
+                  workerTunnelManager.close({
+                    nodeId: params["nodeId"] ?? "",
+                    runId: params["runId"] ?? "",
+                    ownerUserId: body.value.ownerUserId,
+                  }),
+                );
+                if (Result.isFailure(res)) {
+                  return HttpServerResponse.jsonUnsafe({ code: res.failure.code }, { status: 500 });
+                }
+                return HttpServerResponse.jsonUnsafe({ closed: res.success }, { status: 200 });
+              }),
+          );
+          yield* Layer.build(
+            HttpRouter.serve(Layer.merge(workerRotateRoute, workerCloseRoute)).pipe(
+              Layer.provide(
+                NodeHttpServer.layer(() => workerInternalServer, {
+                  port: workerAddr.port,
+                  host: "127.0.0.1",
+                }),
+              ),
+            ),
+          );
+
+          // Linked resources for `run_e2e_prod` and `run_e2e_stop`!
+          const linkedRuns = new Map<string, ResourceWorkspaceLink>([
+            [
+              "run_e2e_prod",
+              {
+                workspaceId: "ws_alice_prod",
+                resourceDomainId: "rdm_alice",
+                worktreeKey: ResourceWorktreeKey.make("main"),
+                aliases: {},
+              },
+            ],
+            [
+              "run_e2e_stop",
+              {
+                workspaceId: "ws_alice_stop",
+                resourceDomainId: "rdm_alice",
+                worktreeKey: ResourceWorktreeKey.make("main"),
+                aliases: {},
+              },
+            ],
+            [
+              "run_e2e_api_close",
+              {
+                workspaceId: "ws_alice_api_close",
+                resourceDomainId: "rdm_alice",
+                worktreeKey: ResourceWorktreeKey.make("main"),
+                aliases: {},
+              },
+            ],
+          ]);
+          const fakeLinkRepo: ResourceLinkRepoService = {
+            link: () => Effect.die("unused"),
+            unlink: () => Effect.die("unused"),
+            links: () => Effect.succeed([]),
+            linkOfRun: (runId) => Effect.succeed(linkedRuns.get(runId)),
+            linkedExecutors: () => Effect.succeed([]),
+            liveBoatRuns: () => Effect.succeed([]),
+          };
+          const workerAdapter = yield* PairedNodeRuntimeAdapterLayer.makeWith({
+            resourceTunnel: makePairedNodeResourceTunnelLifecycle({
+              links: fakeLinkRepo,
+              manager: workerTunnelManager,
+            }),
+          }).pipe(
+            Effect.provideService(NodePairingService, sharedPairing),
+            Effect.provideService(NodeWssClient, remoteWorkerWssClient),
+          );
+
+          // 4. Pair Alice and Bob via @sealant/sdk/effect and connect both over real WSS.
           const sdkLayer = NodesLayer.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
@@ -471,7 +774,6 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
           );
           const sdkNodes = yield* Effect.provide(Nodes, sdkLayer);
 
-          // 2. Pair Alice's node and Bob's node via @sealant/sdk/effect and connect over real WSS.
           const aliceMint = yield* sdkNodes
             .pair({ name: "alice-workstation" })
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
@@ -516,7 +818,6 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               }),
           );
 
-          // Wait until API reports Alice's node online.
           yield* sdkNodes.get(aliceExchanged.node.id).pipe(
             Effect.provideService(ActingOwner, "usr_alice"),
             Effect.repeat({
@@ -526,35 +827,62 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
             Effect.timeout("5 seconds"),
           );
 
-          // 3. Prepare Alice's resource tunnel via API's PairedNodeResourceTunnelManager AND also
-          //    verify a separate Worker-process `ResourceTunnelCarrier` over `NodeWssClientRemote`
-          //    can carry datagrams over `/internal/nodes/:nodeId/resource-tunnels`.
-          const prepared = yield* apiManager.prepare({
-            runId: "run_e2e_tunnel",
-            nodeId: aliceExchanged.node.id,
-            ownerUserId: "usr_alice",
+          // 5. Launch a linked workspace through the REAL production `PairedNodeRuntimeAdapter.launch`!
+          const blueprint = Schema.decodeUnknownSync(runtimeAdapterBlueprintSchema)({
+            version: "1",
+            sources: {
+              workspace: {
+                kind: "git",
+                provider: "github",
+                url: "https://github.com/sealant-sh/mend.git",
+              },
+            },
+            harness: { id: "claude-code" },
+            customization: { enableSealantd: true },
+            runtime: { nodeId: aliceExchanged.node.id, nodeRuntime: "docker" },
+            target: {
+              os: { family: "ubuntu", mode: "prefer" },
+              runtime: { family: "paired-node", mode: "require" },
+            },
+            lifecycle: {
+              startup: { foreground: { kind: "command", run: "sleep infinity", shell: "bash" } },
+            },
+          });
+          const launched = yield* workerAdapter.forOwner("usr_alice").launch({
+            runId: "run_e2e_prod",
+            workspaceId: "ws_alice_prod",
+            principalId: "usr_alice",
+            blueprint,
+            publication: {
+              kind: "oci",
+              publicationId: "pub_e2e_tunnel_1",
+              image: {
+                repository: "sealant/ubuntu",
+                tag: "latest",
+                reference: "sealant/ubuntu:latest",
+                digest: `sha256:${"a".repeat(64)}`,
+                digestReference: `sealant/ubuntu@sha256:${"a".repeat(64)}`,
+              },
+              evidence: {},
+            },
+          });
+          expect(launched.status).toBe("ready");
+          expect(aliceNode.configuredPeers).toHaveLength(1);
+          expect(aliceNode.launchRpcs).toHaveLength(1);
+          expect(aliceNode.launchRpcs[0]?.["resourceTunnel"]).toMatchObject({
+            keyGeneration: 1,
             reachSubnet: reachSubnet.cidr,
             aliases: ["postgres"],
-            gateway: { host: "127.0.0.1", port: serverGateway.port },
           });
-          expect(prepared.status.attached).toBe(true);
-          expect(prepared.status.keyGeneration).toBe(1);
-          expect(aliceNode.configuredPeers).toHaveLength(1);
-          expect(aliceNode.configuredPeers[0]?.["keyGeneration"]).toBe(1);
 
-          // Program server gateway with the exact X25519 keys prepared by the manager.
-          serverGateway.configurePeer(
-            Redacted.value(prepared.gatewayPrivateKey),
-            prepared.peerConfig.clientPublicKey,
-            prepared.status.keyGeneration,
-          );
+          const gen1PeerRpc = aliceNode.configuredPeers[0]!;
+          const streamId = Number(gen1PeerRpc["streamId"]);
           const gen1Key = deriveX25519SharedSecret(
-            Redacted.value(prepared.peerConfig.clientPrivateKey),
-            prepared.peerConfig.gatewayPublicKey,
+            String(gen1PeerRpc["clientPrivateKey"]),
+            String(gen1PeerRpc["gatewayPublicKey"]),
           );
 
-          // 4. Send a REAL HTTP POST request encrypted over Alice's paired-node WSS tunnel!
-          const streamId = prepared.status.streamId;
+          // 6. Send a REAL encrypted HTTP POST over Alice's tunnel -> worker bridge -> server gateway!
           aliceNode.sendDatagram(
             streamId,
             sealDatagram(gen1Key, 1, {
@@ -565,8 +893,13 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               body: "SELECT 42",
             }),
           );
-          const replyBuf1 = yield* Effect.promise(() => aliceNode.receiveDatagram(streamId));
-          const reply1 = decodeTunnelReply(openDatagram(gen1Key, 1, replyBuf1));
+          const reply1 = decodeTunnelReply(
+            openDatagram(
+              gen1Key,
+              1,
+              yield* Effect.promise(() => aliceNode.receiveDatagram(streamId)),
+            ),
+          );
           expect(reply1.id).toBe("req-1");
           expect(reply1.status).toBe(200);
           expect(JSON.parse(reply1.body)).toEqual({
@@ -576,8 +909,7 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
             body: "SELECT 42",
           });
 
-          // 5. Fail-closed routing: attempting to reach host loopback `127.0.0.1` or a sibling
-          //    subnet is explicitly rejected with 403 `disallowed-target`.
+          // 7. Loopback target refused fail-closed; Bob spoof dropped; Bob gets 404 on API; bridge enforces 401.
           aliceNode.sendDatagram(
             streamId,
             sealDatagram(gen1Key, 1, {
@@ -587,15 +919,19 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               path: "/admin",
             }),
           );
-          const deniedBuf = yield* Effect.promise(() => aliceNode.receiveDatagram(streamId));
-          const deniedReply = decodeTunnelReply(openDatagram(gen1Key, 1, deniedBuf));
+          const deniedReply = decodeTunnelReply(
+            openDatagram(
+              gen1Key,
+              1,
+              yield* Effect.promise(() => aliceNode.receiveDatagram(streamId)),
+            ),
+          );
           expect(deniedReply).toEqual({
             id: "req-loopback",
             status: 403,
             body: "disallowed-target",
           });
 
-          // 6. Strict per-node isolation: Bob sending a datagram on the same streamId is dropped.
           const rejectedBeforeBob = serverGateway.rejectedPackets;
           bobNode.sendDatagram(
             streamId,
@@ -616,51 +952,49 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
             expect(bobListAttempt.failure).toBeInstanceOf(NodeNotFoundError);
           }
 
-          // 7. Verify SDK `Nodes.listTunnels` and `Nodes.getTunnel` return safe metadata (no private keys).
+          const unauthBridge = yield* Effect.promise(() =>
+            fetch(
+              `${apiBaseUrl}/internal/nodes/${encodeURIComponent(aliceExchanged.node.id)}/resource-tunnels`,
+            ),
+          );
+          expect(unauthBridge.status).toBe(401);
+          const serviceKeyBridge = yield* Effect.promise(() =>
+            fetch(
+              `${apiBaseUrl}/internal/nodes/${encodeURIComponent(aliceExchanged.node.id)}/resource-tunnels`,
+              {
+                headers: { authorization: `Bearer ${SERVICE_KEY}` },
+              },
+            ),
+          );
+          expect(serviceKeyBridge.status).toBe(401);
+
+          // 8. Public API lists the WORKER-LAUNCHED tunnel with `attached: true` and zero private keys!
           const listed = yield* sdkNodes
             .listTunnels(aliceExchanged.node.id)
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
           expect(listed).toHaveLength(1);
-          expect(listed[0]?.runId).toBe("run_e2e_tunnel");
+          expect(listed[0]?.runId).toBe("run_e2e_prod");
           expect(listed[0]?.keyGeneration).toBe(1);
-          expect(JSON.stringify(listed[0])).not.toContain(
-            Redacted.value(prepared.peerConfig.clientPrivateKey),
-          );
+          expect(listed[0]?.attached).toBe(true);
+          expect(JSON.stringify(listed[0])).not.toContain(String(gen1PeerRpc["clientPrivateKey"]));
 
-          // 8. Live key rotation via SDK `Nodes.rotateTunnelKeys`:
-          //    - rotates to keyGeneration 2 and pushes updated peer config RPC to Alice's node
-          //    - old generation-1 datagrams are rejected by the gateway
-          //    - new generation-2 encrypted HTTP request succeeds!
+          // 9. Public API `Nodes.rotateTunnelKeys` forwards to Worker, updating BOTH server gateway
+          //    AND Alice's PC atomically (ZERO manual gateway calls in this test)!
           const rotatedWire = yield* sdkNodes
-            .rotateTunnelKeys(aliceExchanged.node.id, "run_e2e_tunnel")
+            .rotateTunnelKeys(aliceExchanged.node.id, "run_e2e_prod")
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
           expect(rotatedWire.keyGeneration).toBe(2);
-          expect(rotatedWire.gatewayPublicKey).not.toBe(prepared.status.gatewayPublicKey);
+          expect(rotatedWire.gatewayPublicKey).not.toBe(listed[0]?.gatewayPublicKey);
           expect(aliceNode.configuredPeers).toHaveLength(2);
           const gen2PeerRpc = aliceNode.configuredPeers[1]!;
           expect(gen2PeerRpc["keyGeneration"]).toBe(2);
 
-          // Re-read the rotated gateway private key from manager (idempotent prepare) and update gateway.
-          const gen2Prepared = yield* apiManager.prepare({
-            runId: "run_e2e_tunnel",
-            nodeId: aliceExchanged.node.id,
-            ownerUserId: "usr_alice",
-            reachSubnet: reachSubnet.cidr,
-            aliases: ["postgres"],
-            gateway: { host: "127.0.0.1", port: serverGateway.port },
-            pushToNode: false,
-          });
-          serverGateway.configurePeer(
-            Redacted.value(gen2Prepared.gatewayPrivateKey),
-            gen2Prepared.peerConfig.clientPublicKey,
-            2,
-          );
           const gen2Key = deriveX25519SharedSecret(
             String(gen2PeerRpc["clientPrivateKey"]),
             String(gen2PeerRpc["gatewayPublicKey"]),
           );
 
-          // Old generation-1 datagram is rejected.
+          // Old gen-1 datagram is rejected immediately by server gateway; new gen-2 succeeds!
           aliceNode.sendDatagram(
             streamId,
             sealDatagram(gen1Key, 1, {
@@ -670,7 +1004,6 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               path: "/stale",
             }),
           );
-          // New generation-2 datagram succeeds!
           aliceNode.sendDatagram(
             streamId,
             sealDatagram(gen2Key, 2, {
@@ -680,75 +1013,80 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
               path: "/v1/rotated-ok",
             }),
           );
-          const replyBuf2 = yield* Effect.promise(() => aliceNode.receiveDatagram(streamId));
-          const reply2 = decodeTunnelReply(openDatagram(gen2Key, 2, replyBuf2));
+          const reply2 = decodeTunnelReply(
+            openDatagram(
+              gen2Key,
+              2,
+              yield* Effect.promise(() => aliceNode.receiveDatagram(streamId)),
+            ),
+          );
           expect(reply2.id).toBe("req-gen2");
           expect(reply2.status).toBe(200);
           expect(JSON.parse(reply2.body)).toMatchObject({ url: "/v1/rotated-ok" });
           expect(serverGateway.rejectedPackets).toBeGreaterThan(rejectedBeforeBob);
 
-          // 9. Prove internal resource-tunnels bridge enforces strict token separation AND that a
-          //    separate-process Worker `ResourceTunnelCarrier` over `NodeWssClientRemote`
-          //    (`/internal/nodes/:nodeId/resource-tunnels`) carries real traffic!
-          const unauthTunnelBridge = yield* Effect.promise(() =>
-            fetch(
-              `${apiBaseUrl}/internal/nodes/${encodeURIComponent(aliceExchanged.node.id)}/resource-tunnels`,
-            ),
-          );
-          expect(unauthTunnelBridge.status).toBe(401);
-          const serviceKeyTunnelBridge = yield* Effect.promise(() =>
-            fetch(
-              `${apiBaseUrl}/internal/nodes/${encodeURIComponent(aliceExchanged.node.id)}/resource-tunnels`,
-              {
-                headers: { authorization: `Bearer ${SERVICE_KEY}` },
+          // 10. Production `PairedNodeRuntimeAdapter.stop(...)` tears down the tunnel & gateway!
+          const launchedForStop = yield* workerAdapter.forOwner("usr_alice").launch({
+            runId: "run_e2e_stop",
+            workspaceId: "ws_alice_stop",
+            principalId: "usr_alice",
+            blueprint,
+            publication: {
+              kind: "oci",
+              publicationId: "pub_e2e_tunnel_1",
+              image: {
+                repository: "sealant/ubuntu",
+                tag: "latest",
+                reference: "sealant/ubuntu:latest",
+                digest: `sha256:${"a".repeat(64)}`,
+                digestReference: `sealant/ubuntu@sha256:${"a".repeat(64)}`,
               },
-            ),
-          );
-          expect(serviceKeyTunnelBridge.status).toBe(401);
-
-          const remoteWorkerClient = yield* NodeWssClientRemote.make({
-            baseUrl: apiBaseUrl,
-            internalToken: Redacted.make(INTERNAL_BRIDGE_TOKEN),
+              evidence: {},
+            },
           });
-          const workerCarrierCtx = yield* Layer.build(carrierLayer);
-          const workerCarrier = yield* Effect.provideContext(
-            ResourceTunnelCarrier,
-            workerCarrierCtx,
-          );
-          const workerStreamId = streamId + 50;
-          yield* workerCarrier.ensure({
-            kind: "paired-node",
-            runId: "run_worker_bridge_tunnel",
-            nodeId: aliceExchanged.node.id,
-            ownerUserId: "usr_alice",
-            streamId: workerStreamId,
-            gateway: { host: "127.0.0.1", port: serverGateway.port },
-            client: remoteWorkerClient,
+          const stopped = yield* workerAdapter.forOwner("usr_alice").stop({
+            resourceId: launchedForStop.resourceId,
           });
-          yield* workerCarrier.settled("run_worker_bridge_tunnel");
-          expect(yield* workerCarrier.attached("run_worker_bridge_tunnel")).toBe(true);
+          expect(stopped.outcome).toBe("stopped");
+          expect(serverGateway.removedRuns).toContain("run_e2e_stop");
+          expect(aliceNode.teardownRpcs.some((rpc) => rpc["runId"] === "run_e2e_stop")).toBe(true);
 
-          aliceNode.sendDatagram(
-            workerStreamId,
-            sealDatagram(gen2Key, 2, {
-              id: "req-worker-bridge",
-              targetIp: resourceIp,
-              method: "GET",
-              path: "/v1/via-worker-bridge",
-            }),
+          // 10b. Public API `Nodes.closeTunnel` forwards to Worker, tears down carrier + gateway + PC!
+          yield* workerAdapter.forOwner("usr_alice").launch({
+            runId: "run_e2e_api_close",
+            workspaceId: "ws_alice_api_close",
+            principalId: "usr_alice",
+            blueprint,
+            publication: {
+              kind: "oci",
+              publicationId: "pub_e2e_tunnel_3",
+              image: {
+                repository: "sealant/ubuntu",
+                tag: "latest",
+                reference: "sealant/ubuntu:latest",
+                digest: `sha256:${"a".repeat(64)}`,
+                digestReference: `sealant/ubuntu@sha256:${"a".repeat(64)}`,
+              },
+              evidence: {},
+            },
+          });
+          const closedViaApi = yield* sdkNodes
+            .closeTunnel(aliceExchanged.node.id, "run_e2e_api_close")
+            .pipe(Effect.provideService(ActingOwner, "usr_alice"));
+          expect(closedViaApi.closed).toBe(true);
+          expect(serverGateway.removedRuns).toContain("run_e2e_api_close");
+          expect(aliceNode.teardownRpcs.some((rpc) => rpc["runId"] === "run_e2e_api_close")).toBe(
+            true,
           );
-          const bridgeReplyBuf = yield* Effect.promise(() =>
-            aliceNode.receiveDatagram(workerStreamId),
+          const afterApiClose = yield* Effect.result(
+            sdkNodes
+              .getTunnel(aliceExchanged.node.id, "run_e2e_api_close")
+              .pipe(Effect.provideService(ActingOwner, "usr_alice")),
           );
-          const bridgeReply = decodeTunnelReply(openDatagram(gen2Key, 2, bridgeReplyBuf));
-          expect(bridgeReply.id).toBe("req-worker-bridge");
-          expect(bridgeReply.status).toBe(200);
-          expect(JSON.parse(bridgeReply.body)).toMatchObject({ url: "/v1/via-worker-bridge" });
+          expect(Result.isFailure(afterApiClose)).toBe(true);
 
-          // 10. Live revocation via SDK `Nodes.revoke`:
-          //     - closes Alice's WSS with close code 4001
-          //     - immediately tears down both API and Worker bridge carriers
-          //     - wipes active tunnel state so subsequent getTunnel fails with 404!
+          // 11. Live revocation via SDK `Nodes.revoke`: severs WSS on `4001`, tears down worker
+          //     carrier & server gateway, and closes durable tunnel rows (`getTunnel` -> 404)!
           const revoked = yield* sdkNodes
             .revoke(aliceExchanged.node.id)
             .pipe(Effect.provideService(ActingOwner, "usr_alice"));
@@ -756,18 +1094,18 @@ describe("paired-node WireGuard-over-WSS resource tunnel E2E", () => {
           const closed = yield* Effect.promise(() => aliceNode.closedPromise);
           expect(closed.code).toBe(NODE_WS_CLOSE_REVOKED);
 
-          yield* workerCarrier.attached("run_worker_bridge_tunnel").pipe(
+          yield* workerCarrier.attached("run_e2e_prod").pipe(
             Effect.repeat({
               until: (isAttached) => !isAttached,
               schedule: Schedule.spaced("15 millis"),
             }),
             Effect.timeout("5 seconds"),
           );
-          expect(yield* workerCarrier.attached("run_worker_bridge_tunnel")).toBe(false);
+          expect(yield* workerCarrier.attached("run_e2e_prod")).toBe(false);
 
           const postRevokeTunnel = yield* Effect.result(
             sdkNodes
-              .getTunnel(aliceExchanged.node.id, "run_e2e_tunnel")
+              .getTunnel(aliceExchanged.node.id, "run_e2e_prod")
               .pipe(Effect.provideService(ActingOwner, "usr_alice")),
           );
           expect(Result.isFailure(postRevokeTunnel)).toBe(true);
