@@ -78,7 +78,7 @@ import {
   type DockerEventStream,
   type DockerEventStreamOpener,
 } from "./docker-runtime-adapter.js";
-import type { EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
+import { EGRESS_PROXY_PORTS, type EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
 import type { ControlChannel } from "./kubernetes/adapter.js";
 import {
   abandonLaunch,
@@ -562,6 +562,32 @@ const containerStateSchema = Schema.Struct({
   Error: Schema.optional(Schema.String),
 });
 
+/**
+ * Runner container `-e` flags for `sealant-vm-runner`'s own telemetry (`sealantd.vm.launch` spans
+ * and Sentry errors). Only passed in normal mode when an egress proxy is attached: the runner sits
+ * on `<name>-isolated` (`--internal`), so its OTLP/Sentry exports go through the workspace proxy's
+ * explicit HTTP proxy (`telemetryHosts` is granted on 443 in both standard and restricted modes).
+ */
+const runnerTelemetryEnvArgs = (
+  telemetry: DaemonTelemetry | undefined,
+  egress: HostVmEgressAttachment | undefined,
+): string[] => {
+  if (egress === undefined || telemetry?.sentryDsn === undefined) return [];
+  const proxyUrl = `http://${egress.proxyIp}:${String(EGRESS_PROXY_PORTS.httpProxy)}`;
+  return [
+    "-e",
+    `SENTRY_DSN=${telemetry.sentryDsn}`,
+    ...(telemetry.environment === undefined
+      ? []
+      : ["-e", `SENTRY_ENVIRONMENT=${telemetry.environment}`]),
+    ...(telemetry.release === undefined ? [] : ["-e", `SENTRY_RELEASE=${telemetry.release}`]),
+    "-e",
+    `HTTP_PROXY=${proxyUrl}`,
+    "-e",
+    `HTTPS_PROXY=${proxyUrl}`,
+  ];
+};
+
 /** Inputs for launching a `sealant-vm-runner` container. */
 interface HostVmRunnerStartInput {
   readonly name: string;
@@ -572,6 +598,7 @@ interface HostVmRunnerStartInput {
   readonly containerBytes: number;
   readonly runId?: string;
   readonly egress?: HostVmEgressAttachment;
+  readonly telemetry?: DaemonTelemetry;
 }
 
 /** What a host VM launch has made so far, for its failure path. */
@@ -768,6 +795,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   #runArgs(input: HostVmRunnerStartInput): string[] {
     const key = hostVmBaseImageKey(input.baseImageDigest);
     const tmpfs = `rw,nosuid,nodev,noexec,uid=${String(HOST_VM_RUNNER_UID)},gid=${String(HOST_VM_RUNNER_UID)}`;
+    const telemetryEnv = runnerTelemetryEnvArgs(input.telemetry, input.egress);
     const macVmd = this.#macVmd;
     if (macVmd !== undefined) {
       const vmdIface = input.mode === "normal" ? "eth1" : "eth0";
@@ -814,6 +842,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         // before `docker start`; recovery mode connects only `vmdLinkNetwork` (`eth0`).
         "--network",
         input.egress?.network ?? macVmd.vmdLinkNetwork,
+        ...telemetryEnv,
         "--mount",
         `type=bind,source=${macVmd.tokenHostPath},target=${HOST_VM_MAC_VMD_TOKEN_TARGET},readonly`,
         ...hostVmMountArgs(
@@ -900,6 +929,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
       // A recovery has no egress at all: no network, no proxy.
       "--network",
       input.egress?.network ?? "none",
+      ...telemetryEnv,
       ...hostVmMountArgs(
         this.#storage.imagesDir,
         `${key}.img`,
@@ -1292,6 +1322,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         containerBytes: memory.containerBytes,
         runId,
         egress,
+        ...(parsed.telemetry === undefined ? {} : { telemetry: parsed.telemetry }),
       });
       owned.container = true;
     } catch (error) {

@@ -222,16 +222,30 @@ describe("HostVmRuntimeAdapter.launch", () => {
     expect(await exists(joinPath(h.controlDir, name, "boot-env.json"))).toBe(false);
   });
 
-  it("stages the daemon's telemetry for the runner, and leaves the launch's span out of recovery", async () => {
+  it("stages the daemon's telemetry for the runner, passes SENTRY_* and proxy env to the runner container, and leaves the launch's span out of recovery", async () => {
     const h = await make();
     const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
     const sentryDsn = "https://k@sentry.example.com/10";
     await h.adapter.launch({
       ...onHostVm(cases.gitSource),
-      telemetry: { traceparent, sentryDsn, environment: "check" },
+      telemetry: { traceparent, sentryDsn, environment: "check", release: "sealantd@0.21.0" },
     });
     const staged = h.stagedAtRun[0]?.launch;
-    expect(staged).toMatchObject({ telemetry: { traceparent, sentryDsn, environment: "check" } });
+    expect(staged).toMatchObject({
+      telemetry: { traceparent, sentryDsn, environment: "check", release: "sealantd@0.21.0" },
+    });
+    // The runner container gets its own SENTRY_* env routed via the workspace egress proxy so
+    // `sealantd.vm.launch` spans export cleanly.
+    const run = runnerRun(h);
+    const proxyIp = valuesOf(run, "--proxy-ip")[0];
+    expect(proxyIp).toBeTruthy();
+    expect(valuesOf(run, "-e")).toEqual([
+      `SENTRY_DSN=${sentryDsn}`,
+      "SENTRY_ENVIRONMENT=check",
+      "SENTRY_RELEASE=sealantd@0.21.0",
+      `HTTP_PROXY=http://${proxyIp}:8080`,
+      `HTTPS_PROXY=http://${proxyIp}:8080`,
+    ]);
     // The runner hands the guest what it needs; the boot env itself names no telemetry.
     expect(JSON.stringify(Reflect.get(staged ?? {}, "bootEnv"))).not.toContain(traceparent);
     const template = JSON.parse(
@@ -240,7 +254,11 @@ describe("HostVmRuntimeAdapter.launch", () => {
         "utf8",
       ),
     );
-    expect(template.telemetry).toEqual({ sentryDsn, environment: "check" });
+    expect(template.telemetry).toEqual({
+      sentryDsn,
+      environment: "check",
+      release: "sealantd@0.21.0",
+    });
   });
 
   it("keeps clone auth, platform and credential env out of the recovery template", async () => {
@@ -813,6 +831,7 @@ describe("HostVmRuntimeAdapter · mac-vmd backend (Apple Silicon Virtualization.
       "type=bind,source=/Users/dev/.config/mend/vmd-token,target=/run/sealant-vmd/token,readonly",
       `type=bind,source=${joinPath(h.controlDir, name)},target=/run/sealant`,
     ]);
+    expect(valuesOf(create, "-e")).toEqual([]);
 
     const runnerArgs = create.slice(create.indexOf("ghcr.io/sealant-sh/vm-runner:test") + 1);
     expect(runnerArgs).toEqual([
@@ -875,6 +894,30 @@ describe("HostVmRuntimeAdapter · mac-vmd backend (Apple Silicon Virtualization.
       ) ?? [];
     expect(valuesOf(create, "--network")).toEqual(["mend-vmd-link"]);
     expect(valuesOf(create, "--vmd-interface")).toEqual(["eth0"]);
+    expect(valuesOf(create, "-e")).toEqual([]);
     expect(h.calls.some((args) => args[0] === "network" && args[1] === "connect")).toBe(false);
+  });
+
+  it("passes SENTRY_* and egress proxy env to the mac-vmd runner container when telemetry is configured", async () => {
+    const h = await make({ macVmd: macOptions() });
+    h.networks.set("mend-vmd-link", new Set());
+    const sentryDsn = "https://k@sentry.example.com/10";
+    await h.adapter.launch({
+      ...onHostVm(cases.gitSource),
+      telemetry: { sentryDsn, environment: "personal-macbook" },
+    });
+    const name = "sealant-vm-run-golden-1";
+    const create =
+      h.calls.find(
+        (args) => args[0] === "create" && args.includes("--name") && args.includes(name),
+      ) ?? [];
+    const proxyIp = valuesOf(create, "--proxy-ip")[0];
+    expect(proxyIp).toBeTruthy();
+    expect(valuesOf(create, "-e")).toEqual([
+      `SENTRY_DSN=${sentryDsn}`,
+      "SENTRY_ENVIRONMENT=personal-macbook",
+      `HTTP_PROXY=http://${proxyIp}:8080`,
+      `HTTPS_PROXY=http://${proxyIp}:8080`,
+    ]);
   });
 });
