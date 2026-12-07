@@ -1,12 +1,21 @@
 import base64
 import importlib.util
 import ipaddress
+import socket
+import struct
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location('gateway', Path(__file__).with_name('gateway.py'))
 gateway = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gateway)
+
+
+def make_dns_query(name, qtype=1, qclass=1, txid=123):
+    labels = b''.join(bytes([len(part)]) + part.encode('ascii') for part in name.split('.') if part)
+    return struct.pack('!HHHHHH', txid, 0x0100, 1, 0, 0, 0) + labels + b'\0' + struct.pack('!HH', qtype, qclass)
 
 
 class GatewayPolicyTests(unittest.TestCase):
@@ -104,6 +113,8 @@ class GatewayPolicyTests(unittest.TestCase):
             {'keepaliveSeconds': 301},
             {'keepaliveSeconds': True},
             {'peerKey': base['publicKey']},
+            {'peerKey': base['privateKey']},
+            {'publicKey': base['privateKey']},
             {'aliases': ['db.evil']},
             {'aliases': ['--server=/evil/1.2.3.4']},
             {'aliases': ['DB']},
@@ -116,7 +127,7 @@ class GatewayPolicyTests(unittest.TestCase):
             with self.subTest(patch=patch), self.assertRaises(ValueError):
                 gateway.parse_config({**base, **patch})
 
-    def test_client_rules_enforce_narrow_outbound_and_unidirectional_initiation(self):
+    def test_client_rules_enforce_narrow_outbound_and_reject_tunnel_dns_on_physical_iface(self):
         config = gateway.parse_config(self.client_config())
         rules = gateway.client_rules(config, 'eth0', '172.28.0.2', '172.28.0.0/24', '172.28.0.1', 41234)
         self.assertFalse(any('-i' in rule and 'wg0' in rule for rule in rules['INPUT']))
@@ -139,21 +150,34 @@ class GatewayPolicyTests(unittest.TestCase):
             forward_accepts,
         )
         self.assertFalse(any('0.0.0.0/0' in rule for chain in rules.values() for rule in chain))
-        self.assertIn(
-            ['-o', 'eth0', '-d', '172.28.0.1/32', '-p', 'udp', '--dport', '41234', '-j', 'ACCEPT'],
-            rules['OUTPUT'],
-        )
+        output = rules['OUTPUT']
+        reject_gw_idx = output.index(['-o', 'eth0', '-d', gateway.GATEWAY + '/32', '-j', 'REJECT'])
+        reject_reach_idx = output.index(['-o', 'eth0', '-d', config['subnet'], '-j', 'REJECT'])
+        allow_udp_dns_idx = output.index(['-o', 'eth0', '-p', 'udp', '--dport', '53', '-j', 'ACCEPT'])
+        allow_tcp_dns_idx = output.index(['-o', 'eth0', '-p', 'tcp', '--dport', '53', '-j', 'ACCEPT'])
+        self.assertLess(reject_gw_idx, allow_udp_dns_idx)
+        self.assertLess(reject_reach_idx, allow_udp_dns_idx)
+        self.assertLess(reject_gw_idx, allow_tcp_dns_idx)
+        self.assertLess(reject_reach_idx, allow_tcp_dns_idx)
 
-    def test_client_dnsmasq_command_scopes_split_dns_to_validated_aliases(self):
-        config = gateway.parse_config(self.client_config())
-        command = gateway.client_dnsmasq_command(config, 'eth0', '172.28.0.2')
-        self.assertIn('--interface=eth0', command)
-        self.assertIn('--listen-address=172.28.0.2', command)
-        self.assertIn('--server=127.0.0.11', command)
-        self.assertIn(f'--server=/db/{gateway.GATEWAY}', command)
-        self.assertIn(f'--server=/redis/{gateway.GATEWAY}', command)
-        self.assertIn(f'--server=/sealant.gateway.invalid/{gateway.GATEWAY}', command)
-        self.assertIn('--address=/sealant.client.invalid/172.28.0.2', command)
+    def test_exact_qname_split_dns_never_hijacks_subdomains(self):
+        aliases = frozenset({'dev', 'app', 'db'})
+        self.assertEqual(gateway.select_dns_upstream('dev', aliases), gateway.GATEWAY)
+        self.assertEqual(gateway.select_dns_upstream('app', aliases), gateway.GATEWAY)
+        self.assertEqual(gateway.select_dns_upstream('db', aliases), gateway.GATEWAY)
+        self.assertEqual(gateway.select_dns_upstream('sealant.gateway.invalid', aliases), gateway.GATEWAY)
+        self.assertEqual(gateway.select_dns_upstream('sealant.client.invalid', aliases), 'local')
+        for non_tunnel in ('web.dev', 'my.app', 'foo.db', 'sub.sealant.gateway.invalid', 'example.com'):
+            with self.subTest(name=non_tunnel):
+                self.assertEqual(gateway.select_dns_upstream(non_tunnel, aliases), gateway.DOCKER_DNS)
+
+        parsed = gateway.parse_dns_question(make_dns_query('Web.Dev'))
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], 'web.dev')
+        local_reply = gateway.forward_dns_packet(
+            make_dns_query('sealant.client.invalid'), False, '172.28.0.2', aliases
+        )
+        self.assertEqual(local_reply[-4:], socket.inet_aton('172.28.0.2'))
 
     def test_route_config_validates_private_gateway_and_reach_subnet(self):
         parsed = gateway.parse_route_config({
@@ -172,6 +196,30 @@ class GatewayPolicyTests(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 gateway.parse_route_config(bad)
+
+    def test_route_and_teardown_refuse_without_proper_ownership(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(gateway, 'ROOT', root):
+                # Pre-receipt teardown on an uninitialized container must refuse (never flush firewall).
+                with self.assertRaises(gateway.Refusal) as ctx:
+                    gateway.teardown()
+                self.assertEqual(ctx.exception.args[0], 'gateway-binding-conflict')
+
+                # Route inside an initialized gateway container must refuse.
+                (root / 'ready.json').write_text('{}')
+                with self.assertRaises(gateway.Refusal) as route_ctx:
+                    gateway.apply_workspace_routes({
+                        'format': 'sealant-node-workspace-route-v1',
+                        'gateway': '172.28.0.2',
+                        'subnet': '10.250.1.0/27',
+                    })
+                self.assertEqual(route_ctx.exception.args[0], 'gateway-binding-conflict')
+
+                # Idempotent teardown succeeds when role marker proves prior client ownership and ready.json is gone.
+                (root / 'ready.json').unlink()
+                (root / 'role').write_text('client')
+                self.assertEqual(gateway.teardown(), {'tornDown': True})
 
     def test_server_dnsmasq_fault_injection_seam_remains_unique(self):
         source = Path(__file__).with_name('gateway.py').read_text()

@@ -1,6 +1,7 @@
 """One WireGuard peer, one Docker reach network. No resource port is published."""
 import base64
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import ipaddress
 import json
@@ -31,6 +32,9 @@ UNIX_RELAY_PATH = '/run/sealant-relay/carrier.sock'
 RELAY_LOOPBACK_IP = '127.0.0.1'
 RELAY_LOOPBACK_PORT = 51821
 RELAY_MAX_QUEUE = 256
+DOCKER_DNS = '127.0.0.11'
+DNS_UPSTREAM_TIMEOUT = 2.0
+DNS_MAX_WORKERS = 16
 PRIVATE_NETWORKS = (
     ipaddress.ip_network('10.0.0.0/8'),
     ipaddress.ip_network('172.16.0.0/12'),
@@ -136,7 +140,7 @@ def parse_client_config(value):
         raise Refusal('invalid-key-generation')
     for name in ('privateKey', 'publicKey', 'peerKey'):
         key(value[name])
-    if value['publicKey'] == value['peerKey']:
+    if value['privateKey'] in (value['publicKey'], value['peerKey']) or value['publicKey'] == value['peerKey']:
         raise Refusal('key-binding-conflict')
     network = parse_reach_subnet(value['subnet'])
     endpoint = parse_endpoint(value['endpoint'], network)
@@ -184,6 +188,12 @@ def run(*args, data=None, pass_fds=()):
     if result.returncode:
         raise Refusal('gateway-command-refused')
     return result.stdout.decode().strip()
+
+
+def verify_keypair_binding(config):
+    measured = run('wg', 'pubkey', data=(config['privateKey'] + '\n').encode())
+    if measured != config['publicKey'] or measured == config['peerKey']:
+        raise Refusal('key-binding-conflict')
 
 
 def interface(config):
@@ -278,6 +288,9 @@ def client_rules(config, local_iface, local_ip, local_subnet, relay_ip, relay_po
     output_rules.extend([
         f'-o wg0 -s {CLIENT}/32 -d {GATEWAY}/32 -p udp --dport 53 -j ACCEPT',
         f'-o wg0 -s {CLIENT}/32 -d {GATEWAY}/32 -p tcp --dport 53 -j ACCEPT',
+        # Never allow tunnel DNS or reach-subnet packets to leak out the physical interface.
+        f'-o {local_iface} -d {GATEWAY}/32 -j REJECT',
+        f'-o {local_iface} -d {config["subnet"]} -j REJECT',
         f'-o {local_iface} -p udp --dport 53 -j ACCEPT',
         f'-o {local_iface} -p tcp --dport 53 -j ACCEPT',
     ])
@@ -362,9 +375,7 @@ def apply_client(config):
     relay_ip, relay_port = resolve_endpoint(config)
     if relay_ip == local_ip:
         raise Refusal('invalid-endpoint')
-    measured = run('wg', 'pubkey', data=(config['privateKey'] + '\n').encode())
-    if measured != config['publicKey'] or measured == config['peerKey']:
-        raise Refusal('key-binding-conflict')
+    verify_keypair_binding(config)
     if Path('/sys/class/net/wg0').exists():
         run('ip', 'link', 'del', 'wg0')
     for chain in ('INPUT', 'OUTPUT', 'FORWARD'):
@@ -406,6 +417,26 @@ def apply_client(config):
     run('ip', 'route', 'replace', config['subnet'], 'dev', 'wg0', 'src', CLIENT)
     run('ip', 'route', 'replace', GATEWAY + '/32', 'dev', 'wg0', 'src', CLIENT)
     return f'{relay_ip}:{relay_port}'
+
+
+def rekey_client_in_place(config, existing, resolved_endpoint):
+    """Rotate WireGuard keys/keepalive in-place without tearing down wg0, routes or iptables."""
+    descriptor = os.memfd_create('wireguard-private', os.MFD_CLOEXEC)
+    try:
+        os.write(descriptor, (config['privateKey'] + '\n').encode())
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        wg_args = ['wg', 'set', 'wg0', 'private-key', '/proc/self/fd/' + str(descriptor)]
+        if existing['peerKey'] != config['peerKey']:
+            wg_args.extend(['peer', existing['peerKey'], 'remove'])
+        wg_args.extend([
+            'peer', config['peerKey'],
+            'endpoint', resolved_endpoint,
+            'allowed-ips', f"{config['subnet']},{GATEWAY}/32",
+            'persistent-keepalive', str(config['keepaliveSeconds']),
+        ])
+        run(*wg_args, pass_fds=(descriptor,))
+    finally:
+        os.close(descriptor)
 
 
 def check(config):
@@ -483,6 +514,17 @@ def signal_serve_reload():
         pass
 
 
+def write_role_marker(role):
+    role_file = ROOT / 'role'
+    if role_file.exists():
+        if role_file.read_text().strip() != role:
+            raise Refusal('gateway-binding-conflict')
+        return
+    tmp = ROOT / 'role.tmp'
+    tmp.write_text(role)
+    os.replace(tmp, role_file)
+
+
 def configure(value):
     config = parse_config(value)
     ROOT.mkdir(mode=0o700, exist_ok=True)
@@ -495,6 +537,7 @@ def configure(value):
                     raise Refusal('gateway-binding-conflict')
                 check(config)
                 return {'configured': True}
+            write_role_marker('server')
             apply(config)
             check(config)
             temporary = ROOT / 'pending.json'
@@ -502,8 +545,15 @@ def configure(value):
             os.replace(temporary, saved)
             return {'configured': True}
 
-        # Client mode supports monotonic key rotation, relay endpoint updates, and live alias refresh.
+        # Always verify submitted privateKey matches publicKey BEFORE any replay fast-path.
+        verify_keypair_binding(config)
+        if (ROOT / 'role').exists() and (ROOT / 'role').read_text().strip() != 'client':
+            raise Refusal('gateway-binding-conflict')
+        relay_ip, relay_port = resolve_endpoint(config)
+        resolved_endpoint = f'{relay_ip}:{relay_port}'
+        desired_saved = {**public(config), 'resolvedEndpoint': resolved_endpoint}
         reload_needed = False
+
         if saved.exists():
             existing = json.loads(saved.read_text())
             if existing.get('format') != CLIENT_FORMAT or existing.get('binding') != config['binding']:
@@ -518,9 +568,6 @@ def configure(value):
             )
             if keys_changed and config['keyGeneration'] <= existing.get('keyGeneration', 0):
                 raise Refusal('stale-key-generation')
-            relay_ip, relay_port = resolve_endpoint(config)
-            resolved_endpoint = f'{relay_ip}:{relay_port}'
-            desired_saved = {**public(config), 'resolvedEndpoint': resolved_endpoint}
             if existing == desired_saved:
                 check_client(existing)
                 return {'configured': True}
@@ -528,9 +575,42 @@ def configure(value):
                 existing.get('aliases') != config['aliases']
                 or existing.get('endpoint') != config['endpoint']
             )
+            endpoint_unchanged = (
+                existing.get('endpoint') == config['endpoint']
+                and existing.get('resolvedEndpoint') == resolved_endpoint
+            )
+            keepalive_unchanged = existing.get('keepaliveSeconds') == config['keepaliveSeconds']
+            if endpoint_unchanged and not keys_changed and keepalive_unchanged:
+                # Alias-only update: keep wg0, routes, iptables, and active TCP connections untouched.
+                check_client(existing)
+                temporary = ROOT / 'pending.json'
+                temporary.write_text(canonical(desired_saved))
+                os.replace(temporary, saved)
+                if reload_needed:
+                    dns_ready = ROOT / 'dns-ready.json'
+                    if dns_ready.exists():
+                        dns_ready.unlink()
+                    signal_serve_reload()
+                return {'configured': True}
+            if endpoint_unchanged and Path('/sys/class/net/wg0').exists():
+                # In-place key/keepalive rotation without dropping wg0 or rewriting iptables.
+                check_client(existing)
+                rekey_client_in_place(config, existing, resolved_endpoint)
+                check_client(desired_saved)
+                temporary = ROOT / 'pending.json'
+                temporary.write_text(canonical(desired_saved))
+                os.replace(temporary, saved)
+                if reload_needed:
+                    dns_ready = ROOT / 'dns-ready.json'
+                    if dns_ready.exists():
+                        dns_ready.unlink()
+                    signal_serve_reload()
+                return {'configured': True}
+
         resolved_endpoint = apply_client(config)
         persisted = {**public(config), 'resolvedEndpoint': resolved_endpoint}
         check_client(persisted)
+        write_role_marker('client')
         temporary = ROOT / 'pending.json'
         temporary.write_text(canonical(persisted))
         os.replace(temporary, saved)
@@ -540,6 +620,114 @@ def configure(value):
                 dns_ready.unlink()
             signal_serve_reload()
         return {'configured': True}
+
+
+def parse_dns_question(packet):
+    """Parse an RFC 1035 single-question DNS query; returns (qname_lower, qtype, qclass, qend) or None."""
+    if len(packet) < 12:
+        return None
+    _, flags, qdcount, _, _, _ = struct.unpack('!HHHHHH', packet[:12])
+    if (flags & 0x8000) != 0 or qdcount != 1:
+        return None
+    offset = 12
+    labels = []
+    total_len = 0
+    while offset < len(packet):
+        length = packet[offset]
+        offset += 1
+        if length == 0:
+            break
+        if (length & 0xc0) != 0 or length > 63 or offset + length > len(packet):
+            return None
+        total_len += length + 1
+        if total_len > 255:
+            return None
+        try:
+            label = packet[offset:offset + length].decode('ascii').lower()
+        except UnicodeDecodeError:
+            return None
+        labels.append(label)
+        offset += length
+    else:
+        return None
+    if offset + 4 > len(packet):
+        return None
+    qtype, qclass = struct.unpack('!HH', packet[offset:offset + 4])
+    return '.'.join(labels), qtype, qclass, offset + 4
+
+
+def select_dns_upstream(qname, aliases):
+    """Exact-name split DNS: never suffix-match aliases or sealant.gateway.invalid."""
+    if qname == 'sealant.client.invalid':
+        return 'local'
+    if qname == 'sealant.gateway.invalid' or qname in aliases:
+        return GATEWAY
+    return DOCKER_DNS
+
+
+def build_dns_error(packet, rcode):
+    if len(packet) < 12:
+        return None
+    txid, flags = struct.unpack('!HH', packet[:4])
+    rd = flags & 0x0100
+    resp_flags = 0x8000 | rd | 0x0080 | (rcode & 0x0f)
+    return struct.pack('!HHHHHH', txid, resp_flags, 0, 0, 0, 0)
+
+
+def build_local_dns_answer(packet, qtype, qclass, qend, answer_ip):
+    txid, flags = struct.unpack('!HH', packet[:4])
+    rd = flags & 0x0100
+    resp_flags = 0x8000 | rd | 0x0080
+    question = packet[12:qend]
+    if qclass == 1 and qtype == 1:
+        header = struct.pack('!HHHHHH', txid, resp_flags, 1, 1, 0, 0)
+        answer = struct.pack('!HHHLH', 0xc00c, 1, 1, 0, 4) + socket.inet_aton(answer_ip)
+        return header + question + answer
+    header = struct.pack('!HHHHHH', txid, resp_flags, 1, 0, 0, 0)
+    return header + question
+
+
+def recv_exact(connection, size):
+    data = bytearray()
+    while len(data) < size:
+        part = connection.recv(size - len(data))
+        if not part:
+            return None
+        data.extend(part)
+    return bytes(data)
+
+
+def forward_dns_packet(packet, is_tcp, local_ip, aliases):
+    parsed = parse_dns_question(packet)
+    if parsed is None:
+        return build_dns_error(packet, 1)
+    qname, qtype, qclass, qend = parsed
+    target = select_dns_upstream(qname, aliases)
+    if target == 'local':
+        return build_local_dns_answer(packet, qtype, qclass, qend, local_ip)
+    kind = socket.SOCK_STREAM if is_tcp else socket.SOCK_DGRAM
+    try:
+        with socket.socket(socket.AF_INET, kind) as upstream:
+            upstream.settimeout(DNS_UPSTREAM_TIMEOUT)
+            if target == GATEWAY:
+                # Bind strictly to wg0's tunnel IP so tunnel queries fail closed if wg0 is absent.
+                upstream.bind((CLIENT, 0))
+            upstream.connect((target, 53))
+            if is_tcp:
+                upstream.sendall(struct.pack('!H', len(packet)) + packet)
+                header = recv_exact(upstream, 2)
+                if header is None:
+                    return build_dns_error(packet, 2)
+                reply_len = struct.unpack('!H', header)[0]
+                if reply_len < 12:
+                    return build_dns_error(packet, 2)
+                reply = recv_exact(upstream, reply_len)
+                return reply if reply is not None else build_dns_error(packet, 2)
+            upstream.sendall(packet)
+            reply = upstream.recv(4096)
+            return reply if len(reply) >= 12 else build_dns_error(packet, 2)
+    except OSError:
+        return build_dns_error(packet, 2)
 
 
 def dns_check_target(target_ip, labels, expected_ip, timeout=1):
@@ -553,15 +741,12 @@ def dns_check_target(target_ip, labels, expected_ip, timeout=1):
             if kind == socket.SOCK_DGRAM:
                 answer = connection.recv(4096)
             else:
-                def exact(size):
-                    data = b''
-                    while len(data) < size:
-                        part = connection.recv(size - len(data))
-                        if not part:
-                            raise Refusal('gateway-dns-unavailable')
-                        data += part
-                    return data
-                answer = exact(struct.unpack('!H', exact(2))[0])
+                header = recv_exact(connection, 2)
+                if header is None:
+                    raise Refusal('gateway-dns-unavailable')
+                answer = recv_exact(connection, struct.unpack('!H', header)[0])
+                if answer is None:
+                    raise Refusal('gateway-dns-unavailable')
             if len(answer) < 12:
                 raise Refusal('gateway-dns-unavailable')
             identity, flags, questions, answers, _, _ = struct.unpack('!HHHHHH', answer[:12])
@@ -583,6 +768,7 @@ def status():
             raise Refusal('gateway-dns-unavailable')
         dns_check_target(local_ip, ('sealant', 'client', 'invalid'), local_ip)
         handshake = latest_handshake_epoch(value['peerKey'])
+        handshake_age = max(0, int(time.time()) - handshake) if handshake > 0 else None
         return {
             'format': 'sealant-resource-client-status-v1',
             'config': value,
@@ -592,6 +778,7 @@ def status():
             'dns': 'udp-and-tcp',
             'peerHandshake': 'verified' if handshake > 0 else 'unverified',
             'latestHandshakeEpoch': handshake,
+            'latestHandshakeAgeSeconds': handshake_age,
         }
     check(value)
     dns_check()
@@ -602,9 +789,16 @@ def status():
 def teardown():
     ROOT.mkdir(mode=0o700, exist_ok=True)
     saved = ROOT / 'ready.json'
+    role_file = ROOT / 'role'
     with (ROOT / 'lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if saved.exists() and json.loads(saved.read_text()).get('format') != CLIENT_FORMAT:
+        if saved.exists():
+            if json.loads(saved.read_text()).get('format') != CLIENT_FORMAT:
+                raise Refusal('gateway-binding-conflict')
+        else:
+            # Require positive client ownership so teardown never touches an uninitialized or Boat server container.
+            if role_file.exists() and role_file.read_text().strip() == 'client':
+                return {'tornDown': True}
             raise Refusal('gateway-binding-conflict')
         if Path('/sys/class/net/wg0').exists():
             run('ip', 'link', 'del', 'wg0')
@@ -629,6 +823,9 @@ def teardown():
 
 
 def apply_workspace_routes(value):
+    # Refuse running route setup inside an initialized gateway container.
+    if (ROOT / 'ready.json').exists() or (ROOT / 'role').exists() or Path('/sys/class/net/wg0').exists():
+        raise Refusal('gateway-binding-conflict')
     config = parse_route_config(value)
     gateway = ipaddress.IPv4Address(config['gateway'])
     reach = ipaddress.ip_network(config['subnet'])
@@ -664,21 +861,7 @@ def apply_workspace_routes(value):
     return {'routed': True, 'gateway': config['gateway'], 'subnet': config['subnet'], 'dns': GATEWAY + '/32'}
 
 
-def client_dnsmasq_command(config, local_iface, local_ip):
-    command = [
-        'dnsmasq', '--no-daemon', '--no-resolv', '--no-hosts', '--cache-size=0',
-        '--bind-interfaces', '--interface=' + local_iface, '--listen-address=' + local_ip,
-        '--server=127.0.0.11',
-        '--server=/sealant.gateway.invalid/' + GATEWAY,
-        '--address=/sealant.client.invalid/' + local_ip,
-        '--user=root', '--group=root', '--pid-file=', '--log-facility=-',
-    ]
-    for alias in config['aliases']:
-        command.append(f'--server=/{alias}/{GATEWAY}')
-    return command
-
-
-def run_unix_relay(stop_event):
+def run_unix_relay_once(stop_event):
     udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     udp.bind((RELAY_LOOPBACK_IP, RELAY_LOOPBACK_PORT))
@@ -773,14 +956,131 @@ def run_unix_relay(stop_event):
         udp.close()
 
 
+def run_unix_relay(stop_event):
+    while not stop_event.is_set():
+        try:
+            run_unix_relay_once(stop_event)
+        except Exception:
+            if stop_event.is_set():
+                break
+            sys.stderr.write('relay-restarting\n')
+            sys.stderr.flush()
+            stop_event.wait(0.25)
+
+
+class ClientSplitDnsServer:
+    """Exact-QNAME UDP+TCP split-DNS forwarder with zero-downtime live alias reload."""
+
+    def __init__(self, local_ip, initial_aliases):
+        self.local_ip = local_ip
+        self._aliases = frozenset(initial_aliases)
+        self._stop = threading.Event()
+        self._pool = ThreadPoolExecutor(max_workers=DNS_MAX_WORKERS)
+        self._udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self._udp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._udp.bind((local_ip, 53))
+        self._udp.settimeout(0.25)
+        self._tcp = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._tcp.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self._tcp.bind((local_ip, 53))
+        self._tcp.listen(64)
+        self._tcp.settimeout(0.25)
+        self._udp_thread = threading.Thread(target=self._serve_udp, daemon=True)
+        self._tcp_thread = threading.Thread(target=self._serve_tcp, daemon=True)
+
+    def start(self):
+        self._udp_thread.start()
+        self._tcp_thread.start()
+
+    def update_aliases(self, aliases):
+        self._aliases = frozenset(aliases)
+
+    def _handle_udp(self, packet, addr):
+        reply = forward_dns_packet(packet, False, self.local_ip, self._aliases)
+        if reply is not None:
+            try:
+                self._udp.sendto(reply, addr)
+            except OSError:
+                pass
+
+    def _serve_udp(self):
+        while not self._stop.is_set():
+            try:
+                packet, addr = self._udp.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._stop.is_set():
+                    break
+                continue
+            try:
+                self._pool.submit(self._handle_udp, packet, addr)
+            except RuntimeError:
+                break
+
+    def _handle_tcp(self, conn):
+        try:
+            conn.settimeout(DNS_UPSTREAM_TIMEOUT)
+            while not self._stop.is_set():
+                header = recv_exact(conn, 2)
+                if header is None:
+                    break
+                size = struct.unpack('!H', header)[0]
+                if size < 12 or size > 65535:
+                    break
+                packet = recv_exact(conn, size)
+                if packet is None:
+                    break
+                reply = forward_dns_packet(packet, True, self.local_ip, self._aliases)
+                if reply is None:
+                    break
+                conn.sendall(struct.pack('!H', len(reply)) + reply)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def _serve_tcp(self):
+        while not self._stop.is_set():
+            try:
+                conn, _ = self._tcp.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                if self._stop.is_set():
+                    break
+                continue
+            try:
+                self._pool.submit(self._handle_tcp, conn)
+            except RuntimeError:
+                conn.close()
+                break
+
+    def close(self):
+        self._stop.set()
+        try:
+            self._udp.close()
+        except OSError:
+            pass
+        try:
+            self._tcp.close()
+        except OSError:
+            pass
+        self._udp_thread.join(timeout=2)
+        self._tcp_thread.join(timeout=2)
+        self._pool.shutdown(wait=False, cancel_futures=True)
+
+
 def serve_client():
     pid_tmp = ROOT / 'serve.pid.tmp'
     pid_file = ROOT / 'serve.pid'
     pid_tmp.write_text(str(os.getpid()))
     os.replace(pid_tmp, pid_file)
-    state = {'reload': False, 'stop': False, 'child': None}
+    stop_event = threading.Event()
+    reload_event = threading.Event()
     relay_stop = None
     relay_thread = None
+    dns_server = None
 
     def stop_relay():
         nonlocal relay_stop, relay_thread
@@ -801,14 +1101,11 @@ def serve_client():
             stop_relay()
 
     def on_stop(*_):
-        state['stop'] = True
-        if state['child'] is not None:
-            state['child'].terminate()
+        stop_event.set()
+        reload_event.set()
 
     def on_reload(*_):
-        state['reload'] = True
-        if state['child'] is not None:
-            state['child'].terminate()
+        reload_event.set()
 
     signal.signal(signal.SIGTERM, on_stop)
     signal.signal(signal.SIGINT, on_stop)
@@ -816,32 +1113,32 @@ def serve_client():
 
     dns_ready = ROOT / 'dns-ready.json'
     try:
-        while not state['stop']:
-            state['reload'] = False
+        while not stop_event.is_set():
+            reload_event.clear()
             saved_path = ROOT / 'ready.json'
             if not saved_path.exists():
                 raise SystemExit(0)
             saved = json.loads(saved_path.read_text())
             ensure_relay(saved.get('endpoint') == UNIX_RELAY_ENDPOINT)
-            local_iface, local_ip, _ = client_interface(saved)
-            command = client_dnsmasq_command(saved, local_iface, local_ip)
-            child = subprocess.Popen(command)
-            state['child'] = child
+            _, local_ip, _ = client_interface(saved)
+            if dns_server is None:
+                dns_server = ClientSplitDnsServer(local_ip, saved['aliases'])
+                dns_server.start()
+            else:
+                dns_server.update_aliases(saved['aliases'])
             dns_tmp = ROOT / 'dns-ready.json.tmp'
             dns_tmp.write_text(canonical({'aliases': saved['aliases'], 'endpoint': saved['endpoint']}))
             os.replace(dns_tmp, dns_ready)
-            if state['stop'] or state['reload']:
-                child.terminate()
-            code = child.wait()
-            state['child'] = None
-            if dns_ready.exists():
-                dns_ready.unlink()
-            if state['stop']:
-                raise SystemExit(0)
-            if state['reload']:
-                continue
-            raise SystemExit(code if code else 1)
+            while not stop_event.is_set() and not reload_event.is_set():
+                if not saved_path.exists():
+                    raise SystemExit(0)
+                if saved.get('endpoint') == UNIX_RELAY_ENDPOINT:
+                    ensure_relay(True)
+                reload_event.wait(0.5)
+        raise SystemExit(0)
     finally:
+        if dns_server is not None:
+            dns_server.close()
         stop_relay()
         if dns_ready.exists():
             dns_ready.unlink()
@@ -891,6 +1188,10 @@ def main():
             print(canonical(apply_workspace_routes(json.loads(raw))))
         else:
             raise Refusal('unknown-operation')
+    except Refusal as error:
+        code = error.args[0] if error.args and isinstance(error.args[0], str) else 'refused'
+        print(canonical({'error': 'resource-gateway-unavailable', 'reason': code}))
+        raise SystemExit(1)
     except Exception:
         # Never echo argv, stdin, subprocess stderr or a key in an error.
         print('{"error":"resource-gateway-unavailable"}')

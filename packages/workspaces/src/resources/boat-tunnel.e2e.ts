@@ -838,6 +838,7 @@ const clientStatusSchema = Schema.Struct({
   dns: Schema.Literal("udp-and-tcp"),
   peerHandshake: Schema.Literals(["verified", "unverified"]),
   latestHandshakeEpoch: Schema.Finite,
+  latestHandshakeAgeSeconds: Schema.NullOr(Schema.Finite),
 });
 type ClientStatus = typeof clientStatusSchema.Type;
 
@@ -880,7 +881,7 @@ it("paired-node client peer routes linked /27 resources and split DNS over relay
       command: [
         "python3",
         "-c",
-        "import signal,socket,sys; signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); s=socket.socket(); s.bind(('0.0.0.0',31000)); s.listen();\nwhile True:\n c,_=s.accept(); c.sendall(b'db-ok\\n'); c.close()",
+        "import signal,socket,sys,threading; signal.signal(signal.SIGTERM,lambda *_:sys.exit(0));\ndef handle(c):\n try:\n  c.sendall(b'db-ok\\n')\n  while True:\n   data=c.recv(128)\n   if not data: break\n   c.sendall(b'echo:'+data)\n finally: c.close()\ns=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(('0.0.0.0',31000)); s.listen();\nwhile True:\n c,_=s.accept(); threading.Thread(target=handle,args=(c,),daemon=True).start()",
       ],
       ready: { kind: "exec", argv: ["true"], user: null },
       limits: { cpuMillicores: 500, memoryBytes: 134217728 },
@@ -1170,9 +1171,77 @@ print(json.dumps(out))
     expect(dbProbe1.code).toBe(0);
     expect(JSON.parse(dbProbe1.stdout)).toMatchObject({ data: "db-ok" });
 
-    // Confirm WireGuard handshake is observed on the client peer.
+    // Confirm WireGuard handshake and container-local age are observed on the client peer.
     const verifiedStatus = await pollClientStatus((parsed) => parsed.peerHandshake === "verified");
     expect(verifiedStatus.latestHandshakeEpoch).toBeGreaterThan(0);
+    expect(verifiedStatus.latestHandshakeAgeSeconds).not.toBeNull();
+    expect(verifiedStatus.latestHandshakeAgeSeconds!).toBeGreaterThanOrEqual(0);
+
+    // Exact-QNAME split DNS proof: server dnsmasq uses suffix matching on sealant.gateway.invalid,
+    // so sub.sealant.gateway.invalid would resolve to 100.127.255.253 if client ever forwarded it.
+    const resolveOnly = `
+import json,socket,sys
+c=json.load(sys.stdin)
+try:
+  print(json.dumps({'ip':socket.gethostbyname(c['host'])}))
+except OSError as e:
+  print(json.dumps({'error':type(e).__name__}))
+`;
+    const exactGwDns = await execJson(["exec", "-i", wsContainer, "python3", "-c", resolveOnly], {
+      host: "sealant.gateway.invalid",
+    });
+    expect(JSON.parse(exactGwDns.stdout)).toEqual({ ip: "100.127.255.253" });
+
+    const subGwDns = await execJson(["exec", "-i", wsContainer, "python3", "-c", resolveOnly], {
+      host: "sub.sealant.gateway.invalid",
+    });
+    expect(JSON.parse(subGwDns.stdout)).toHaveProperty("error");
+
+    const subAliasDns = await execJson(["exec", "-i", wsContainer, "python3", "-c", resolveOnly], {
+      host: "sub.db",
+    });
+    expect(JSON.parse(subAliasDns.stdout)).toHaveProperty("error");
+
+    // Replaying the exact same public config with a mismatched privateKey must fail before fast-path.
+    const wrongPrivReplay = await configureClient({
+      ...config1,
+      privateKey: keys().private,
+    });
+    expect(wrongPrivReplay.code).not.toBe(0);
+    expect(JSON.parse(wrongPrivReplay.stdout)).toEqual({
+      error: "resource-gateway-unavailable",
+      reason: "key-binding-conflict",
+    });
+
+    // Guard route and teardown against initialized gateways (client and Boat server).
+    const routeOnClient = await execJson(
+      ["exec", "-i", clientGw, "python3", "-I", "-B", "/usr/local/lib/sealant/gateway.py", "route"],
+      {
+        format: "sealant-node-workspace-route-v1",
+        gateway: clientGwIp,
+        subnet: endpoint.reachSubnet,
+      },
+    );
+    expect(routeOnClient.code).not.toBe(0);
+    expect(JSON.parse(routeOnClient.stdout)).toEqual({
+      error: "resource-gateway-unavailable",
+      reason: "gateway-binding-conflict",
+    });
+
+    const teardownOnServer = await execJson([
+      "exec",
+      endpoint.container,
+      "python3",
+      "-I",
+      "-B",
+      "/usr/local/lib/sealant/gateway.py",
+      "teardown",
+    ]);
+    expect(teardownOnServer.code).not.toBe(0);
+    expect(JSON.parse(teardownOnServer.stdout)).toEqual({
+      error: "resource-gateway-unavailable",
+      reason: "gateway-binding-conflict",
+    });
 
     // Isolation checks: unlinked alias 'cache' does not resolve yet, unlinked resource IP and
     // server reach bridge IP are denied, default route is untouched, and workspace lacks NET_ADMIN.
@@ -1238,7 +1307,81 @@ print(json.dumps(out))
       peerKey: own2.public,
     });
     expect(sameGenKeyChangeRes.code).not.toBe(0);
-    expect(sameGenKeyChangeRes.stdout).toBe('{"error":"resource-gateway-unavailable"}');
+    expect(JSON.parse(sameGenKeyChangeRes.stdout)).toEqual({
+      error: "resource-gateway-unavailable",
+      reason: "stale-key-generation",
+    });
+
+    // Alias-only updates (add + remove) must keep wg0 and active TCP connections alive.
+    await Effect.runPromise(
+      runtime.ensure({
+        target,
+        privateKey: Redacted.make(own1.private),
+        peerKey: client1.public,
+        listenPort,
+        link: linkDbAndCache,
+        instances: [db, cache, other],
+      }),
+    );
+    const persistentConn = spawn(
+      "docker",
+      [
+        "exec",
+        "-i",
+        wsContainer,
+        "python3",
+        "-u",
+        "-c",
+        "import socket,sys\ns=socket.create_connection(('db',31000),timeout=5)\nprint(s.recv(64).decode().strip(),flush=True)\nfor line in sys.stdin:\n s.sendall(line.encode())\n print(s.recv(64).decode().strip(),flush=True)\ns.close()",
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    const readLineFromConn = () =>
+      new Promise<string>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("persistent TCP read timeout")), 5000);
+        const onData = (chunk: Buffer) => {
+          clearTimeout(timer);
+          persistentConn.stdout.off("data", onData);
+          resolve(chunk.toString().trim());
+        };
+        persistentConn.stdout.on("data", onData);
+      });
+    try {
+      expect(await readLineFromConn()).toBe("db-ok");
+      // Alias-only add ('cache') at same keyGeneration: zero wg0 teardown.
+      const addAliasRes = await configureClient({ ...config1, aliases: ["db", "cache"] });
+      expect(addAliasRes.code, addAliasRes.stderr).toBe(0);
+      await pollClientStatus(
+        (parsed) =>
+          parsed.config.keyGeneration === 1 &&
+          JSON.stringify(parsed.config.aliases) === '["cache","db"]',
+      );
+      persistentConn.stdin.write("after-add\n");
+      expect(await readLineFromConn()).toBe("echo:after-add");
+      const cacheOnAliasAdd = await execJson(
+        ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+        { host: "cache", port: 31001 },
+      );
+      expect(JSON.parse(cacheOnAliasAdd.stdout)).toMatchObject({ data: "cache-ok" });
+
+      // Alias-only remove ('cache') at same keyGeneration: connection STILL alive, 'cache' stops resolving.
+      const removeAliasRes = await configureClient({ ...config1, aliases: ["db"] });
+      expect(removeAliasRes.code, removeAliasRes.stderr).toBe(0);
+      await pollClientStatus(
+        (parsed) =>
+          parsed.config.keyGeneration === 1 && JSON.stringify(parsed.config.aliases) === '["db"]',
+      );
+      persistentConn.stdin.write("after-remove\n");
+      expect(await readLineFromConn()).toBe("echo:after-remove");
+      const cacheAfterRemove = await execJson(
+        ["exec", "-i", wsContainer, "python3", "-c", resolveOnly],
+        { host: "cache" },
+      );
+      expect(JSON.parse(cacheAfterRemove.stdout)).toHaveProperty("error");
+    } finally {
+      persistentConn.stdin.end();
+      persistentConn.kill("SIGTERM");
+    }
 
     // Live key rotation (generation 1 -> 2) + live alias reload (adding 'cache') without restarting workspace.
     const endpoint2 = await Effect.runPromise(
@@ -1273,7 +1416,10 @@ print(json.dumps(out))
     // Replaying older keyGeneration 1 must be refused (monotonic anti-downgrade).
     const downgradeRes = await configureClient(config1);
     expect(downgradeRes.code).not.toBe(0);
-    expect(downgradeRes.stdout).toBe('{"error":"resource-gateway-unavailable"}');
+    expect(JSON.parse(downgradeRes.stdout)).toEqual({
+      error: "resource-gateway-unavailable",
+      reason: "stale-key-generation",
+    });
 
     // Both 'db' and newly added 'cache' work from the SAME running workspace container!
     const dbProbe2 = await execJson(
@@ -1300,6 +1446,19 @@ print(json.dumps(out))
     ]);
     expect(teardownRes.code, teardownRes.stderr).toBe(0);
     expect(JSON.parse(teardownRes.stdout)).toEqual({ tornDown: true });
+
+    // Idempotent repeat teardown on an owned client gateway succeeds cleanly.
+    const repeatTeardownRes = await execJson([
+      "exec",
+      clientGw,
+      "python3",
+      "-I",
+      "-B",
+      "/usr/local/lib/sealant/gateway.py",
+      "teardown",
+    ]);
+    expect(repeatTeardownRes.code, repeatTeardownRes.stderr).toBe(0);
+    expect(JSON.parse(repeatTeardownRes.stdout)).toEqual({ tornDown: true });
 
     const dbProbeAfterTeardown = await execJson(
       ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
