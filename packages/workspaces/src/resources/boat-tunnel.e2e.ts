@@ -1,7 +1,8 @@
 import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, randomUUID } from "node:crypto";
 import dgram from "node:dgram";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -789,5 +790,530 @@ it("publishes WireGuard on the relay host only, where the worker relays the carr
   } finally {
     await Effect.runPromise(runtime.remove(target));
     expect(held.size).toBe(0);
+  }
+});
+
+const execJson = async (args: readonly string[], input?: unknown) => {
+  const child = spawn("docker", [...args], { stdio: ["pipe", "pipe", "pipe"] });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString();
+  });
+  child.stderr.on("data", (chunk: Buffer) => {
+    stderr += chunk.toString();
+  });
+  const exited = new Promise<number | null>((resolve, reject) => {
+    child.once("exit", resolve);
+    child.once("error", reject);
+  });
+  if (input !== undefined) child.stdin.end(JSON.stringify(input));
+  else child.stdin.end();
+  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  try {
+    const code = await exited;
+    return { code, stdout: stdout.trim(), stderr: stderr.trim() };
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+const clientStatusSchema = Schema.Struct({
+  format: Schema.Literal("sealant-resource-client-status-v1"),
+  config: Schema.Struct({
+    format: Schema.Literal("sealant-node-resource-tunnel-client-v1"),
+    binding: Schema.String,
+    keyGeneration: Schema.Finite,
+    publicKey: Schema.String,
+    peerKey: Schema.String,
+    subnet: Schema.String,
+    endpoint: Schema.String,
+    resolvedEndpoint: Schema.String,
+    keepaliveSeconds: Schema.Finite,
+    aliases: Schema.Array(Schema.String),
+  }),
+  gateway: Schema.Literal("100.127.255.253"),
+  client: Schema.Literal("100.127.255.254"),
+  localIp: Schema.String,
+  dns: Schema.Literal("udp-and-tcp"),
+  peerHandshake: Schema.Literals(["verified", "unverified"]),
+  latestHandshakeEpoch: Schema.Finite,
+});
+type ClientStatus = typeof clientStatusSchema.Type;
+
+it("paired-node client peer routes linked /27 resources and split DNS over relayed WireGuard, survives key rotation and alias reload, and tears down cleanly", async () => {
+  if (imagePath === undefined) throw new Error("SEALANT_BOAT_TUNNEL_TEST_IMAGE_FILE required");
+  const image = (await readFile(imagePath, "utf8")).trim();
+  const networks = new Map<string, string>();
+  const containers = new Set<string>();
+  const extraNetworks = new Set<string>();
+  const subnetByte = Math.floor(Math.random() * 180) + 20;
+  let index = 0;
+  const subnets: ResourceSubnets = {
+    allocate: async ({ name, kind }) => {
+      let held = networks.get(name);
+      if (held === undefined) {
+        held = `10.${subnetByte}.${index++}.${kind === "reach" ? "32/27" : "16/28"}`;
+        networks.set(name, held);
+      }
+      return held;
+    },
+    release: async (name) => {
+      networks.delete(name);
+    },
+  };
+  const resources = new DockerResourceRuntime({ subnets });
+  const runtime = new DockerBoatTunnel({
+    gatewayImage: image,
+    resources,
+    subnets,
+    publishHost: "127.0.0.1",
+  });
+  const target = executionTarget(randomUUID());
+  const db = instanceRecord({
+    uuid: randomUUID(),
+    spec: postgresSpec({
+      alias: "db",
+      volumes: [],
+      env: {},
+      image: CALLER_GUARD_IMAGE,
+      command: [
+        "python3",
+        "-c",
+        "import signal,socket,sys; signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); s=socket.socket(); s.bind(('0.0.0.0',31000)); s.listen();\nwhile True:\n c,_=s.accept(); c.sendall(b'db-ok\\n'); c.close()",
+      ],
+      ready: { kind: "exec", argv: ["true"], user: null },
+      limits: { cpuMillicores: 500, memoryBytes: 134217728 },
+    }),
+  });
+  const cache = instanceRecord({
+    uuid: randomUUID(),
+    spec: postgresSpec({
+      alias: "cache",
+      volumes: [],
+      env: {},
+      image: CALLER_GUARD_IMAGE,
+      command: [
+        "python3",
+        "-c",
+        "import signal,socket,sys; signal.signal(signal.SIGTERM,lambda *_:sys.exit(0)); s=socket.socket(); s.bind(('0.0.0.0',31001)); s.listen();\nwhile True:\n c,_=s.accept(); c.sendall(b'cache-ok\\n'); c.close()",
+      ],
+      ready: { kind: "exec", argv: ["true"], user: null },
+      limits: { cpuMillicores: 500, memoryBytes: 134217728 },
+    }),
+  });
+  const other = instanceRecord({
+    uuid: randomUUID(),
+    resourceDomainId: "rdm:33333333-3333-4333-8444-555555555555",
+    spec: db.spec,
+  });
+  const linkDbOnly = {
+    ...linkedExecutor("fixture", "tree", undefined, { db: "project" }),
+    workspaceId: target.workspaceId,
+  };
+  const linkDbAndCache = {
+    ...linkedExecutor("fixture", "tree", undefined, { db: "project", cache: "project" }),
+    workspaceId: target.workspaceId,
+  };
+
+  const wsNet = `mend-client-proof-${randomUUID().slice(0, 12)}`;
+  const clientGw = `mend-client-rtgw-${randomUUID().slice(0, 12)}`;
+  const wsContainer = `mend-client-ws-${randomUUID().slice(0, 12)}`;
+  const relayDir = await mkdtemp(join(tmpdir(), "sealant-client-relay-"));
+  await chmod(relayDir, 0o711);
+  const relaySockPath = join(relayDir, "carrier.sock");
+  let relayServer: net.Server | undefined;
+  let activeRelayConn: net.Socket | undefined;
+  let serverBridge: dgram.Socket | undefined;
+  try {
+    for (const instance of [db, cache, other]) {
+      containers.add(instanceContainerName(instance.id));
+      expect((await resources.up(instance, [])).state.kind).toBe("running");
+    }
+
+    const own1 = keys();
+    const client1 = keys();
+    const listenPort = await freePort();
+    const endpoint = await Effect.runPromise(
+      runtime.ensure({
+        target,
+        privateKey: Redacted.make(own1.private),
+        peerKey: client1.public,
+        listenPort,
+        link: linkDbOnly,
+        instances: [db, cache, other],
+      }),
+    );
+
+    // Local Unix-socket carrier relay mimicking mend node <-> NodeWssHub <-> ResourceTunnelCarrier.
+    serverBridge = dgram.createSocket("udp4");
+    await new Promise<void>((resolve) => serverBridge!.bind(0, "127.0.0.1", resolve));
+    relayServer = net.createServer((conn) => {
+      activeRelayConn?.destroy();
+      activeRelayConn = conn;
+      let buf = Buffer.alloc(0);
+      conn.on("data", (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length >= 2) {
+          const len = buf.readUInt16BE(0);
+          if (len === 0) {
+            conn.destroy();
+            return;
+          }
+          if (buf.length < 2 + len) break;
+          const payload = buf.subarray(2, 2 + len);
+          buf = buf.subarray(2 + len);
+          serverBridge!.send(payload, listenPort, "127.0.0.1");
+        }
+      });
+      conn.on("close", () => {
+        if (activeRelayConn === conn) activeRelayConn = undefined;
+      });
+    });
+    await new Promise<void>((resolve) => relayServer!.listen(relaySockPath, resolve));
+    await chmod(relaySockPath, 0o666);
+    serverBridge.on("message", (msg) => {
+      if (activeRelayConn === undefined || activeRelayConn.destroyed || msg.length > 65_535) return;
+      const header = Buffer.allocUnsafe(2);
+      header.writeUInt16BE(msg.length, 0);
+      activeRelayConn.write(Buffer.concat([header, msg]));
+    });
+
+    const wsSubnet = `10.${subnetByte}.240.0/24`;
+    const wsGateway = `10.${subnetByte}.240.1`;
+    extraNetworks.add(wsNet);
+    await docker(
+      "network",
+      "create",
+      "--driver",
+      "bridge",
+      "--subnet",
+      wsSubnet,
+      "--gateway",
+      wsGateway,
+      wsNet,
+    );
+
+    // Boot hardened PC-side client WireGuard gateway sidecar (zero --publish flags).
+    containers.add(clientGw);
+    await docker(
+      "run",
+      "-d",
+      "--name",
+      clientGw,
+      "--network",
+      wsNet,
+      "--read-only",
+      "--cap-drop",
+      "ALL",
+      "--cap-add",
+      "NET_ADMIN",
+      "--security-opt",
+      "no-new-privileges:true",
+      "--memory",
+      "134217728",
+      "--cpus",
+      "0.5",
+      "--pids-limit",
+      "64",
+      "--sysctl",
+      "net.ipv4.ip_forward=1",
+      "--sysctl",
+      "net.ipv6.conf.all.disable_ipv6=1",
+      "--tmpfs",
+      "/run/sealant-tunnel:rw,nosuid,nodev,noexec,size=1m,mode=0700",
+      "-v",
+      `${relayDir}:/run/sealant-relay`,
+      image,
+    );
+    const clientGwIp = await docker(
+      "inspect",
+      "--format",
+      `{{(index .NetworkSettings.Networks "${wsNet}").IPAddress}}`,
+      clientGw,
+    );
+
+    const clientBinding = "c".repeat(64);
+    const configureClient = async (payload: unknown) =>
+      execJson(
+        [
+          "exec",
+          "-i",
+          clientGw,
+          "python3",
+          "-I",
+          "-B",
+          "/usr/local/lib/sealant/gateway.py",
+          "configure",
+        ],
+        payload,
+      );
+    const pollClientStatus = async (predicate: (parsed: ClientStatus) => boolean) => {
+      const deadline = Date.now() + 10_000;
+      let last = "";
+      while (Date.now() < deadline) {
+        const res = await execJson([
+          "exec",
+          clientGw,
+          "python3",
+          "-I",
+          "-B",
+          "/usr/local/lib/sealant/gateway.py",
+          "status",
+        ]);
+        last = res.stdout;
+        if (res.code === 0) {
+          const parsed = Schema.decodeUnknownSync(clientStatusSchema)(JSON.parse(res.stdout));
+          if (predicate(parsed)) return parsed;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      throw new Error(`Timed out waiting for client gateway status (last=${last})`);
+    };
+
+    const config1 = {
+      format: "sealant-node-resource-tunnel-client-v1",
+      binding: clientBinding,
+      keyGeneration: 1,
+      privateKey: client1.private,
+      publicKey: client1.public,
+      peerKey: own1.public,
+      subnet: endpoint.reachSubnet,
+      endpoint: "unix:/run/sealant-relay/carrier.sock",
+      keepaliveSeconds: 1,
+      aliases: ["db"],
+    };
+    const cfg1Res = await configureClient(config1);
+    expect(cfg1Res.code, cfg1Res.stderr).toBe(0);
+    expect(JSON.parse(cfg1Res.stdout)).toEqual({ configured: true });
+
+    const status1 = await pollClientStatus(
+      (parsed) => parsed.format === "sealant-resource-client-status-v1",
+    );
+    expect(status1).toMatchObject({
+      format: "sealant-resource-client-status-v1",
+      gateway: "100.127.255.253",
+      client: "100.127.255.254",
+      localIp: clientGwIp,
+      dns: "udp-and-tcp",
+    });
+    expect(JSON.stringify(status1)).not.toContain(client1.private);
+
+    // Boot unprivileged workspace container (ZERO CAP_NET_ADMIN) on wsNet using clientGw as DNS.
+    containers.add(wsContainer);
+    await docker(
+      "run",
+      "-d",
+      "--name",
+      wsContainer,
+      "--network",
+      wsNet,
+      "--dns",
+      clientGwIp,
+      "--cap-drop",
+      "ALL",
+      CALLER_GUARD_IMAGE,
+      "sleep",
+      "300",
+    );
+
+    // Install ONLY the two narrow routes (/27 + 100.127.255.253/32) via the short-lived route helper.
+    const routeRes = await execJson(
+      [
+        "run",
+        "--rm",
+        "-i",
+        "--network",
+        `container:${wsContainer}`,
+        "--cap-drop",
+        "ALL",
+        "--cap-add",
+        "NET_ADMIN",
+        "--read-only",
+        "--security-opt",
+        "no-new-privileges:true",
+        image,
+        "route",
+      ],
+      {
+        format: "sealant-node-workspace-route-v1",
+        gateway: clientGwIp,
+        subnet: endpoint.reachSubnet,
+      },
+    );
+    expect(routeRes.code, routeRes.stderr).toBe(0);
+    expect(JSON.parse(routeRes.stdout)).toEqual({
+      routed: true,
+      gateway: clientGwIp,
+      subnet: endpoint.reachSubnet,
+      dns: "100.127.255.253/32",
+    });
+
+    // Probe from inside the unprivileged workspace container: DNS + TCP over WireGuard!
+    const resolveAndConnect = `
+import json,socket,sys
+c=json.load(sys.stdin)
+out={}
+try:
+  ip=socket.gethostbyname(c['host'])
+  out['ip']=ip
+  with socket.create_connection((ip,c['port']),timeout=3) as s:
+    out['data']=s.recv(128).decode().strip()
+except OSError as e:
+  out['error']=type(e).__name__
+print(json.dumps(out))
+`;
+    const dbProbe1 = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "db", port: 31000 },
+    );
+    expect(dbProbe1.code).toBe(0);
+    expect(JSON.parse(dbProbe1.stdout)).toMatchObject({ data: "db-ok" });
+
+    // Confirm WireGuard handshake is observed on the client peer.
+    const verifiedStatus = await pollClientStatus((parsed) => parsed.peerHandshake === "verified");
+    expect(verifiedStatus.latestHandshakeEpoch).toBeGreaterThan(0);
+
+    // Isolation checks: unlinked alias 'cache' does not resolve yet, unlinked resource IP and
+    // server reach bridge IP are denied, default route is untouched, and workspace lacks NET_ADMIN.
+    const cacheProbeBefore = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "cache", port: 31001 },
+    );
+    expect(JSON.parse(cacheProbeBefore.stdout)).toHaveProperty("error");
+
+    const otherIp = await docker(
+      "inspect",
+      "--format",
+      "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+      instanceContainerName(other.id),
+    );
+    const otherFirstIp = otherIp.trim().split(/\s+/)[0];
+    expect(otherFirstIp).toBeTruthy();
+    const otherProbe = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: otherFirstIp, port: 31000 },
+    );
+    expect(JSON.parse(otherProbe.stdout)).toHaveProperty("error");
+
+    const reachOctets = endpoint.reachSubnet.split("/")[0]!.split(".").map(Number);
+    const reachBridgeIp = `${reachOctets[0]}.${reachOctets[1]}.${reachOctets[2]}.${reachOctets[3]! + 1}`;
+    const bridgeProbe = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: reachBridgeIp, port: 80 },
+    );
+    expect(JSON.parse(bridgeProbe.stdout)).toHaveProperty("error");
+
+    const gatewayNonDnsProbe = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "100.127.255.253", port: 80 },
+    );
+    expect(JSON.parse(gatewayNonDnsProbe.stdout)).toHaveProperty("error");
+
+    const wsRoutes = await docker("exec", wsContainer, "ip", "-4", "route", "show");
+    expect(wsRoutes).toContain(`default via ${wsGateway}`);
+    expect(wsRoutes).toContain(`${endpoint.reachSubnet} via ${clientGwIp}`);
+    expect(wsRoutes).toContain(`100.127.255.253 via ${clientGwIp}`);
+
+    const netAdminAttempt = await execJson([
+      "exec",
+      wsContainer,
+      "ip",
+      "route",
+      "add",
+      "10.250.250.0/27",
+      "via",
+      clientGwIp,
+    ]);
+    expect(netAdminAttempt.code).not.toBe(0);
+
+    // Changing keys without incrementing keyGeneration must be refused.
+    const own2 = keys();
+    const client2 = keys();
+    const sameGenKeyChangeRes = await configureClient({
+      ...config1,
+      keyGeneration: 1,
+      privateKey: client2.private,
+      publicKey: client2.public,
+      peerKey: own2.public,
+    });
+    expect(sameGenKeyChangeRes.code).not.toBe(0);
+    expect(sameGenKeyChangeRes.stdout).toBe('{"error":"resource-gateway-unavailable"}');
+
+    // Live key rotation (generation 1 -> 2) + live alias reload (adding 'cache') without restarting workspace.
+    const endpoint2 = await Effect.runPromise(
+      runtime.ensure({
+        target,
+        privateKey: Redacted.make(own2.private),
+        peerKey: client2.public,
+        listenPort,
+        link: linkDbAndCache,
+        instances: [db, cache, other],
+        replaceOnRekey: true,
+      }),
+    );
+    expect(endpoint2.reachSubnet).toBe(endpoint.reachSubnet);
+
+    const cfg2Res = await configureClient({
+      ...config1,
+      keyGeneration: 2,
+      privateKey: client2.private,
+      publicKey: client2.public,
+      peerKey: own2.public,
+      aliases: ["db", "cache"],
+    });
+    expect(cfg2Res.code, cfg2Res.stderr).toBe(0);
+
+    await pollClientStatus(
+      (parsed) =>
+        parsed.config.keyGeneration === 2 &&
+        JSON.stringify(parsed.config.aliases) === '["cache","db"]',
+    );
+
+    // Replaying older keyGeneration 1 must be refused (monotonic anti-downgrade).
+    const downgradeRes = await configureClient(config1);
+    expect(downgradeRes.code).not.toBe(0);
+    expect(downgradeRes.stdout).toBe('{"error":"resource-gateway-unavailable"}');
+
+    // Both 'db' and newly added 'cache' work from the SAME running workspace container!
+    const dbProbe2 = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "db", port: 31000 },
+    );
+    expect(JSON.parse(dbProbe2.stdout)).toMatchObject({ data: "db-ok" });
+
+    const cacheProbeAfter = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "cache", port: 31001 },
+    );
+    expect(JSON.parse(cacheProbeAfter.stdout)).toMatchObject({ data: "cache-ok" });
+
+    // Teardown cuts off tunnel connectivity immediately.
+    const teardownRes = await execJson([
+      "exec",
+      clientGw,
+      "python3",
+      "-I",
+      "-B",
+      "/usr/local/lib/sealant/gateway.py",
+      "teardown",
+    ]);
+    expect(teardownRes.code, teardownRes.stderr).toBe(0);
+    expect(JSON.parse(teardownRes.stdout)).toEqual({ tornDown: true });
+
+    const dbProbeAfterTeardown = await execJson(
+      ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
+      { host: "db", port: 31000 },
+    );
+    expect(JSON.parse(dbProbeAfterTeardown.stdout)).toHaveProperty("error");
+  } finally {
+    activeRelayConn?.destroy();
+    relayServer?.close();
+    serverBridge?.close();
+    await Effect.runPromise(runtime.remove(target)).catch(() => undefined);
+    for (const name of containers) await docker("rm", "-f", name).catch(() => undefined);
+    for (const name of [...networks.keys(), ...extraNetworks])
+      await docker("network", "rm", name).catch(() => undefined);
+    await rm(relayDir, { recursive: true, force: true });
   }
 });
