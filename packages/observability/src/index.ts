@@ -2,6 +2,7 @@ export * from "./captured-services.js";
 export * from "./config.js";
 export * from "./forked.js";
 export * from "./observed.js";
+export * from "./quiet-passes.js";
 export * from "./redaction.js";
 export * from "./request-span.js";
 export {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
-import { Effect, Fiber, Ref } from "effect";
+import { quietIdlePasses } from "@sealant/observability";
+import { Effect, Fiber, Ref, Tracer } from "effect";
 import { TestClock } from "effect/testing";
 
 import { sweep } from "./sweep.js";
@@ -59,6 +60,51 @@ describe("sweep", () => {
       expect(yield* Ref.get(started)).toBe(0);
       yield* TestClock.adjust("1 second");
       expect(yield* Ref.get(started)).toBe(1);
+      yield* Fiber.interrupt(fiber);
+    }),
+  );
+
+  it.effect("drops idle passes and keeps busy or failed passes under quietIdlePasses", () =>
+    Effect.gen(function* () {
+      const sent: Array<string> = [];
+      const recording = Tracer.make({
+        span: (options) => {
+          const span = Tracer.nativeTracer.span(options);
+          const end = span.end.bind(span);
+          span.end = (endTime, exit) => {
+            sent.push(options.name);
+            end(endTime, exit);
+          };
+          return span;
+        },
+      });
+      const runs = yield* Ref.make(0);
+      const pass = Effect.gen(function* () {
+        const n = yield* Ref.updateAndGet(runs, (count) => count + 1);
+        if (n === 1) {
+          yield* Effect.annotateCurrentSpan("db.query.text", "select 1").pipe(
+            Effect.withSpan("postgres", { kind: "client" }),
+          );
+        } else if (n === 2) {
+          yield* Effect.annotateCurrentSpan("db.query.text", "update runs set status = $1").pipe(
+            Effect.withSpan("postgres", { kind: "client" }),
+          );
+        } else {
+          return yield* Effect.fail("sweep failed");
+        }
+      }).pipe(Effect.withSpan("sealant.run.reap_stranded"));
+
+      const fiber = yield* Effect.forkChild(
+        Effect.scoped(
+          Effect.andThen(sweep("test", { every: "10 seconds" }, pass), Effect.never),
+        ).pipe(Effect.withTracer(quietIdlePasses(recording))),
+      );
+      yield* TestClock.adjust("0 millis");
+      expect(sent).toEqual([]);
+      yield* TestClock.adjust("10 seconds");
+      expect(sent).toEqual(["postgres", "sealant.run.reap_stranded"]);
+      yield* TestClock.adjust("10 seconds");
+      expect(sent).toEqual(["postgres", "sealant.run.reap_stranded", "sealant.run.reap_stranded"]);
       yield* Fiber.interrupt(fiber);
     }),
   );
