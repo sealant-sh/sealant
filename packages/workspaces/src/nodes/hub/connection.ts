@@ -27,6 +27,7 @@ import {
   NodeStreamClosedError,
   type NodeHubIngressSettings,
   type NodeHubLivenessSettings,
+  type NodeResourceTunnelCloseReason,
   type NodeSocket,
 } from "./service.js";
 
@@ -50,6 +51,13 @@ export interface LiveStreamEntry {
   inSlotBytes: number;
   peerClosed: boolean;
   closed: boolean;
+}
+
+export interface LiveResourceTunnelEntry {
+  readonly streamId: number;
+  readonly incoming: Queue.Queue<Uint8Array, Cause.Done>;
+  readonly closed: Deferred.Deferred<NodeResourceTunnelCloseReason>;
+  closedFlag: boolean;
 }
 
 export interface BoundedFrameQueue {
@@ -78,6 +86,7 @@ export interface ActiveNodeConnection {
   pendingIngressBytes: number;
   readonly pendingRpcs: Map<number, Deferred.Deferred<unknown, NodeOfflineError | Error>>;
   readonly streams: Map<number, LiveStreamEntry>;
+  readonly resourceTunnels: Map<number, LiveResourceTunnelEntry>;
   admitted: boolean;
   closed: boolean;
   replaced: boolean;

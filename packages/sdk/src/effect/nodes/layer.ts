@@ -56,7 +56,53 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
         );
     });
 
-    return Nodes.of({ pair, list, get, revoke });
+    const listTunnels = Effect.fnUntraced(function* (nodeId: string) {
+      const ownerUserId = yield* owner;
+      const response = yield* client.nodes
+        .listNodeTunnels({ params: { nodeId }, query: { ownerUserId } })
+        .pipe(transported("Nodes.listTunnels"));
+      return response.tunnels;
+    });
+
+    const getTunnel = Effect.fnUntraced(function* (nodeId: string, runId: string) {
+      const ownerUserId = yield* owner;
+      const response = yield* client.nodes
+        .getNodeTunnel({ params: { nodeId, runId }, query: { ownerUserId } })
+        .pipe(transported("Nodes.getTunnel"));
+      return response.tunnel;
+    });
+
+    const rotateTunnelKeys = Effect.fnUntraced(function* (nodeId: string, runId: string) {
+      const ownerUserId = yield* owner;
+      const response = yield* client.nodes
+        .rotateNodeTunnelKeys({ params: { nodeId, runId }, query: { ownerUserId } })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.rotateTunnelKeys"),
+        );
+      return response.tunnel;
+    });
+
+    const closeTunnel = Effect.fnUntraced(function* (nodeId: string, runId: string) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .closeNodeTunnel({ params: { nodeId, runId }, query: { ownerUserId } })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.closeTunnel"),
+        );
+    });
+
+    return Nodes.of({
+      pair,
+      list,
+      get,
+      revoke,
+      listTunnels,
+      getTunnel,
+      rotateTunnelKeys,
+      closeTunnel,
+    });
   });
 
 export const layerNoDeps: Layer.Layer<Nodes, never, SealantApiClient | SealantConfig> =

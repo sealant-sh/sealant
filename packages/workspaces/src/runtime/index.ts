@@ -490,6 +490,8 @@ export * as PairedNodeRuntimeAdapterLayer from "./paired-node/layer.js";
 export * as PairedNodeRuntimeAdapterMemory from "./paired-node/memory.js";
 export { nodeStreamToDuplex } from "./paired-node/duplex.js";
 
+export * from "./resource-tunnel/index.js";
+
 export {
   DAEMON_TELEMETRY_ENV_NAMES,
   daemonSentryConfigFromEnv,

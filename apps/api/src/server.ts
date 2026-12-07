@@ -52,8 +52,12 @@ import {
   NodePairingServiceLayer,
   type NodeWssHub,
   NodeWssHubLayer,
+  type PairedNodeResourceTunnelManager,
+  PairedNodeResourceTunnelManagerLayer,
   type PairedNodeRuntimeAdapter,
   PairedNodeRuntimeAdapterLayer,
+  type ResourceTunnelCarrier,
+  ResourceTunnelCarrierLayer,
   type SealantRuntime,
   SealantRuntimeLayer,
   type BoatConfigError,
@@ -310,6 +314,20 @@ const pairedNodeRuntimeAdapterLayer = PairedNodeRuntimeAdapterLayer.layer.pipe(
   Layer.provide(Layer.merge(nodeWssClientLayer, nodePairingServiceLayer)),
 );
 
+/** Shared WireGuard-over-WSS resource tunnel carrier and paired-node tunnel manager. */
+const resourceTunnelCarrierLayer = ResourceTunnelCarrierLayer.layer;
+const pairedNodeResourceTunnelManagerLayer = PairedNodeResourceTunnelManagerLayer.layerNoDeps.pipe(
+  Layer.provide(
+    Layer.mergeAll(
+      nodePairingServiceLayer,
+      nodeWssClientLayer,
+      resourceTunnelCarrierLayer,
+      credentialCipher,
+      controlPlaneEventBusLayer,
+    ),
+  ),
+);
+
 /**
  * OCI image source for `/v1/nodes/images/:digest/*`: streams from the worker's internal image
  * server when `SEALANT_WORKER_IMAGE_SOURCE_URL` + `SEALANT_INTERNAL_NODE_BRIDGE_TOKEN` are set
@@ -358,7 +376,9 @@ export type RequestServices =
   | NodePairingService
   | NodeWssHub
   | NodeImageSource
-  | PairedNodeRuntimeAdapter;
+  | PairedNodeRuntimeAdapter
+  | ResourceTunnelCarrier
+  | PairedNodeResourceTunnelManager;
 
 /** What building the request services can fail with: a setting refused, or the database. */
 export type RequestServicesError =
@@ -406,6 +426,8 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     nodeWssHubLayer,
     nodeImageSourceLayer,
     pairedNodeRuntimeAdapterLayer,
+    resourceTunnelCarrierLayer,
+    pairedNodeResourceTunnelManagerLayer,
     ServiceAuthLayer.layer,
     // Said once per build of these services: once per process.
     Layer.effectDiscard(Effect.logInfo(REQUEST_SERVICES_READY)),

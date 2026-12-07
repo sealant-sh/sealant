@@ -36,6 +36,7 @@ import {
   handleInboundEventFrame,
   makeKeyedLock,
   openMultiplexedStream,
+  openResourceTunnelChannel,
 } from "./dispatch.js";
 import {
   DEFAULT_NODE_HUB_INGRESS,
@@ -118,6 +119,17 @@ export const make: Effect.Effect<
         yield* Queue.shutdown(entry.wakeup).pipe(Effect.ignore);
       }
       conn.streams.clear();
+      const tunnelCloseReason = conn.revoked
+        ? ("revoked" as const)
+        : conn.replaced
+          ? ("replaced" as const)
+          : ("disconnected" as const);
+      for (const [, tunnel] of conn.resourceTunnels) {
+        tunnel.closedFlag = true;
+        Deferred.doneUnsafe(tunnel.closed, Exit.succeed(tunnelCloseReason));
+        Queue.endUnsafe(tunnel.incoming);
+      }
+      conn.resourceTunnels.clear();
 
       // Only remove from active map and mark DB offline if no newer connection replaced us.
       if (conn.admitted && active.get(conn.nodeId)?.generation === conn.generation) {
@@ -276,6 +288,7 @@ export const make: Effect.Effect<
             pendingIngressBytes: 0,
             pendingRpcs: new Map(),
             streams: new Map(),
+            resourceTunnels: new Map(),
             admitted: false,
             closed: false,
             replaced: false,
@@ -451,6 +464,11 @@ export const make: Effect.Effect<
     openStream: Effect.fn("sealant.node.open_stream")(function* (input) {
       const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
       return yield* openMultiplexedStream(conn, input);
+    }),
+
+    openResourceTunnel: Effect.fn("sealant.node.open_resource_tunnel")(function* (input) {
+      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      return yield* openResourceTunnelChannel(conn, input);
     }),
 
     sendResourceDatagram: Effect.fn("sealant.node.send_resource_datagram")(function* (input) {

@@ -4,6 +4,7 @@ import {
   type Cause,
   Deferred,
   Effect,
+  Exit,
   FiberSet,
   Option,
   Queue,
@@ -13,6 +14,7 @@ import {
 } from "effect";
 import type { Duration } from "effect";
 
+import { RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES } from "../../runtime/resource-tunnel/network-policy.js";
 import {
   decodeJsonPayload,
   decodeNodeFrame,
@@ -36,6 +38,7 @@ import {
 } from "./connection.js";
 import {
   DEFAULT_NODE_RPC_TIMEOUT,
+  NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
   NODE_WS_CLOSE_PROTOCOL_ERROR,
   NodeOfflineError,
   NodeRpcError,
@@ -44,6 +47,9 @@ import {
   type NodeHubEventEnvelope,
   type NodeMultiplexedStream,
   type NodeResourceDatagramEnvelope,
+  type NodeResourceTunnelChannel,
+  type NodeResourceTunnelCloseReason,
+  type OpenNodeResourceTunnelInput,
   type OpenNodeStreamInput,
 } from "./service.js";
 
@@ -145,6 +151,18 @@ export const createInboundMessageListener = (input: {
       return;
     }
     if (frame.kind === "resource-datagram") {
+      if (
+        frame.payload.byteLength === 0 ||
+        frame.payload.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES
+      ) {
+        return;
+      }
+      // Strictly route to the matching `(conn, streamId)` tunnel entry; sibling nodes and unknown
+      // streamIds are dropped silently and never leak across runs.
+      const tunnel = conn.resourceTunnels.get(frame.streamId);
+      if (tunnel !== undefined && !tunnel.closedFlag) {
+        Queue.offerUnsafe(tunnel.incoming, new Uint8Array(frame.payload));
+      }
       enqueueBoundedFrame(conn, datagramQueue, frame);
     }
   };
@@ -373,4 +391,115 @@ export const openMultiplexedStream = (
         }),
       close: () => closeStream,
     } satisfies NodeMultiplexedStream;
+  });
+
+/**
+ * Opens one scoped bidirectional WireGuard datagram channel on `conn` bound strictly to
+ * `(conn.nodeId, conn.ownerUserId, streamId)`. Drops excess outbound datagrams if the shared WSS
+ * send buffer exceeds `highWaterBytes` so UDP resource traffic can never stall control/RPC frames.
+ */
+export const openResourceTunnelChannel = (
+  conn: ActiveNodeConnection,
+  input: OpenNodeResourceTunnelInput,
+): Effect.Effect<NodeResourceTunnelChannel, NodeStreamClosedError, Scope.Scope> =>
+  Effect.gen(function* () {
+    const streamId = input.streamId ?? allocateStreamId(conn);
+    if (!Number.isInteger(streamId) || streamId < 1 || streamId > 0x7fff_ffff) {
+      return yield* new NodeStreamClosedError({
+        nodeId: input.nodeId,
+        streamId: 0,
+        reason: `Invalid resource tunnel streamId '${String(streamId)}'.`,
+      });
+    }
+    if (conn.resourceTunnels.has(streamId)) {
+      return yield* new NodeStreamClosedError({
+        nodeId: input.nodeId,
+        streamId,
+        reason: `Resource tunnel streamId ${String(streamId)} is already active on node '${input.nodeId}'.`,
+      });
+    }
+
+    const incoming = yield* Queue.dropping<Uint8Array, Cause.Done>(
+      NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
+    );
+    const closed = yield* Deferred.make<NodeResourceTunnelCloseReason>();
+    const entry = {
+      streamId,
+      incoming,
+      closed,
+      closedFlag: false,
+    };
+
+    const closeChannel = Effect.sync(() => {
+      if (entry.closedFlag) return;
+      entry.closedFlag = true;
+      if (conn.resourceTunnels.get(streamId) === entry) {
+        conn.resourceTunnels.delete(streamId);
+      }
+      Deferred.doneUnsafe(closed, Exit.succeed("released" as const));
+      Queue.endUnsafe(incoming);
+    });
+
+    yield* Effect.acquireRelease(
+      Effect.suspend(() => {
+        if (conn.closed || conn.socket.readyState !== WS_READY_STATE_OPEN) {
+          return Effect.fail(
+            new NodeStreamClosedError({
+              nodeId: input.nodeId,
+              streamId,
+              reason: "node connection closed while opening resource tunnel",
+            }),
+          );
+        }
+        conn.resourceTunnels.set(streamId, entry);
+        return Effect.void;
+      }),
+      () => closeChannel,
+    );
+
+    return {
+      nodeId: input.nodeId,
+      ownerUserId: input.ownerUserId,
+      streamId,
+      incoming,
+      closed,
+      close: () => closeChannel,
+      send: (datagram) =>
+        Effect.suspend(() => {
+          if (
+            conn.closed ||
+            entry.closedFlag ||
+            conn.socket.readyState !== WS_READY_STATE_OPEN ||
+            conn.resourceTunnels.get(streamId) !== entry
+          ) {
+            return Effect.fail(
+              new NodeStreamClosedError({
+                nodeId: input.nodeId,
+                streamId,
+                reason: "node resource tunnel channel is closed",
+              }),
+            );
+          }
+          if (datagram.byteLength === 0) return Effect.void;
+          if (datagram.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES) {
+            return Effect.fail(
+              new NodeStreamClosedError({
+                nodeId: input.nodeId,
+                streamId,
+                reason: `Resource tunnel datagram (${String(datagram.byteLength)} bytes) exceeds ${String(RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES)} bytes.`,
+              }),
+            );
+          }
+          // Non-blocking UDP drop semantics when the shared WSS send buffer is already congested:
+          // WireGuard handles datagram drops natively without starving RPC or control frames.
+          if (conn.socket.bufferedAmount >= conn.liveness.highWaterBytes) {
+            return Effect.void;
+          }
+          return sendBoundedFrame(conn, {
+            kind: "resource-datagram",
+            streamId,
+            payload: datagram,
+          });
+        }),
+    } satisfies NodeResourceTunnelChannel;
   });

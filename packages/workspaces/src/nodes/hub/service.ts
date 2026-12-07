@@ -1,4 +1,13 @@
-import { type Cause, Context, Duration, Effect, Queue, Schema, type Scope } from "effect";
+import {
+  type Cause,
+  Context,
+  type Deferred,
+  Duration,
+  Effect,
+  Queue,
+  Schema,
+  type Scope,
+} from "effect";
 
 import type {
   NodeCapabilities,
@@ -68,6 +77,9 @@ export const NODE_STREAM_MAX_PENDING_BYTES = 4 * 1024 * 1024;
 
 /** Bounded per-connection total inbound pending byte cap across all streams (8 MiB). */
 export const NODE_CONNECTION_MAX_INGRESS_BYTES = 8 * 1024 * 1024;
+
+/** Bounded dropping inbound datagram queue capacity per paired-node resource tunnel channel. */
+export const NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY = 256;
 
 export const DEFAULT_NODE_HUB_INGRESS: NodeHubIngressSettings = {
   maxStreamPendingBytes: NODE_STREAM_MAX_PENDING_BYTES,
@@ -173,6 +185,33 @@ export interface NodeResourceDatagramEnvelope {
   readonly datagram: Uint8Array;
 }
 
+export type NodeResourceTunnelCloseReason = "revoked" | "replaced" | "disconnected" | "released";
+
+export interface OpenNodeResourceTunnelInput {
+  readonly nodeId: string;
+  readonly ownerUserId: string;
+  /** Optional explicit streamId (1..0x7fffffff); allocated by the hub when omitted. */
+  readonly streamId?: number;
+}
+
+/**
+ * Scoped bidirectional WireGuard datagram channel multiplexed over a paired node's outbound WSS
+ * connection (`NodeFrameKindCode.ResourceDatagram`). Strictly scoped to one `(nodeId, ownerUserId,
+ * streamId)` tuple and torn down immediately on node revocation (`4001`), replacement (`1012`),
+ * disconnect, or scope exit.
+ */
+export interface NodeResourceTunnelChannel {
+  readonly nodeId: string;
+  readonly ownerUserId: string;
+  readonly streamId: number;
+  readonly incoming: Queue.Dequeue<Uint8Array, Cause.Done>;
+  readonly send: (
+    datagram: Uint8Array,
+  ) => Effect.Effect<void, NodeOfflineError | NodeOwnershipError | NodeStreamClosedError>;
+  readonly closed: Deferred.Deferred<NodeResourceTunnelCloseReason>;
+  readonly close: () => Effect.Effect<void>;
+}
+
 /**
  * Client-side control surface over live paired compute nodes: connection lookup, framed RPCs,
  * multiplexed bidirectional streams, and event subscriptions. Satisfied directly by {@link NodeWssHub}
@@ -199,6 +238,18 @@ export interface NodeWssClientService {
     input: OpenNodeStreamInput,
   ) => Effect.Effect<
     NodeMultiplexedStream,
+    NodeOfflineError | NodeOwnershipError | NodeStreamClosedError,
+    Scope.Scope
+  >;
+  /**
+   * Opens a scoped bidirectional WireGuard datagram channel (`ResourceDatagram` frames) to
+   * `nodeId`. Fails closed on offline or owner mismatch and completes `closed` immediately on
+   * revocation (`4001`), replacement (`1012`), disconnect, or scope release.
+   */
+  readonly openResourceTunnel: (
+    input: OpenNodeResourceTunnelInput,
+  ) => Effect.Effect<
+    NodeResourceTunnelChannel,
     NodeOfflineError | NodeOwnershipError | NodeStreamClosedError,
     Scope.Scope
   >;

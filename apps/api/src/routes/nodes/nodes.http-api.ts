@@ -9,7 +9,9 @@ import {
   NodeBadRequestError,
   NodeInternalServerError,
   NodeNotFoundError as ContractNodeNotFoundError,
+  NodeServiceUnavailableError,
   NodeUnauthorizedError,
+  type NodeResourceTunnelStatusWire,
   type RequestBudget,
   type RequestRefusal,
 } from "@sealant/api-contracts";
@@ -19,6 +21,9 @@ import {
   NodePairingInvalidError,
   NodePairingService,
   NodeWssHub,
+  PairedNodeResourceTunnelManager,
+  type PairedNodeResourceTunnelError,
+  type PairedNodeResourceTunnelStatus,
 } from "@sealant/workspaces";
 import { Effect, Layer, Redacted } from "effect";
 import type { HttpRouter } from "effect/http";
@@ -31,6 +36,45 @@ const requireServiceKey = requireServiceKeyOr(
   () => new NodeUnauthorizedError({ message: "This route requires a service key." }),
 );
 
+const formatTunnelWire = (
+  status: PairedNodeResourceTunnelStatus,
+): NodeResourceTunnelStatusWire => ({
+  runId: status.runId,
+  nodeId: status.nodeId,
+  ownerUserId: status.ownerUserId,
+  streamId: status.streamId,
+  keyGeneration: status.keyGeneration,
+  reachSubnet: status.reachSubnet,
+  aliases: [...status.aliases],
+  gatewayPublicKey: status.gatewayPublicKey,
+  clientPublicKey: status.clientPublicKey,
+  tunnelCidr: status.tunnelCidr,
+  gatewayIp: status.gatewayIp,
+  clientIp: status.clientIp,
+  dnsIp: status.dnsIp,
+  mtu: status.mtu,
+  attached: status.attached,
+  createdAt: status.createdAt.toISOString(),
+  rotatedAt: status.rotatedAt === null ? null : status.rotatedAt.toISOString(),
+});
+
+const mapTunnelReadError = (failure: PairedNodeResourceTunnelError) => {
+  if (failure.code === "not-found" || failure.code === "unauthorized") {
+    return new ContractNodeNotFoundError({ message: failure.message });
+  }
+  if (failure.code === "invalid-policy") {
+    return new NodeBadRequestError({ message: failure.message });
+  }
+  return new NodeInternalServerError({ message: failure.message });
+};
+
+const mapTunnelRotateError = (failure: PairedNodeResourceTunnelError) => {
+  if (failure.code === "offline") {
+    return new NodeServiceUnavailableError({ message: failure.message });
+  }
+  return mapTunnelReadError(failure);
+};
+
 export const NodesHandlers: Layer.Layer<
   HttpApiGroup.Service<"sealantControlPlaneApi", "nodes">,
   never,
@@ -38,6 +82,7 @@ export const NodesHandlers: Layer.Layer<
   | RequestRefusal
   | HttpRouter.Request<"Requires", NodePairingService>
   | HttpRouter.Request<"Requires", NodeWssHub>
+  | HttpRouter.Request<"Requires", PairedNodeResourceTunnelManager>
 > = HttpApiBuilder.group(ControlPlaneAPI, "nodes", (handlers) =>
   handlers
     .handle("createNodePairing", ({ payload }) =>
@@ -123,10 +168,64 @@ export const NodesHandlers: Layer.Layer<
           NODE_WS_CLOSE_REVOKED,
           "revoked",
         );
+        const manager = yield* PairedNodeResourceTunnelManager;
+        yield* manager.revokeNode(params.nodeId);
         return {
           node: formatComputeNodeWire(revoked, undefined),
           disconnected,
         };
+      }),
+    )
+    .handle("listNodeTunnels", ({ params, query }) =>
+      Effect.gen(function* () {
+        yield* requireServiceKey;
+        const manager = yield* PairedNodeResourceTunnelManager;
+        const list = yield* manager
+          .listForNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .pipe(Effect.mapError(mapTunnelReadError));
+        return { tunnels: list.map(formatTunnelWire) };
+      }),
+    )
+    .handle("getNodeTunnel", ({ params, query }) =>
+      Effect.gen(function* () {
+        yield* requireServiceKey;
+        const manager = yield* PairedNodeResourceTunnelManager;
+        const status = yield* manager
+          .get({
+            nodeId: params.nodeId,
+            runId: params.runId,
+            ownerUserId: query.ownerUserId,
+          })
+          .pipe(Effect.mapError(mapTunnelReadError));
+        return { tunnel: formatTunnelWire(status) };
+      }),
+    )
+    .handle("rotateNodeTunnelKeys", ({ params, query }) =>
+      Effect.gen(function* () {
+        yield* requireServiceKey;
+        const manager = yield* PairedNodeResourceTunnelManager;
+        const rotated = yield* manager
+          .rotateKeys({
+            nodeId: params.nodeId,
+            runId: params.runId,
+            ownerUserId: query.ownerUserId,
+          })
+          .pipe(Effect.mapError(mapTunnelRotateError));
+        return { tunnel: formatTunnelWire(rotated.status) };
+      }),
+    )
+    .handle("closeNodeTunnel", ({ params, query }) =>
+      Effect.gen(function* () {
+        yield* requireServiceKey;
+        const manager = yield* PairedNodeResourceTunnelManager;
+        const closed = yield* manager
+          .close({
+            nodeId: params.nodeId,
+            runId: params.runId,
+            ownerUserId: query.ownerUserId,
+          })
+          .pipe(Effect.mapError(mapTunnelReadError));
+        return { runId: params.runId, nodeId: params.nodeId, closed };
       }),
     ),
 ).pipe(

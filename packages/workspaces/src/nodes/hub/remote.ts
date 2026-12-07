@@ -21,6 +21,7 @@ import {
 } from "effect";
 import { WebSocket } from "ws";
 
+import { RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES } from "../../runtime/resource-tunnel/network-policy.js";
 import { INTERNAL_NODE_BRIDGE_HEADER } from "../images/remote.js";
 import {
   NODE_MAX_FRAME_PAYLOAD_BYTES,
@@ -30,8 +31,11 @@ import {
 import {
   DEFAULT_NODE_HUB_LIVENESS,
   DEFAULT_NODE_RPC_TIMEOUT,
+  NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
   NODE_STREAM_MAX_PENDING_BYTES,
   NODE_STREAM_QUEUE_CAPACITY,
+  NODE_WS_CLOSE_REPLACED,
+  NODE_WS_CLOSE_REVOKED,
   NodeOfflineError,
   NodeOwnershipError,
   NodeRpcError,
@@ -41,6 +45,8 @@ import {
   type NodeConnectionSnapshot,
   type NodeHubEventEnvelope,
   type NodeMultiplexedStream,
+  type NodeResourceTunnelChannel,
+  type NodeResourceTunnelCloseReason,
   type NodeWssClientService,
 } from "./service.js";
 
@@ -422,7 +428,7 @@ export const make = (
             for (const wake of pending) wake();
           };
 
-          ws.once("error", (error) => {
+          ws.on("error", (error) => {
             wakeSendWaiters();
             if (!acked) {
               acked = true;
@@ -564,6 +570,243 @@ export const make = (
             write,
             close,
           } satisfies NodeMultiplexedStream;
+        }),
+
+      openResourceTunnel: (input) =>
+        Effect.gen(function* () {
+          const wsUrl = toWsUrl(
+            base,
+            `/internal/nodes/${encodeURIComponent(input.nodeId)}/resource-tunnels`,
+          );
+          const incoming = yield* Queue.dropping<Uint8Array, Cause.Done>(
+            NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
+          );
+          const ackDeferred = yield* Deferred.make<
+            number,
+            NodeOfflineError | NodeOwnershipError | NodeStreamClosedError
+          >();
+          const closed = yield* Deferred.make<NodeResourceTunnelCloseReason>();
+
+          const ws = yield* Effect.acquireRelease(
+            Effect.sync(
+              () =>
+                new WebSocket(wsUrl, {
+                  headers: authHeaders(),
+                  perMessageDeflate: false,
+                  maxPayload: RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES,
+                }),
+            ),
+            (socket) =>
+              Effect.sync(() => {
+                Deferred.doneUnsafe(closed, Exit.succeed("released" as const));
+                if (
+                  socket.readyState === WebSocket.OPEN ||
+                  socket.readyState === WebSocket.CONNECTING
+                ) {
+                  socket.close(1000, "released");
+                }
+              }).pipe(Effect.andThen(Queue.end(incoming))),
+          );
+
+          let acked = false;
+          let streamId = 0;
+
+          ws.once("open", () => {
+            ws.send(
+              JSON.stringify({
+                ownerUserId: input.ownerUserId,
+                ...(input.streamId === undefined ? {} : { streamId: input.streamId }),
+              }),
+            );
+          });
+
+          ws.on("message", (data, isBinary) => {
+            if (!acked) {
+              acked = true;
+              const text = Buffer.isBuffer(data)
+                ? data.toString("utf8")
+                : typeof data === "string"
+                  ? data
+                  : "";
+              let parsedJson: unknown;
+              try {
+                parsedJson = JSON.parse(text);
+              } catch {
+                Deferred.doneUnsafe(
+                  ackDeferred,
+                  Exit.fail(
+                    new NodeStreamClosedError({
+                      nodeId: input.nodeId,
+                      streamId: 0,
+                      reason: "Malformed resource tunnel ack from internal node hub.",
+                    }),
+                  ),
+                );
+                ws.close(1002, "bad ack");
+                return;
+              }
+              const ack = decodeStreamAck(parsedJson);
+              if (Option.isNone(ack)) {
+                Deferred.doneUnsafe(
+                  ackDeferred,
+                  Exit.fail(
+                    new NodeStreamClosedError({
+                      nodeId: input.nodeId,
+                      streamId: 0,
+                      reason: "Malformed resource tunnel ack from internal node hub.",
+                    }),
+                  ),
+                );
+                ws.close(1002, "bad ack");
+                return;
+              }
+              if (!ack.value.ok) {
+                const { code, message } = ack.value;
+                const err =
+                  code === "ownership"
+                    ? new NodeOwnershipError({ nodeId: input.nodeId, message })
+                    : code === "offline"
+                      ? new NodeOfflineError({ nodeId: input.nodeId, message })
+                      : new NodeStreamClosedError({
+                          nodeId: input.nodeId,
+                          streamId: 0,
+                          reason: message,
+                        });
+                Deferred.doneUnsafe(ackDeferred, Exit.fail(err));
+                ws.close(1008, code);
+                return;
+              }
+              streamId = ack.value.streamId;
+              Deferred.doneUnsafe(ackDeferred, Exit.succeed(streamId));
+              return;
+            }
+            if (!isBinary) return;
+            const bytes = Buffer.isBuffer(data)
+              ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+              : new Uint8Array(0);
+            if (bytes.byteLength === 0 || bytes.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES) {
+              return;
+            }
+            Queue.offerUnsafe(incoming, new Uint8Array(bytes));
+          });
+
+          ws.on("error", (error) => {
+            if (!acked) {
+              acked = true;
+              Deferred.doneUnsafe(
+                ackDeferred,
+                Exit.fail(
+                  new NodeOfflineError({
+                    nodeId: input.nodeId,
+                    message: `Internal resource tunnel bridge failed: ${error.message}`,
+                  }),
+                ),
+              );
+            }
+            Deferred.doneUnsafe(closed, Exit.succeed("disconnected" as const));
+            Queue.endUnsafe(incoming);
+          });
+
+          ws.once("close", (code, reason) => {
+            if (!acked) {
+              acked = true;
+              Deferred.doneUnsafe(
+                ackDeferred,
+                Exit.fail(
+                  new NodeOfflineError({
+                    nodeId: input.nodeId,
+                    message: `Internal resource tunnel bridge closed before ack: ${reason.toString("utf8")}`,
+                  }),
+                ),
+              );
+            }
+            const closeReason: NodeResourceTunnelCloseReason =
+              code === NODE_WS_CLOSE_REVOKED
+                ? "revoked"
+                : code === NODE_WS_CLOSE_REPLACED
+                  ? "replaced"
+                  : code === 1000
+                    ? "released"
+                    : "disconnected";
+            Deferred.doneUnsafe(closed, Exit.succeed(closeReason));
+            Queue.endUnsafe(incoming);
+          });
+
+          const resolvedStreamId = yield* Deferred.await(ackDeferred).pipe(
+            Effect.timeoutOrElse({
+              duration: Duration.seconds(15),
+              orElse: () =>
+                Effect.fail(
+                  new NodeOfflineError({
+                    nodeId: input.nodeId,
+                    message: "Timed out opening internal resource tunnel bridge.",
+                  }),
+                ),
+            }),
+          );
+
+          const send = (
+            datagram: Uint8Array,
+          ): Effect.Effect<void, NodeOfflineError | NodeOwnershipError | NodeStreamClosedError> =>
+            Effect.suspend(() => {
+              if (ws.readyState !== WebSocket.OPEN) {
+                return Effect.fail(
+                  new NodeStreamClosedError({
+                    nodeId: input.nodeId,
+                    streamId: resolvedStreamId,
+                    reason: "Internal resource tunnel bridge is closed.",
+                  }),
+                );
+              }
+              if (datagram.byteLength === 0) return Effect.void;
+              if (datagram.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES) {
+                return Effect.fail(
+                  new NodeStreamClosedError({
+                    nodeId: input.nodeId,
+                    streamId: resolvedStreamId,
+                    reason: `Resource tunnel datagram (${String(datagram.byteLength)} bytes) exceeds ${String(RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES)} bytes.`,
+                  }),
+                );
+              }
+              if (ws.bufferedAmount >= DEFAULT_NODE_HUB_LIVENESS.highWaterBytes) {
+                return Effect.void;
+              }
+              return Effect.callback<void, NodeStreamClosedError>((resume) => {
+                ws.send(datagram, { binary: true }, (err) => {
+                  if (err) {
+                    resume(
+                      Effect.fail(
+                        new NodeStreamClosedError({
+                          nodeId: input.nodeId,
+                          streamId: resolvedStreamId,
+                          reason: err.message,
+                        }),
+                      ),
+                    );
+                  } else {
+                    resume(Effect.void);
+                  }
+                });
+              });
+            });
+
+          const close = (): Effect.Effect<void> =>
+            Effect.sync(() => {
+              Deferred.doneUnsafe(closed, Exit.succeed("released" as const));
+              if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                ws.close(1000, "released");
+              }
+            }).pipe(Effect.andThen(Queue.end(incoming)));
+
+          return {
+            nodeId: input.nodeId,
+            ownerUserId: input.ownerUserId,
+            streamId: resolvedStreamId,
+            incoming,
+            send,
+            closed,
+            close,
+          } satisfies NodeResourceTunnelChannel;
         }),
 
       subscribeEvents: (handler): Effect.Effect<void, never, Scope.Scope> =>

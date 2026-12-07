@@ -6,6 +6,7 @@ import { createServer, request as httpRequest } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
+import { CredentialCipherLayer } from "@sealant/credentials";
 import { ComputeNodesRepoMemory, ControlPlaneEventBusLayer } from "@sealant/db";
 import {
   decodeNodeFrame,
@@ -16,6 +17,7 @@ import {
   NodePairingServiceLayer,
   NodeWssHub,
   NodeWssHubLayer,
+  PairedNodeResourceTunnelManagerLayer,
 } from "@sealant/workspaces";
 import { Duration, Effect, Layer, Queue, Schema } from "effect";
 import { HttpRouter } from "effect/http";
@@ -69,8 +71,15 @@ const startNodesServer = (options?: {
     );
     const pairingLayer = NodePairingServiceLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
     const hubLayer = NodeWssHubLayer.layerNoDeps.pipe(Layer.provide(backingLayer));
+    const clientLayer = NodeWssHubLayer.clientLayer.pipe(Layer.provide(hubLayer));
+    const cipherLayer = CredentialCipherLayer.layerFromOptions({
+      key: Buffer.alloc(32, 19).toString("base64"),
+    });
+    const tunnelManagerLayer = PairedNodeResourceTunnelManagerLayer.layer.pipe(
+      Layer.provide(Layer.mergeAll(pairingLayer, clientLayer, cipherLayer, backingLayer)),
+    );
 
-    const requestServices = Layer.merge(pairingLayer, hubLayer);
+    const requestServices = Layer.mergeAll(pairingLayer, hubLayer, tunnelManagerLayer);
     const routesLayer = controlPlaneRoutes({
       groups: ["nodes"],
       handlers: NodesHandlers,

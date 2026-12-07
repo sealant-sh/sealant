@@ -187,6 +187,8 @@ export const nodeRpcRequestSchema = Schema.Struct({
     "recover",
     "locate",
     "fence-notice",
+    "resource-tunnel.configure",
+    "resource-tunnel.teardown",
   ]),
   params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });

@@ -53,6 +53,7 @@ export {
   DEFAULT_NODE_HUB_LIVENESS,
   DEFAULT_NODE_RPC_TIMEOUT,
   NODE_CONNECTION_MAX_INGRESS_BYTES,
+  NODE_RESOURCE_TUNNEL_QUEUE_CAPACITY,
   NODE_STREAM_MAX_PENDING_BYTES,
   NODE_STREAM_QUEUE_CAPACITY,
   NODE_WS_CLOSE_PROTOCOL_ERROR,
@@ -73,9 +74,12 @@ export {
   type NodeHubLivenessSettings,
   type NodeMultiplexedStream,
   type NodeResourceDatagramEnvelope,
+  type NodeResourceTunnelChannel,
+  type NodeResourceTunnelCloseReason,
   type NodeSocket,
   type NodeWssClientService,
   type NodeWssHubService,
+  type OpenNodeResourceTunnelInput,
   type OpenNodeStreamInput,
 } from "./hub/service.js";
 export * as NodeWssHubLayer from "./hub/layer.js";
