@@ -432,7 +432,7 @@ const renderBase = (plan: ResolvedImagePlan, platform: WorkspaceImagePlatform): 
  * (e.g. `sealantd-dev:mount`) into workspace images without touching the released pin.
  */
 export const sealantdImageReference =
-  "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.241@sha256:f79a10e12fae221c7fb54e55296ca6081d5a233b3a2ab3f052a21c758ff91517";
+  "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.248@sha256:d08f00fc1f14c822cd40bfbe478fd74bf5bfd1686310bd98fd4f935c5cd0b3b9";
 
 /** The images a workspace image copies sealant's own binaries from. */
 export interface BakedImages {
