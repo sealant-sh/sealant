@@ -32,7 +32,7 @@ import {
   type PairedNodeResourceTunnelError,
   type PairedNodeResourceTunnelStatus,
 } from "@sealant/workspaces";
-import { Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
+import { Clock, Duration, Effect, Layer, Option, Redacted, Schema } from "effect";
 import type { HttpRouter } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
@@ -81,12 +81,51 @@ const mapTunnelReadError = (failure: PairedNodeResourceTunnelError) => {
 };
 
 const LOCAL_TICKET_RPC_TIMEOUT = Duration.seconds(10);
+const MAX_LOCAL_TICKET_TTL_MS = 60_000;
+const MAX_LOCAL_TICKET_LEASE_MS = 120_000;
+const STRICT_ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 
 const decodeGrantAck = Schema.decodeUnknownOption(nodeLocalTicketGrantAckSchema);
 const decodeRenewAck = Schema.decodeUnknownOption(nodeLocalTicketRenewAckSchema);
 const decodeRevokeAck = Schema.decodeUnknownOption(nodeLocalTicketRevokeAckSchema);
 
-const isValidIsoTimestamp = (value: string): boolean => !Number.isNaN(Date.parse(value));
+const parseBoundedFutureIsoUtc = (
+  value: string,
+  nowMs: number,
+  maxAheadMs: number,
+  field: string,
+): Effect.Effect<string, NodeBadRequestError> => {
+  if (!STRICT_ISO_UTC_RE.test(value)) {
+    return Effect.fail(
+      new NodeBadRequestError({
+        message: `Local ticket ${field} must be a strict ISO-8601 UTC timestamp (ending in Z).`,
+      }),
+    );
+  }
+  const parsedMs = Date.parse(value);
+  if (Number.isNaN(parsedMs)) {
+    return Effect.fail(
+      new NodeBadRequestError({
+        message: `Local ticket ${field} must be a valid ISO-8601 UTC timestamp.`,
+      }),
+    );
+  }
+  if (parsedMs <= nowMs) {
+    return Effect.fail(
+      new NodeBadRequestError({
+        message: `Local ticket ${field} must be in the future.`,
+      }),
+    );
+  }
+  if (parsedMs > nowMs + maxAheadMs) {
+    return Effect.fail(
+      new NodeBadRequestError({
+        message: `Local ticket ${field} exceeds the maximum allowed lifetime (${String(Math.round(maxAheadMs / 1000))}s).`,
+      }),
+    );
+  }
+  return Effect.succeed(new Date(parsedMs).toISOString());
+};
 
 const mapLocalTicketRpcError = (failure: NodeHubCallError) => {
   if (failure instanceof NodeOwnershipError) {
@@ -272,19 +311,25 @@ export const NodesHandlers: Layer.Layer<
     .handle("grantNodeLocalTicket", ({ params, query, payload }) =>
       Effect.gen(function* () {
         yield* requireServiceKey;
-        if (!isValidIsoTimestamp(payload.expiresAt)) {
-          return yield* new NodeBadRequestError({
-            message: "Local ticket expiresAt must be a valid ISO timestamp.",
-          });
-        }
-        if (payload.leaseExpiresAt !== undefined && !isValidIsoTimestamp(payload.leaseExpiresAt)) {
-          return yield* new NodeBadRequestError({
-            message: "Local ticket leaseExpiresAt must be a valid ISO timestamp.",
-          });
-        }
+        const nowMs = yield* Clock.currentTimeMillis;
+        const normalizedExpiresAt = yield* parseBoundedFutureIsoUtc(
+          payload.expiresAt,
+          nowMs,
+          MAX_LOCAL_TICKET_TTL_MS,
+          "expiresAt",
+        );
+        const normalizedLeaseExpiresAt =
+          payload.leaseExpiresAt === undefined
+            ? undefined
+            : yield* parseBoundedFutureIsoUtc(
+                payload.leaseExpiresAt,
+                nowMs,
+                MAX_LOCAL_TICKET_LEASE_MS,
+                "leaseExpiresAt",
+              );
         if (
           payload.kind === "ssh" &&
-          (payload.leaseExpiresAt === undefined ||
+          (normalizedLeaseExpiresAt === undefined ||
             payload.allowedSshKeys === undefined ||
             payload.allowedSshKeys.length === 0)
         ) {
@@ -295,7 +340,7 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .getNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -316,15 +361,13 @@ export const NodesHandlers: Layer.Layer<
                 kind: payload.kind,
                 runId: payload.runId,
                 workspaceId: payload.workspaceId,
-                sessionId: payload.sessionId,
+                clientSessionId: payload.clientSessionId,
                 target: payload.target,
-                expiresAt: payload.expiresAt,
-                ...(payload.sealantSessionId === undefined
+                expiresAt: normalizedExpiresAt,
+                ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+                ...(normalizedLeaseExpiresAt === undefined
                   ? {}
-                  : { sealantSessionId: payload.sealantSessionId }),
-                ...(payload.leaseExpiresAt === undefined
-                  ? {}
-                  : { leaseExpiresAt: payload.leaseExpiresAt }),
+                  : { leaseExpiresAt: normalizedLeaseExpiresAt }),
                 ...(payload.allowedSshKeys === undefined
                   ? {}
                   : { allowedSshKeys: payload.allowedSshKeys }),
@@ -348,15 +391,17 @@ export const NodesHandlers: Layer.Layer<
     .handle("renewNodeLocalTicket", ({ params, query, payload }) =>
       Effect.gen(function* () {
         yield* requireServiceKey;
-        if (!isValidIsoTimestamp(payload.leaseExpiresAt)) {
-          return yield* new NodeBadRequestError({
-            message: "Local ticket leaseExpiresAt must be a valid ISO timestamp.",
-          });
-        }
+        const nowMs = yield* Clock.currentTimeMillis;
+        const normalizedLeaseExpiresAt = yield* parseBoundedFutureIsoUtc(
+          payload.leaseExpiresAt,
+          nowMs,
+          MAX_LOCAL_TICKET_LEASE_MS,
+          "leaseExpiresAt",
+        );
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .getNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -373,7 +418,7 @@ export const NodesHandlers: Layer.Layer<
               method: "local-ticket.renew",
               params: {
                 ticketId: payload.ticketId,
-                leaseExpiresAt: payload.leaseExpiresAt,
+                leaseExpiresAt: normalizedLeaseExpiresAt,
               },
             },
           })
@@ -394,10 +439,23 @@ export const NodesHandlers: Layer.Layer<
     .handle("revokeNodeLocalTickets", ({ params, query, payload }) =>
       Effect.gen(function* () {
         yield* requireServiceKey;
+        const hasSelector =
+          payload.all === true ||
+          payload.ticketId !== undefined ||
+          payload.workspaceId !== undefined ||
+          payload.sessionId !== undefined ||
+          payload.clientSessionId !== undefined ||
+          payload.sshKeyFingerprint !== undefined;
+        if (!hasSelector) {
+          return yield* new NodeBadRequestError({
+            message:
+              "Local ticket revocation requires at least one selector (ticketId, workspaceId, sessionId, clientSessionId, sshKeyFingerprint) or all: true.",
+          });
+        }
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .getNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -413,9 +471,13 @@ export const NodesHandlers: Layer.Layer<
             request: {
               method: "local-ticket.revoke",
               params: {
+                ...(payload.all === true ? { all: true as const } : {}),
                 ...(payload.ticketId === undefined ? {} : { ticketId: payload.ticketId }),
                 ...(payload.workspaceId === undefined ? {} : { workspaceId: payload.workspaceId }),
                 ...(payload.sessionId === undefined ? {} : { sessionId: payload.sessionId }),
+                ...(payload.clientSessionId === undefined
+                  ? {}
+                  : { clientSessionId: payload.clientSessionId }),
                 ...(payload.sshKeyFingerprint === undefined
                   ? {}
                   : { sshKeyFingerprint: payload.sshKeyFingerprint }),
@@ -426,15 +488,24 @@ export const NodesHandlers: Layer.Layer<
           .pipe(
             Effect.map((ack) => ({ online: true as const, ack })),
             Effect.catchTag("NodeOfflineError", () =>
-              Effect.succeed({ online: false as const, ack: null }),
+              node.status === "offline" && node.activeConnectionId === null
+                ? Effect.succeed({ online: false as const, ack: null })
+                : Effect.fail(
+                    new NodeServiceUnavailableError({
+                      message:
+                        "Compute node is marked online on another replica and could not be reached to revoke local tickets.",
+                    }),
+                  ),
             ),
-            Effect.mapError((failure) =>
-              failure instanceof NodeOwnershipError
-                ? new ContractNodeNotFoundError({ message: "Compute node not found." })
-                : new NodeInternalServerError({
-                    message: "Failed to revoke local attach tickets on paired compute node.",
-                  }),
-            ),
+            Effect.mapError((failure) => {
+              if (failure instanceof NodeServiceUnavailableError) return failure;
+              if (failure instanceof NodeOwnershipError) {
+                return new ContractNodeNotFoundError({ message: "Compute node not found." });
+              }
+              return new NodeInternalServerError({
+                message: "Failed to revoke local attach tickets on paired compute node.",
+              });
+            }),
           );
         if (!rpcOutcome.online) {
           return { nodeId: node.id, revokedCount: 0, online: false };

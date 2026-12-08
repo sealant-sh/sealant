@@ -8,6 +8,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
+  ComputeNodesRepo,
   ComputeNodesRepoMemory,
   ComputeNodeTunnelsRepoMemory,
   ControlPlaneEventBusLayer,
@@ -62,6 +63,7 @@ const decodeListed = Schema.decodeUnknownSync(
 );
 
 const SERVICE_KEY = "sk_test_nodes_secret";
+const soon = (deltaMs: number): string => new Date(Date.now() + deltaMs).toISOString();
 
 const startNodesServer = (options?: {
   readonly serviceKeys?: string | undefined;
@@ -99,11 +101,12 @@ const startNodesServer = (options?: {
       undefined,
       options?.rateLimit,
     );
-    const served = Layer.merge(
+    const served = Layer.mergeAll(
       HttpRouter.serve(routesLayer, { middleware: (app) => authGate(app) }).pipe(
         Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0 })),
       ),
       hubLayer,
+      backingLayer,
     );
 
     const ctx = yield* Layer.build(served);
@@ -113,11 +116,13 @@ const startNodesServer = (options?: {
     }
     const { port } = address;
     const hub = yield* Effect.provideContext(NodeWssHub, ctx);
+    const repo = yield* Effect.provideContext(ComputeNodesRepo, ctx);
     return {
       port,
       baseUrl: `http://127.0.0.1:${port}`,
       wsUrl: `ws://127.0.0.1:${port}/v1/nodes/connect`,
       hub,
+      repo,
     };
   });
 
@@ -485,11 +490,11 @@ describe("paired compute node HTTP and WebSocket routes", () => {
   );
 
   it.live(
-    "grants, renews, and revokes owner-scoped local attach tickets over live WSS and handles offline nodes",
+    "grants, renews, and revokes owner-scoped local attach tickets over live WSS and fails closed on revoked/other-replica nodes",
     () =>
       Effect.scoped(
         Effect.gen(function* () {
-          const { baseUrl, wsUrl } = yield* startNodesServer();
+          const { baseUrl, wsUrl, repo } = yield* startNodesServer();
           const authHeaders = {
             "content-type": "application/json",
             authorization: `Bearer ${SERVICE_KEY}`,
@@ -522,10 +527,10 @@ describe("paired compute node HTTP and WebSocket routes", () => {
             kind: "tty" as const,
             runId: "run_1",
             workspaceId: "ws_1",
-            sessionId: "ses_1",
+            clientSessionId: "mend_ses_1",
+            sessionId: "slnt_ses_1",
             target: "tty",
-            expiresAt: "2026-12-08T03:00:00.000Z",
-            sealantSessionId: "slnt_ses_1",
+            expiresAt: soon(30_000),
           };
 
           // 1. Offline node refuses grant with 503, while revoke succeeds cleanly with online: false.
@@ -537,13 +542,21 @@ describe("paired compute node HTTP and WebSocket routes", () => {
           );
           expect(offlineGrant.status).toBe(503);
 
+          const emptyRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(emptyRevoke.status).toBe(400);
+
           const offlineRevoke = yield* Effect.promise(() =>
             fetch(
               `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
               {
                 method: "POST",
                 headers: authHeaders,
-                body: JSON.stringify({ sessionId: "ses_1" }),
+                body: JSON.stringify({ clientSessionId: "mend_ses_1" }),
               },
             ),
           );
@@ -554,7 +567,45 @@ describe("paired compute node HTTP and WebSocket routes", () => {
             online: false,
           });
 
-          // 2. SSH grant missing leaseExpiresAt/allowedSshKeys fails closed with 400.
+          // 1b. If DB says node is online on another replica (hub has no local socket), revoke fails closed with 503.
+          yield* repo.markNodeOnline({
+            nodeId,
+            connectionId: "conn_other_replica",
+            seenAt: new Date(),
+          });
+          const otherReplicaRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({ all: true }) },
+            ),
+          );
+          expect(otherReplicaRevoke.status).toBe(503);
+
+          // 2. Strict timestamp bounds & SSH key requirements fail closed with 400.
+          const pastGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(-5_000) }),
+              },
+            ),
+          );
+          expect(pastGrant.status).toBe(400);
+
+          const overTtlGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(180_000) }),
+              },
+            ),
+          );
+          expect(overTtlGrant.status).toBe(400);
+
           const badSshGrant = yield* Effect.promise(() =>
             fetch(
               `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
@@ -632,8 +683,9 @@ describe("paired compute node HTTP and WebSocket routes", () => {
             ticketId: "tkt_ssh_1",
             kind: "ssh" as const,
             target: "ssh",
-            leaseExpiresAt: "2026-12-08T03:01:00.000Z",
-            allowedSshKeys: [{ fingerprint: "SHA256:abc", publicKey: "ssh-ed25519 AAAA..." }],
+            expiresAt: soon(30_000),
+            leaseExpiresAt: soon(60_000),
+            allowedSshKeys: [{ fingerprint: "SHA256:abc", algorithm: "ssh-ed25519" }],
           };
           const grantRes = yield* Effect.promise(() =>
             fetch(
@@ -656,7 +708,7 @@ describe("paired compute node HTTP and WebSocket routes", () => {
                 headers: authHeaders,
                 body: JSON.stringify({
                   ticketId: "tkt_ssh_1",
-                  leaseExpiresAt: "2026-12-08T03:02:00.000Z",
+                  leaseExpiresAt: soon(60_000),
                 }),
               },
             ),
@@ -690,6 +742,35 @@ describe("paired compute node HTTP and WebSocket routes", () => {
             "local-ticket.renew",
             "local-ticket.revoke",
           ]);
+
+          // 6. Revoked node fails closed with 404 on grant, renew, and revoke.
+          const delRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}?ownerUserId=usr_alice`, {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(delRes.status).toBe(200);
+
+          const revokedGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(30_000) }),
+              },
+            ),
+          );
+          expect(revokedGrant.status).toBe(404);
+
+          const revokedRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({ all: true }) },
+            ),
+          );
+          expect(revokedRevoke.status).toBe(404);
         }),
       ),
   );

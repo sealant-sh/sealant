@@ -482,25 +482,29 @@ describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
 
         yield* Effect.gen(function* () {
           const nodes = yield* Nodes;
+          const expiresAt = new Date(Date.now() + 30_000).toISOString();
+          const leaseExpiresAt = new Date(Date.now() + 60_000).toISOString();
           const granted = yield* nodes.grantLocalTicket("node_1", {
             ticketId: "tkt_1",
             ticketHash: "b".repeat(64),
             kind: "service",
             runId: "run_1",
             workspaceId: "ws_1",
-            sessionId: "ses_1",
+            clientSessionId: "mend_ses_1",
             target: "port:5173",
-            expiresAt: "2026-12-08T03:00:00.000Z",
+            expiresAt,
           });
           expect(granted).toEqual({ accepted: true, ticketId: "tkt_1", nodeId: "node_1" });
 
           const renewed = yield* nodes.renewLocalTicket("node_1", {
             ticketId: "tkt_1",
-            leaseExpiresAt: "2026-12-08T03:01:00.000Z",
+            leaseExpiresAt,
           });
           expect(renewed).toEqual({ renewed: true, ticketId: "tkt_1", nodeId: "node_1" });
 
-          const revoked = yield* nodes.revokeLocalTickets("node_1", { sessionId: "ses_1" });
+          const revoked = yield* nodes.revokeLocalTickets("node_1", {
+            clientSessionId: "mend_ses_1",
+          });
           expect(revoked).toEqual({ nodeId: "node_1", revokedCount: 1, online: true });
         }).pipe(Effect.provideService(ActingOwner, "usr_alice"), Effect.provide(testLayer));
 

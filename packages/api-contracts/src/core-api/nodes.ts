@@ -145,22 +145,30 @@ export type CloseNodeTunnelResponse = typeof closeNodeTunnelResponseSchema.Type;
 export const nodeLocalTicketKindSchema = Schema.Literals(["tty", "service", "ssh"]);
 export type NodeLocalTicketKind = typeof nodeLocalTicketKindSchema.Type;
 
+/** Registered SSH key identity (`fingerprint` + `algorithm`) authorized for loopback SSH. */
 export const nodeLocalTicketSshKeySchema = Schema.Struct({
   fingerprint: NonEmptyString,
-  publicKey: NonEmptyString,
+  algorithm: NonEmptyString,
 });
 export type NodeLocalTicketSshKey = typeof nodeLocalTicketSshKeySchema.Type;
 
+/**
+ * Push a single-use SHA-256 local attach ticket grant to a paired compute node.
+ * Paired nodes hold grants in memory only and MUST drop every pending grant and active loopback
+ * connection when their connection to Sealant closes.
+ */
 export const grantNodeLocalTicketRequestSchema = Schema.Struct({
   ticketId: NonEmptyString,
   ticketHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
   kind: nodeLocalTicketKindSchema,
   runId: NonEmptyString,
   workspaceId: NonEmptyString,
-  sessionId: NonEmptyString,
+  /** Caller-owned external session identifier (for example, a Mend session id). */
+  clientSessionId: NonEmptyString,
   target: NonEmptyString,
   expiresAt: NonEmptyString,
-  sealantSessionId: Schema.optionalKey(NonEmptyString),
+  /** Optional Sealant PTY session id inside the workspace (`kind: "tty"`). */
+  sessionId: Schema.optionalKey(NonEmptyString),
   leaseExpiresAt: Schema.optionalKey(NonEmptyString),
   allowedSshKeys: Schema.optionalKey(Schema.Array(nodeLocalTicketSshKeySchema)),
 });
@@ -186,10 +194,20 @@ export const renewNodeLocalTicketResponseSchema = Schema.Struct({
 });
 export type RenewNodeLocalTicketResponse = typeof renewNodeLocalTicketResponseSchema.Type;
 
+/**
+ * Revoke pending grants and active loopback connections on a paired compute node.
+ * Multiple selectors combine with logical AND; pass `all: true` to revoke every ticket on the
+ * node. At least one selector or `all: true` is required. Paired nodes MUST also drop all local
+ * grants when their connection to Sealant closes.
+ */
 export const revokeNodeLocalTicketsRequestSchema = Schema.Struct({
+  all: Schema.optionalKey(Schema.Literal(true)),
   ticketId: Schema.optionalKey(NonEmptyString),
   workspaceId: Schema.optionalKey(NonEmptyString),
+  /** Optional Sealant PTY session id filter. */
   sessionId: Schema.optionalKey(NonEmptyString),
+  /** Optional caller-owned external session id filter. */
+  clientSessionId: Schema.optionalKey(NonEmptyString),
   sshKeyFingerprint: Schema.optionalKey(NonEmptyString),
   reason: Schema.optionalKey(NonEmptyString),
 });
@@ -378,6 +396,7 @@ export const NodesGroup = HttpApiGroup.make("nodes")
         NodeBadRequestError,
         NodeUnauthorizedError,
         NodeNotFoundError,
+        NodeServiceUnavailableError,
         NodeInternalServerError,
       ],
     }),
