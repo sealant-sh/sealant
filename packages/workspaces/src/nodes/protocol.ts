@@ -234,6 +234,79 @@ export const nodeResourceTunnelTeardownAckSchema = Schema.Struct({
 });
 export type NodeResourceTunnelTeardownAck = typeof nodeResourceTunnelTeardownAckSchema.Type;
 
+export const nodeLocalTicketKindSchema = Schema.Literals(["tty", "service", "ssh"]);
+export type NodeLocalTicketKind = typeof nodeLocalTicketKindSchema.Type;
+
+/** Registered SSH key identity forwarded to a paired node for loopback SSH authentication. */
+export const nodeLocalTicketSshKeySchema = Schema.Struct({
+  fingerprint: Schema.NonEmptyString,
+  algorithm: Schema.NonEmptyString,
+});
+export type NodeLocalTicketSshKey = typeof nodeLocalTicketSshKeySchema.Type;
+
+/**
+ * Push a single-use SHA-256 local attach ticket grant to a connected paired compute node.
+ * Paired nodes MUST keep grants in memory only and drop all pending grants and active loopback
+ * connections whenever their WSS connection closes (disconnect, `1012` replacement, or `4001`).
+ */
+export const nodeLocalTicketGrantParamsSchema = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  ticketHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  kind: nodeLocalTicketKindSchema,
+  runId: Schema.NonEmptyString,
+  workspaceId: Schema.NonEmptyString,
+  /** Caller-owned external session identifier (for example, a Mend session id). */
+  clientSessionId: Schema.NonEmptyString,
+  target: Schema.NonEmptyString,
+  expiresAt: Schema.NonEmptyString,
+  /** Optional Sealant PTY session id inside the workspace (`kind: "tty"`). */
+  sessionId: Schema.optionalKey(Schema.NonEmptyString),
+  leaseExpiresAt: Schema.optionalKey(Schema.NonEmptyString),
+  allowedSshKeys: Schema.optionalKey(Schema.Array(nodeLocalTicketSshKeySchema)),
+});
+export type NodeLocalTicketGrantParams = typeof nodeLocalTicketGrantParamsSchema.Type;
+
+export const nodeLocalTicketGrantAckSchema = Schema.Struct({
+  accepted: Schema.Literal(true),
+  ticketId: Schema.NonEmptyString,
+});
+export type NodeLocalTicketGrantAck = typeof nodeLocalTicketGrantAckSchema.Type;
+
+export const nodeLocalTicketRenewParamsSchema = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  leaseExpiresAt: Schema.NonEmptyString,
+});
+export type NodeLocalTicketRenewParams = typeof nodeLocalTicketRenewParamsSchema.Type;
+
+export const nodeLocalTicketRenewAckSchema = Schema.Struct({
+  renewed: Schema.Boolean,
+  ticketId: Schema.NonEmptyString,
+});
+export type NodeLocalTicketRenewAck = typeof nodeLocalTicketRenewAckSchema.Type;
+
+/**
+ * Revoke pending grants and active loopback connections on a paired compute node.
+ * Multiple selector fields combine with logical AND; set `all: true` to revoke every local ticket
+ * held by the node. Paired nodes MUST also drop all local grants when their WSS connection closes.
+ */
+export const nodeLocalTicketRevokeParamsSchema = Schema.Struct({
+  all: Schema.optionalKey(Schema.Literal(true)),
+  ticketId: Schema.optionalKey(Schema.NonEmptyString),
+  workspaceId: Schema.optionalKey(Schema.NonEmptyString),
+  /** Optional Sealant PTY session id filter. */
+  sessionId: Schema.optionalKey(Schema.NonEmptyString),
+  /** Optional caller-owned external session id filter. */
+  clientSessionId: Schema.optionalKey(Schema.NonEmptyString),
+  sshKeyFingerprint: Schema.optionalKey(Schema.NonEmptyString),
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type NodeLocalTicketRevokeParams = typeof nodeLocalTicketRevokeParamsSchema.Type;
+
+export const nodeLocalTicketRevokeAckSchema = Schema.Struct({
+  revokedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type NodeLocalTicketRevokeAck = typeof nodeLocalTicketRevokeAckSchema.Type;
+
 export const nodeRpcRequestSchema = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("resource-tunnel.configure"),
@@ -242,6 +315,18 @@ export const nodeRpcRequestSchema = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("resource-tunnel.teardown"),
     params: nodeResourceTunnelTeardownParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.grant"),
+    params: nodeLocalTicketGrantParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.renew"),
+    params: nodeLocalTicketRenewParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.revoke"),
+    params: nodeLocalTicketRevokeParamsSchema,
   }),
   Schema.Struct({
     method: Schema.Literals([

@@ -8,6 +8,7 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { describe, expect, it } from "@effect/vitest";
 import { CredentialCipherLayer } from "@sealant/credentials";
 import {
+  ComputeNodesRepo,
   ComputeNodesRepoMemory,
   ComputeNodeTunnelsRepoMemory,
   ControlPlaneEventBusLayer,
@@ -62,6 +63,7 @@ const decodeListed = Schema.decodeUnknownSync(
 );
 
 const SERVICE_KEY = "sk_test_nodes_secret";
+const soon = (deltaMs: number): string => new Date(Date.now() + deltaMs).toISOString();
 
 const startNodesServer = (options?: {
   readonly serviceKeys?: string | undefined;
@@ -99,11 +101,12 @@ const startNodesServer = (options?: {
       undefined,
       options?.rateLimit,
     );
-    const served = Layer.merge(
+    const served = Layer.mergeAll(
       HttpRouter.serve(routesLayer, { middleware: (app) => authGate(app) }).pipe(
         Layer.provide(NodeHttpServer.layer(() => httpServer, { port: 0 })),
       ),
       hubLayer,
+      backingLayer,
     );
 
     const ctx = yield* Layer.build(served);
@@ -113,11 +116,13 @@ const startNodesServer = (options?: {
     }
     const { port } = address;
     const hub = yield* Effect.provideContext(NodeWssHub, ctx);
+    const repo = yield* Effect.provideContext(ComputeNodesRepo, ctx);
     return {
       port,
       baseUrl: `http://127.0.0.1:${port}`,
       wsUrl: `ws://127.0.0.1:${port}/v1/nodes/connect`,
       hub,
+      repo,
     };
   });
 
@@ -480,6 +485,292 @@ describe("paired compute node HTTP and WebSocket routes", () => {
           );
           expect(limited.status).toBe(429);
           expect(limited.headers.get("retry-after")).not.toBeNull();
+        }),
+      ),
+  );
+
+  it.live(
+    "grants, renews, and revokes owner-scoped local attach tickets over live WSS and fails closed on revoked/other-replica nodes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { baseUrl, wsUrl, repo } = yield* startNodesServer();
+          const authHeaders = {
+            "content-type": "application/json",
+            authorization: `Bearer ${SERVICE_KEY}`,
+          };
+
+          // Pair and exchange a node for usr_alice.
+          const mintRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/pairings`, {
+              method: "POST",
+              headers: authHeaders,
+              body: JSON.stringify({ ownerUserId: "usr_alice", name: "alice-pc" }),
+            }),
+          );
+          expect(mintRes.status).toBe(201);
+          const minted = decodeMinted(yield* Effect.promise(() => mintRes.json()));
+          const exRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/pairings/exchange`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code: minted.code }),
+            }),
+          );
+          expect(exRes.status).toBe(201);
+          const exchanged = decodeExchanged(yield* Effect.promise(() => exRes.json()));
+          const nodeId = exchanged.node.id;
+
+          const baseGrant = {
+            ticketId: "tkt_1",
+            ticketHash: "a".repeat(64),
+            kind: "tty" as const,
+            runId: "run_1",
+            workspaceId: "ws_1",
+            clientSessionId: "mend_ses_1",
+            sessionId: "slnt_ses_1",
+            target: "tty",
+            expiresAt: soon(30_000),
+          };
+
+          // 1. Offline node refuses grant with 503, while revoke succeeds cleanly with online: false.
+          const offlineGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify(baseGrant) },
+            ),
+          );
+          expect(offlineGrant.status).toBe(503);
+
+          const emptyRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(emptyRevoke.status).toBe(400);
+
+          const offlineRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ clientSessionId: "mend_ses_1" }),
+              },
+            ),
+          );
+          expect(offlineRevoke.status).toBe(200);
+          expect(yield* Effect.promise(() => offlineRevoke.json())).toEqual({
+            nodeId,
+            revokedCount: 0,
+            online: false,
+          });
+
+          // 1b. If DB says node is online on another replica (hub has no local socket), revoke fails closed with 503.
+          yield* repo.markNodeOnline({
+            nodeId,
+            connectionId: "conn_other_replica",
+            seenAt: new Date(),
+          });
+          const otherReplicaRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({ all: true }) },
+            ),
+          );
+          expect(otherReplicaRevoke.status).toBe(503);
+
+          // 2. Strict timestamp bounds & SSH key requirements fail closed with 400.
+          const pastGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(-5_000) }),
+              },
+            ),
+          );
+          expect(pastGrant.status).toBe(400);
+
+          const overTtlGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(180_000) }),
+              },
+            ),
+          );
+          expect(overTtlGrant.status).toBe(400);
+
+          const badSshGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, kind: "ssh", target: "ssh" }),
+              },
+            ),
+          );
+          expect(badSshGrant.status).toBe(400);
+
+          // 3. Connect node WS and handle local-ticket.{grant,renew,revoke} RPC frames.
+          const seenRpcs: Array<{ readonly method: string; readonly params: unknown }> = [];
+          const ws = new WebSocket(wsUrl, [NODE_WS_SUBPROTOCOL], {
+            headers: { authorization: `Bearer ${exchanged.token}` },
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => ws.terminate()));
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                ws.once("open", () => resolve());
+                ws.once("error", reject);
+              }),
+          );
+          ws.on("message", (raw: Buffer) => {
+            const bytes = Buffer.isBuffer(raw) ? new Uint8Array(raw) : new Uint8Array(0);
+            const decodedFrame = decodeNodeFrame(bytes);
+            if (!decodedFrame.ok || decodedFrame.frame.kind !== "rpc-request") return;
+            const decoded: unknown = JSON.parse(
+              new TextDecoder().decode(decodedFrame.frame.payload),
+            );
+            if (typeof decoded !== "object" || decoded === null) return;
+            const method = Reflect.get(decoded, "method");
+            const params = Reflect.get(decoded, "params");
+            if (typeof method !== "string") return;
+            seenRpcs.push({ method, params });
+            let result: unknown = {};
+            const ticketId =
+              typeof params === "object" && params !== null
+                ? Reflect.get(params, "ticketId")
+                : undefined;
+            if (method === "local-ticket.grant") {
+              result = { accepted: true, ticketId };
+            } else if (method === "local-ticket.renew") {
+              result = { renewed: true, ticketId };
+            } else if (method === "local-ticket.revoke") {
+              result = { revokedCount: 2 };
+            }
+            ws.send(
+              encodeNodeFrame({
+                kind: "rpc-response",
+                streamId: decodedFrame.frame.streamId,
+                payload: encodeJsonPayload({ ok: true, result }),
+              }),
+            );
+          });
+
+          // Give hub a tick to register the connection.
+          yield* Effect.sleep(Duration.millis(30));
+
+          // 4. Cross-owner grant is refused with 404 (never reaches node).
+          const crossOwner = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_bob`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify(baseGrant) },
+            ),
+          );
+          expect(crossOwner.status).toBe(404);
+          expect(seenRpcs).toHaveLength(0);
+
+          // 5. Grant, renew, and revoke succeed for owner usr_alice.
+          const sshGrant = {
+            ...baseGrant,
+            ticketId: "tkt_ssh_1",
+            kind: "ssh" as const,
+            target: "ssh",
+            expiresAt: soon(30_000),
+            leaseExpiresAt: soon(60_000),
+            allowedSshKeys: [{ fingerprint: "SHA256:abc", algorithm: "ssh-ed25519" }],
+          };
+          const grantRes = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify(sshGrant) },
+            ),
+          );
+          expect(grantRes.status).toBe(200);
+          expect(yield* Effect.promise(() => grantRes.json())).toEqual({
+            accepted: true,
+            ticketId: "tkt_ssh_1",
+            nodeId,
+          });
+
+          const renewRes = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/renew?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({
+                  ticketId: "tkt_ssh_1",
+                  leaseExpiresAt: soon(60_000),
+                }),
+              },
+            ),
+          );
+          expect(renewRes.status).toBe(200);
+          expect(yield* Effect.promise(() => renewRes.json())).toEqual({
+            renewed: true,
+            ticketId: "tkt_ssh_1",
+            nodeId,
+          });
+
+          const revokeRes = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ sshKeyFingerprint: "SHA256:abc", reason: "key-removed" }),
+              },
+            ),
+          );
+          expect(revokeRes.status).toBe(200);
+          expect(yield* Effect.promise(() => revokeRes.json())).toEqual({
+            nodeId,
+            revokedCount: 2,
+            online: true,
+          });
+
+          expect(seenRpcs.map((entry) => entry.method)).toEqual([
+            "local-ticket.grant",
+            "local-ticket.renew",
+            "local-ticket.revoke",
+          ]);
+
+          // 6. Revoked node fails closed with 404 on grant, renew, and revoke.
+          const delRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}?ownerUserId=usr_alice`, {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(delRes.status).toBe(200);
+
+          const revokedGrant = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/grant?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ ...baseGrant, expiresAt: soon(30_000) }),
+              },
+            ),
+          );
+          expect(revokedGrant.status).toBe(404);
+
+          const revokedRevoke = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/local-tickets/revoke?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({ all: true }) },
+            ),
+          );
+          expect(revokedRevoke.status).toBe(404);
         }),
       ),
   );
