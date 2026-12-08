@@ -37,6 +37,11 @@ import type { HttpRouter } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { requireServiceKeyOr } from "../../services/service-principals.js";
+import {
+  handleDiscardNodePreservation,
+  handleExportNodePreservation,
+  handleSendNodeFenceNotice,
+} from "./node-preservation-handlers.js";
 import { formatComputeNodeWire } from "./nodes.routes.js";
 
 const requireServiceKey = requireServiceKeyOr(
@@ -522,7 +527,10 @@ export const NodesHandlers: Layer.Layer<
           online: true,
         };
       }),
-    ),
+    )
+    .handle("sendNodeFenceNotice", handleSendNodeFenceNotice)
+    .handle("exportNodePreservation", handleExportNodePreservation)
+    .handle("discardNodePreservation", handleDiscardNodePreservation),
 ).pipe(
   Layer.satisfiesSuccessType<HttpApiGroup.Service<"sealantControlPlaneApi", "nodes">>(),
   Layer.satisfiesErrorType<never>(),

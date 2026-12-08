@@ -220,6 +220,106 @@ export const revokeNodeLocalTicketsResponseSchema = Schema.Struct({
 });
 export type RevokeNodeLocalTicketsResponse = typeof revokeNodeLocalTicketsResponseSchema.Type;
 
+/** Maximum raw byte size of a single preservation export transferred from a paired node. */
+export const MAX_NODE_PRESERVATION_EXPORT_BYTES = 2 * 1024 * 1024;
+/** Maximum number of changed file paths carried in a preservation metadata payload. */
+export const MAX_NODE_PRESERVATION_CHANGED_FILES = 500;
+/** Maximum character length of a preservation summary string. */
+export const MAX_NODE_PRESERVATION_SUMMARY_CHARS = 4096;
+
+/** Safe identifier for a node-local fenced preservation snapshot (no dots or path separators). */
+export const nodePreservationIdSchema = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
+);
+export type NodePreservationId = typeof nodePreservationIdSchema.Type;
+
+export const nodeFenceNoticeOutcomeSchema = Schema.Literals([
+  "cleaned",
+  "preserved",
+  "not-found",
+  "offline",
+]);
+export type NodeFenceNoticeOutcome = typeof nodeFenceNoticeOutcomeSchema.Type;
+
+/**
+ * Notify a paired compute node that a workspace/run has been fenced by another executor.
+ * The node stops any matching container/VM while preserving its writable layer, checks for
+ * unsaved edits, auto-cleans if clean, or retains a bounded local preservation snapshot.
+ */
+export const sendNodeFenceNoticeRequestSchema = Schema.Struct({
+  workspaceId: NonEmptyString,
+  runId: Schema.optionalKey(NonEmptyString),
+  worktreeId: Schema.optionalKey(NonEmptyString),
+  fencedEpoch: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  baseCaptureN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
+  baseCommitSha: Schema.optionalKey(NonEmptyString),
+  reason: Schema.optionalKey(NonEmptyString),
+});
+export type SendNodeFenceNoticeRequest = typeof sendNodeFenceNoticeRequestSchema.Type;
+
+export const sendNodeFenceNoticeResponseSchema = Schema.Struct({
+  nodeId: NonEmptyString,
+  online: Schema.Boolean,
+  outcome: nodeFenceNoticeOutcomeSchema,
+  hasUnsavedChanges: Schema.Boolean,
+  preservationId: Schema.optionalKey(nodePreservationIdSchema),
+  changedFileCount: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  changedFiles: Schema.optionalKey(
+    Schema.Array(NonEmptyString).check(Schema.isMaxLength(MAX_NODE_PRESERVATION_CHANGED_FILES)),
+  ),
+  byteSize: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  summary: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(MAX_NODE_PRESERVATION_SUMMARY_CHARS)),
+  ),
+  baseCommitSha: Schema.optionalKey(NonEmptyString),
+});
+export type SendNodeFenceNoticeResponse = typeof sendNodeFenceNoticeResponseSchema.Type;
+
+export const nodePreservationExportFormatSchema = Schema.Literals(["git-patch", "git-bundle"]);
+export type NodePreservationExportFormat = typeof nodePreservationExportFormatSchema.Type;
+
+export const exportNodePreservationRequestSchema = Schema.Struct({
+  maxBytes: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1024),
+      Schema.isLessThanOrEqualTo(MAX_NODE_PRESERVATION_EXPORT_BYTES),
+    ),
+  ),
+});
+export type ExportNodePreservationRequest = typeof exportNodePreservationRequestSchema.Type;
+
+export const exportNodePreservationResponseSchema = Schema.Struct({
+  nodeId: NonEmptyString,
+  online: Schema.Boolean,
+  found: Schema.Boolean,
+  preservationId: nodePreservationIdSchema,
+  format: Schema.optionalKey(nodePreservationExportFormatSchema),
+  encoding: Schema.optionalKey(Schema.Literal("base64")),
+  data: Schema.optionalKey(Schema.String),
+  byteSize: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThanOrEqualTo(MAX_NODE_PRESERVATION_EXPORT_BYTES),
+    ),
+  ),
+  changedFiles: Schema.optionalKey(
+    Schema.Array(NonEmptyString).check(Schema.isMaxLength(MAX_NODE_PRESERVATION_CHANGED_FILES)),
+  ),
+  baseCommitSha: Schema.optionalKey(NonEmptyString),
+  summary: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(MAX_NODE_PRESERVATION_SUMMARY_CHARS)),
+  ),
+});
+export type ExportNodePreservationResponse = typeof exportNodePreservationResponseSchema.Type;
+
+export const discardNodePreservationResponseSchema = Schema.Struct({
+  nodeId: NonEmptyString,
+  online: Schema.Boolean,
+  discarded: Schema.Boolean,
+  preservationId: nodePreservationIdSchema,
+});
+export type DiscardNodePreservationResponse = typeof discardNodePreservationResponseSchema.Type;
+
 export class NodeServiceUnavailableError extends Schema.TaggedError<NodeServiceUnavailableError>()(
   "NodeServiceUnavailableError",
   { message: Schema.String },
@@ -260,6 +360,10 @@ export class NodeInternalServerError extends Schema.TaggedError<NodeInternalServ
 
 const nodeIdParams = Schema.Struct({ nodeId: NonEmptyString });
 const nodeTunnelParams = Schema.Struct({ nodeId: NonEmptyString, runId: NonEmptyString });
+const nodePreservationParams = Schema.Struct({
+  nodeId: NonEmptyString,
+  preservationId: nodePreservationIdSchema,
+});
 const nodeOwnerQuerySchema = Schema.Struct({ ownerUserId: PersonId });
 
 export const NodesGroup = HttpApiGroup.make("nodes")
@@ -392,6 +496,54 @@ export const NodesGroup = HttpApiGroup.make("nodes")
       query: nodeOwnerQuerySchema,
       payload: revokeNodeLocalTicketsRequestSchema,
       success: revokeNodeLocalTicketsResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeServiceUnavailableError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sendNodeFenceNotice", "/:nodeId/fence-notice", {
+      params: nodeIdParams,
+      query: nodeOwnerQuerySchema,
+      payload: sendNodeFenceNoticeRequestSchema,
+      success: sendNodeFenceNoticeResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeServiceUnavailableError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "exportNodePreservation",
+      "/:nodeId/preservations/:preservationId/export",
+      {
+        params: nodePreservationParams,
+        query: nodeOwnerQuerySchema,
+        payload: exportNodePreservationRequestSchema,
+        success: exportNodePreservationResponseSchema,
+        error: [
+          NodeBadRequestError,
+          NodeUnauthorizedError,
+          NodeNotFoundError,
+          NodeServiceUnavailableError,
+          NodeInternalServerError,
+        ],
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.delete("discardNodePreservation", "/:nodeId/preservations/:preservationId", {
+      params: nodePreservationParams,
+      query: nodeOwnerQuerySchema,
+      success: discardNodePreservationResponseSchema,
       error: [
         NodeBadRequestError,
         NodeUnauthorizedError,

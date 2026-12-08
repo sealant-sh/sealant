@@ -1,7 +1,9 @@
 import type {
+  ExportNodePreservationRequest,
   GrantNodeLocalTicketRequest,
   RenewNodeLocalTicketRequest,
   RevokeNodeLocalTicketsRequest,
+  SendNodeFenceNoticeRequest,
 } from "@sealant/api-contracts";
 import { Effect, Layer } from "effect";
 import type { HttpClient } from "effect/http";
@@ -137,6 +139,50 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
         );
     });
 
+    const sendFenceNotice = Effect.fnUntraced(function* (
+      nodeId: string,
+      payload: SendNodeFenceNoticeRequest,
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .sendNodeFenceNotice({ params: { nodeId }, query: { ownerUserId }, payload })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.sendFenceNotice"),
+        );
+    });
+
+    const exportPreservation = Effect.fnUntraced(function* (
+      nodeId: string,
+      preservationId: string,
+      payload: ExportNodePreservationRequest = {},
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .exportNodePreservation({
+          params: { nodeId, preservationId },
+          query: { ownerUserId },
+          payload,
+        })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.exportPreservation"),
+        );
+    });
+
+    const discardPreservation = Effect.fnUntraced(function* (
+      nodeId: string,
+      preservationId: string,
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .discardNodePreservation({ params: { nodeId, preservationId }, query: { ownerUserId } })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.discardPreservation"),
+        );
+    });
+
     return Nodes.of({
       pair,
       list,
@@ -149,6 +195,9 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
       grantLocalTicket,
       renewLocalTicket,
       revokeLocalTickets,
+      sendFenceNotice,
+      exportPreservation,
+      discardPreservation,
     });
   });
 

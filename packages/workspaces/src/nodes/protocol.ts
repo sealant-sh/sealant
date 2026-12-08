@@ -307,6 +307,109 @@ export const nodeLocalTicketRevokeAckSchema = Schema.Struct({
 });
 export type NodeLocalTicketRevokeAck = typeof nodeLocalTicketRevokeAckSchema.Type;
 
+/** Maximum raw byte size of a single preservation export transferred over the node WSS frame. */
+export const MAX_NODE_PRESERVATION_EXPORT_BYTES = 2 * 1024 * 1024;
+/** Maximum number of changed file paths carried in a preservation metadata payload. */
+export const MAX_NODE_PRESERVATION_CHANGED_FILES = 500;
+/** Maximum character length of a preservation summary string. */
+export const MAX_NODE_PRESERVATION_SUMMARY_CHARS = 4096;
+
+/** Strict safe identifier for a node-local fenced preservation snapshot (no dots or slashes). */
+export const nodePreservationIdSchema = Schema.String.check(
+  Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/),
+);
+export type NodePreservationId = typeof nodePreservationIdSchema.Type;
+
+/**
+ * Notify a connected paired compute node that a workspace/run has been fenced by another
+ * executor. The node stops any matching local container/VM while preserving its writable layer,
+ * inspects whether unsaved edits remain, cleans up silently if clean, or retains a bounded local
+ * preservation snapshot and returns its metadata.
+ */
+export const nodeFenceNoticeParamsSchema = Schema.Struct({
+  workspaceId: Schema.NonEmptyString,
+  runId: Schema.optionalKey(Schema.NonEmptyString),
+  worktreeId: Schema.optionalKey(Schema.NonEmptyString),
+  fencedEpoch: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  baseCaptureN: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(-1))),
+  baseCommitSha: Schema.optionalKey(Schema.NonEmptyString),
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type NodeFenceNoticeParams = typeof nodeFenceNoticeParamsSchema.Type;
+
+export const nodeFenceNoticeOutcomeSchema = Schema.Literals(["cleaned", "preserved", "not-found"]);
+export type NodeFenceNoticeOutcome = typeof nodeFenceNoticeOutcomeSchema.Type;
+
+export const nodeFenceNoticeAckSchema = Schema.Struct({
+  outcome: nodeFenceNoticeOutcomeSchema,
+  hasUnsavedChanges: Schema.Boolean,
+  preservationId: Schema.optionalKey(nodePreservationIdSchema),
+  changedFileCount: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0), Schema.isLessThanOrEqualTo(100_000)),
+  ),
+  changedFiles: Schema.optionalKey(
+    Schema.Array(Schema.NonEmptyString).check(
+      Schema.isMaxLength(MAX_NODE_PRESERVATION_CHANGED_FILES),
+    ),
+  ),
+  byteSize: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  summary: Schema.optionalKey(
+    Schema.String.check(Schema.isMaxLength(MAX_NODE_PRESERVATION_SUMMARY_CHARS)),
+  ),
+  baseCommitSha: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type NodeFenceNoticeAck = typeof nodeFenceNoticeAckSchema.Type;
+
+export const nodePreservationExportFormatSchema = Schema.Literals(["git-patch", "git-bundle"]);
+export type NodePreservationExportFormat = typeof nodePreservationExportFormatSchema.Type;
+
+export const nodePreservationExportParamsSchema = Schema.Struct({
+  preservationId: nodePreservationIdSchema,
+  maxBytes: Schema.optionalKey(
+    Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(1024),
+      Schema.isLessThanOrEqualTo(MAX_NODE_PRESERVATION_EXPORT_BYTES),
+    ),
+  ),
+});
+export type NodePreservationExportParams = typeof nodePreservationExportParamsSchema.Type;
+
+export const nodePreservationExportAckSchema = Schema.Union([
+  Schema.Struct({
+    found: Schema.Literal(false),
+  }),
+  Schema.Struct({
+    found: Schema.Literal(true),
+    preservationId: nodePreservationIdSchema,
+    format: nodePreservationExportFormatSchema,
+    encoding: Schema.Literal("base64"),
+    data: Schema.String,
+    byteSize: Schema.Int.check(
+      Schema.isGreaterThanOrEqualTo(0),
+      Schema.isLessThanOrEqualTo(MAX_NODE_PRESERVATION_EXPORT_BYTES),
+    ),
+    changedFiles: Schema.Array(Schema.NonEmptyString).check(
+      Schema.isMaxLength(MAX_NODE_PRESERVATION_CHANGED_FILES),
+    ),
+    baseCommitSha: Schema.optionalKey(Schema.NonEmptyString),
+    summary: Schema.optionalKey(
+      Schema.String.check(Schema.isMaxLength(MAX_NODE_PRESERVATION_SUMMARY_CHARS)),
+    ),
+  }),
+]);
+export type NodePreservationExportAck = typeof nodePreservationExportAckSchema.Type;
+
+export const nodePreservationDiscardParamsSchema = Schema.Struct({
+  preservationId: nodePreservationIdSchema,
+});
+export type NodePreservationDiscardParams = typeof nodePreservationDiscardParamsSchema.Type;
+
+export const nodePreservationDiscardAckSchema = Schema.Struct({
+  discarded: Schema.Boolean,
+  preservationId: nodePreservationIdSchema,
+});
+export type NodePreservationDiscardAck = typeof nodePreservationDiscardAckSchema.Type;
+
 export const nodeRpcRequestSchema = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("resource-tunnel.configure"),
@@ -329,15 +432,19 @@ export const nodeRpcRequestSchema = Schema.Union([
     params: nodeLocalTicketRevokeParamsSchema,
   }),
   Schema.Struct({
-    method: Schema.Literals([
-      "capabilities",
-      "launch",
-      "stop",
-      "inspect",
-      "recover",
-      "locate",
-      "fence-notice",
-    ]),
+    method: Schema.Literal("fence-notice"),
+    params: nodeFenceNoticeParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("preservation.export"),
+    params: nodePreservationExportParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("preservation.discard"),
+    params: nodePreservationDiscardParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literals(["capabilities", "launch", "stop", "inspect", "recover", "locate"]),
     params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
   }),
 ]);

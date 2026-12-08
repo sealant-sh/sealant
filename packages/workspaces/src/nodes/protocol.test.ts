@@ -5,11 +5,17 @@ import {
   decodeNodeFrame,
   encodeJsonPayload,
   encodeNodeFrame,
+  MAX_NODE_PRESERVATION_EXPORT_BYTES,
   NODE_FRAME_HEADER_BYTES,
   NODE_MAX_FRAME_PAYLOAD_BYTES,
   NODE_PROTOCOL_VERSION,
   nodeCapabilitiesSchema,
   nodeEventSchema,
+  nodeFenceNoticeAckSchema,
+  nodePreservationDiscardAckSchema,
+  nodePreservationExportAckSchema,
+  nodePreservationIdSchema,
+  nodeRpcRequestSchema,
 } from "./protocol.js";
 
 describe("paired node binary wire protocol", () => {
@@ -91,5 +97,71 @@ describe("paired node binary wire protocol", () => {
         nodeAgentVersion: "0.40.0",
       }),
     ).toThrow();
+  });
+
+  it("validates fence-notice and preservation RPC schemas and rejects unsafe preservation IDs", () => {
+    const decodeReq = Schema.decodeUnknownSync(nodeRpcRequestSchema);
+    const decodeId = Schema.decodeUnknownSync(nodePreservationIdSchema);
+    const decodeFenceAck = Schema.decodeUnknownSync(nodeFenceNoticeAckSchema);
+    const decodeExportAck = Schema.decodeUnknownSync(nodePreservationExportAckSchema);
+    const decodeDiscardAck = Schema.decodeUnknownSync(nodePreservationDiscardAckSchema);
+
+    expect(decodeId("pres_2026_abc-1")).toBe("pres_2026_abc-1");
+    for (const bad of ["", "../etc", "a/b", ".hidden", "has.dot", "a".repeat(129)]) {
+      expect(() => decodeId(bad)).toThrow();
+    }
+
+    const fenceReq = decodeReq({
+      method: "fence-notice",
+      params: { workspaceId: "ws_1", runId: "run_1", fencedEpoch: 4, baseCaptureN: 12 },
+    });
+    expect(fenceReq.method).toBe("fence-notice");
+
+    const exportReq = decodeReq({
+      method: "preservation.export",
+      params: { preservationId: "pres_1", maxBytes: MAX_NODE_PRESERVATION_EXPORT_BYTES },
+    });
+    expect(exportReq.method).toBe("preservation.export");
+    expect(() =>
+      decodeReq({
+        method: "preservation.export",
+        params: { preservationId: "pres_1", maxBytes: MAX_NODE_PRESERVATION_EXPORT_BYTES + 1 },
+      }),
+    ).toThrow();
+
+    const discardReq = decodeReq({
+      method: "preservation.discard",
+      params: { preservationId: "pres_1" },
+    });
+    expect(discardReq.method).toBe("preservation.discard");
+
+    expect(
+      decodeFenceAck({
+        outcome: "preserved",
+        hasUnsavedChanges: true,
+        preservationId: "pres_1",
+        changedFileCount: 2,
+        changedFiles: ["a.ts", "b.ts"],
+        byteSize: 128,
+        summary: "2 files changed",
+      }).outcome,
+    ).toBe("preserved");
+
+    expect(
+      decodeExportAck({
+        found: true,
+        preservationId: "pres_1",
+        format: "git-patch",
+        encoding: "base64",
+        data: Buffer.from("diff").toString("base64"),
+        byteSize: 4,
+        changedFiles: ["a.ts"],
+      }).found,
+    ).toBe(true);
+
+    expect(decodeDiscardAck({ discarded: true, preservationId: "pres_1" })).toEqual({
+      discarded: true,
+      preservationId: "pres_1",
+    });
   });
 });
