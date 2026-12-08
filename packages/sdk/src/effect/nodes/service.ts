@@ -6,7 +6,13 @@ import type {
   CloseNodeTunnelResponse,
   ComputeNodeWire,
   CreateNodePairingResponse,
+  GrantNodeLocalTicketRequest,
+  GrantNodeLocalTicketResponse,
   NodeResourceTunnelStatusWire,
+  RenewNodeLocalTicketRequest,
+  RenewNodeLocalTicketResponse,
+  RevokeNodeLocalTicketsRequest,
+  RevokeNodeLocalTicketsResponse,
   RevokeNodeResponse,
 } from "@sealant/api-contracts";
 import { Context, type Effect } from "effect";
@@ -62,6 +68,24 @@ export interface NodesShape {
     nodeId: string,
     runId: string,
   ) => Effect.Effect<CloseNodeTunnelResponse, EndpointError<"nodes", "closeNodeTunnel">>;
+  /** Push a single-use SHA-256 local attach ticket grant to an online paired compute node. */
+  readonly grantLocalTicket: (
+    nodeId: string,
+    request: GrantNodeLocalTicketRequest,
+  ) => Effect.Effect<GrantNodeLocalTicketResponse, EndpointError<"nodes", "grantNodeLocalTicket">>;
+  /** Extend the fail-closed validation lease for an active local attach ticket on a paired node. */
+  readonly renewLocalTicket: (
+    nodeId: string,
+    request: RenewNodeLocalTicketRequest,
+  ) => Effect.Effect<RenewNodeLocalTicketResponse, EndpointError<"nodes", "renewNodeLocalTicket">>;
+  /** Revoke pending grants and active local loopback connections on a paired compute node. */
+  readonly revokeLocalTickets: (
+    nodeId: string,
+    request: RevokeNodeLocalTicketsRequest,
+  ) => Effect.Effect<
+    RevokeNodeLocalTicketsResponse,
+    EndpointError<"nodes", "revokeNodeLocalTickets">
+  >;
 }
 
 export class Nodes extends Context.Service<Nodes, NodesShape>()(

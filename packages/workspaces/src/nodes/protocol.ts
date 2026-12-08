@@ -234,6 +234,62 @@ export const nodeResourceTunnelTeardownAckSchema = Schema.Struct({
 });
 export type NodeResourceTunnelTeardownAck = typeof nodeResourceTunnelTeardownAckSchema.Type;
 
+export const nodeLocalTicketKindSchema = Schema.Literals(["tty", "service", "ssh"]);
+export type NodeLocalTicketKind = typeof nodeLocalTicketKindSchema.Type;
+
+export const nodeLocalTicketSshKeySchema = Schema.Struct({
+  fingerprint: Schema.NonEmptyString,
+  publicKey: Schema.NonEmptyString,
+});
+export type NodeLocalTicketSshKey = typeof nodeLocalTicketSshKeySchema.Type;
+
+export const nodeLocalTicketGrantParamsSchema = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  ticketHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  kind: nodeLocalTicketKindSchema,
+  runId: Schema.NonEmptyString,
+  workspaceId: Schema.NonEmptyString,
+  sessionId: Schema.NonEmptyString,
+  target: Schema.NonEmptyString,
+  expiresAt: Schema.NonEmptyString,
+  sealantSessionId: Schema.optionalKey(Schema.NonEmptyString),
+  leaseExpiresAt: Schema.optionalKey(Schema.NonEmptyString),
+  allowedSshKeys: Schema.optionalKey(Schema.Array(nodeLocalTicketSshKeySchema)),
+});
+export type NodeLocalTicketGrantParams = typeof nodeLocalTicketGrantParamsSchema.Type;
+
+export const nodeLocalTicketGrantAckSchema = Schema.Struct({
+  accepted: Schema.Literal(true),
+  ticketId: Schema.NonEmptyString,
+});
+export type NodeLocalTicketGrantAck = typeof nodeLocalTicketGrantAckSchema.Type;
+
+export const nodeLocalTicketRenewParamsSchema = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  leaseExpiresAt: Schema.NonEmptyString,
+});
+export type NodeLocalTicketRenewParams = typeof nodeLocalTicketRenewParamsSchema.Type;
+
+export const nodeLocalTicketRenewAckSchema = Schema.Struct({
+  renewed: Schema.Boolean,
+  ticketId: Schema.NonEmptyString,
+});
+export type NodeLocalTicketRenewAck = typeof nodeLocalTicketRenewAckSchema.Type;
+
+export const nodeLocalTicketRevokeParamsSchema = Schema.Struct({
+  ticketId: Schema.optionalKey(Schema.NonEmptyString),
+  workspaceId: Schema.optionalKey(Schema.NonEmptyString),
+  sessionId: Schema.optionalKey(Schema.NonEmptyString),
+  sshKeyFingerprint: Schema.optionalKey(Schema.NonEmptyString),
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type NodeLocalTicketRevokeParams = typeof nodeLocalTicketRevokeParamsSchema.Type;
+
+export const nodeLocalTicketRevokeAckSchema = Schema.Struct({
+  revokedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+});
+export type NodeLocalTicketRevokeAck = typeof nodeLocalTicketRevokeAckSchema.Type;
+
 export const nodeRpcRequestSchema = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("resource-tunnel.configure"),
@@ -242,6 +298,18 @@ export const nodeRpcRequestSchema = Schema.Union([
   Schema.Struct({
     method: Schema.Literal("resource-tunnel.teardown"),
     params: nodeResourceTunnelTeardownParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.grant"),
+    params: nodeLocalTicketGrantParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.renew"),
+    params: nodeLocalTicketRenewParamsSchema,
+  }),
+  Schema.Struct({
+    method: Schema.Literal("local-ticket.revoke"),
+    params: nodeLocalTicketRevokeParamsSchema,
   }),
   Schema.Struct({
     method: Schema.Literals([

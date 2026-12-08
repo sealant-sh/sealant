@@ -142,6 +142,66 @@ export const closeNodeTunnelResponseSchema = Schema.Struct({
 });
 export type CloseNodeTunnelResponse = typeof closeNodeTunnelResponseSchema.Type;
 
+export const nodeLocalTicketKindSchema = Schema.Literals(["tty", "service", "ssh"]);
+export type NodeLocalTicketKind = typeof nodeLocalTicketKindSchema.Type;
+
+export const nodeLocalTicketSshKeySchema = Schema.Struct({
+  fingerprint: NonEmptyString,
+  publicKey: NonEmptyString,
+});
+export type NodeLocalTicketSshKey = typeof nodeLocalTicketSshKeySchema.Type;
+
+export const grantNodeLocalTicketRequestSchema = Schema.Struct({
+  ticketId: NonEmptyString,
+  ticketHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  kind: nodeLocalTicketKindSchema,
+  runId: NonEmptyString,
+  workspaceId: NonEmptyString,
+  sessionId: NonEmptyString,
+  target: NonEmptyString,
+  expiresAt: NonEmptyString,
+  sealantSessionId: Schema.optionalKey(NonEmptyString),
+  leaseExpiresAt: Schema.optionalKey(NonEmptyString),
+  allowedSshKeys: Schema.optionalKey(Schema.Array(nodeLocalTicketSshKeySchema)),
+});
+export type GrantNodeLocalTicketRequest = typeof grantNodeLocalTicketRequestSchema.Type;
+
+export const grantNodeLocalTicketResponseSchema = Schema.Struct({
+  accepted: Schema.Literal(true),
+  ticketId: NonEmptyString,
+  nodeId: NonEmptyString,
+});
+export type GrantNodeLocalTicketResponse = typeof grantNodeLocalTicketResponseSchema.Type;
+
+export const renewNodeLocalTicketRequestSchema = Schema.Struct({
+  ticketId: NonEmptyString,
+  leaseExpiresAt: NonEmptyString,
+});
+export type RenewNodeLocalTicketRequest = typeof renewNodeLocalTicketRequestSchema.Type;
+
+export const renewNodeLocalTicketResponseSchema = Schema.Struct({
+  renewed: Schema.Boolean,
+  ticketId: NonEmptyString,
+  nodeId: NonEmptyString,
+});
+export type RenewNodeLocalTicketResponse = typeof renewNodeLocalTicketResponseSchema.Type;
+
+export const revokeNodeLocalTicketsRequestSchema = Schema.Struct({
+  ticketId: Schema.optionalKey(NonEmptyString),
+  workspaceId: Schema.optionalKey(NonEmptyString),
+  sessionId: Schema.optionalKey(NonEmptyString),
+  sshKeyFingerprint: Schema.optionalKey(NonEmptyString),
+  reason: Schema.optionalKey(NonEmptyString),
+});
+export type RevokeNodeLocalTicketsRequest = typeof revokeNodeLocalTicketsRequestSchema.Type;
+
+export const revokeNodeLocalTicketsResponseSchema = Schema.Struct({
+  nodeId: NonEmptyString,
+  revokedCount: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  online: Schema.Boolean,
+});
+export type RevokeNodeLocalTicketsResponse = typeof revokeNodeLocalTicketsResponseSchema.Type;
+
 export class NodeServiceUnavailableError extends Schema.TaggedError<NodeServiceUnavailableError>()(
   "NodeServiceUnavailableError",
   { message: Schema.String },
@@ -270,6 +330,50 @@ export const NodesGroup = HttpApiGroup.make("nodes")
       params: nodeTunnelParams,
       query: nodeOwnerQuerySchema,
       success: closeNodeTunnelResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("grantNodeLocalTicket", "/:nodeId/local-tickets/grant", {
+      params: nodeIdParams,
+      query: nodeOwnerQuerySchema,
+      payload: grantNodeLocalTicketRequestSchema,
+      success: grantNodeLocalTicketResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeServiceUnavailableError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("renewNodeLocalTicket", "/:nodeId/local-tickets/renew", {
+      params: nodeIdParams,
+      query: nodeOwnerQuerySchema,
+      payload: renewNodeLocalTicketRequestSchema,
+      success: renewNodeLocalTicketResponseSchema,
+      error: [
+        NodeBadRequestError,
+        NodeUnauthorizedError,
+        NodeNotFoundError,
+        NodeServiceUnavailableError,
+        NodeInternalServerError,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("revokeNodeLocalTickets", "/:nodeId/local-tickets/revoke", {
+      params: nodeIdParams,
+      query: nodeOwnerQuerySchema,
+      payload: revokeNodeLocalTicketsRequestSchema,
+      success: revokeNodeLocalTicketsResponseSchema,
       error: [
         NodeBadRequestError,
         NodeUnauthorizedError,

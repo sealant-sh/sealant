@@ -427,4 +427,97 @@ describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
       ),
     ).toThrow(/nodeId/);
   });
+
+  it.effect(
+    "grants, renews, and revokes owner-scoped local attach tickets through Nodes Effect service",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<{ readonly method: string; readonly url: string }> = [];
+        const stubClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = Option.getOrElse(
+              HttpClientRequest.toUrl(request),
+              () => new URL(request.url),
+            );
+            seen.push({ method: request.method, url: url.toString() });
+            if (url.pathname === "/v1/nodes/node_1/local-tickets/grant") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({ accepted: true, ticketId: "tkt_1", nodeId: "node_1" }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            if (url.pathname === "/v1/nodes/node_1/local-tickets/renew") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({ renewed: true, ticketId: "tkt_1", nodeId: "node_1" }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            if (url.pathname === "/v1/nodes/node_1/local-tickets/revoke") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(JSON.stringify({ nodeId: "node_1", revokedCount: 1, online: true }), {
+                  status: 200,
+                  headers: { "content-type": "application/json" },
+                }),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not found", { status: 404 }));
+          }),
+        );
+
+        const testLayer = NodesLayer.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              SealantConfigLayer.layer({ baseUrl: BASE_URL, ownerUserId: "usr_default" }),
+              Layer.succeed(HttpClient.HttpClient, stubClient),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const nodes = yield* Nodes;
+          const granted = yield* nodes.grantLocalTicket("node_1", {
+            ticketId: "tkt_1",
+            ticketHash: "b".repeat(64),
+            kind: "service",
+            runId: "run_1",
+            workspaceId: "ws_1",
+            sessionId: "ses_1",
+            target: "port:5173",
+            expiresAt: "2026-12-08T03:00:00.000Z",
+          });
+          expect(granted).toEqual({ accepted: true, ticketId: "tkt_1", nodeId: "node_1" });
+
+          const renewed = yield* nodes.renewLocalTicket("node_1", {
+            ticketId: "tkt_1",
+            leaseExpiresAt: "2026-12-08T03:01:00.000Z",
+          });
+          expect(renewed).toEqual({ renewed: true, ticketId: "tkt_1", nodeId: "node_1" });
+
+          const revoked = yield* nodes.revokeLocalTickets("node_1", { sessionId: "ses_1" });
+          expect(revoked).toEqual({ nodeId: "node_1", revokedCount: 1, online: true });
+        }).pipe(Effect.provideService(ActingOwner, "usr_alice"), Effect.provide(testLayer));
+
+        expect(seen).toEqual([
+          {
+            method: "POST",
+            url: `${BASE_URL}/v1/nodes/node_1/local-tickets/grant?ownerUserId=usr_alice`,
+          },
+          {
+            method: "POST",
+            url: `${BASE_URL}/v1/nodes/node_1/local-tickets/renew?ownerUserId=usr_alice`,
+          },
+          {
+            method: "POST",
+            url: `${BASE_URL}/v1/nodes/node_1/local-tickets/revoke?ownerUserId=usr_alice`,
+          },
+        ]);
+      }),
+  );
 });

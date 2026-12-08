@@ -1,3 +1,8 @@
+import type {
+  GrantNodeLocalTicketRequest,
+  RenewNodeLocalTicketRequest,
+  RevokeNodeLocalTicketsRequest,
+} from "@sealant/api-contracts";
 import { Effect, Layer } from "effect";
 import type { HttpClient } from "effect/http";
 
@@ -93,6 +98,45 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
         );
     });
 
+    const grantLocalTicket = Effect.fnUntraced(function* (
+      nodeId: string,
+      payload: GrantNodeLocalTicketRequest,
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .grantNodeLocalTicket({ params: { nodeId }, query: { ownerUserId }, payload })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.grantLocalTicket"),
+        );
+    });
+
+    const renewLocalTicket = Effect.fnUntraced(function* (
+      nodeId: string,
+      payload: RenewNodeLocalTicketRequest,
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .renewNodeLocalTicket({ params: { nodeId }, query: { ownerUserId }, payload })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.renewLocalTicket"),
+        );
+    });
+
+    const revokeLocalTickets = Effect.fnUntraced(function* (
+      nodeId: string,
+      payload: RevokeNodeLocalTicketsRequest,
+    ) {
+      const ownerUserId = yield* owner;
+      return yield* client.nodes
+        .revokeNodeLocalTickets({ params: { nodeId }, query: { ownerUserId }, payload })
+        .pipe(
+          Effect.provideService(CurrentRequestPriority, "interactive"),
+          transported("Nodes.revokeLocalTickets"),
+        );
+    });
+
     return Nodes.of({
       pair,
       list,
@@ -102,6 +146,9 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
       getTunnel,
       rotateTunnelKeys,
       closeTunnel,
+      grantLocalTicket,
+      renewLocalTicket,
+      revokeLocalTickets,
     });
   });
 
