@@ -524,4 +524,135 @@ describe("buildCreateWorkspaceRequest with paired compute nodes", () => {
         ]);
       }),
   );
+
+  it.effect(
+    "sends fence notices, exports preservations, and discards preservations through Nodes Effect service",
+    () =>
+      Effect.gen(function* () {
+        const seen: Array<{ readonly method: string; readonly url: string }> = [];
+        const patchBase64 = Buffer.from("diff --git a/a.txt b/a.txt\n").toString("base64");
+        const stubClient = HttpClient.make((request) =>
+          Effect.sync(() => {
+            const url = Option.getOrElse(
+              HttpClientRequest.toUrl(request),
+              () => new URL(request.url),
+            );
+            seen.push({ method: request.method, url: url.toString() });
+            if (url.pathname === "/v1/nodes/node_1/fence-notice") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    nodeId: "node_1",
+                    online: true,
+                    outcome: "preserved",
+                    hasUnsavedChanges: true,
+                    preservationId: "pres_1",
+                    changedFileCount: 1,
+                    changedFiles: ["a.txt"],
+                    byteSize: 27,
+                    summary: "1 file changed",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            if (url.pathname === "/v1/nodes/node_1/preservations/pres_1/export") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    nodeId: "node_1",
+                    online: true,
+                    found: true,
+                    preservationId: "pres_1",
+                    format: "git-patch",
+                    encoding: "base64",
+                    data: patchBase64,
+                    byteSize: 27,
+                    changedFiles: ["a.txt"],
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            if (url.pathname === "/v1/nodes/node_1/preservations/pres_1") {
+              return HttpClientResponse.fromWeb(
+                request,
+                new Response(
+                  JSON.stringify({
+                    nodeId: "node_1",
+                    online: true,
+                    discarded: true,
+                    preservationId: "pres_1",
+                  }),
+                  { status: 200, headers: { "content-type": "application/json" } },
+                ),
+              );
+            }
+            return HttpClientResponse.fromWeb(request, new Response("Not found", { status: 404 }));
+          }),
+        );
+
+        const testLayer = NodesLayer.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              SealantConfigLayer.layer({ baseUrl: BASE_URL, ownerUserId: "usr_default" }),
+              Layer.succeed(HttpClient.HttpClient, stubClient),
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const nodes = yield* Nodes;
+          const fenced = yield* nodes.sendFenceNotice("node_1", {
+            workspaceId: "ws_1",
+            runId: "run_1",
+            fencedEpoch: 5,
+            baseCaptureN: 14,
+            reason: "offline-takeover",
+          });
+          expect(fenced).toMatchObject({
+            nodeId: "node_1",
+            online: true,
+            outcome: "preserved",
+            hasUnsavedChanges: true,
+            preservationId: "pres_1",
+          });
+
+          const exported = yield* nodes.exportPreservation("node_1", "pres_1", { maxBytes: 65536 });
+          expect(exported).toMatchObject({
+            nodeId: "node_1",
+            online: true,
+            found: true,
+            preservationId: "pres_1",
+            format: "git-patch",
+            data: patchBase64,
+          });
+
+          const discarded = yield* nodes.discardPreservation("node_1", "pres_1");
+          expect(discarded).toEqual({
+            nodeId: "node_1",
+            online: true,
+            discarded: true,
+            preservationId: "pres_1",
+          });
+        }).pipe(Effect.provideService(ActingOwner, "usr_alice"), Effect.provide(testLayer));
+
+        expect(seen).toEqual([
+          {
+            method: "POST",
+            url: `${BASE_URL}/v1/nodes/node_1/fence-notice?ownerUserId=usr_alice`,
+          },
+          {
+            method: "POST",
+            url: `${BASE_URL}/v1/nodes/node_1/preservations/pres_1/export?ownerUserId=usr_alice`,
+          },
+          {
+            method: "DELETE",
+            url: `${BASE_URL}/v1/nodes/node_1/preservations/pres_1?ownerUserId=usr_alice`,
+          },
+        ]);
+      }),
+  );
 });

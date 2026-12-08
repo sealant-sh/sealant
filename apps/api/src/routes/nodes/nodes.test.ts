@@ -774,4 +774,400 @@ describe("paired compute node HTTP and WebSocket routes", () => {
         }),
       ),
   );
+
+  it.live(
+    "delivers owner-scoped fence notices, exports bounded preservations, and discards them over live WSS",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { baseUrl, wsUrl, repo } = yield* startNodesServer();
+          const authHeaders = {
+            "content-type": "application/json",
+            authorization: `Bearer ${SERVICE_KEY}`,
+          };
+
+          const mintRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/pairings`, {
+              method: "POST",
+              headers: authHeaders,
+              body: JSON.stringify({ ownerUserId: "usr_alice", name: "alice-laptop" }),
+            }),
+          );
+          expect(mintRes.status).toBe(201);
+          const minted = decodeMinted(yield* Effect.promise(() => mintRes.json()));
+          const exRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/pairings/exchange`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ code: minted.code }),
+            }),
+          );
+          expect(exRes.status).toBe(201);
+          const exchanged = decodeExchanged(yield* Effect.promise(() => exRes.json()));
+          const nodeId = exchanged.node.id;
+
+          // 1. Offline node (DB-confirmed offline) returns online: false without failing.
+          const offlineFence = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_1", fencedEpoch: 4, baseCaptureN: 10 }),
+              },
+            ),
+          );
+          expect(offlineFence.status).toBe(200);
+          expect(yield* Effect.promise(() => offlineFence.json())).toEqual({
+            nodeId,
+            online: false,
+            outcome: "offline",
+            hasUnsavedChanges: false,
+          });
+
+          const offlineExport = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_1/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(offlineExport.status).toBe(200);
+          expect(yield* Effect.promise(() => offlineExport.json())).toEqual({
+            nodeId,
+            online: false,
+            found: false,
+            preservationId: "pres_1",
+          });
+
+          const offlineDiscard = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_1?ownerUserId=usr_alice`,
+              { method: "DELETE", headers: { authorization: `Bearer ${SERVICE_KEY}` } },
+            ),
+          );
+          expect(offlineDiscard.status).toBe(200);
+          expect(yield* Effect.promise(() => offlineDiscard.json())).toEqual({
+            nodeId,
+            online: false,
+            discarded: false,
+            preservationId: "pres_1",
+          });
+
+          // 1b. Cross-replica mismatch (DB says online, not connected locally) fails closed with 503.
+          yield* repo.markNodeOnline({
+            nodeId,
+            connectionId: "conn_other_replica",
+            seenAt: new Date(),
+          });
+          const replicaMismatch = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_1" }),
+              },
+            ),
+          );
+          expect(replicaMismatch.status).toBe(503);
+
+          // 1c. Invalid preservation IDs fail closed with 400.
+          const badPreservationId = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/${encodeURIComponent("..bad.id")}/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(badPreservationId.status).toBe(400);
+
+          // 2. Connect node WS and serve fence-notice, preservation.export, preservation.discard.
+          const patchBytes = Buffer.from("diff --git a/tail.txt b/tail.txt\n+unsaved\n");
+          const patchBase64 = patchBytes.toString("base64");
+          const seenRpcs: Array<{ readonly method: string; readonly params: unknown }> = [];
+          const ws = new WebSocket(wsUrl, [NODE_WS_SUBPROTOCOL], {
+            headers: { authorization: `Bearer ${exchanged.token}` },
+          });
+          yield* Effect.addFinalizer(() => Effect.sync(() => ws.terminate()));
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                ws.once("open", () => resolve());
+                ws.once("error", reject);
+              }),
+          );
+          ws.on("message", (raw: Buffer) => {
+            const bytes = Buffer.isBuffer(raw) ? new Uint8Array(raw) : new Uint8Array(0);
+            const decodedFrame = decodeNodeFrame(bytes);
+            if (!decodedFrame.ok || decodedFrame.frame.kind !== "rpc-request") return;
+            const decoded: unknown = JSON.parse(
+              new TextDecoder().decode(decodedFrame.frame.payload),
+            );
+            if (typeof decoded !== "object" || decoded === null) return;
+            const method = Reflect.get(decoded, "method");
+            const params = Reflect.get(decoded, "params");
+            if (typeof method !== "string") return;
+            seenRpcs.push({ method, params });
+
+            const sendOk = (result: unknown) =>
+              ws.send(
+                encodeNodeFrame({
+                  kind: "rpc-response",
+                  streamId: decodedFrame.frame.streamId,
+                  payload: encodeJsonPayload({ ok: true, result }),
+                }),
+              );
+            const sendErr = (code: string, message: string) =>
+              ws.send(
+                encodeNodeFrame({
+                  kind: "rpc-response",
+                  streamId: decodedFrame.frame.streamId,
+                  payload: encodeJsonPayload({ ok: false, code, message }),
+                }),
+              );
+
+            if (method === "fence-notice" && typeof params === "object" && params !== null) {
+              const wsId = Reflect.get(params, "workspaceId");
+              if (wsId === "ws_dirty") {
+                sendOk({
+                  outcome: "preserved",
+                  hasUnsavedChanges: true,
+                  preservationId: "pres_dirty_1",
+                  changedFileCount: 1,
+                  changedFiles: ["tail.txt"],
+                  byteSize: patchBytes.byteLength,
+                  summary: "1 file changed",
+                  baseCommitSha: "a".repeat(40),
+                });
+                return;
+              }
+              if (wsId === "ws_clean") {
+                sendOk({ outcome: "cleaned", hasUnsavedChanges: false });
+                return;
+              }
+              if (wsId === "ws_bad_ack") {
+                sendOk({ outcome: "preserved", hasUnsavedChanges: false });
+                return;
+              }
+            }
+            if (method === "preservation.export" && typeof params === "object" && params !== null) {
+              const presId = Reflect.get(params, "preservationId");
+              if (presId === "pres_dirty_1") {
+                sendOk({
+                  found: true,
+                  preservationId: "pres_dirty_1",
+                  format: "git-patch",
+                  encoding: "base64",
+                  data: patchBase64,
+                  byteSize: patchBytes.byteLength,
+                  changedFiles: ["tail.txt"],
+                  baseCommitSha: "a".repeat(40),
+                  summary: "1 file changed",
+                });
+                return;
+              }
+              if (presId === "pres_missing") {
+                sendOk({ found: false });
+                return;
+              }
+              if (presId === "pres_too_big") {
+                sendErr("payload-too-large", "Patch exceeds maxBytes");
+                return;
+              }
+              if (presId === "pres_tampered") {
+                sendOk({
+                  found: true,
+                  preservationId: "pres_tampered",
+                  format: "git-patch",
+                  encoding: "base64",
+                  data: patchBase64,
+                  byteSize: patchBytes.byteLength + 10,
+                  changedFiles: ["tail.txt"],
+                });
+                return;
+              }
+            }
+            if (
+              method === "preservation.discard" &&
+              typeof params === "object" &&
+              params !== null
+            ) {
+              sendOk({
+                discarded: true,
+                preservationId: Reflect.get(params, "preservationId"),
+              });
+              return;
+            }
+            sendErr("unknown", "Unhandled test RPC");
+          });
+
+          yield* Effect.sleep(Duration.millis(30));
+
+          // 3. Cross-owner fails closed with 404 (never reaches node).
+          const crossOwner = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_bob`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_dirty" }),
+              },
+            ),
+          );
+          expect(crossOwner.status).toBe(404);
+          expect(seenRpcs).toHaveLength(0);
+
+          // 4. Fence notice with unsaved edits returns preserved metadata.
+          const dirtyFence = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({
+                  workspaceId: "ws_dirty",
+                  runId: "run_1",
+                  worktreeId: "wt_1",
+                  fencedEpoch: 5,
+                  baseCaptureN: 14,
+                  reason: "offline-takeover",
+                }),
+              },
+            ),
+          );
+          expect(dirtyFence.status).toBe(200);
+          expect(yield* Effect.promise(() => dirtyFence.json())).toEqual({
+            nodeId,
+            online: true,
+            outcome: "preserved",
+            hasUnsavedChanges: true,
+            preservationId: "pres_dirty_1",
+            changedFileCount: 1,
+            changedFiles: ["tail.txt"],
+            byteSize: patchBytes.byteLength,
+            summary: "1 file changed",
+            baseCommitSha: "a".repeat(40),
+          });
+
+          // 5. Fence notice with no unsaved edits returns cleaned.
+          const cleanFence = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_clean" }),
+              },
+            ),
+          );
+          expect(cleanFence.status).toBe(200);
+          expect(yield* Effect.promise(() => cleanFence.json())).toEqual({
+            nodeId,
+            online: true,
+            outcome: "cleaned",
+            hasUnsavedChanges: false,
+          });
+
+          // 6. Inconsistent fence ack fails closed with 500.
+          const badFence = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_bad_ack" }),
+              },
+            ),
+          );
+          expect(badFence.status).toBe(500);
+
+          // 7. Export succeeds, missing returns found: false, payload-too-large returns 400, tampered size returns 500.
+          const exportOk = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_dirty_1/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({ maxBytes: 65536 }) },
+            ),
+          );
+          expect(exportOk.status).toBe(200);
+          expect(yield* Effect.promise(() => exportOk.json())).toEqual({
+            nodeId,
+            online: true,
+            found: true,
+            preservationId: "pres_dirty_1",
+            format: "git-patch",
+            encoding: "base64",
+            data: patchBase64,
+            byteSize: patchBytes.byteLength,
+            changedFiles: ["tail.txt"],
+            baseCommitSha: "a".repeat(40),
+            summary: "1 file changed",
+          });
+
+          const exportMissing = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_missing/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(exportMissing.status).toBe(200);
+          expect(yield* Effect.promise(() => exportMissing.json())).toEqual({
+            nodeId,
+            online: true,
+            found: false,
+            preservationId: "pres_missing",
+          });
+
+          const exportTooBig = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_too_big/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(exportTooBig.status).toBe(400);
+
+          const exportTampered = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_tampered/export?ownerUserId=usr_alice`,
+              { method: "POST", headers: authHeaders, body: JSON.stringify({}) },
+            ),
+          );
+          expect(exportTampered.status).toBe(500);
+
+          // 8. Discard succeeds for owner usr_alice.
+          const discardOk = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/preservations/pres_dirty_1?ownerUserId=usr_alice`,
+              { method: "DELETE", headers: { authorization: `Bearer ${SERVICE_KEY}` } },
+            ),
+          );
+          expect(discardOk.status).toBe(200);
+          expect(yield* Effect.promise(() => discardOk.json())).toEqual({
+            nodeId,
+            online: true,
+            discarded: true,
+            preservationId: "pres_dirty_1",
+          });
+
+          // 9. Revoked node fails closed with 404.
+          const delRes = yield* Effect.promise(() =>
+            fetch(`${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}?ownerUserId=usr_alice`, {
+              method: "DELETE",
+              headers: { authorization: `Bearer ${SERVICE_KEY}` },
+            }),
+          );
+          expect(delRes.status).toBe(200);
+
+          const revokedFence = yield* Effect.promise(() =>
+            fetch(
+              `${baseUrl}/v1/nodes/${encodeURIComponent(nodeId)}/fence-notice?ownerUserId=usr_alice`,
+              {
+                method: "POST",
+                headers: authHeaders,
+                body: JSON.stringify({ workspaceId: "ws_dirty" }),
+              },
+            ),
+          );
+          expect(revokedFence.status).toBe(404);
+        }),
+      ),
+  );
 });

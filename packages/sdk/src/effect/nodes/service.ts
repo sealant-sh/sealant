@@ -6,6 +6,9 @@ import type {
   CloseNodeTunnelResponse,
   ComputeNodeWire,
   CreateNodePairingResponse,
+  DiscardNodePreservationResponse,
+  ExportNodePreservationRequest,
+  ExportNodePreservationResponse,
   GrantNodeLocalTicketRequest,
   GrantNodeLocalTicketResponse,
   NodeResourceTunnelStatusWire,
@@ -14,6 +17,8 @@ import type {
   RevokeNodeLocalTicketsRequest,
   RevokeNodeLocalTicketsResponse,
   RevokeNodeResponse,
+  SendNodeFenceNoticeRequest,
+  SendNodeFenceNoticeResponse,
 } from "@sealant/api-contracts";
 import { Context, type Effect } from "effect";
 
@@ -85,6 +90,28 @@ export interface NodesShape {
   ) => Effect.Effect<
     RevokeNodeLocalTicketsResponse,
     EndpointError<"nodes", "revokeNodeLocalTickets">
+  >;
+  /** Notify a paired compute node that a workspace/run was fenced so it freezes and checks for unsaved edits. */
+  readonly sendFenceNotice: (
+    nodeId: string,
+    request: SendNodeFenceNoticeRequest,
+  ) => Effect.Effect<SendNodeFenceNoticeResponse, EndpointError<"nodes", "sendNodeFenceNotice">>;
+  /** Export a bounded git patch/bundle of preserved unsaved edits from a paired compute node. */
+  readonly exportPreservation: (
+    nodeId: string,
+    preservationId: string,
+    request?: ExportNodePreservationRequest,
+  ) => Effect.Effect<
+    ExportNodePreservationResponse,
+    EndpointError<"nodes", "exportNodePreservation">
+  >;
+  /** Discard a preserved fenced snapshot and its stopped container/VM on a paired compute node. */
+  readonly discardPreservation: (
+    nodeId: string,
+    preservationId: string,
+  ) => Effect.Effect<
+    DiscardNodePreservationResponse,
+    EndpointError<"nodes", "discardNodePreservation">
   >;
 }
 
