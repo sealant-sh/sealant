@@ -134,7 +134,7 @@ const GiB = 1024 * MiB;
  * `sealantd --vm` speak one boot protocol. `SEALANT_VM_RUNNER_IMAGE` replaces it.
  */
 export const DEFAULT_HOST_VM_RUNNER_IMAGE =
-  "ghcr.io/sealant-sh/vm-runner-next:0.21.0-next.241@sha256:0847c76b3b0e08f0559b054093a460ced5fdbf24f254df489b0948413dbfd9f5";
+  "ghcr.io/sealant-sh/vm-runner-next:0.21.0-next.248@sha256:3c75efced90cf7af886a2964f11823f37b92ce84a724f93b29947536acfa4e35";
 
 /** Where the runner reads its disks and staged files (`sealant-vm-runner` defaults). */
 export const HOST_VM_IMAGES_TARGET = "/var/lib/sealant/images";

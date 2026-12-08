@@ -43,11 +43,11 @@ import {
 import { adapterTry, type RuntimeAdapterError, runtimeAdapterError } from "./runtime-call.js";
 
 /**
- * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.241's
+ * The proxy image (`SEALANT_EGRESS_PROXY_IMAGE` replaces it): sealantd 0.21.0-next.248's
  * multi-arch `egress-proxy-next`, pinned by digest.
  */
 export const DEFAULT_EGRESS_PROXY_IMAGE =
-  "ghcr.io/sealant-sh/egress-proxy-next:0.21.0-next.241@sha256:5a8c4323a93a364cdd3e9341e9307f3d0b528533d47d22259924fdfadea7c8c4";
+  "ghcr.io/sealant-sh/egress-proxy-next:0.21.0-next.248@sha256:c7b16ac07f0b7621aa3751883f4d36f44f3770b1bd746097749bd56dc879accb";
 
 /** The proxy image's user: the admin socket's directory is handed to it. */
 export const EGRESS_PROXY_UID = 65_532;
