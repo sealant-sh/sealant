@@ -54,10 +54,11 @@ export const make: Effect.Effect<ResourceLinkRepo["Service"], never, SealantDB> 
                 .where(eq(workspaceAttemptSnapshots.runId, workspace.latestRunId))
                 .limit(1);
               const spec = storedWorkspaceResources(launch?.spec);
+              const runtime = launch?.adapter ?? spec?.family;
               if (
                 spec?.resources === "none" &&
-                // Its executor's runtime once it has one; until then, the runtime it requires.
-                (launch?.adapter ?? spec.family) === "boat"
+                // Boat and paired-node give a run its WireGuard resource tunnel at launch or never.
+                (runtime === "boat" || runtime === "paired-node")
               )
                 return { kind: "workspace-without-resources" } as const;
             }

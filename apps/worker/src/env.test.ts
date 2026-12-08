@@ -476,4 +476,38 @@ describe("parseWorkerEnv", () => {
       rmSync(tempDirectory, { force: true, recursive: true });
     }
   });
+
+  it("validates SEALANT_NODE_RESOURCE_GATEWAY_* independently of Boat", () => {
+    const cipher = Buffer.alloc(32, 9).toString("base64");
+    const image = `ghcr.io/sealant-sh/sealant-boat-gateway-next@sha256:${"a".repeat(64)}`;
+    expect(
+      parseWorkerEnv({
+        SEALANT_CREDENTIALS_KEY: cipher,
+        SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "172.18.0.1",
+        SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+      }),
+    ).toMatchObject({
+      SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "172.18.0.1",
+      SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+    });
+    expect(() =>
+      parseWorkerEnv({
+        SEALANT_CREDENTIALS_KEY: cipher,
+        SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+      }),
+    ).toThrow(/SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST/);
+    expect(() =>
+      parseWorkerEnv({
+        SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "172.18.0.1",
+        SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+      }),
+    ).toThrow(/SEALANT_CREDENTIALS_KEY/);
+    expect(() =>
+      parseWorkerEnv({
+        SEALANT_CREDENTIALS_KEY: cipher,
+        SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "0.0.0.0",
+        SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+      }),
+    ).toThrow(/not 0\.0\.0\.0/);
+  });
 });

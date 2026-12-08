@@ -1293,6 +1293,26 @@ const boatWorkerEnvFields = {
     Schema.String.check(Schema.isPattern(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/)),
   ),
   /**
+   * Paired-node WireGuard resource gateway on non-Boat Docker installs: the worker reaches each
+   * server-side gateway's published UDP port on this address (defaulting to
+   * SEALANT_BOAT_GATEWAY_RELAY_HOST when Boat's gateway is configured). Must be paired with
+   * SEALANT_NODE_RESOURCE_GATEWAY_IMAGE and SEALANT_CREDENTIALS_KEY.
+   */
+  SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: Schema.optionalKey(
+    Schema.String.check(
+      Schema.isPattern(IPV4),
+      Schema.makeFilter(
+        (value) =>
+          value !== "0.0.0.0" ||
+          "SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST must be the one address the worker reaches the gateways at, not 0.0.0.0: the gateway port is published on it.",
+      ),
+    ),
+  ),
+  /** Digest-pinned resource gateway image for paired-node resource tunnels on non-Boat installs. */
+  SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^(?:[a-z0-9./:_-]+@)?sha256:[a-f0-9]{64}$/)),
+  ),
+  /**
    * Boat image retention: whether this worker removes, per Boat account, the saved images
    * (snapshots) it built that no workspace can use any more. Only a worker that launches Boat
    * workspaces (SEALANT_BOAT_STATE_DIRECTORY) removes any. `false` keeps every image.
@@ -1388,6 +1408,41 @@ const boatWorkerIssues = (
   ];
 };
 
+const NODE_RESOURCE_GATEWAY_KEYS = [
+  "SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST",
+  "SEALANT_NODE_RESOURCE_GATEWAY_IMAGE",
+] as const;
+
+const nodeResourceGatewayIssues = (
+  input: Readonly<Partial<Record<(typeof NODE_RESOURCE_GATEWAY_KEYS)[number], string>>> & {
+    readonly SEALANT_CREDENTIALS_KEY?: string;
+    readonly DOCKER_RUNTIME_ENABLED: boolean;
+    readonly DEFAULT_RUNTIME_ADAPTER: string;
+  },
+): ReadonlyArray<EnvIssue> => {
+  const missing = NODE_RESOURCE_GATEWAY_KEYS.filter((key) => input[key] === undefined);
+  if (missing.length === NODE_RESOURCE_GATEWAY_KEYS.length) return [];
+  return [
+    ...missing.map((key) =>
+      issueAt(
+        key,
+        `Paired-node resource gateway requires ${key}: set both ${NODE_RESOURCE_GATEWAY_KEYS.join(" and ")}, or neither.`,
+      ),
+    ),
+    ...(input.SEALANT_CREDENTIALS_KEY === undefined
+      ? [
+          issueAt(
+            "SEALANT_CREDENTIALS_KEY",
+            "Paired-node resource gateway requires SEALANT_CREDENTIALS_KEY: each tunnel's keys are sealed with it.",
+          ),
+        ]
+      : []),
+    ...(!input.DOCKER_RUNTIME_ENABLED || input.DEFAULT_RUNTIME_ADAPTER !== "docker"
+      ? ["Paired-node resource gateway requires the Docker resource host."]
+      : []),
+  ];
+};
+
 /** The default runtime's own contract, and the client TLS a Kubernetes worker needs. */
 const workerRuntimeContractIssues = (input: {
   readonly DEFAULT_RUNTIME_ADAPTER: string;
@@ -1469,6 +1524,7 @@ export const workerEnvSchema = workerEnvFields.check(
     hostVmIssues,
     dockerEgressIssues,
     boatWorkerIssues,
+    nodeResourceGatewayIssues,
     controlClientTlsIssues,
     retiredMicrovmImageIssues,
     workerRuntimeContractIssues,

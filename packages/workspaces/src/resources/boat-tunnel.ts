@@ -376,11 +376,20 @@ export class DockerBoatTunnel implements BoatTunnel {
           publishHost,
         );
         const egress = `${name}-egress`;
+        const inspectImageId = async (): Promise<string> =>
+          (await this.run(["image", "inspect", "--format", "{{.Id}}", gatewayImage])).stdout.trim();
+        let rawImageId: string;
+        try {
+          rawImageId = await inspectImageId();
+        } catch (inspectError) {
+          // Only pull immutable digest-pinned registry references (never bare local sha256 IDs).
+          if (!gatewayImage.includes("@sha256:")) throw inspectError;
+          await this.run(["pull", "--quiet", gatewayImage], undefined, 60_000);
+          rawImageId = await inspectImageId();
+        }
         const imageId = Schema.decodeUnknownSync(
           Schema.String.check(Schema.isPattern(/^sha256:[a-f0-9]{64}$/)),
-        )(
-          (await this.run(["image", "inspect", "--format", "{{.Id}}", gatewayImage])).stdout.trim(),
-        );
+        )(rawImageId);
         await this.ensureNetwork(egress, "egress", name, binding);
         await this.ensureNetwork(reachNetworkName(name), "reach", name, binding);
         const owned = async (allowReplace = false) => {

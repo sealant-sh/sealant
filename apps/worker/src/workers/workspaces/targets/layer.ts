@@ -119,15 +119,18 @@ export const make: Effect.Effect<
                   }),
               ),
             );
+            const nodeGatewayImage =
+              env.SEALANT_NODE_RESOURCE_GATEWAY_IMAGE ?? env.SEALANT_BOAT_GATEWAY_IMAGE;
+            const nodeGatewayRelayHost =
+              env.SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST ?? env.SEALANT_BOAT_GATEWAY_RELAY_HOST;
             const gatewayController =
               resourceHost?.subnets !== undefined &&
-              env.SEALANT_BOAT_GATEWAY_RELAY_HOST !== undefined &&
-              env.SEALANT_BOAT_GATEWAY_IMAGE !== undefined
+              nodeGatewayRelayHost !== undefined &&
+              nodeGatewayImage !== undefined
                 ? makeDockerPairedNodeGatewayController({
-                    gatewayHostId:
-                      env.SEALANT_BOAT_GATEWAY_HOST_ID ?? env.SEALANT_BOAT_GATEWAY_RELAY_HOST,
-                    relayHost: env.SEALANT_BOAT_GATEWAY_RELAY_HOST,
-                    gatewayImage: env.SEALANT_BOAT_GATEWAY_IMAGE,
+                    gatewayHostId: env.SEALANT_BOAT_GATEWAY_HOST_ID ?? nodeGatewayRelayHost,
+                    relayHost: nodeGatewayRelayHost,
+                    gatewayImage: nodeGatewayImage,
                     subnets: resourceHost.subnets,
                     resources: resourceHost.runtime,
                     links: resourceLinks,
@@ -145,9 +148,9 @@ export const make: Effect.Effect<
             );
           }
 
-          // Always install the resource-link lifecycle check so linked workspaces fail closed
-          // whenever custody (SEALANT_CREDENTIALS_KEY) or gateway host is absent, while unlinked
-          // paired-node runs continue working normally.
+          // Always install the resource-link lifecycle check so resource-bound workspaces fail
+          // closed whenever custody (SEALANT_CREDENTIALS_KEY) or gateway host is absent, while
+          // unlinked (`resources: "none"`) paired-node runs continue working normally.
           const resourceTunnel =
             pairedNodeTunnelManager === undefined
               ? makeUnavailableResourceTunnelLifecycle({
@@ -157,6 +160,7 @@ export const make: Effect.Effect<
               : makePairedNodeResourceTunnelLifecycle({
                   links: resourceLinks,
                   manager: pairedNodeTunnelManager,
+                  tunnelsRepo: computeNodeTunnelsRepo,
                 });
 
           return yield* PairedNodeRuntimeAdapterLayer.makeWith({

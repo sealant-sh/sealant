@@ -44,16 +44,20 @@ export interface PairedNodeResourceTunnelLifecycle {
     readonly runId: string;
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly expectResources?: boolean;
   }) => Effect.Effect<void, { readonly message: string }>;
   /**
    * Prepares (or re-ensures) the paired-node WireGuard-over-WSS resource tunnel when the run has
-   * linked Sealant resources. Returns `undefined` when the run has no linked resources.
+   * linked Sealant resources or expects resources (`expectResources: true`, matching Boat's
+   * `resources !== "none"` contract). Returns `undefined` when the run expects no resources and
+   * has no existing resource link or active tunnel.
    */
   readonly prepareForLaunch: (input: {
     readonly runId: string;
     readonly workspaceId?: string;
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly expectResources?: boolean;
   }) => Effect.Effect<
     | {
         readonly streamId: number;
