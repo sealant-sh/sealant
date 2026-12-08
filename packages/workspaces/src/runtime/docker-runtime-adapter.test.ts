@@ -324,6 +324,157 @@ describe("DockerRuntimeAdapter", () => {
     expect(daemonArgs).not.toContain("mend_default");
   });
 
+  it("fails at once, saying why, when the Docker service exits straight after it starts", async () => {
+    // SLNT-1667: a rootless daemon that cannot start exits at once; the wait polled `docker info`
+    // to the deadline and said only "is not running".
+    const daemonLog = [
+      ...Array.from({ length: 30 }, (_, index) => `daemon line ${String(index + 1)}`),
+      "pulling from https://user:hunter2-password@mirror.example/v2/library token=abcdef123456",
+      "[rootlesskit:parent] error: failed to start the child: fork/exec /proc/self/exe: operation not permitted",
+    ].join("\n");
+    const steps: string[] = [];
+    const commandRunner = vi.fn<
+      (command: string, args: Array<string>) => Promise<{ stdout: string; stderr: string }>
+    >(async (_command, args) => {
+      if (args[0] === "network" && args[1] === "create")
+        return { stdout: "network-id\n", stderr: "" };
+      if (isMetadataGuard(args)) return { stdout: "", stderr: "" };
+      if (args[0] === "run") {
+        steps.push(`run ${flag(args, "--name") ?? ""}`);
+        return { stdout: "docker-service-id\n", stderr: "" };
+      }
+      if (args[0] === "exec" && args.includes("info")) {
+        steps.push("probe");
+        throw new Error(
+          "Command failed: docker exec docker-service-id docker -H tcp://127.0.0.1:2375 info\nError response from daemon: container docker-service-id is not running",
+        );
+      }
+      if (args[0] === "inspect" && args.at(-1) === "docker-service-id") {
+        return {
+          stdout: '{"Status":"exited","Running":false,"ExitCode":1,"Error":""}\n',
+          stderr: "",
+        };
+      }
+      if (args[0] === "logs") {
+        steps.push(`logs ${args.join(" ")}`);
+        return { stdout: "", stderr: `${daemonLog}\n` };
+      }
+      if (args[0] === "rm") {
+        steps.push(`rm ${args.at(-1) ?? ""}`);
+        return { stdout: "", stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        // Far past the test's own timeout: only a wait that stops at the exit can pass.
+        readinessTimeoutMs: 600_000,
+      }),
+    );
+
+    const failure = await adapter
+      .launch(
+        createLaunchInput({ tooling: { packages: [], services: { docker: { enabled: true } } } }),
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).toMatchObject({ code: "adapter-unavailable" });
+    const message = failure instanceof Error ? failure.message : "";
+    expect(message).toMatch(
+      /^Workspace Docker service 'sealant-test-[^']+-docker' did not become ready: its container exited \(exit code 1\)\. Last log lines:\n/,
+    );
+    expect(message).toContain("fork/exec /proc/self/exe: operation not permitted");
+    // The last 20 lines, not the whole log.
+    expect(message).toContain("daemon line 30");
+    expect(message).not.toContain("daemon line 12\n");
+    // Redacted as other workspace errors are.
+    expect(message).not.toContain("hunter2-password");
+    expect(message).not.toContain("abcdef123456");
+    // One probe; the log is read before the launch removes the service, and no workspace starts.
+    expect(steps.filter((step) => step === "probe")).toHaveLength(1);
+    const logsAt = steps.findIndex((step) => step.startsWith("logs "));
+    expect(steps[logsAt]).toBe("logs logs --tail 20 docker-service-id");
+    expect(logsAt).toBeLessThan(steps.indexOf("rm docker-service-id"));
+    expect(steps.filter((step) => step.startsWith("run "))).toHaveLength(1);
+  });
+
+  it("fails at once when the Docker service's container is gone", async () => {
+    let probes = 0;
+    const commandRunner = vi.fn<
+      (command: string, args: Array<string>) => Promise<{ stdout: string; stderr: string }>
+    >(async (_command, args) => {
+      if (args[0] === "network" && args[1] === "create")
+        return { stdout: "network-id\n", stderr: "" };
+      if (isMetadataGuard(args)) return { stdout: "", stderr: "" };
+      if (args[0] === "run") return { stdout: "docker-service-id\n", stderr: "" };
+      if (args[0] === "exec" && args.includes("info")) {
+        probes += 1;
+        throw new Error("Error response from daemon: No such container: docker-service-id");
+      }
+      if (args[0] === "inspect") throw new Error("Error: No such object: docker-service-id");
+      return { stdout: "", stderr: "" };
+    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 600_000,
+      }),
+    );
+
+    await expect(
+      adapter.launch(
+        createLaunchInput({ tooling: { packages: [], services: { docker: { enabled: true } } } }),
+      ),
+    ).rejects.toThrow(/-docker' did not become ready: its container is gone$/);
+    expect(probes).toBe(1);
+  });
+
+  it("keeps waiting while the Docker service still runs, and reports the last probe at the deadline", async () => {
+    let probes = 0;
+    const commandRunner = vi.fn<
+      (command: string, args: Array<string>) => Promise<{ stdout: string; stderr: string }>
+    >(async (_command, args) => {
+      if (args[0] === "network" && args[1] === "create")
+        return { stdout: "network-id\n", stderr: "" };
+      if (isMetadataGuard(args)) return { stdout: "", stderr: "" };
+      if (args[0] === "run") return { stdout: "docker-service-id\n", stderr: "" };
+      if (args[0] === "exec" && args.includes("info")) {
+        probes += 1;
+        throw new Error("Cannot connect to the Docker daemon at tcp://127.0.0.1:2375");
+      }
+      if (args[0] === "inspect" && args.at(-1) === "docker-service-id") {
+        return { stdout: RUNNING_STATE_JSON, stderr: "" };
+      }
+      return { stdout: "", stderr: "" };
+    });
+    const adapter = promisedAdapter(
+      new DockerRuntimeAdapter({
+        commandRunner,
+        containerNamePrefix: "sealant-test",
+        runtimeCatalogLoader: createRuntimeCatalogLoader(),
+        readinessTimeoutMs: 600,
+      }),
+    );
+
+    await expect(
+      adapter.launch(
+        createLaunchInput({ tooling: { packages: [], services: { docker: { enabled: true } } } }),
+      ),
+    ).rejects.toThrow(
+      /-docker' did not become ready: Cannot connect to the Docker daemon at tcp:\/\/127\.0\.0\.1:2375$/,
+    );
+    expect(probes).toBeGreaterThan(1);
+  });
+
   it("limits the memory of the workspace and its Docker service, from the host's when auto", async () => {
     const GiB = 1024 ** 3;
     let runCount = 0;

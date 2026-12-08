@@ -2,19 +2,23 @@
  * A workspace's Docker service: the rootless Docker-in-Docker sidecar on its own network.
  */
 
+import { safeCommandTail } from "../../images/boat/command-diagnostics.js";
 import { dockerMemoryArgs } from "../docker-memory-limits.js";
 import { dockerdRegistryMirrorArgs } from "../docker-registry-mirrors.js";
 import { delay } from "./cli.js";
 import { READINESS_POLL_INTERVAL_MS } from "./config.js";
 import {
+  type ContainerState,
   type DockerContainerAcquisition,
   inspectContainerByName,
+  inspectContainerState,
   isContainerNameAbsent,
+  readContainerLogs,
   removeContainerDefinitively,
   runOrAdoptContainer,
 } from "./containers.js";
 import type { DockerAdapterContext } from "./context.js";
-import { createAdapterError } from "./errors.js";
+import { createAdapterError, isNoSuchContainerError } from "./errors.js";
 import { guardNetworkForRecovery } from "./guard.js";
 import { memoryLimits, reversePathNetworkArgs } from "./host.js";
 import { joinRegistryMirrorNetwork, leaveRegistryMirrorNetwork } from "./networks.js";
@@ -40,6 +44,43 @@ export interface DockerServiceProvision {
   readonly acquisition: DockerContainerAcquisition;
 }
 
+/** How many of an ended Docker service's last log lines its error carries. */
+const ENDED_SERVICE_LOG_LINES = 20;
+
+/**
+ * Why a Docker service whose daemon did not answer will never answer: its container exited (its
+ * exit code, Docker's own error and the last lines of its log, redacted and bounded) or is gone.
+ * `undefined` while it still runs, or when Docker cannot say. Read before the launch's cleanup
+ * removes the container: an exited service stays until then (it is created `--rm` only under
+ * `autoRemove`, where it is reported gone).
+ */
+const endedDockerService = async (
+  ctx: DockerAdapterContext,
+  containerId: string,
+): Promise<string | undefined> => {
+  let state: ContainerState;
+  try {
+    state = await inspectContainerState(ctx, containerId);
+  } catch (error) {
+    return isNoSuchContainerError(error) ? "its container is gone" : undefined;
+  }
+  if (state.status === "removing") return "its container is gone";
+  if (state.status !== "exited" && state.status !== "dead") return undefined;
+  const logs = await readContainerLogs(ctx, containerId, ENDED_SERVICE_LOG_LINES);
+  const tail =
+    logs === undefined
+      ? ""
+      : safeCommandTail(logs).trim().split("\n").slice(-ENDED_SERVICE_LOG_LINES).join("\n");
+  const dockerError = safeCommandTail(state.error).trim();
+  return `its container exited (exit code ${state.exitCode}${
+    dockerError.length > 0 ? `, error: ${dockerError}` : ""
+  })${tail.length > 0 ? `. Last log lines:\n${tail}` : "."}`;
+};
+
+/**
+ * Wait for the Docker service's daemon to answer. A failed probe checks the container: one that
+ * exited or is gone fails the wait at once, with why, instead of polling to the deadline.
+ */
 export const awaitDockerServiceReady = async (
   ctx: DockerAdapterContext,
   containerId: string,
@@ -58,6 +99,13 @@ export const awaitDockerServiceReady = async (
       ]);
       return;
     } catch (error) {
+      const ended = await endedDockerService(ctx, containerId);
+      if (ended !== undefined) {
+        throw createAdapterError(
+          "adapter-unavailable",
+          `Workspace Docker service '${serviceName}' did not become ready: ${ended}`,
+        );
+      }
       if (Date.now() > deadline) {
         const message = error instanceof Error ? error.message : "Docker daemon unavailable.";
         throw createAdapterError(

@@ -128,12 +128,17 @@ export const inspectContainerState = async (
   return { status, running, exitCode, error: typeof error === "string" ? error : "" };
 };
 
+/**
+ * The last `tail` lines of each of the container's output streams; `undefined` when both are empty
+ * or Docker cannot read them.
+ */
 export const readContainerLogs = async (
   ctx: DockerAdapterContext,
   containerId: string,
+  tail = 200,
 ): Promise<string | undefined> => {
   try {
-    const result = await ctx.commandRunner("docker", ["logs", "--tail", "200", containerId]);
+    const result = await ctx.commandRunner("docker", ["logs", "--tail", String(tail), containerId]);
     const logs = [result.stdout, result.stderr]
       .filter((chunk) => chunk.trim().length > 0)
       .join("\n")
