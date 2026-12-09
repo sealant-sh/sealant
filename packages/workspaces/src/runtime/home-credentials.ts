@@ -719,6 +719,15 @@ export interface HomeScriptExit {
 }
 
 /**
+ * How a script's end reads in a message: the exit code it answered with, or, when no exit was
+ * observed, that sealant cannot tell whether it ran, never as if it failed with a code.
+ */
+export const homeScriptEnded = (exitCode: number | undefined): string =>
+  exitCode === undefined
+    ? "ended without an exit sealant could observe (the control connection's events stopped first), so whether it ran is unknown"
+    : `exited with ${exitCode}`;
+
+/**
  * Runs one home script in a workspace (the API's put and release, and the refresh push), in the
  * caller's fiber: interrupting it (a timeout) closes the control session, so a script that has not
  * been handed its stdin yet never runs, and one already running is fenced by the home's marker.

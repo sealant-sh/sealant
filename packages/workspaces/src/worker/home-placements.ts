@@ -26,6 +26,7 @@ import {
   homeCredentialProviderOf,
   homeLoginOfRefusal,
   homeLoginsKept,
+  homeScriptEnded,
   homeScriptRefusal,
   homeScriptStdin,
   liveHomeCredentialChannel,
@@ -68,7 +69,7 @@ export const runHomeScript = (input: {
       if (kept !== undefined) return { kind: "done", kept };
       const refusal = homeScriptRefusal(input.home, exitCode);
       return refusal === undefined || exitCode === undefined
-        ? { kind: "unconfirmed", message: `the write exited with ${String(exitCode)}` }
+        ? { kind: "unconfirmed", message: `the write ${homeScriptEnded(exitCode)}` }
         : { kind: "refused", exitCode, message: refusal };
     }),
   );

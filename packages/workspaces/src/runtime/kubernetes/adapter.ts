@@ -38,7 +38,7 @@ import {
 } from "../../sealantd/runtime/service.js";
 import { CAPTURE_SOURCE_ONLY_ENV } from "../capture-source.js";
 import { buildCredentialFileWriteScript } from "../credential-files.js";
-import { runHomeScriptInSession } from "../home-credentials.js";
+import { homeScriptEnded, runHomeScriptInSession } from "../home-credentials.js";
 import { buildDotfilesArchiveManifest, hasDotfilesArchives } from "../launch-material.js";
 import {
   abandonLaunch,
@@ -193,7 +193,7 @@ export const writeControlCredentialFiles = (
           return yield* Effect.fail(
             createAdapterError(
               "credential-file-injection-failed",
-              `Writing credential file '${file.path}' exited with ${String(code)}.`,
+              `Writing credential file '${file.path}' ${homeScriptEnded(code)}.`,
             ),
           );
         }
