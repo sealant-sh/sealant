@@ -715,11 +715,12 @@ export const homeCredentialProviderOf = (
 
 /**
  * How a script run ended, as its own channel reported it: its exit code, or `undefined` when it
- * ended without one (a signal, named in `signal`, or sealantd ending it).
+ * ended without one (a signal, named in `signal`, or sealantd ending it, saying why in `error`).
  */
 export interface HomeScriptExit {
   readonly exitCode: number | undefined;
   readonly signal?: number | undefined;
+  readonly error?: string | undefined;
 }
 
 /** A script run's end and what it wrote to stdout and stderr (the tail, at most 64 KiB). */
@@ -736,7 +737,7 @@ export const homeScriptEnded = (exit: HomeScriptExit): string =>
     ? `exited with ${exit.exitCode}`
     : exit.signal !== undefined
       ? `was ended by signal ${exit.signal} before it finished, so whether it wrote is unknown`
-      : "ended without an exit code, so whether it wrote is unknown";
+      : `ended without an exit code${exit.error === undefined ? "" : ` (sealantd: ${exit.error})`}, so whether it wrote is unknown`;
 
 /**
  * Runs one home script in a workspace (the API's put and release, and the refresh push), in the
@@ -806,6 +807,7 @@ export const runHomeScriptInSession = (
     return {
       exitCode: exit.exitCode,
       signal: exit.signal,
+      error: exit.error,
       output: output.toString("utf8"),
     } satisfies HomeScriptResult;
   });
@@ -821,8 +823,8 @@ export const liveHomeCredentialChannel: HomeCredentialChannel = {
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
         const session = yield* runtime.connect(target, { muteEvents: true });
-        const { exitCode, signal } = yield* runHomeScriptInSession(session, script, stdin);
-        return { exitCode, signal } satisfies HomeScriptExit;
+        const { exitCode, signal, error } = yield* runHomeScriptInSession(session, script, stdin);
+        return { exitCode, signal, error } satisfies HomeScriptExit;
       }),
     ),
 };
