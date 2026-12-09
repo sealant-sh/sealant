@@ -859,10 +859,12 @@ export interface SealantSession {
    * exec-attach): every byte as the process wrote it, never redacted, never dropped, then how it
    * exited. For internal reads that must be byte-exact (credential sync-back); what it carries is
    * never recorded, so a caller must never log it. Everything else uses {@link SealantSession.exec},
-   * whose recorded output is masked.
+   * whose recorded output is masked. With `stdin`, the caller feeds it with
+   * {@link SealantSession.writeStdin} and {@link SealantSession.closeStdin} by the process id, which
+   * every daemon takes for an attached process; sealantd records none of it.
    */
   readonly execAttached: (
-    options: Omit<SealantExecOptions, "stdin" | "background" | "user">,
+    options: Omit<SealantExecOptions, "background" | "user">,
   ) => Effect.Effect<SealantAttachedProcess, SealantError>;
   /** Writes bytes to a process's stdin. */
   readonly writeStdin: (processId: string, data: Uint8Array) => Effect.Effect<void, SealantError>;

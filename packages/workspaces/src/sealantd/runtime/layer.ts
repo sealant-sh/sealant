@@ -764,6 +764,7 @@ const makeSession = ({
           ...(options.executionId === undefined ? {} : { executionId: options.executionId }),
           ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
           ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
+          ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
           ...(options.timeoutMillis === undefined ? {} : { timeoutMillis: options.timeoutMillis }),
         }),
       ).pipe(

@@ -11,8 +11,8 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import { CLAUDE_KEY_DIR } from "@sealant/db";
-import { ControlErrorCode, type EventEnvelope } from "@sealant/runtime-protocol";
-import { Effect, Option, Stream } from "effect";
+import { ControlErrorCode } from "@sealant/runtime-protocol";
+import { Effect, Stream } from "effect";
 
 import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
 import {
@@ -713,19 +713,31 @@ export const homeCredentialProviderOf = (
 ): HomeFileCredentialProvider | undefined =>
   HOME_FILE_PROVIDERS.find((provider) => HOME_CREDENTIAL_FILES[provider] === relative);
 
-/** How a script run ended: its exit code, or `undefined` when no exit was observed. */
+/**
+ * How a script run ended, as its own channel reported it: its exit code, or `undefined` when it
+ * ended without one (a signal, named in `signal`, or sealantd ending it, saying why in `error`).
+ */
 export interface HomeScriptExit {
   readonly exitCode: number | undefined;
+  readonly signal?: number | undefined;
+  readonly error?: string | undefined;
+}
+
+/** A script run's end and what it wrote to stdout and stderr (the tail, at most 64 KiB). */
+export interface HomeScriptResult extends HomeScriptExit {
+  readonly output: string;
 }
 
 /**
- * How a script's end reads in a message: the exit code it answered with, or, when no exit was
- * observed, that sealant cannot tell whether it ran, never as if it failed with a code.
+ * How a script's end reads in a message: the exit code it answered with, or, without one, how it
+ * ended, never as if it failed with a code.
  */
-export const homeScriptEnded = (exitCode: number | undefined): string =>
-  exitCode === undefined
-    ? "ended without an exit sealant could observe (the control connection's events stopped first), so whether it ran is unknown"
-    : `exited with ${exitCode}`;
+export const homeScriptEnded = (exit: HomeScriptExit): string =>
+  exit.exitCode !== undefined
+    ? `exited with ${exit.exitCode}`
+    : exit.signal !== undefined
+      ? `was ended by signal ${exit.signal} before it finished, so whether it wrote is unknown`
+      : `ended without an exit code${exit.error === undefined ? "" : ` (sealantd: ${exit.error})`}, so whether it wrote is unknown`;
 
 /**
  * Runs one home script in a workspace (the API's put and release, and the refresh push), in the
@@ -741,23 +753,29 @@ export interface HomeCredentialChannel {
 }
 
 /** What running a home script needs of a control session. */
-export type HomeScriptSession = Pick<
-  SealantSession,
-  "exec" | "writeStdin" | "closeStdin" | "events"
->;
+export type HomeScriptSession = Pick<SealantSession, "execAttached" | "writeStdin" | "closeStdin">;
+
+/** The most of a script's output a run keeps: its tail, which holds its status and its errors. */
+const HOME_SCRIPT_OUTPUT_TAIL_BYTES = 64 * 1024;
 
 /**
  * Runs one home script in a session: the script is the exec's only argument, and the payloads are
  * written to its stdin. The exec names no session, so sealantd runs it as a plain process, whose
- * stdin it neither records nor publishes (only a session's input is recorded, redacted).
+ * stdin it neither records nor publishes (only a session's input is recorded, redacted). It is an
+ * attached exec: its output and its exit come back over a channel of its own, which sealantd never
+ * drops, never from the connection's events, which a lagging connection loses.
  */
 export const runHomeScriptInSession = (
   session: HomeScriptSession,
   script: string,
   stdin: string,
-): Effect.Effect<HomeScriptExit, SealantError> =>
+): Effect.Effect<HomeScriptResult, SealantError> =>
   Effect.gen(function* () {
-    const accepted = yield* session.exec({ executable: "sh", args: ["-c", script], stdin: true });
+    const accepted = yield* session.execAttached({
+      executable: "sh",
+      args: ["-c", script],
+      stdin: true,
+    });
     // A script that refuses exits before it reads stdin, and one that has read every payload can
     // exit before the close arrives (a control connection through a hosted proxy is slow enough).
     // The daemon then answers the write or the close with "process not found". That is not the
@@ -775,31 +793,38 @@ export const runHomeScriptInSession = (
         () => Effect.void,
       ),
     );
-    const exit = yield* session.events.pipe(
-      Stream.filter((event: EventEnvelope) => event.processId === accepted.processId),
-      Stream.filter((event: EventEnvelope) => event.payload.case === "processExited"),
-      Stream.take(1),
-      Stream.runHead,
+    // The channel holds what the script wrote until it is read, and then ends with its exit.
+    let output = Buffer.alloc(0);
+    yield* accepted.output.pipe(
+      Stream.runForEach((chunk) =>
+        Effect.sync(() => {
+          const joined = Buffer.concat([output, chunk]);
+          output = joined.subarray(Math.max(0, joined.byteLength - HOME_SCRIPT_OUTPUT_TAIL_BYTES));
+        }),
+      ),
     );
+    const exit = yield* accepted.exit;
     return {
-      exitCode:
-        Option.isSome(exit) && exit.value.payload.case === "processExited"
-          ? exit.value.payload.value.exitCode
-          : undefined,
-    } satisfies HomeScriptExit;
+      exitCode: exit.exitCode,
+      signal: exit.signal,
+      error: exit.error,
+      output: output.toString("utf8"),
+    } satisfies HomeScriptResult;
   });
 
 /**
- * The live channel, over the caller's `SealantRuntime`: one exec over the executor's control
- * connection, payloads on stdin.
+ * The live channel, over the caller's `SealantRuntime`: one attached exec over the executor's
+ * control connection, payloads on stdin. The connection reads no events (the run waits on none),
+ * so sealantd sends it none.
  */
 export const liveHomeCredentialChannel: HomeCredentialChannel = {
   run: (target, script, stdin) =>
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
-        const session = yield* runtime.connect(target);
-        return yield* runHomeScriptInSession(session, script, stdin);
+        const session = yield* runtime.connect(target, { muteEvents: true });
+        const { exitCode, signal, error } = yield* runHomeScriptInSession(session, script, stdin);
+        return { exitCode, signal, error } satisfies HomeScriptExit;
       }),
     ),
 };

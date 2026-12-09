@@ -69,7 +69,7 @@ export const runHomeScript = (input: {
       if (kept !== undefined) return { kind: "done", kept };
       const refusal = homeScriptRefusal(input.home, exitCode);
       return refusal === undefined || exitCode === undefined
-        ? { kind: "unconfirmed", message: `the write ${homeScriptEnded(exitCode)}` }
+        ? { kind: "unconfirmed", message: `the write ${homeScriptEnded(ran.success)}` }
         : { kind: "refused", exitCode, message: refusal };
     }),
   );
