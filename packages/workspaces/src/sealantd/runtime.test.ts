@@ -35,6 +35,7 @@ import {
 } from "@sealant/runtime-protocol";
 import { Cause, Effect, Exit, Layer, Option, Schema, Stream } from "effect";
 
+import { runHomeScriptInSession } from "../runtime/home-credentials.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
   captureFlushReportFromWire,
@@ -533,6 +534,32 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
       // The leader died of SIGTERM (POSIX 15): no exit code.
       expect(Array.from(ended).at(-1)).toEqual({ kind: "exited", signal: 15 });
     }),
+  );
+
+  it.live(
+    "answers each home script's own exit on one connection, one that exits before the caller waits included",
+    () =>
+      Effect.gen(function* () {
+        // A launch writes its credential files one after another over one connection (SLNT-1673):
+        // the second write's wait read events the first wait had ended, and reported no exit.
+        const exits = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* SealantRuntime;
+            const connected = yield* runtime.connect(TARGET);
+            // The wait for each exit starts well after the script has read its stdin and exited.
+            const session = {
+              ...connected,
+              closeStdin: (processId: string) =>
+                connected.closeStdin(processId).pipe(Effect.andThen(Effect.sleep("200 millis"))),
+            };
+            const first = yield* runHomeScriptInSession(session, "cat >/dev/null; exit 7", "a");
+            const second = yield* runHomeScriptInSession(session, "cat >/dev/null; exit 5", "b");
+            return [first.exitCode, second.exitCode];
+          }),
+        ).pipe(Effect.provide(TestLayer));
+
+        expect(exits).toEqual([7, 5]);
+      }),
   );
 
   it.live("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", () =>

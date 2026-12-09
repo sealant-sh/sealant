@@ -984,7 +984,9 @@ export interface SealantSession {
   readonly shutdown: (graceMillis?: number) => Effect.Effect<void, SealantError>;
   /**
    * Telemetry as an Effect `Stream`. Adapts the SDK's async-iterator (`client.events()`); the SDK
-   * ends the iterator on `client.close()`, which becomes normal stream completion here.
+   * ends the iterator on `client.close()`, which becomes normal stream completion here. Each run
+   * reads on from where the connection's last run stopped: an event received from connect on,
+   * while nobody reads (an exec that exits before its caller waits), waits for the next run.
    */
   readonly events: Stream.Stream<EventEnvelope, SealantError>;
   /**

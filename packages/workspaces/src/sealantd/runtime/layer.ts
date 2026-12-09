@@ -895,10 +895,12 @@ const makeSession = ({
 
     shutdown: (graceMillis) => call("shutdown")(daemon.shutdown(graceMillis)),
 
-    // The service's `events` takes a new iterator per run; `eventsReadThrough` needs the one shared
-    // iterator that counts what it yielded, so the session reads the client's events through
-    // `countedEvents`. `Stream.fromAsyncIterable` pulls one event per `next()` (the iterator is the
-    // backpressure boundary). Iterator exhaustion (after the client closes) is normal completion.
+    // The session reads the client's events through `countedEvents`, which counts what every run
+    // yielded for `eventsReadThrough`. Each run takes a client iterator of its own, and the run's
+    // end returns only that one, so a connection that waits for one exec's exit and then another's
+    // (a launch writing credential files) reads both. `Stream.fromAsyncIterable` pulls one event per
+    // `next()` (the iterator is the backpressure boundary). Iterator exhaustion (after the client
+    // closes) is normal completion.
     events: Stream.fromAsyncIterable(counted.events, channelError(connection, "events")),
 
     replaySpooledEvents: call("replaySpooledEvents")(events.replaySpooledEvents()),
