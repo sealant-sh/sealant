@@ -182,7 +182,14 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes cross-node workspace", () => {
     },
     runId: RUN_ID,
     workspaceId: "ws-e2e",
+    // Two files, as a launch with two connected accounts writes them: one exec each over one
+    // control connection, and the second one's exit must still be seen (SLNT-1673).
     credentialFiles: [
+      {
+        path: "$HOME/.claude/.credentials.json",
+        contentBase64: Buffer.from('{"claude-e2e":true}').toString("base64"),
+        mode: "600",
+      },
       {
         path: "$HOME/.codex/auth.json",
         contentBase64: Buffer.from('{"e2e":true}').toString("base64"),
@@ -214,8 +221,11 @@ describe.skipIf(!E2E_ENABLED)("Kubernetes cross-node workspace", () => {
     expect(status.stdout).toContain(COMMON_DIR);
     expect(status.stdout).toContain("/workspace/repo");
     expect(status.stdout).toContain("init");
-    const credential = await runIn(target!, 'cat "$HOME/.codex/auth.json"');
-    expect(credential.stdout).toBe('{"e2e":true}');
+    const credential = await runIn(
+      target!,
+      'cat "$HOME/.claude/.credentials.json"; echo; cat "$HOME/.codex/auth.json"',
+    );
+    expect(credential.stdout).toBe('{"claude-e2e":true}\n{"e2e":true}');
   }, 120_000);
 
   it("makes an agent's write immediately visible to the store, and a store commit visible in the Pod", async () => {
