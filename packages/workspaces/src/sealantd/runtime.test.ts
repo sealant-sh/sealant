@@ -13,7 +13,7 @@
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import type { Duplex } from "node:stream";
@@ -36,6 +36,7 @@ import {
 import { Cause, Effect, Exit, Layer, Option, Schema, Stream } from "effect";
 
 import { runHomeScriptInSession } from "../runtime/home-credentials.js";
+import { writeControlCredentialFiles } from "../runtime/kubernetes/adapter.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
   captureFlushReportFromWire,
@@ -98,6 +99,13 @@ const daemonSupportsCapture = daemonAtLeast(0, 14);
 const daemonSupportsReplan = daemonAtLeast(0, 15);
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A plain credential file injection (no home) of `content`. */
+const file = (path: string, content: string, mode = "600") => ({
+  path,
+  contentBase64: Buffer.from(content, "utf8").toString("base64"),
+  mode,
+});
 
 /** Tracks spawned daemons + temp dirs so the suite can tear them down between cases. */
 const spawned: Array<{ child: ChildProcess; dir: string }> = [];
@@ -561,6 +569,117 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
         expect(exits).toEqual([7, 5]);
       }),
   );
+
+  it.live("answers a home script's exit on a connection whose events never arrive", () =>
+    Effect.gen(function* () {
+      // A lagging connection loses events, a process's exit among them (SLNT-1675); a muted one
+      // gets none at all. The script's exit comes over its own channel, so it is still answered.
+      const run = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* SealantRuntime;
+          const session = yield* runtime.connect(TARGET, { muteEvents: true });
+          return yield* runHomeScriptInSession(
+            session,
+            "cat >/dev/null; echo done >&2; exit 7",
+            "a",
+          );
+        }),
+      ).pipe(Effect.provide(TestLayer));
+
+      expect(run).toEqual({ exitCode: 7, signal: undefined, output: "done\n" });
+    }),
+  );
+
+  describe("a launch's credential files", () => {
+    /** The runtime, counting the connections it opens and the commands they start. */
+    const counting = () => {
+      const counts = { connections: 0, commands: 0 };
+      const layer = Layer.effect(
+        SealantRuntime,
+        Effect.gen(function* () {
+          const inner = yield* SealantRuntime;
+          return SealantRuntime.of({
+            ...inner,
+            connect: (target, options) =>
+              inner.connect(target, options).pipe(
+                Effect.map((session) => {
+                  counts.connections += 1;
+                  return {
+                    ...session,
+                    exec: (exec: Parameters<typeof session.exec>[0]) => {
+                      counts.commands += 1;
+                      return session.exec(exec);
+                    },
+                    execAttached: (exec: Parameters<typeof session.execAttached>[0]) => {
+                      counts.commands += 1;
+                      return session.execAttached(exec);
+                    },
+                  };
+                }),
+              ),
+          });
+        }),
+      ).pipe(Layer.provide(TestLayer));
+      return { counts, layer };
+    };
+
+    it.live("writes every file in one command over one connection", () =>
+      Effect.gen(function* () {
+        const dir = mkdtempSync(`${tmpdir()}/sealant-files-`);
+        try {
+          const files = [
+            file(`${dir}/home/.claude/.credentials.json`, '{"claudeAiOauth":{"accessToken":"a"}}'),
+            file(`${dir}/home/.codex/auth.json`, '{"tokens":{"access_token":"b"}}'),
+            file(`${dir}/home/.config/gh/hosts.yml`, "github.com:\n  oauth_token: c\n", "640"),
+          ];
+          const { counts, layer } = counting();
+          yield* writeControlCredentialFiles(TARGET, files).pipe(Effect.provide(layer));
+
+          expect(counts).toEqual({ connections: 1, commands: 1 });
+          expect(readFileSync(`${dir}/home/.claude/.credentials.json`, "utf8")).toBe(
+            '{"claudeAiOauth":{"accessToken":"a"}}',
+          );
+          expect(readFileSync(`${dir}/home/.codex/auth.json`, "utf8")).toBe(
+            '{"tokens":{"access_token":"b"}}',
+          );
+          expect(statSync(`${dir}/home/.config/gh/hosts.yml`).mode & 0o777).toBe(0o640);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }),
+    );
+
+    it.live("names the file it refused, with its error, and writes none after it", () =>
+      Effect.gen(function* () {
+        const dir = mkdtempSync(`${tmpdir()}/sealant-files-`);
+        try {
+          // `.codex` is a regular file, so the second file's directory cannot be made.
+          writeFileSync(`${dir}/.codex`, "");
+          const files = [
+            file(`${dir}/.claude/.credentials.json`, "a"),
+            file(`${dir}/.codex/auth.json`, "b"),
+            file(`${dir}/.gemini/token`, "c"),
+          ];
+          const exit = yield* Effect.exit(
+            writeControlCredentialFiles(TARGET, files).pipe(Effect.provide(TestLayer)),
+          );
+
+          const error = Exit.isFailure(exit) ? Cause.squash(exit.cause) : undefined;
+          expect(error).toMatchObject({ code: "credential-file-injection-failed" });
+          expect(error instanceof Error ? error.message : "").toMatch(
+            new RegExp(
+              `^Writing credential file '${dir}/\\.codex/auth\\.json' exited with 1: .*\\.codex`,
+              "s",
+            ),
+          );
+          expect(readFileSync(`${dir}/.claude/.credentials.json`, "utf8")).toBe("a");
+          expect(existsSync(`${dir}/.gemini`)).toBe(false);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }),
+    );
+  });
 
   it.live("releases the transport Duplex when the scope finalizes (Scope finalizer ran)", () =>
     Effect.gen(function* () {

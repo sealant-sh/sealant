@@ -37,8 +37,11 @@ import {
   type SealantWebSocketClientTls,
 } from "../../sealantd/runtime/service.js";
 import { CAPTURE_SOURCE_ONLY_ENV } from "../capture-source.js";
-import { buildCredentialFileWriteScript } from "../credential-files.js";
-import { homeScriptEnded, runHomeScriptInSession } from "../home-credentials.js";
+import {
+  buildCredentialFilesWriteCommand,
+  credentialFilesWriteFailure,
+} from "../credential-files.js";
+import { runHomeScriptInSession } from "../home-credentials.js";
 import { buildDotfilesArchiveManifest, hasDotfilesArchives } from "../launch-material.js";
 import {
   abandonLaunch,
@@ -173,30 +176,26 @@ export const controlHealth = (target: SealantTarget) =>
     }),
   );
 
-/** Writes credential files into a run's workspace over its control connection, one exec each. */
+/**
+ * Writes credential files into a run's workspace over one control connection, in one attached
+ * exec: the script as its only argument, every file's content on its stdin (never recorded), and
+ * its outcome from its own channel, never from the connection's events, which this connection
+ * does not read (sealantd sends it none). A refusal names its file.
+ */
 export const writeControlCredentialFiles = (
   target: SealantTarget,
   files: readonly CredentialFileInjection[],
 ) =>
   Effect.scoped(
     Effect.gen(function* () {
+      if (files.length === 0) return;
+      const { script, stdin } = buildCredentialFilesWriteCommand(files);
       const runtime = yield* SealantRuntime;
-      const session = yield* runtime.connect(target);
-      for (const file of files) {
-        // The script as the exec's only argument, the content on its stdin (never recorded).
-        const { exitCode: code } = yield* runHomeScriptInSession(
-          session,
-          buildCredentialFileWriteScript(file),
-          file.contentBase64,
-        );
-        if (code !== 0) {
-          return yield* Effect.fail(
-            createAdapterError(
-              "credential-file-injection-failed",
-              `Writing credential file '${file.path}' ${homeScriptEnded(code)}.`,
-            ),
-          );
-        }
+      const session = yield* runtime.connect(target, { muteEvents: true });
+      const run = yield* runHomeScriptInSession(session, script, stdin);
+      const failure = credentialFilesWriteFailure(files, run);
+      if (failure !== undefined) {
+        return yield* Effect.fail(createAdapterError("credential-file-injection-failed", failure));
       }
     }),
   );

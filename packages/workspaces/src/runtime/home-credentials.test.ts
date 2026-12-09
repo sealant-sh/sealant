@@ -25,15 +25,13 @@ import { basename, dirname, join } from "node:path";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "@effect/vitest";
 import { CLAUDE_KEY_DIR } from "@sealant/db";
-import {
-  create,
-  EventEnvelopeSchema,
-  ExecAcceptedSchema,
-  ProcessExitedSchema,
-} from "@sealant/runtime-protocol";
 import { Effect, Exit, Stream } from "effect";
 
-import { SealantControlError, type SealantExecOptions } from "../sealantd/runtime/service.js";
+import { SealantControlError, type SealantAttachedProcess } from "../sealantd/runtime/service.js";
+import {
+  buildCredentialFilesWriteCommand,
+  credentialFilesWriteFailure,
+} from "./credential-files.js";
 import {
   buildHomeCredentialScript,
   HOME_SCRIPT_EXIT,
@@ -809,6 +807,177 @@ forEachShell("buildCredentialFileWriteScript for a launch's credentialsHome", ()
   });
 });
 
+/** An attached process that has ended with `exitCode`, having written nothing. */
+const attached = (exitCode: number): SealantAttachedProcess => ({
+  processId: "proc_1",
+  output: Stream.empty,
+  exit: Effect.succeed({ exitCode }),
+});
+
+/** A plain credential file injection (no home) of `content`. */
+const file = (path: string, content: string, fileMode = "600") => ({
+  path,
+  contentBase64: Buffer.from(content, "utf8").toString("base64"),
+  mode: fileMode,
+});
+
+forEachShell("buildCredentialFilesWriteCommand, a launch's files in one command", () => {
+  /** Runs the command as sealantd does: one process, stdout and stderr on one channel. */
+  const runCommand = (
+    w: ReturnType<typeof world>,
+    command: { readonly script: string; readonly stdin: string },
+  ) => {
+    const result = spawnSync(shell.path, ["-c", `exec 2>&1\n${command.script}`], {
+      input: command.stdin,
+      encoding: "utf8",
+      env: w.env,
+    });
+    return { exitCode: result.status ?? undefined, output: result.stdout };
+  };
+
+  it("writes plain files and a credentialsHome in one command, their content only on stdin", () => {
+    const w = world();
+    const claude = '{"claudeAiOauth":{"accessToken":"at-erin"}}';
+    const hostsYml = 'github.com:\n    oauth_token: "gho_erin"\n';
+    const files = [
+      file(`${w.root}/plain/.codex/auth.json`, '{"tokens":{"access_token":"at-codex"}}'),
+      {
+        path: join(w.root, "erin"),
+        contentBase64: homeScriptStdin([claude, hostsYml]),
+        mode: "600",
+        home: { uid, gid, generation: GEN_A, providers: ["claude", "github"] as const },
+      },
+      file(`${w.root}/plain/.gemini/token`, "ya29.token", "640"),
+    ];
+    const command = buildCredentialFilesWriteCommand(files, {
+      stateDir: w.state,
+      parentOwnerUid: uid,
+      skel: w.skel,
+    });
+    for (const needle of ["at-erin", "gho_erin", "at-codex", "ya29.token"]) {
+      expect(command.script, needle).not.toContain(needle);
+    }
+    for (const { contentBase64 } of files) {
+      expect(command.script).not.toContain(contentBase64.split("\n")[0]);
+    }
+
+    const run = runCommand(w, command);
+    expect(run.exitCode, run.output).toBe(0);
+    expect(credentialFilesWriteFailure(files, run)).toBeUndefined();
+    expect(read(`${w.root}/plain/.codex/auth.json`)).toBe('{"tokens":{"access_token":"at-codex"}}');
+    expect(read(join(w.root, "erin/.claude/.credentials.json"))).toBe(claude);
+    expect(read(join(w.root, "erin/.config/gh/hosts.yml"))).toBe(hostsYml);
+    expect(w.marker(join(w.root, "erin"))).toBe(GEN_A);
+    expect(read(`${w.root}/plain/.gemini/token`)).toBe("ya29.token");
+    expect(mode(`${w.root}/plain/.gemini/token`)).toBe(0o640);
+  });
+
+  const traceTest =
+    "under strace, no execve carries a file's content, and nothing is opened in the exec's TMPDIR";
+  if (
+    spawnSync("strace", ["-f", "-qq", "-e", "trace=execve", "-o", "/dev/null", "true"], {
+      stdio: "ignore",
+    }).status !== 0
+  ) {
+    unavailable(traceTest, "strace is not installed, or ptrace is refused");
+  } else {
+    it.skipIf(uid === 0)(traceTest, { timeout: 30_000 }, () => {
+      const w = world();
+      // Where the workspace's environment could point TMPDIR (saved state, for one).
+      const workspaceTmp = join(w.root, "workspace-tmp");
+      mkdirSync(workspaceTmp);
+      // Larger than a pipe, as a here-document bash would write to a file in $TMPDIR.
+      const codex = `{"tokens":{"access_token":"SECRET-codex-0002","pad":"${"x".repeat(100_000)}"}}`;
+      const claude = '{"claudeAiOauth":{"accessToken":"SECRET-claude-0001"}}';
+      const files = [
+        file(`${w.root}/plain/.codex/auth.json`, codex),
+        {
+          path: join(w.root, "erin"),
+          contentBase64: homeScriptStdin([claude]),
+          mode: "600",
+          home: { uid, gid, generation: GEN_A, providers: ["claude"] as const },
+        },
+      ];
+      const command = buildCredentialFilesWriteCommand(files, {
+        stateDir: w.state,
+        parentOwnerUid: uid,
+        skel: w.skel,
+      });
+      const trace = join(w.root, "trace");
+      const run = spawnSync(
+        "strace",
+        [
+          "-f",
+          "-qq",
+          "-v",
+          "-s",
+          "1000000",
+          "-e",
+          "trace=execve,open,openat,creat",
+          "-o",
+          trace,
+          shell.path,
+          "-c",
+          command.script,
+        ],
+        {
+          input: command.stdin,
+          encoding: "utf8",
+          env: { ...w.env, TMPDIR: workspaceTmp },
+          maxBuffer: 16 * 1024 * 1024,
+        },
+      );
+      expect(run.status, run.stderr).toBe(0);
+      expect(read(`${w.root}/plain/.codex/auth.json`)).toBe(codex);
+      expect(read(join(w.root, "erin/.claude/.credentials.json"))).toBe(claude);
+      const lines = read(trace).split("\n");
+      const execs = lines.filter((line) => line.includes("execve(")).join("\n");
+      for (const needle of [
+        "SECRET-codex-0002",
+        "SECRET-claude-0001",
+        ...files.map(({ contentBase64 }) => contentBase64.slice(0, 24)),
+      ]) {
+        expect(execs, needle).not.toContain(needle);
+      }
+      const opens = lines.filter((line) => /\b(open|openat|creat)\(/.test(line)).join("\n");
+      expect(opens).not.toContain(workspaceTmp);
+    });
+  }
+
+  it("stops at the first file refused, naming it with its own error and exit code", () => {
+    const w = world();
+    // `.codex` is a regular file, so the second file's directory cannot be made.
+    writeFileSync(`${w.root}/.codex`, "");
+    const files = [
+      file(`${w.root}/.claude/.credentials.json`, "a"),
+      file(`${w.root}/.codex/auth.json`, "b"),
+      file(`${w.root}/.gemini/token`, "c"),
+    ];
+
+    const run = runCommand(w, buildCredentialFilesWriteCommand(files));
+    expect(run.exitCode).not.toBe(0);
+    const failure = credentialFilesWriteFailure(files, run) ?? "";
+    const named = `Writing credential file '${w.root}/.codex/auth.json' exited with ${run.exitCode}: `;
+    expect(failure.startsWith(named), failure).toBe(true);
+    expect(failure.slice(named.length)).toContain(`${w.root}/.codex`);
+    expect(read(`${w.root}/.claude/.credentials.json`)).toBe("a");
+    expect(existsSync(`${w.root}/.gemini`)).toBe(false);
+  });
+
+  it("writes nothing when its stdin ends before every file's content, and names the file", () => {
+    const w = world();
+    const files = [file(`${w.root}/a/auth.json`, "a"), file(`${w.root}/b/auth.json`, "b")];
+    const command = buildCredentialFilesWriteCommand(files);
+
+    const run = runCommand(w, { ...command, stdin: command.stdin.split("\n")[0] ?? "" });
+    expect(run.exitCode).toBe(HOME_SCRIPT_EXIT.shortPayload);
+    expect(credentialFilesWriteFailure(files, run)).toBe(
+      `Writing credential file '${w.root}/b/auth.json' exited with ${HOME_SCRIPT_EXIT.shortPayload}.`,
+    );
+    expect(existsSync(`${w.root}/a`)).toBe(false);
+  });
+});
+
 forEachShell("pi's and opencode's ChatGPT logins", () => {
   const COPY = "sealant-copy-cannot-refresh";
   const entry = (access: string) =>
@@ -1321,25 +1490,19 @@ forEachShell("a login is never in any process's argv or environment", () => {
 
   it.live("hands the script to the exec as its only argument and every payload to its stdin", () =>
     Effect.gen(function* () {
-      const execs: SealantExecOptions[] = [];
+      const execs: Parameters<HomeScriptSession["execAttached"]>[0][] = [];
       const written: string[] = [];
       const session: HomeScriptSession = {
-        exec: (options) =>
+        execAttached: (options) =>
           Effect.sync(() => {
             execs.push(options);
-            return create(ExecAcceptedSchema, { processId: "proc_1" });
+            return attached(0);
           }),
         writeStdin: (_processId, data) =>
           Effect.sync(() => {
             written.push(Buffer.from(data).toString("utf8"));
           }),
         closeStdin: () => Effect.void,
-        events: Stream.make(
-          create(EventEnvelopeSchema, {
-            processId: "proc_1",
-            payload: { case: "processExited", value: create(ProcessExitedSchema, { exitCode: 0 }) },
-          }),
-        ),
       };
       const script = buildHomeCredentialScript({
         home: "/home/m1",
@@ -1376,18 +1539,9 @@ forEachShell("a login is never in any process's argv or environment", () => {
             message: "process not found: proc_1",
           });
           const session: HomeScriptSession = {
-            exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
+            execAttached: () => Effect.succeed(attached(HOME_SCRIPT_EXIT.missing)),
             writeStdin: () => (refuses === "write" ? Effect.fail(gone) : Effect.void),
             closeStdin: () => (refuses === "close" ? Effect.fail(gone) : Effect.void),
-            events: Stream.make(
-              create(EventEnvelopeSchema, {
-                processId: "proc_1",
-                payload: {
-                  case: "processExited",
-                  value: create(ProcessExitedSchema, { exitCode: HOME_SCRIPT_EXIT.missing }),
-                },
-              }),
-            ),
           };
           const exit = yield* runHomeScriptInSession(session, "exit 74", "payload");
           expect(exit.exitCode).toBe(HOME_SCRIPT_EXIT.missing);
@@ -1408,13 +1562,13 @@ forEachShell("a login is never in any process's argv or environment", () => {
         });
         let closed = false;
         const session: HomeScriptSession = {
-          exec: () => Effect.succeed(create(ExecAcceptedSchema, { processId: "proc_1" })),
+          execAttached: () =>
+            Effect.succeed({ processId: "proc_1", output: Stream.never, exit: Effect.never }),
           writeStdin: () => Effect.fail(refused),
           closeStdin: () =>
             Effect.sync(() => {
               closed = true;
             }),
-          events: Stream.never,
         };
         const exit = yield* Effect.exit(runHomeScriptInSession(session, "cat", "payload"));
         expect(Exit.isFailure(exit)).toBe(true);
