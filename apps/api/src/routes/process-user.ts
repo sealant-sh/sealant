@@ -13,6 +13,7 @@
  */
 import type { WorkspaceRuntimeInstance } from "@sealant/db";
 import {
+  attachedExitEnded,
   liveProcessUserChannel,
   PROCESS_USER_RANGE_RULE,
   processUserCheckOutcome,
@@ -122,7 +123,7 @@ export const checkProcessUser = (input: {
       if (outcome === "unanswered") {
         return {
           kind: "unanswered",
-          message: `The workspace's executor did not confirm whether '${user}' may run a process (the check exited ${String(answered.success.exitCode)}). Nothing was started.`,
+          message: `The workspace's executor did not confirm whether '${user}' may run a process (the check ${attachedExitEnded(answered.success)}). Nothing was started.`,
         } satisfies ProcessUserVerdict;
       }
       return {

@@ -30,6 +30,7 @@ import {
   TelemetrySinkConflictError,
 } from "@sealant/telemetry";
 import {
+  attachedExitEnded,
   buildDotfilesCleanupScript,
   DaemonProcessId,
   DaemonSignals,
@@ -156,7 +157,7 @@ const recheckProcessUser = (target: SealantTarget, user: string, channel: Proces
       const outcome = processUserCheckOutcome(answered.success);
       if (outcome === "ok") return undefined;
       if (outcome === "unanswered") {
-        return `${prefix} that executor did not confirm the check (it exited ${String(answered.success.exitCode)}); nothing was started.`;
+        return `${prefix} that executor did not confirm the check (it ${attachedExitEnded(answered.success)}); nothing was started.`;
       }
       return `${prefix} there it is refused (${outcome.detail}); nothing was started.`;
     }),

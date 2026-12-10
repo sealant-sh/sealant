@@ -28,10 +28,11 @@
  * only what they can write; a link into another person's 0700 home fails the apply. An archive that
  * unpacks to more than 256 MiB, or 64 MiB in one file, is refused (sealantd#150).
  */
-import type { EventEnvelope } from "@sealant/runtime-protocol";
-import { Effect, Option, Stream } from "effect";
+import { Effect } from "effect";
 
+import { attachedExit } from "../sealantd/attached-exit.js";
 import {
+  type SealantAttachedExit,
   SealantRuntime,
   type SealantError,
   type SealantSession,
@@ -263,11 +264,14 @@ export type DotfilesStageRefusalCode =
   | "home-mismatch"
   | "home-unusable";
 
-/** What staging found: whether the daemon applies dotfiles as a user, and the script's exit. */
-export interface DotfilesStageResult {
+/**
+ * What staging found: whether the daemon applies dotfiles as a user, and how the script ended (its
+ * exit code, or without one the signal or sealantd's reason).
+ */
+export interface DotfilesStageResult extends SealantAttachedExit {
   /** The daemon's capabilities name `dotfiles.user`; when not, nothing was run. */
   readonly supported: boolean;
-  /** The stage script's exit code, or `undefined` when no exit was observed (or nothing ran). */
+  /** The stage script's exit code, or `undefined` when it ended without one (or nothing ran). */
   readonly exitCode: number | undefined;
 }
 
@@ -284,23 +288,27 @@ export interface DotfilesStageChannel {
   readonly run: (
     target: SealantTarget,
     script: string,
-  ) => Effect.Effect<number | undefined, SealantError, SealantRuntime>;
+  ) => Effect.Effect<SealantAttachedExit, SealantError, SealantRuntime>;
 }
 
 /** stdin goes in pieces well under the control channel's 8 MiB frame. */
 const STDIN_CHUNK_BYTES = 1024 * 1024;
 
+/**
+ * Runs a script as an attached exec: its exit comes back over a channel of its own, which sealantd
+ * never drops, never from the connection's events, which a lagging connection loses (SLNT-1680).
+ */
 const runScript = (session: SealantSession, script: string, stdin: string) =>
   Effect.gen(function* () {
     const bytes = Buffer.from(stdin, "utf8");
-    const accepted = yield* session.exec({
+    const accepted = yield* session.execAttached({
       executable: "sh",
       args: ["-c", script],
       stdin: bytes.length > 0,
     });
     if (bytes.length > 0) {
       // A refusal exits before it reads stdin: a write or close the daemon answers for a process
-      // that has already exited is not a failure, the exit code below is the answer.
+      // that has already exited is not a failure, the exit below is the answer.
       const feed = Effect.gen(function* () {
         for (let offset = 0; offset < bytes.length; offset += STDIN_CHUNK_BYTES) {
           yield* session.writeStdin(
@@ -312,40 +320,33 @@ const runScript = (session: SealantSession, script: string, stdin: string) =>
       });
       yield* feed.pipe(Effect.catchTag("SealantControlError", () => Effect.void));
     }
-    const exit = yield* session.events.pipe(
-      Stream.filter((event: EventEnvelope) => event.processId === accepted.processId),
-      Stream.filter((event: EventEnvelope) => event.payload.case === "processExited"),
-      Stream.take(1),
-      Stream.runHead,
-    );
-    return Option.isSome(exit) && exit.value.payload.case === "processExited"
-      ? exit.value.payload.value.exitCode
-      : undefined;
+    return yield* attachedExit(accepted);
   });
 
 /**
  * The live channel, over the caller's `SealantRuntime`: one connection per call; the capability
- * read and the stage share it.
+ * read and the stage share it. The connection reads no events (the script's exit comes over its
+ * own channel), so sealantd sends it none.
  */
 export const liveDotfilesStageChannel: DotfilesStageChannel = {
   stage: (target, script, stdin) =>
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
-        const session = yield* runtime.connect(target);
+        const session = yield* runtime.connect(target, { muteEvents: true });
         const capabilities = yield* session.capabilities;
         if (!capabilities.supports.includes(DOTFILES_USER_CAPABILITY)) {
           return { supported: false, exitCode: undefined } satisfies DotfilesStageResult;
         }
-        const exitCode = yield* runScript(session, script, stdin);
-        return { supported: true, exitCode } satisfies DotfilesStageResult;
+        const { exitCode, signal, error } = yield* runScript(session, script, stdin);
+        return { supported: true, exitCode, signal, error } satisfies DotfilesStageResult;
       }),
     ),
   run: (target, script) =>
     Effect.scoped(
       Effect.gen(function* () {
         const runtime = yield* SealantRuntime;
-        const session = yield* runtime.connect(target);
+        const session = yield* runtime.connect(target, { muteEvents: true });
         return yield* runScript(session, script, "");
       }),
     ),
