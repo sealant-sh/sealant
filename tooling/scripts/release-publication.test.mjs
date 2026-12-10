@@ -1,6 +1,6 @@
 // release.yml's publishing steps, run as written against stand-in docker and gh commands, a stub
 // npm registry and a stub GitHub API; and the job graph they sit in. Ported from sealant-sh/mend
-// scripts/release-publication.test.mjs and scripts/release-manifest.test.mjs, for sealant's four
+// scripts/release-publication.test.mjs and scripts/release-manifest.test.mjs, for sealant's five
 // images and two packages.
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
@@ -54,7 +54,18 @@ const readCalls = (file) =>
     .filter(Boolean)
     .map((line) => JSON.parse(line));
 
-const IMAGES = ["sealant-api", "sealant-worker", "sealant-ssh-gateway", "sealant-web"];
+/** Every image a release publishes, as tooling/scripts/release-manifest.mjs lists them. */
+const IMAGES = [
+  "sealant-api",
+  "sealant-worker",
+  "sealant-ssh-gateway",
+  "sealant-web",
+  "sealant-boat-gateway",
+];
+/** The images install.sh's compose stack runs, which the self-host smoke pulls and checks. */
+const COMPOSE_IMAGES = IMAGES.filter((image) => image !== "sealant-boat-gateway");
+/** The images whose :latest is a floor marker: the compose images, read anonymously by npm. */
+const FLOOR_IMAGES = COMPOSE_IMAGES;
 const ARCHES = ["amd64", "arm64"];
 const OWNER = "sealant-ci";
 const COMMIT = "f".repeat(40);
@@ -747,7 +758,7 @@ test("finalize completes a partial finalize: matching tags stay, absent ones are
   assert.equal(result.status, 0, result.output);
   assert.deepEqual(
     creates(result).map((args) => args[4]),
-    [finalRef("sealant-ssh-gateway"), finalRef("sealant-web")],
+    [finalRef("sealant-ssh-gateway"), finalRef("sealant-web"), finalRef("sealant-boat-gateway")],
   );
 });
 
@@ -1035,8 +1046,49 @@ test("at the floor, a retry moves only the :latest not yet this run's index", as
     promotion("sealant-worker"),
     promotion("sealant-ssh-gateway"),
     promotion("sealant-web"),
+    promotion("sealant-boat-gateway"),
     releaseEdit,
   ]);
+});
+
+test("an image's first release: its absent :latest reads as nothing and is created with the rest", async (t) => {
+  // sealant-boat-gateway first releases in 0.40.2: every other :latest exists, its own does not.
+  const gateway = `${repo("sealant-boat-gateway")}:latest`;
+  const old = latestAt("1.2.2");
+  delete old.tags[gateway];
+  delete old.labels[gateway];
+  const result = await promote(t, settled(old));
+  assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /Stable floor: 1\.2\.2 .*1\.2\.3 may publish/);
+  assert.deepEqual(result.writes, [...IMAGES.map(promotion), releaseEdit]);
+  assert.equal(result.registry.tags[gateway], indexOf("sealant-boat-gateway"));
+  // A retry at the floor after the first attempt moved only the four: the gateway's moves now.
+  const retried = await promote(t, {
+    tags: {
+      ...atVersion("1.2.3"),
+      ...Object.fromEntries(FLOOR_IMAGES.map((image) => [`${repo(image)}:latest`, indexOf(image)])),
+    },
+    labels: Object.fromEntries(FLOOR_IMAGES.map((image) => [`${repo(image)}:latest`, "1.2.3"])),
+    npm: bothPackages({ latest: "1.2.3" }),
+    github: { latest: "v1.2.2" },
+  });
+  assert.equal(retried.status, 0, retried.output);
+  assert.match(retried.output, /1\.2\.3 may retry/);
+  assert.deepEqual(retried.writes, [promotion("sealant-boat-gateway"), releaseEdit]);
+});
+
+test("the floor reads only the compose images' :latest, never the Boat gateway's", async (t) => {
+  // The npm job reads the floor with no GHCR login, and GHCR answers an anonymous read of a
+  // private or not yet existing package with 403: a gateway marker would fail its first release.
+  const result = await promote(t, settled(latestAt("1.2.2")));
+  assert.equal(result.status, 0, result.output);
+  const configReads = result.calls
+    .filter((call) => call.includes("{{json .Image}}"))
+    .map((call) => call[4]);
+  assert.deepEqual(
+    configReads,
+    FLOOR_IMAGES.map((image) => `${repo(image)}:latest`),
+  );
 });
 
 test("an unreadable marker fails the promotion, writing nothing", async (t) => {
@@ -1273,6 +1325,8 @@ const smokePull = (t, arch, { indexes = {}, unserved = [], builds = {} } = {}) =
   const directory = scratch(t, "core-smoke-pull-");
   const served = {};
   const built = path.join(directory, "built");
+  // The smoke downloads every image's digests for its arch, the gateway's too; it reads only the
+  // compose images'.
   for (const image of IMAGES) {
     const document = indexes[image] ?? STAGED[image];
     if (!unserved.includes(image)) {
@@ -1284,7 +1338,7 @@ const smokePull = (t, arch, { indexes = {}, unserved = [], builds = {} } = {}) =
     writeFileSync(path.join(dir, (builds[image] ?? PLATFORMS[image][arch]).slice(7)), "");
   }
   const ids = Object.fromEntries(
-    IMAGES.map((image) => [
+    COMPOSE_IMAGES.map((image) => [
       `${repo(image)}@${PLATFORMS[image][arch]}`,
       indexOf(`id ${image} ${arch}`),
     ]),
@@ -1328,14 +1382,14 @@ test("each smoke leg resolves its own arch through each index, then pulls and ta
     assert.equal(result.status, 0, result.output);
     assert.deepEqual(result.calls, [
       // Every image is resolved through its index before any is pulled.
-      ...IMAGES.map((image) => [
+      ...COMPOSE_IMAGES.map((image) => [
         "buildx",
         "imagetools",
         "inspect",
         `${repo(image)}@${INDEX[image]}`,
         "--raw",
       ]),
-      ...IMAGES.flatMap((image) => {
+      ...COMPOSE_IMAGES.flatMap((image) => {
         const source = `${repo(image)}@${PLATFORMS[image][arch]}`;
         return [
           ["pull", source],
@@ -1346,7 +1400,7 @@ test("each smoke leg resolves its own arch through each index, then pulls and ta
     ]);
     assert.equal(
       readFileSync(result.idsFile, "utf8"),
-      IMAGES.map((image) => `${image} ${indexOf(`id ${image} ${arch}`)}\n`).join(""),
+      COMPOSE_IMAGES.map((image) => `${image} ${indexOf(`id ${image} ${arch}`)}\n`).join(""),
     );
     // A leg on the other arch's runner refuses before it pulls anything.
     const directory = scratch(t, "core-smoke-crossed-");
@@ -1388,7 +1442,7 @@ test("a smoke leg pulls nothing when an index maps its platform to another build
   // so the three resolved before it show nothing is pulled; and the swapped labels on every image.
   const cases = [
     ...misbound("sealant-web").map((entry) => ["sealant-web", ...entry]),
-    ...IMAGES.slice(0, -1).map((image) => [image, ...misbound(image)[0]]),
+    ...COMPOSE_IMAGES.slice(0, -1).map((image) => [image, ...misbound(image)[0]]),
   ];
   for (const [image, label, index, problem, arches] of cases)
     for (const arch of arches) {
@@ -1423,14 +1477,14 @@ test("a smoke leg pulls nothing when an index maps its platform to another build
     assert.deepEqual(pulls(result), [], `${label} pulls nothing`);
   }
   // Real BuildKit indexes, with unknown/unknown attestations or arm64's v8, resolve on both legs.
-  for (const [label] of wellBound(IMAGES[0])) {
+  for (const [label] of wellBound(COMPOSE_IMAGES[0])) {
     const indexes = Object.fromEntries(
-      IMAGES.map((image) => [image, wellBound(image).find(([name]) => name === label)[1]]),
+      COMPOSE_IMAGES.map((image) => [image, wellBound(image).find(([name]) => name === label)[1]]),
     );
     for (const arch of ARCHES) {
       const result = smokePull(t, arch, { indexes });
       assert.equal(result.status, 0, `${label} ${arch}: ${result.output}`);
-      assert.equal(pulls(result).length, IMAGES.length, `${label} ${arch}`);
+      assert.equal(pulls(result).length, COMPOSE_IMAGES.length, `${label} ${arch}`);
     }
   }
 });
@@ -1446,16 +1500,21 @@ test("the smoke fails unless every service runs the image ID it pulled by digest
     "sealant-ssh-gateway": "ssh-gateway",
     "sealant-web": "web",
   };
-  const pulled = Object.fromEntries(IMAGES.map((image) => [image, indexOf(`pulled ${image}`)]));
-  const healthy = Object.fromEntries(
-    IMAGES.map((image) => [services[image], { id: pulled[image], name: `${repo(image)}:1.2.3` }]),
+  const pulled = Object.fromEntries(
+    COMPOSE_IMAGES.map((image) => [image, indexOf(`pulled ${image}`)]),
   );
-  const labels = Object.fromEntries(IMAGES.map((image) => [pulled[image], "1.2.3"]));
+  const healthy = Object.fromEntries(
+    COMPOSE_IMAGES.map((image) => [
+      services[image],
+      { id: pulled[image], name: `${repo(image)}:1.2.3` },
+    ]),
+  );
+  const labels = Object.fromEntries(COMPOSE_IMAGES.map((image) => [pulled[image], "1.2.3"]));
   const run = (state) => {
     const directory = scratch(t, "core-smoke-assert-");
     smokeDocker(directory, state);
     const ids = path.join(directory, "ids");
-    writeFileSync(ids, IMAGES.map((image) => `${image} ${pulled[image]}\n`).join(""));
+    writeFileSync(ids, COMPOSE_IMAGES.map((image) => `${image} ${pulled[image]}\n`).join(""));
     return spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", assertion], {
       encoding: "utf8",
       env: {
@@ -1520,16 +1579,21 @@ test("the smoke fails, naming the service, when one service runs another image o
     "sealant-web": "web",
   };
   // The IDs the pull (or, on a dry run, the load) step recorded.
-  const recorded = Object.fromEntries(IMAGES.map((image) => [image, indexOf(`recorded ${image}`)]));
-  const running = Object.fromEntries(
-    IMAGES.map((image) => [services[image], { id: recorded[image], name: `${repo(image)}:1.2.3` }]),
+  const recorded = Object.fromEntries(
+    COMPOSE_IMAGES.map((image) => [image, indexOf(`recorded ${image}`)]),
   );
-  const labels = Object.fromEntries(IMAGES.map((image) => [recorded[image], "1.2.3"]));
+  const running = Object.fromEntries(
+    COMPOSE_IMAGES.map((image) => [
+      services[image],
+      { id: recorded[image], name: `${repo(image)}:1.2.3` },
+    ]),
+  );
+  const labels = Object.fromEntries(COMPOSE_IMAGES.map((image) => [recorded[image], "1.2.3"]));
   const run = (state) => {
     const directory = scratch(t, "core-smoke-mutation-");
     smokeDocker(directory, state);
     const ids = path.join(directory, "ids");
-    writeFileSync(ids, IMAGES.map((image) => `${image} ${recorded[image]}\n`).join(""));
+    writeFileSync(ids, COMPOSE_IMAGES.map((image) => `${image} ${recorded[image]}\n`).join(""));
     const result = spawnSync("bash", ["--noprofile", "--norc", "-e", "-c", assertion], {
       encoding: "utf8",
       env: {
@@ -1548,7 +1612,7 @@ test("the smoke fails, naming the service, when one service runs another image o
   const intact = run({ running, labels });
   assert.equal(intact.status, 0, intact.stdout + intact.stderr);
   assert.deepEqual(intact.errors, []);
-  for (const image of IMAGES) {
+  for (const image of COMPOSE_IMAGES) {
     const service = services[image];
     // A container running another image ID than the one recorded, under the expected name and label.
     const other = indexOf(`other ${image}`);
@@ -2196,6 +2260,104 @@ test("promote reads the floor inside the lock, before any write", () => {
   assert.ok(body.lastIndexOf("tag_digest ") < body.indexOf("docker buildx imagetools create"));
   assert.match(run, /FLOOR_PACKAGES=\(@sealant\/api-contracts @sealant\/sdk\)/);
   assert.match(run, /FLOOR_IMAGES=\(sealant-api sealant-worker sealant-ssh-gateway sealant-web\)/);
+  assert.match(run, /images=\("\$\{FLOOR_IMAGES\[@\]\}" sealant-boat-gateway\)/);
+});
+
+/** The image names a job's matrix builds or stages, in its order. */
+const matrixImages = (job) =>
+  releaseJobs[job].strategy.matrix.image.map((entry) =>
+    typeof entry === "string" ? entry : entry.name,
+  );
+/** The names a `<name>=(...)` bash array, or a `for image in ...; do` list, holds in `run`. */
+const namesIn = (run, pattern) => {
+  const found = [...run.matchAll(pattern)].map((match) => match[1].trim().split(/\s+/));
+  assert.ok(found.length > 0, `${pattern} is in the step`);
+  return found;
+};
+
+test("every image the release manifest records is built, staged, finalized and promoted; the smoke runs the compose four", async () => {
+  const manifestModule = await import("./release-manifest.mjs");
+  assert.deepEqual(manifestModule.IMAGES, IMAGES);
+  assert.deepEqual(manifestModule.COMPOSE_IMAGES, COMPOSE_IMAGES);
+  for (const job of ["build", "archive-build", "merge", "archive-merge"])
+    assert.deepEqual(matrixImages(job), IMAGES, job);
+  assert.deepEqual(
+    namesIn(
+      stepRun("finalize-images", "Publish each accepted index as its version"),
+      /^\s*images=\(([^)]*)\)$/gm,
+    ),
+    [IMAGES],
+  );
+  // The compose stack: every list the smoke walks, and the images compose.selfhost.yaml runs.
+  assert.deepEqual(
+    namesIn(
+      stepRun("selfhost-smoke", "Pull this run's images by digest"),
+      /^\s*images=\(([^)]*)\)$/gm,
+    ),
+    [COMPOSE_IMAGES],
+  );
+  assert.deepEqual(
+    namesIn(
+      stepRun("selfhost-smoke", "Load this run's images from their archives"),
+      /for image in ([^;]*); do/g,
+    ),
+    [COMPOSE_IMAGES],
+  );
+  assert.deepEqual(
+    namesIn(
+      stepRun("selfhost-smoke", "Assert each service runs the image pulled by digest"),
+      /for entry in ([^;]*); do/g,
+    )[0].map((entry) => entry.split(":")[1]),
+    COMPOSE_IMAGES,
+  );
+  const composed = new Set(
+    [
+      ...readFileSync(path.join(root, "compose.selfhost.yaml"), "utf8").matchAll(
+        /\/(sealant-[a-z-]+):/g,
+      ),
+    ].map((match) => match[1]),
+  );
+  assert.deepEqual([...composed].toSorted(), COMPOSE_IMAGES.toSorted());
+});
+
+test("the stable Boat gateway builds as next.yml builds sealant-boat-gateway-next, with no Sentry", () => {
+  const next = parse(readFileSync(new URL("next.yml", workflows), "utf8"));
+  const nextBuild = next.jobs.image.steps.find((step) => step.id === "build").with;
+  assert.match(
+    nextBuild.context,
+    /matrix\.image == 'boat-gateway' && 'packages\/workspaces\/boat-tunnel'/,
+  );
+  assert.match(nextBuild.file, /'packages\/workspaces\/boat-tunnel\/Dockerfile'/);
+  for (const job of ["build", "archive-build"]) {
+    const entries = releaseJobs[job].strategy.matrix.image;
+    const gateway = entries.find((entry) => entry.name === "sealant-boat-gateway");
+    assert.deepEqual(
+      gateway,
+      {
+        name: "sealant-boat-gateway",
+        dockerfile: "packages/workspaces/boat-tunnel/Dockerfile",
+        context: "packages/workspaces/boat-tunnel",
+      },
+      job,
+    );
+    // Every other image builds from the repository root.
+    for (const entry of entries.filter((item) => item !== gateway))
+      assert.equal(entry.context, undefined, `${job} ${entry.name}`);
+    const build = releaseJobs[job].steps.find((step) => step.id === "build").with;
+    assert.equal(build.context, "${{ matrix.image.context || '.' }}", job);
+    assert.equal(build.file, "${{ matrix.image.dockerfile }}", job);
+  }
+  // The gateway gets no Sentry release, URL, org or token: only the web image gets the last three.
+  const build = releaseJobs.build.steps.find((step) => step.id === "build").with;
+  assert.match(
+    build["build-args"],
+    /matrix\.image\.name != 'sealant-boat-gateway' && format\('SENTRY_RELEASE=/,
+  );
+  for (const line of build["build-args"]
+    .split("\n")
+    .filter((entry) => /SENTRY_(URL|ORG)/.test(entry)))
+    assert.match(line, /matrix\.image\.name == 'sealant-web' &&/);
+  assert.match(build.secrets, /^\$\{\{ matrix\.image\.name == 'sealant-web' &&/);
 });
 
 test("every publisher waits for acceptance, and promote for npm and the GitHub release", () => {

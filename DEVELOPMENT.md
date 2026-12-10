@@ -149,32 +149,38 @@ The pieces:
   (environment `release`, `id-token: write` only) checks out nothing, installs nothing and runs no
   build tool: it checks that the artifact holds exactly the two tarballs, that each one's sha512 is
   the manifest's and that it is already normalized, publishes `@sealant/api-contracts` then
-  `@sealant/sdk` from those bytes under `latest`, and reads each `dist.integrity` back.
+  `@sealant/sdk` from those bytes under `latest`, and reads each `dist.integrity` back, waiting up
+  to 330 s for it: npm serves it only once it has processed the provenance, which takes 2-3 minutes.
   `github-release` waits for npm, and creates the release with `compose.selfhost.yaml` and
   `install.sh` attached and `--latest=false`. `promote` moves each `:latest` to the accepted index,
   then GitHub's latest release, which is what `install.sh` installs by default. `finalize-images`,
   `npm` and `promote` queue on one job-level lock, `sealant-release-channel` (`queue: max`, never
   cancelled).
-- **Cutting a release**: push a `vX.Y.Z` tag. After the very first release, flip the four GHCR
-  packages to public (one-time, per package) or anonymous pulls fail.
+- **Cutting a release**: push a `vX.Y.Z` tag. After an image's first release, flip its GHCR package
+  to public (one-time, per package) or anonymous pulls fail. `sealant-boat-gateway` first releases
+  in 0.40.2; until it is public, anonymous pulls of it fail, though the release does not (the smoke
+  does not pull it, and it is no floor marker).
 - **Every tag is read before it is written.** Only buildx's exact `ERROR: <ref>: not found` counts
-  as absent; any other failed read stops the job before it writes. `finalize-images` binds all four
-  indexes, then reads all four `:<version>`, before it writes any: a tag already at the accepted
+  as absent; any other failed read stops the job before it writes. `finalize-images` binds all five
+  indexes, then reads all five `:<version>`, before it writes any: a tag already at the accepted
   index is left alone, a tag at any other digest refuses ("Version X.Y.Z is spent: cut a new one"),
   and after a create a second read decides. A create that errored but left the accepted index passes
   with a warning.
 - **The stable floor.** `npm` and `promote` each read it inside the lock before they write: the
   highest of npm `latest` for `@sealant/sdk` and `@sealant/api-contracts`, the tag of GitHub's
   latest release, and the `org.opencontainers.image.version` label on every platform of the four
-  `sealant-*:latest`. Each marker must be a plain `X.Y.Z` (each part at most 9 digits); a marker
-  that cannot be read or is malformed fails the job, and only a missing one adds nothing. Above the
-  floor, `npm` publishes and `promote` moves every `:latest`. At the floor (a retry), `npm`
-  republishes nothing and moves no dist-tag: each package npm holds must hold exactly this run's
-  tarball, and a package it does not hold yet publishes only after the one before it verified as
-  this run's (an attempt that stopped between the two packages); `promote` moves only the `:latest`
-  not yet at this release's index. Below the floor both refuse and name the marker. So a backport,
-  say 0.38.2 after 0.39.0, is refused on purpose, and `pins` refuses a tag below the highest stable
-  tag before anything builds.
+  self-host images' `:latest` (`sealant-api`, `sealant-worker`, `sealant-ssh-gateway`,
+  `sealant-web`). `sealant-boat-gateway:latest` is not a marker: `npm` reads the floor without a
+  GHCR login, and GHCR answers an anonymous read of a private or new package with 403, which would
+  fail the floor. `promote` still moves it with the four, creating it on its first release. Each
+  marker must be a plain `X.Y.Z` (each part at most 9 digits); a marker that cannot be read or is
+  malformed fails the job, and only a missing one adds nothing. Above the floor, `npm` publishes and
+  `promote` moves every `:latest`. At the floor (a retry), `npm` republishes nothing and moves no
+  dist-tag: each package npm holds must hold exactly this run's tarball, and a package it does not
+  hold yet publishes only after the one before it verified as this run's (an attempt that stopped
+  between the two packages); `promote` moves only the `:latest` not yet at this release's index.
+  Below the floor both refuse and name the marker. So a backport, say 0.38.2 after 0.39.0, is
+  refused on purpose, and `pins` refuses a tag below the highest stable tag before anything builds.
 - **Frozen tags.** The `:X.Y` tags (`sealant-api:0.38` and the like) are no longer written: each
   stays at the last release that moved it, and nothing reads them. Read `:latest` or a full
   `:<version>` instead.

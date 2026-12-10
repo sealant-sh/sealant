@@ -476,6 +476,7 @@ test("verify-only finishes a release that stopped between the two packages, and 
 // --- the whole step, with the floor ---
 
 const OWNER = "sealant-ci";
+/** The images whose :latest is a floor marker; sealant-boat-gateway's is not (promote moves it). */
 const IMAGES = ["sealant-api", "sealant-worker", "sealant-ssh-gateway", "sealant-web"];
 const latestLabels = (version) =>
   Object.fromEntries(IMAGES.map((image) => [`ghcr.io/${OWNER}/${image}:latest`, version]));
@@ -591,6 +592,25 @@ test("stable npm at the floor publishes nothing and only verifies, or finishes t
   assert.equal(moved.status, 1);
   assert.match(moved.output, /a marker was moved by hand/);
   assert.equal(handMoved.log.length, 0);
+});
+
+test("stable npm never reads the Boat gateway's :latest, so its first release cannot fail the floor", async (t) => {
+  // An anonymous read of a GHCR package that is private or does not exist yet answers 403, which
+  // the floor takes for unreadable; the npm job reads the floor with no GHCR login.
+  const gateway = `ghcr.io/${OWNER}/sealant-boat-gateway:latest`;
+  const stub = await registry(t, seeded());
+  const published = await publishStep(t, stub, {
+    github: { latest: "v1.2.2" },
+    labels: latestLabels("1.2.2"),
+    unreadable: [gateway],
+  });
+  assert.equal(published.status, 0, published.output);
+  assert.match(published.output, /1\.3\.0 may publish/);
+  assert.equal(stub.log.length, 2);
+  assert.ok(
+    published.docker.every((call) => !call.includes(gateway)),
+    JSON.stringify(published.docker),
+  );
 });
 
 test("stable npm fails, publishing nothing, on an unreadable or malformed marker", async (t) => {
@@ -760,7 +780,10 @@ test("the npm step logs both delays it runs with, before anything else, and refu
   const production = run({});
   assert.equal(production.status, 0, production.stderr);
   assert.match(production.stdout, /^retry backoff: production \(1500 ms × attempt\)$/m);
-  assert.match(production.stdout, /^integrity read-back wait: production \(5 s × attempt\)$/m);
+  assert.match(
+    production.stdout,
+    /^integrity read-back wait: production \(5 s × attempt, 12 reads, 330 s in all\)$/m,
+  );
   const overridden = run({ RELEASE_TEST_RETRY_MS: "7", REPUBLISH_TEST_WAIT: "0" });
   assert.match(overridden.stdout, /^retry backoff: overridden to 7 ms × attempt$/m);
   assert.match(overridden.stdout, /^integrity read-back wait: overridden to 0 s × attempt$/m);
@@ -786,8 +809,87 @@ test("the npm step, run whole, logs the production delays when no test overrides
     1,
   );
   assert.equal(
-    (unset.output.match(/integrity read-back wait: production \(5 s × attempt\)/g) ?? []).length,
+    (
+      unset.output.match(
+        /integrity read-back wait: production \(5 s × attempt, 12 reads, 330 s in all\)/g,
+      ) ?? []
+    ).length,
     1,
   );
   assert.doesNotMatch(unset.output, /overridden/);
+});
+
+/**
+ * published_integrity as written, with a stand-in npm that serves dist.integrity from its
+ * `servedFrom`th read on (never, without one) and a `sleep` that records each wait instead of
+ * sleeping. `wait` is REPUBLISH_TEST_WAIT, unset for the production waits.
+ */
+const readBack = (t, { servedFrom, wait } = {}) => {
+  const directory = mkdtempSync(path.join(tmpdir(), "core-release-readback-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bin = path.join(directory, "bin");
+  mkdirSync(bin);
+  const reads = path.join(directory, "reads");
+  const sleeps = path.join(directory, "sleeps");
+  writeFileSync(reads, "");
+  writeFileSync(sleeps, "");
+  writeFileSync(
+    path.join(bin, "npm"),
+    `#!/bin/sh
+echo "$*" >>"${reads}"
+count=$(wc -l <"${reads}")
+if [ -n "\${SERVED_FROM:-}" ] && [ "$count" -ge "$SERVED_FROM" ]; then echo sha512-served; fi
+`,
+    { mode: 0o755 },
+  );
+  const script = `set -euo pipefail\n${block}\nsleep() { echo "$1" >>"${sleeps}"; }\npublished_integrity @sealant/sdk 1.3.0`;
+  const result = spawnSync("bash", ["--noprofile", "--norc", "-c", script], {
+    encoding: "utf8",
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      ...(servedFrom === undefined ? {} : { SERVED_FROM: String(servedFrom) }),
+      ...(wait === undefined ? {} : { REPUBLISH_TEST_WAIT: wait }),
+    },
+  });
+  const lines = (file) => readFileSync(file, "utf8").split("\n").filter(Boolean);
+  return { ...result, reads: lines(reads), sleeps: lines(sleeps).map(Number) };
+};
+
+test("the integrity read-back waits out npm's provenance processing: 12 reads over 330 s", (t) => {
+  // npm serves nothing: 12 reads, 5 s × attempt between them and none after the last, then failure.
+  const never = readBack(t);
+  assert.equal(never.status, 1);
+  assert.match(never.stderr, /The registry serves no dist\.integrity for @sealant\/sdk@1\.3\.0/);
+  assert.equal(never.reads.length, 12);
+  assert.deepEqual(
+    never.sleeps,
+    Array.from({ length: 11 }, (_, index) => 5 * (index + 1)),
+  );
+  assert.equal(
+    never.sleeps.reduce((total, seconds) => total + seconds, 0),
+    330,
+  );
+  // Served after 2.5 minutes (the 9th read, 180 s in), as npm does once provenance is processed.
+  const late = readBack(t, { servedFrom: 9 });
+  assert.equal(late.status, 0, late.stderr);
+  assert.equal(late.stdout, "sha512-served\n");
+  assert.equal(late.reads.length, 9);
+  assert.equal(
+    late.sleeps.reduce((total, seconds) => total + seconds, 0),
+    180,
+  );
+  // Served at once: no wait at all.
+  const prompt = readBack(t, { servedFrom: 1 });
+  assert.equal(prompt.status, 0, prompt.stderr);
+  assert.deepEqual(prompt.sleeps, []);
+  // A test's override shortens every wait, not the number of reads.
+  const overridden = readBack(t, { wait: "0" });
+  assert.equal(overridden.reads.length, 12);
+  assert.deepEqual(overridden.sleeps, Array(11).fill(0));
+});
+
+test("the npm job's timeout leaves room for both packages' read-backs", () => {
+  const jobs = parse(workflow).jobs;
+  // Two packages, each waiting up to 330 s, on top of the floor reads and the publishes.
+  assert.ok(jobs.npm["timeout-minutes"] * 60 >= 2 * 330 + 600, String(jobs.npm["timeout-minutes"]));
 });

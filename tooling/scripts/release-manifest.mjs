@@ -44,7 +44,20 @@ import {
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-export const IMAGES = ["sealant-api", "sealant-worker", "sealant-ssh-gateway", "sealant-web"];
+/**
+ * Every image a release builds, stages and publishes. The first four are the self-host compose
+ * stack, which the smoke runs; sealant-boat-gateway is Boat's resource gateway, built from
+ * packages/workspaces/boat-tunnel as next.yml builds sealant-boat-gateway-next.
+ */
+export const IMAGES = [
+  "sealant-api",
+  "sealant-worker",
+  "sealant-ssh-gateway",
+  "sealant-web",
+  "sealant-boat-gateway",
+];
+/** The images install.sh's compose stack runs: the ones the self-host smoke pulls and checks. */
+export const COMPOSE_IMAGES = IMAGES.slice(0, 4);
 export const ARCHES = ["amd64", "arm64"];
 /** The npm packages a release publishes, in the order it publishes them. */
 export const PACKAGES = ["@sealant/api-contracts", "@sealant/sdk"];
