@@ -15,9 +15,9 @@ import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import SentryCli from "@sentry/cli";
+import { SentryCli } from "@sentry/cli";
 
-const clientDir = fileURLToPath(new URL("../dist/client", import.meta.url));
+const clientDir = process.argv[2] ?? fileURLToPath(new URL("../dist/client", import.meta.url));
 
 const value = (name) => {
   const raw = process.env[name]?.trim();
@@ -64,10 +64,23 @@ const upload = () => {
     ["sourcemaps", "inject", clientDir],
     ["sourcemaps", "upload", "--release", release, clientDir],
   ]) {
-    const result = sentryCli(args, env);
-    if (result.status !== 0) {
+    let result;
+    try {
+      result = sentryCli(args, env);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
       console.log(
-        `::warning::[source-maps] sentry-cli ${args.slice(0, 2).join(" ")} failed (exit ${result.status ?? result.signal}); ${release} ships without readable browser stack traces.`,
+        `::warning::[source-maps] sentry-cli ${args.slice(0, 2).join(" ")} failed (${detail}); ${release} ships without readable browser stack traces.`,
+      );
+      return;
+    }
+    if (result.status !== 0) {
+      const reason =
+        result.error instanceof Error
+          ? result.error.message
+          : `exit ${result.status ?? result.signal}`;
+      console.log(
+        `::warning::[source-maps] sentry-cli ${args.slice(0, 2).join(" ")} failed (${reason}); ${release} ships without readable browser stack traces.`,
       );
       return;
     }
