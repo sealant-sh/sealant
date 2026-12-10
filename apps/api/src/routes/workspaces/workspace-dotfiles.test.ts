@@ -131,7 +131,7 @@ const newWorld = (stage: Partial<DotfilesStageResult> | "throw" = {}) => {
     run: (_target, script) =>
       Effect.sync(() => {
         cleanups.push(script);
-        return 0;
+        return { exitCode: 0 };
       }),
   };
   const homes = makeInMemoryCredentialHomes(() => [instance]);
@@ -403,6 +403,17 @@ describe("applyWorkspaceDotfiles", () => {
       const odd = newWorld({ exitCode: 1 });
       expect(failed(yield* odd.apply({ archives: [{ data: ARCHIVE }] }))).toBeInstanceOf(
         WorkspaceBadGatewayError,
+      );
+    }),
+  );
+
+  it.effect("names sealantd's reason when the staging ended without an exit code", () =>
+    Effect.gen(function* () {
+      const world = newWorld({ exitCode: undefined, error: "the process could not be reaped" });
+      const refusal = failed(yield* world.apply({ archives: [{ data: ARCHIVE }] }));
+      expect(refusal).toBeInstanceOf(WorkspaceBadGatewayError);
+      expect(refusal.message).toBe(
+        "The dotfiles staging ended without an exit code (sealantd: the process could not be reaped). Nothing was applied.",
       );
     }),
   );

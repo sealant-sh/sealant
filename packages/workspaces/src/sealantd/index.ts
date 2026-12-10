@@ -6,3 +6,4 @@ export * from "./plain-transport.js";
 export * from "./daemon-connections/service.js";
 export * as DaemonConnectionsLayer from "./daemon-connections/layer.js";
 export * from "./signals.js";
+export * from "./attached-exit.js";

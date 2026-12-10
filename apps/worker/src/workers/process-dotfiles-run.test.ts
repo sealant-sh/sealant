@@ -141,7 +141,7 @@ const world = (daemon: {
     run: (_target, script) =>
       Effect.sync(() => {
         cleanups.push(script);
-        return 0;
+        return { exitCode: 0 };
       }),
   };
   const run = (

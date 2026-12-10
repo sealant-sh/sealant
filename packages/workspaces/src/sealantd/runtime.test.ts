@@ -35,8 +35,12 @@ import {
 } from "@sealant/runtime-protocol";
 import { Cause, Effect, Exit, Layer, Option, Schema, Stream } from "effect";
 
+import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
+import { liveDotfilesStageChannel } from "../runtime/dotfiles-apply.js";
 import { runHomeScriptInSession } from "../runtime/home-credentials.js";
 import { writeControlCredentialFiles } from "../runtime/kubernetes/adapter.js";
+import { liveProcessUserChannel, processUserCheckOutcome } from "../runtime/process-user.js";
+import { attachedExitEnded } from "./attached-exit.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
 import {
   captureFlushReportFromWire,
@@ -589,6 +593,86 @@ describe.skipIf(!hasBinary)("SealantRuntime service (local sealantd, docker-free
       expect(run).toEqual({ exitCode: 7, signal: undefined, output: "done\n" });
     }),
   );
+
+  describe("dotfiles staging and the process-user check, on connections that read no events", () => {
+    // A lagging connection loses events, a process's exit among them; these channels' connections
+    // are muted, so they get none at all. Each answer is its command's own channel's (SLNT-1680).
+    // Here every connection's event feed never yields, so a wait on it would never end.
+    const NoEventsLayer = Layer.effect(
+      SealantRuntime,
+      Effect.gen(function* () {
+        const inner = yield* SealantRuntime;
+        return SealantRuntime.of({
+          ...inner,
+          connect: (target, options) =>
+            inner
+              .connect(target, options)
+              .pipe(Effect.map((session) => ({ ...session, events: Stream.never }))),
+        });
+      }),
+    ).pipe(Layer.provide(TestLayer));
+
+    it.live("stages stdin larger than one write, and answers the script's exit", () =>
+      Effect.gen(function* () {
+        const dir = mkdtempSync(`${tmpdir()}/sealant-stage-`);
+        try {
+          // Three writes of stdin, ending part-way through the third.
+          const stdin = "x".repeat(2 * 1024 * 1024 + 4096);
+          const staged = yield* liveDotfilesStageChannel
+            .stage(TARGET, `cat > "${dir}/staged"; exit 3`, stdin)
+            .pipe(Effect.provide(NoEventsLayer));
+
+          expect(staged).toEqual({
+            supported: true,
+            exitCode: 3,
+            signal: undefined,
+            error: undefined,
+          });
+          expect(readFileSync(`${dir}/staged`, "utf8")).toBe(stdin);
+        } finally {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      }),
+    );
+
+    it.live("answers a refusal that exits before it reads its stdin", () =>
+      Effect.gen(function* () {
+        const staged = yield* liveDotfilesStageChannel
+          .stage(TARGET, "exit 90", "x".repeat(2 * 1024 * 1024))
+          .pipe(Effect.provide(NoEventsLayer));
+
+        expect(staged).toMatchObject({ supported: true, exitCode: 90 });
+      }),
+    );
+
+    it.live("says a cleanup killed by a signal ended by it, with no exit code", () =>
+      Effect.gen(function* () {
+        const ended = yield* liveDotfilesStageChannel
+          .run(TARGET, "kill -9 $$")
+          .pipe(Effect.provide(NoEventsLayer));
+
+        expect(ended).toMatchObject({ exitCode: undefined, signal: 9 });
+        expect(attachedExitEnded(ended)).toBe("was ended by signal 9");
+      }),
+    );
+
+    it.live("answers the process-user check's refusal of a user no passwd entry names", () =>
+      Effect.gen(function* () {
+        const check = yield* liveProcessUserChannel
+          .check(TARGET, "sealant-no-such-user")
+          .pipe(Effect.provide(NoEventsLayer));
+
+        // The check looks for getent only on the fixed system PATH, which a host such as NixOS
+        // keeps it off; there its answer is that it cannot read the entry.
+        const hasGetent =
+          spawnSync("sh", ["-c", "command -v getent"], { env: { PATH: FIXED_SYSTEM_PATH } })
+            .status === 0;
+        expect(processUserCheckOutcome(check)).toMatchObject({
+          reason: hasGetent ? "unknown-user" : "check-unavailable",
+        });
+      }),
+    );
+  });
 
   describe("a launch's credential files", () => {
     /** The runtime, counting the connections it opens and the commands they start. */

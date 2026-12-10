@@ -22,11 +22,12 @@ import {
   CAPTURE_OWNER_MAP_GID,
   CAPTURE_OWNER_MAP_UID_RANGE,
 } from "@sealant/api-contracts/capture-owner-map";
-import type { EventEnvelope } from "@sealant/runtime-protocol";
-import { Effect, Option, Stream } from "effect";
+import { Effect } from "effect";
 
 import { FIXED_SYSTEM_PATH } from "../buildkit/person-layout.js";
+import { attachedExit } from "../sealantd/attached-exit.js";
 import {
+  type SealantAttachedExit,
   SealantRuntime,
   type SealantError,
   type SealantTarget,
@@ -142,17 +143,20 @@ export const buildProcessUserCheckScript = (
   ].join("\n");
 };
 
-/** What the executor answered: whether its daemon starts processes as a user, and the check. */
-export interface ProcessUserCheck {
+/**
+ * What the executor answered: whether its daemon starts processes as a user, and how the check
+ * ended (its exit code, or without one the signal or sealantd's reason).
+ */
+export interface ProcessUserCheck extends SealantAttachedExit {
   /** The daemon's capabilities name `exec.user`; when not, nothing was run. */
   readonly supported: boolean;
-  /** The check script's exit code, or `undefined` when no exit was observed (or nothing ran). */
+  /** The check script's exit code, or `undefined` when it ended without one (or nothing ran). */
   readonly exitCode: number | undefined;
 }
 
 /**
  * The refusal an executor's answer means; `undefined` when the user may run (`ok`) or the answer
- * says nothing (`unanswered`: no exit observed, or another exit, which the caller reports as the
+ * says nothing (`unanswered`: no exit code, or another exit, which the caller reports as the
  * executor not confirming the check).
  */
 export const processUserCheckOutcome = (
@@ -196,7 +200,9 @@ export interface ProcessUserChannel {
 
 /**
  * The live channel, over the caller's `SealantRuntime`: one connection per call; the capability
- * read and the check share it.
+ * read and the check share it. The check is an attached exec: its exit comes back over a channel
+ * of its own, which sealantd never drops, never from the connection's events, which a lagging
+ * connection loses (SLNT-1680). The connection reads no events, so sealantd sends it none.
  */
 export const liveProcessUserChannel: ProcessUserChannel = {
   check: (target, user) =>
@@ -204,23 +210,15 @@ export const liveProcessUserChannel: ProcessUserChannel = {
       Effect.gen(function* () {
         const script = buildProcessUserCheckScript(user);
         const runtime = yield* SealantRuntime;
-        const session = yield* runtime.connect(target);
+        const session = yield* runtime.connect(target, { muteEvents: true });
         const capabilities = yield* session.capabilities;
         if (!capabilities.supports.includes(PROCESS_USER_CAPABILITY)) {
           return { supported: false, exitCode: undefined } satisfies ProcessUserCheck;
         }
-        const accepted = yield* session.exec({ executable: "sh", args: ["-c", script] });
-        const exit = yield* session.events.pipe(
-          Stream.filter((event: EventEnvelope) => event.processId === accepted.processId),
-          Stream.filter((event: EventEnvelope) => event.payload.case === "processExited"),
-          Stream.take(1),
-          Stream.runHead,
+        const { exitCode, signal, error } = yield* attachedExit(
+          yield* session.execAttached({ executable: "sh", args: ["-c", script] }),
         );
-        const exitCode =
-          Option.isSome(exit) && exit.value.payload.case === "processExited"
-            ? exit.value.payload.value.exitCode
-            : undefined;
-        return { supported: true, exitCode } satisfies ProcessUserCheck;
+        return { supported: true, exitCode, signal, error } satisfies ProcessUserCheck;
       }),
     ),
 };

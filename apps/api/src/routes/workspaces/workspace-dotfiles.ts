@@ -24,6 +24,7 @@ import {
 import { RunRepo, WorkspaceCredentialHomeRepo } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import {
+  attachedExitEnded,
   buildDotfilesCleanupScript,
   buildDotfilesStageScript,
   dotfilesStagePath,
@@ -181,7 +182,7 @@ export const applyWorkspaceDotfiles = Effect.fn("sealant.dotfiles.apply_workspac
         });
       }
       return yield* new WorkspaceBadGatewayError({
-        message: `The dotfiles staging exited with ${String(staged.success.exitCode)}. Nothing was applied.`,
+        message: `The dotfiles staging ${attachedExitEnded(staged.success)}. Nothing was applied.`,
       });
     }
 
