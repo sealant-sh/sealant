@@ -2059,7 +2059,7 @@ describe("DockerRuntimeAdapter", () => {
     );
   });
 
-  it("writes credential files over stdin after the container is ready", async () => {
+  it("writes multiple credential files in one exec after the container is ready", async () => {
     const contentBase64 = Buffer.from('{"tokens":{}}', "utf8").toString("base64");
     const commandRunner = vi.fn<
       (
@@ -2089,7 +2089,10 @@ describe("DockerRuntimeAdapter", () => {
     const result = await adapter.launch(
       parseRuntimeAdapterLaunchInput({
         ...createLaunchInput(),
-        credentialFiles: [{ path: "$HOME/.codex/auth.json", contentBase64, mode: "600" }],
+        credentialFiles: [
+          { path: "$HOME/.codex/auth.json", contentBase64, mode: "600" },
+          { path: "$HOME/.other/token", contentBase64: "dG9rZW4=", mode: "600" },
+        ],
       }),
     );
 
@@ -2098,16 +2101,18 @@ describe("DockerRuntimeAdapter", () => {
       (call) => call[1]?.[0] === "exec" && call[1]?.includes("-i"),
     );
     expect(writeCall).toBeDefined();
-    expect(writeCall?.[1]).toEqual([
+    expect(
+      commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec" && call[1]?.includes("-i")),
+    ).toHaveLength(1);
+    expect(writeCall?.[1]?.slice(0, 5)).toEqual([
       "exec",
       "-i",
       "container-id-cred-file",
       "sh",
       "-c",
-      'umask 077 && mkdir -p "$(dirname "$HOME/.codex/auth.json")" && base64 -d > "$HOME/.codex/auth.json" && chmod 600 "$HOME/.codex/auth.json"',
     ]);
     // The secret bytes travel over stdin only — never in argv.
-    expect(writeCall?.[2]).toEqual({ input: contentBase64 });
+    expect(writeCall?.[2]).toEqual({ input: `${contentBase64}\ndG9rZW4=\n` });
     expect(writeCall?.[1]).not.toContain(contentBase64);
     // The write happened AFTER the readiness probe (`exec test -S`).
     const execCalls = commandRunner.mock.calls.filter((call) => call[1]?.[0] === "exec");
@@ -2126,7 +2131,12 @@ describe("DockerRuntimeAdapter", () => {
         return { stdout: "container-id-cred-fail\n", stderr: "" };
       }
       if (args[0] === "exec" && args.includes("-i")) {
-        throw new Error("test: base64 write exploded");
+        throw Object.assign(new Error("docker exec exited with 1"), {
+          code: 1,
+          stdout:
+            "\nsealant-credential-file 0 0\nchmod: /root/.second/token: Permission denied\nsealant-credential-file 1 1\n",
+          stderr: "",
+        });
       }
       if (args[0] === "exec") {
         return { stdout: "", stderr: "" };
@@ -2153,10 +2163,16 @@ describe("DockerRuntimeAdapter", () => {
               contentBase64: Buffer.from("{}", "utf8").toString("base64"),
               mode: "600",
             },
+            { path: "/root/.second/token", contentBase64: "e30=", mode: "600" },
           ],
         }),
       ),
-    ).rejects.toThrow(/Failed to write credential file/);
+    ).rejects.toMatchObject({
+      code: "credential-file-injection-failed",
+      message: expect.stringContaining(
+        "Writing credential file '/root/.second/token' exited with 1: chmod: /root/.second/token: Permission denied",
+      ),
+    });
 
     const forceRemoved = commandRunner.mock.calls.some(
       (call) => call[1]?.[0] === "rm" && call[1]?.includes("-f"),

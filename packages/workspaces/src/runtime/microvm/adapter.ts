@@ -36,7 +36,11 @@ import { Cause, Effect, Exit, Result, Schema, Scope } from "effect";
 
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { inlineDotfilesFromDir } from "../inline-dotfiles.js";
-import type { ControlChannel } from "../kubernetes/adapter.js";
+import {
+  connectHealthyControlChannel,
+  type ControlChannel,
+  type ControlConnection,
+} from "../kubernetes/adapter.js";
 import {
   abandonLaunch,
   completeReadyLaunch,
@@ -672,10 +676,15 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           platform,
         );
         const target = this.#controlTarget(host, microvmId);
-        yield* this.#awaitHealthy(target, host, microvmId, runId, dockerService, deadline, [
-          config.controlBearerToken,
-          ...Object.values(secretEnv ?? {}),
-        ]);
+        const connection = yield* this.#awaitHealthy(
+          target,
+          host,
+          microvmId,
+          runId,
+          dockerService,
+          deadline,
+          [config.controlBearerToken, ...Object.values(secretEnv ?? {})],
+        );
         // The daemon answers: a writer can run in the VM from here. A capture-sourced launch that
         // fails past this point keeps the VM (`launch-retention.ts`); anything else is terminated.
         const endpointUrl = `wss://${host}${AGENT_CONTROL_ROUTE}`;
@@ -697,7 +706,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           hooks,
           steps: Effect.gen({ self: this }, function* () {
             if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
-              yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
+              yield* connection.writeCredentialFiles(parsed.credentialFiles);
             }
             return {
               adapter: this.id,
@@ -710,6 +719,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
           }),
         });
       }).pipe(
+        Effect.scoped,
         // The one preservation policy decides; a retained launch keeps the VM, and the endpoint
         // tokens its drain dials with. The VM exists (RunMicrovm answered it), so the policy is
         // always asked: `missing` only when the platform itself said it ended.
@@ -1053,10 +1063,12 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
    * request in flight included: when it fires the step's fiber is interrupted, which aborts that
    * request through its signal.
    */
-  #withinDeadline<A>(
+  #withinDeadline<A, R>(
     deadline: number,
     timedOut: () => string,
-  ): (effect: Effect.Effect<A, RuntimeAdapterError>) => Effect.Effect<A, RuntimeAdapterError> {
+  ): (
+    effect: Effect.Effect<A, RuntimeAdapterError, R>,
+  ) => Effect.Effect<A, RuntimeAdapterError, R> {
     return (effect) =>
       Effect.suspend(() =>
         Effect.timeoutOrElse(effect, {
@@ -1308,7 +1320,7 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
     dockerRequired: boolean,
     deadline: number,
     redactions: readonly string[],
-  ): Effect.Effect<void, RuntimeAdapterError> {
+  ): Effect.Effect<ControlConnection, RuntimeAdapterError, Scope.Scope> {
     const timedOut = () =>
       `sealantd in MicroVM ${microvmId} did not become ready within ${String(this.#config.readinessTimeoutMs)} ms.`;
     return Effect.gen({ self: this }, function* () {
@@ -1334,12 +1346,12 @@ export class MicrovmRuntimeAdapter implements RuntimeAdapter<MicrovmPublication>
                 !dockerRequired ||
                 ("version" in health && health.services.docker.status === "ready");
               return health.booted && health.controlSocket && dockerReady
-                ? this.#control.health(target).pipe(Effect.as(true))
-                : Effect.succeed(false);
+                ? connectHealthyControlChannel(this.#control, target)
+                : Effect.succeed(undefined);
             }),
           ),
         );
-        if (Result.isSuccess(attempt) && attempt.success) return;
+        if (Result.isSuccess(attempt) && attempt.success !== undefined) return attempt.success;
         if (Result.isFailure(attempt) && attempt.failure.cause instanceof MicrovmGuestFailure)
           return yield* attempt.failure;
         const vm = yield* adapterTry((signal) => this.#api.getMicrovm(microvmId, { signal }));

@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SealantTarget } from "../../sealantd/runtime/service.js";
 import { savedStatus } from "../../worker/capture-daemon.fixture.js";
 import { inMemoryCaptureDrainLedger, removeUnderDeletion } from "../../worker/capture-drain.js";
-import { testControlChannel } from "../control-channel.fixture.js";
+import { recordingControlChannel, testControlChannel } from "../control-channel.fixture.js";
 import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
 import { cases as goldenCases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
@@ -298,6 +298,30 @@ const mountLaunch = {
   },
 };
 const launchSecret = launchSecretForRun("control-token", "run-golden-4");
+
+it("keeps the MicroVM readiness connection through credential writes, then releases it", async () => {
+  const control = recordingControlChannel({ healthFailures: 1 });
+  const endpoint = fakeEndpoint([json(200, { outcome: "booting" })]);
+  const adapter = microvmAdapter({
+    config,
+    api: new FakeMicrovmApi(),
+    fetchImpl: endpoint.fetchImpl,
+    controlChannel: control.channel,
+    pollIntervalMs: 1,
+  });
+  const credentialFiles = [{ path: "$HOME/.codex/auth.json", contentBase64: "e30=", mode: "600" }];
+  await Effect.runPromise(adapter.launch({ ...captureLaunch, credentialFiles }));
+  expect(control.writes).toEqual([credentialFiles]);
+  expect(control.events).toEqual([
+    "open:1",
+    "health:1",
+    "close:1",
+    "open:2",
+    "health:2",
+    "write:2",
+    "close:2",
+  ]);
+});
 
 describe("supportForMicrovm", () => {
   it("accepts git and capture sources on ephemeral, outbound blueprints", () => {

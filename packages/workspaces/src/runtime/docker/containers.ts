@@ -6,7 +6,10 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
-import { buildCredentialFileWriteScript } from "../credential-files.js";
+import {
+  buildCredentialFilesWriteCommand,
+  credentialFilesWriteFailure,
+} from "../credential-files.js";
 import type { CredentialFileInjection } from "../runtime-adapter.js";
 import { delay } from "./cli.js";
 import {
@@ -345,18 +348,29 @@ export const writeCredentialFiles = async (
   containerName: string,
   credentialFiles: readonly CredentialFileInjection[],
 ): Promise<void> => {
-  for (const file of credentialFiles) {
-    try {
-      const script = buildCredentialFileWriteScript(file);
-      await ctx.commandRunner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
-        input: file.contentBase64,
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : "Unknown credential write error.";
-      throw createAdapterError(
-        "credential-file-injection-failed",
-        `Failed to write credential file '${file.path}' into workspace container '${containerName}': ${message}`,
-      );
-    }
+  if (credentialFiles.length === 0) return;
+  try {
+    const { script, stdin } = buildCredentialFilesWriteCommand(credentialFiles);
+    // Keep each file's stderr beside its status line, so a refusal quotes only that file's error.
+    await ctx.commandRunner(
+      "docker",
+      ["exec", "-i", containerId, "sh", "-c", `exec 2>&1\n${script}`],
+      {
+        input: stdin,
+      },
+    );
+  } catch (error) {
+    const output = isRecord(error) && typeof error.stdout === "string" ? error.stdout : "";
+    const exitCode = isRecord(error) && typeof error.code === "number" ? error.code : undefined;
+    const message = error instanceof Error ? error.message : "Unknown credential write error.";
+    const failure = credentialFilesWriteFailure(credentialFiles, {
+      output,
+      exitCode,
+      ...(exitCode === undefined ? { error: message } : {}),
+    });
+    throw createAdapterError(
+      "credential-file-injection-failed",
+      `Failed to write credential files into workspace container '${containerName}': ${failure ?? message}`,
+    );
   }
 };
