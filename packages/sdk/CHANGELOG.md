@@ -1,5 +1,13 @@
 # @sealant/sdk
 
+## 0.40.1
+
+### Patch Changes
+
+- f18dbd8: Fix `@sealant/web` release builds invoking `@sentry/cli`'s named `SentryCli` export when uploading
+  browser source maps.
+  - @sealant/api-contracts@0.40.1
+
 ## 0.40.0
 
 ### Minor Changes
