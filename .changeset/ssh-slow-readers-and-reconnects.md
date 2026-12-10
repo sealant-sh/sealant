@@ -3,8 +3,8 @@
 "@sealant/api-contracts": patch
 ---
 
-sealant pins sealantd `0.21.0-next.235`, and a workspace's SSH and attach streams keep up with slow
-readers and dropped connections.
+sealant pins sealantd `0.21.0`, and a workspace's SSH and attach streams keep up with slow readers
+and dropped connections.
 
 - **A slow reader gets all of a large download.** An interactive shell, `ssh -t host cmd`, SFTP and
   a forwarded port through SSH, and a session's attach socket and a legacy port forward through the

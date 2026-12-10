@@ -3,7 +3,7 @@
 "@sealant/api-contracts": patch
 ---
 
-sealant pins sealantd `0.21.0-next.237`, and `ssh host cmd` keeps up with a slow reader.
+sealant pins sealantd `0.21.0`, and `ssh host cmd` keeps up with a slow reader.
 
 - **A command run over SSH without a terminal sends all of its output to a slow reader.**
   `ssh host cmd` and `ssh -T` now hold the command back while the reader catches up, on stdout and
