@@ -3,8 +3,7 @@
 "@sealant/api-contracts": patch
 ---
 
-sealant pins sealantd `0.21.0-next.238`, and a workspace terminal over SSH keeps up with a slow
-reader.
+sealant pins sealantd `0.21.0`, and a workspace terminal over SSH keeps up with a slow reader.
 
 - **A terminal over SSH sends all of its output to a client that reads slowly or pauses.** An
   interactive shell and `ssh -t host cmd` now hold the command back while the client catches up.

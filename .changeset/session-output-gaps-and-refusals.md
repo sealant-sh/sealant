@@ -4,7 +4,7 @@
 ---
 
 `session.output()` in the Promise SDK reads gaps and refusals as `@sealant/sdk/effect` does, and
-sealant pins sealantd `0.21.0-next.240`.
+sealant pins sealantd `0.21.0`.
 
 - **Output the control plane says is gone is named.** When records were lost from the run's record
   or withheld by its output budget, the next chunk carries `skippedFrom`, the first sequence that is

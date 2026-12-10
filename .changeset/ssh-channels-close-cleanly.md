@@ -3,7 +3,7 @@
 "@sealant/api-contracts": patch
 ---
 
-A workspace's SSH now behaves like sshd in five places, and sealant pins sealantd `0.21.0-next.234`.
+A workspace's SSH now behaves like sshd in five places, and sealant pins sealantd `0.21.0`.
 
 - **A slow SSH client no longer grows the gateway.** Output goes to an SSH client only as fast as it
   takes it. Before, a slow download or port forward made the shared gateway hold everything the
