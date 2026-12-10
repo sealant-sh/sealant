@@ -22,6 +22,7 @@ import { parse } from "yaml";
 
 import {
   ARCHES,
+  COMPOSE_IMAGES,
   IMAGES,
   PACKAGES,
   archiveIdentity,
@@ -747,11 +748,12 @@ if (args[0] === "image" && args[1] === "inspect") {
       .split("\n")
       .filter(Boolean)
       .map((line) => JSON.parse(line));
+  // Every archive of the arch is downloaded, the Boat gateway's too; only the compose stack's load.
   const loaded = run();
   assert.equal(loaded.status, 0, loaded.stderr);
   assert.deepEqual(
     calledWith(),
-    IMAGES.flatMap((image) => [
+    COMPOSE_IMAGES.flatMap((image) => [
       [
         "load",
         "--input",
@@ -763,16 +765,18 @@ if (args[0] === "image" && args[1] === "inspect") {
   );
   assert.equal(
     readFileSync(ids, "utf8"),
-    IMAGES.map((image) => `${image} ${built[image].config}\n`).join(""),
+    COMPOSE_IMAGES.map((image) => `${image} ${built[image].config}\n`).join(""),
   );
   // Docker's containerd image store IDs an image by its manifest digest.
-  const containerd = run({ FIXTURE_ONLY: IMAGES.map((image) => built[image].platform).join(" ") });
+  const containerd = run({
+    FIXTURE_ONLY: COMPOSE_IMAGES.map((image) => built[image].platform).join(" "),
+  });
   assert.equal(containerd.status, 0, containerd.stderr);
   assert.deepEqual(
     calledWith()
       .filter(([command]) => command === "tag")
       .map((call) => call[1]),
-    IMAGES.map((image) => built[image].platform),
+    COMPOSE_IMAGES.map((image) => built[image].platform),
   );
   // An image that loads as anything else is never tagged.
   const elsewhere = run({ FIXTURE_ID: `sha256:${"e".repeat(64)}` });
