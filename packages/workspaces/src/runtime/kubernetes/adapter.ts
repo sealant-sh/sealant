@@ -29,11 +29,13 @@ import { readFile } from "node:fs/promises";
 
 import type { V1Pod } from "@kubernetes/client-node";
 import { StreamKind } from "@sealant/runtime-client";
-import { Cause, Effect, Result, Schedule, type Scope } from "effect";
+import { Cause, Effect, Exit, Result, Schedule, Scope } from "effect";
 
 import {
   SealantRuntime,
   type SealantTarget,
+  type SealantSession,
+  type SealantError,
   type SealantWebSocketClientTls,
 } from "../../sealantd/runtime/service.js";
 import { CAPTURE_SOURCE_ONLY_ENV } from "../capture-source.js";
@@ -138,12 +140,48 @@ export interface KubernetesRuntimeAdapterOptions {
 
 /** What the adapter needs from the control channel, behind an interface for tests. */
 export interface ControlChannel {
+  /** Open a connection owned by the caller's scope; older fixtures may use the target methods. */
+  readonly connect?: (
+    target: SealantTarget,
+  ) => Effect.Effect<ControlConnection, RuntimeAdapterError, Scope.Scope>;
   readonly health: (target: SealantTarget) => Effect.Effect<void, RuntimeAdapterError>;
   readonly writeCredentialFiles: (
     target: SealantTarget,
     files: readonly CredentialFileInjection[],
   ) => Effect.Effect<void, RuntimeAdapterError>;
 }
+
+/** A single control connection, held across readiness and the launch's credential writes. */
+export interface ControlConnection {
+  readonly health: Effect.Effect<void, RuntimeAdapterError>;
+  readonly writeCredentialFiles: (
+    files: readonly CredentialFileInjection[],
+  ) => Effect.Effect<void, RuntimeAdapterError>;
+}
+
+/** Retain a successful probe in the launch scope; release a failed probe before retrying. */
+export const connectHealthyControlChannel = (
+  control: ControlChannel,
+  target: SealantTarget,
+): Effect.Effect<ControlConnection, RuntimeAdapterError, Scope.Scope> =>
+  Effect.gen(function* () {
+    const attempt = yield* Scope.fork(yield* Effect.scope);
+    return yield* Effect.gen(function* () {
+      const connection =
+        control.connect === undefined
+          ? {
+              health: control.health(target),
+              writeCredentialFiles: (files: readonly CredentialFileInjection[]) =>
+                control.writeCredentialFiles(target, files),
+            }
+          : yield* control.connect(target);
+      yield* connection.health;
+      return connection;
+    }).pipe(
+      Scope.provide(attempt),
+      Effect.onError((cause) => Scope.close(attempt, Exit.failCause(cause))),
+    );
+  });
 
 const createAdapterError = (code: string, message: string): Error & { code: string } =>
   Object.assign(new Error(message), { code });
@@ -171,7 +209,7 @@ export const controlHealth = (target: SealantTarget) =>
   Effect.scoped(
     Effect.gen(function* () {
       const runtime = yield* SealantRuntime;
-      const session = yield* runtime.connect(target);
+      const session = yield* runtime.connect(target, { muteEvents: true });
       yield* session.health;
     }),
   );
@@ -189,22 +227,43 @@ export const writeControlCredentialFiles = (
   Effect.scoped(
     Effect.gen(function* () {
       if (files.length === 0) return;
-      const { script, stdin } = buildCredentialFilesWriteCommand(files);
       const runtime = yield* SealantRuntime;
       const session = yield* runtime.connect(target, { muteEvents: true });
-      const run = yield* runHomeScriptInSession(session, script, stdin);
-      const failure = credentialFilesWriteFailure(files, run);
-      if (failure !== undefined) {
-        return yield* Effect.fail(createAdapterError("credential-file-injection-failed", failure));
-      }
+      yield* writeSessionCredentialFiles(session, files);
     }),
   );
+
+const writeSessionCredentialFiles = (
+  session: SealantSession,
+  files: readonly CredentialFileInjection[],
+): Effect.Effect<void, SealantError | Error> =>
+  Effect.gen(function* () {
+    if (files.length === 0) return;
+    const { script, stdin } = yield* adapterSync(() => buildCredentialFilesWriteCommand(files));
+    const run = yield* runHomeScriptInSession(session, script, stdin);
+    const failure = credentialFilesWriteFailure(files, run);
+    if (failure !== undefined)
+      return yield* Effect.fail(createAdapterError("credential-file-injection-failed", failure));
+  });
 
 /**
  * The live control channel the adapters are built with, over the worker's own control runtime
  * (`SealantRuntime`), which their owner yields once.
  */
-export const liveControlChannel = (runtime: SealantRuntime["Service"]): ControlChannel => ({
+export const liveControlChannel = (
+  runtime: SealantRuntime["Service"],
+): ControlChannel & Required<Pick<ControlChannel, "connect">> => ({
+  connect: (target) =>
+    runtime.connect(target, { muteEvents: true }).pipe(
+      Effect.map(
+        (session): ControlConnection => ({
+          health: session.health.pipe(Effect.asVoid, Effect.mapError(runtimeAdapterError)),
+          writeCredentialFiles: (files) =>
+            writeSessionCredentialFiles(session, files).pipe(Effect.mapError(runtimeAdapterError)),
+        }),
+      ),
+      Effect.mapError(runtimeAdapterError),
+    ),
   health: (target) =>
     controlHealth(target).pipe(
       Effect.provideService(SealantRuntime, runtime),
@@ -713,10 +772,10 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
         // The Pod exists: from here a capture Pod runs writers whether or not this worker's probe
         // gets through (a control-network partition, a TLS fault). A capture-sourced launch that
         // fails from now on keeps the Pod (`launch-retention.ts`); anything else is deleted.
-        yield* Effect.gen({ self: this }, function* () {
+        const connection = yield* Effect.gen({ self: this }, function* () {
           yield* reportStartedLaunch(hooks, identity);
           yield* this.#awaitRunning(names.pod, runId);
-          yield* this.#awaitHealthy(target, names.pod);
+          return yield* this.#awaitHealthy(target, names.pod);
         }).pipe(
           Effect.catch((error) =>
             failLaunch({
@@ -735,7 +794,7 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
           hooks,
           steps: Effect.gen({ self: this }, function* () {
             if (parsed.credentialFiles !== undefined && parsed.credentialFiles.length > 0) {
-              yield* this.#control.writeCredentialFiles(target, parsed.credentialFiles);
+              yield* connection.writeCredentialFiles(parsed.credentialFiles);
             }
             // The daemon consumed env.json and the dotfiles at boot; nothing may still need the
             // Secret.
@@ -753,6 +812,7 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
           cleanup: removeAll,
         });
       }).pipe(
+        Effect.scoped,
         Effect.onError((cause) =>
           Cause.hasFails(cause)
             ? Effect.void
@@ -1177,13 +1237,16 @@ export class KubernetesRuntimeAdapter implements RuntimeAdapter {
       : `${problem.message}\n--- ${problem.container} log tail ---\n${tail}`;
   }
 
-  #awaitHealthy(target: SealantTarget, podName: string): Effect.Effect<void, RuntimeAdapterError> {
+  #awaitHealthy(
+    target: SealantTarget,
+    podName: string,
+  ): Effect.Effect<ControlConnection, RuntimeAdapterError, Scope.Scope> {
     return Effect.gen({ self: this }, function* () {
       const deadline = this.#now() + this.#config.readinessTimeoutMs;
       let lastError: RuntimeAdapterError | undefined;
       while (this.#now() <= deadline) {
-        const answered = yield* Effect.result(this.#control.health(target));
-        if (Result.isSuccess(answered)) return;
+        const answered = yield* Effect.result(connectHealthyControlChannel(this.#control, target));
+        if (Result.isSuccess(answered)) return answered.success;
         lastError = answered.failure;
         // The Pod may have died while we were connecting; surface that instead of a TLS error.
         const pod = yield* adapterTry(() => this.#api.getPod(podName));

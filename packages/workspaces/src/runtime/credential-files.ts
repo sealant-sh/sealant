@@ -1,8 +1,8 @@
 /**
  * The shell script that writes one connected-account credential file inside a workspace. Shared
- * by every runtime adapter: Docker pipes the base64 payload through `docker exec -i`, one exec per
- * file; the control-channel adapters write every file of a launch in one command over the
- * authenticated control channel's stdin ({@link buildCredentialFilesWriteCommand}). The payload is
+ * by every runtime adapter: Docker pipes the base64 payload through one `docker exec -i`; the
+ * control-channel adapters write every file of a launch in one command over the authenticated
+ * control channel's stdin ({@link buildCredentialFilesWriteCommand}). The payload is
  * NEVER placed in argv, so it cannot land in a process list or in the daemon's `processStarted`
  * record.
  */
@@ -77,7 +77,7 @@ const payloadLines = (contentBase64: string): readonly string[] =>
   contentBase64.replace(/\n$/, "").split("\n");
 
 /**
- * One command that writes every credential file of a launch (a control-channel adapter's): the
+ * One command that writes every credential file of a launch: the
  * script is the exec's only argument, every file's content goes on its stdin, and no content is
  * ever in an argv or an environment.
  *

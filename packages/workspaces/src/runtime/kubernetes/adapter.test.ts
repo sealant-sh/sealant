@@ -4,14 +4,19 @@
  * stop, and readable failures. No cluster, no network.
  */
 import type { V1Pod, V1PodStatus } from "@kubernetes/client-node";
-import { Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, Result, Schema } from "effect";
 import { describe, expect, it, vi } from "vitest";
 
-import { effectControlChannel, type PromiseControlChannel } from "../control-channel.fixture.js";
+import {
+  recordingControlChannel,
+  effectControlChannel,
+  type PromiseControlChannel,
+} from "../control-channel.fixture.js";
 import { cases } from "../docker-runtime-adapter.golden-fixture.js";
 import { LaunchRetainedError } from "../launch-retention.js";
 import { effectHooks, openExitWatch, promisedAdapter } from "../runtime-adapter.fixture.js";
 import type { RuntimeAdapterLaunchInput } from "../runtime-adapter.js";
+import { adapterFail } from "../runtime-call.js";
 import { KubernetesRuntimeAdapter, supportForKubernetes } from "./adapter.js";
 import { kubernetesRuntimeConfigSchema, type KubernetesRuntimeConfig } from "./config.js";
 import { fakeCluster, type FakeCluster } from "./fake-cluster.fixture.js";
@@ -67,6 +72,59 @@ const launchInput: RuntimeAdapterLaunchInput = {
 };
 
 describe("KubernetesRuntimeAdapter", () => {
+  it.each([false, true])(
+    "reuses the healthy connection and releases it after credentials (failure=%s)",
+    async (failWrite) => {
+      const control = recordingControlChannel({
+        healthFailures: 1,
+        ...(failWrite ? { write: adapterFail("credential write refused") } : {}),
+      });
+      const adapter = new KubernetesRuntimeAdapter({
+        id: "k8s",
+        config,
+        api: fakeCluster(),
+        clientTls,
+        controlChannel: control.channel,
+        pollIntervalMs: 1,
+      });
+      const result = await Effect.runPromise(Effect.result(adapter.launch(launchInput)));
+      expect(Result.isFailure(result)).toBe(failWrite);
+      expect(control.writes).toEqual([launchInput.credentialFiles]);
+      expect(control.events).toEqual([
+        "open:1",
+        "health:1",
+        "close:1",
+        "open:2",
+        "health:2",
+        "write:2",
+        "close:2",
+      ]);
+    },
+  );
+
+  it("releases the launch connection when credential writing is interrupted", async () => {
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const writing = yield* Deferred.make<void>();
+        const control = recordingControlChannel({
+          write: Deferred.succeed(writing, undefined).pipe(Effect.andThen(Effect.never)),
+        });
+        const adapter = new KubernetesRuntimeAdapter({
+          id: "k8s",
+          config,
+          api: fakeCluster(),
+          clientTls,
+          controlChannel: control.channel,
+          pollIntervalMs: 1,
+        });
+        const launch = yield* adapter.launch(launchInput).pipe(Effect.forkChild);
+        yield* Deferred.await(writing);
+        yield* Fiber.interrupt(launch);
+        expect(control.events).toEqual(["open:1", "health:1", "write:1", "close:1"]);
+      }),
+    );
+  });
+
   it("refuses unsupported requirements with readable reasons", () => {
     const adapter = adapterFor(fakeCluster(), controlChannel(), { gvisorRuntimeClass: undefined });
     expect(adapter.supports({ blueprint: cases.dind.blueprint })).toMatchObject({

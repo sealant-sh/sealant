@@ -4,7 +4,7 @@ import { join as joinPath } from "node:path";
 import { Effect, Fiber } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { testControlChannel } from "./control-channel.fixture.js";
+import { recordingControlChannel, testControlChannel } from "./control-channel.fixture.js";
 import { cases, publishedImage } from "./docker-runtime-adapter.golden-fixture.js";
 import {
   hostVmEgressFlags,
@@ -68,6 +68,17 @@ afterEach(async () => {
 });
 
 describe("HostVmRuntimeAdapter.launch", () => {
+  it("keeps the readiness connection open through credential writes, then releases it", async () => {
+    const control = recordingControlChannel();
+    const h = await make({ controlChannel: control.channel });
+    const credentialFiles = [
+      { path: "$HOME/.codex/auth.json", contentBase64: "e30=", mode: "600" },
+    ];
+    await h.adapter.launch({ ...onHostVm(cases.gitSource), credentialFiles });
+    expect(control.writes).toEqual([credentialFiles]);
+    expect(control.events).toEqual(["open:1", "health:1", "write:1", "close:1"]);
+  });
+
   it("runs the runner in exactly the jail sealant-vm-runner expects", async () => {
     const h = await make();
     const result = await h.adapter.launch(onHostVm(cases.gitSource));

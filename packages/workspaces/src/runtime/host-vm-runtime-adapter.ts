@@ -79,7 +79,11 @@ import {
   type DockerEventStreamOpener,
 } from "./docker-runtime-adapter.js";
 import { EGRESS_PROXY_PORTS, type EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
-import type { ControlChannel } from "./kubernetes/adapter.js";
+import {
+  connectHealthyControlChannel,
+  type ControlChannel,
+  type ControlConnection,
+} from "./kubernetes/adapter.js";
 import {
   abandonLaunch,
   completeReadyLaunch,
@@ -998,7 +1002,10 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
    * the socket before the guest boots, so a connection alone proves nothing: only an answer from
    * the daemon does. Fails at once when the runner exits.
    */
-  #awaitReady(name: string, scope: string): Effect.Effect<void, RuntimeAdapterError> {
+  #awaitReady(
+    name: string,
+    scope: string,
+  ): Effect.Effect<ControlConnection, RuntimeAdapterError, Scope.Scope> {
     const target = {
       kind: "unix-socket" as const,
       socketPath: this.#endpoint(scope).slice("unix://".length),
@@ -1006,10 +1013,11 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     return Effect.gen({ self: this }, function* () {
       const deadline = Date.now() + this.#readinessTimeoutMs;
       for (;;) {
-        const answered = yield* this.#control
-          .health(target)
-          .pipe(Effect.timeout(HEALTH_ATTEMPT_MS), Effect.result);
-        if (Result.isSuccess(answered)) return;
+        const answered = yield* connectHealthyControlChannel(this.#control, target).pipe(
+          Effect.timeout(HEALTH_ATTEMPT_MS),
+          Effect.result,
+        );
+        if (Result.isSuccess(answered)) return answered.success;
         // Not up yet; the runner's state decides whether to wait.
         const ended = yield* adapterTry(() => this.#runnerEnded(name));
         if (ended !== undefined) return yield* adapterFail(ended);
@@ -1257,13 +1265,9 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
       }
       state.executor = { ended: false };
       yield* reportStartedLaunch(hooks, identity);
-      yield* this.#awaitReady(name, scope);
+      const connection = yield* this.#awaitReady(name, scope);
       // The guest has read its secrets: they are not left on disk.
       yield* adapterTry(() => rm(bootEnvPath, { force: true }));
-      const target = {
-        kind: "unix-socket" as const,
-        socketPath: this.#endpoint(scope).slice("unix://".length),
-      };
       return yield* completeReadyLaunch({
         blueprint: parsed.blueprint,
         identity,
@@ -1271,7 +1275,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         steps: Effect.gen({ self: this }, function* () {
           const credentialFiles = parsed.credentialFiles ?? [];
           if (credentialFiles.length > 0) {
-            yield* this.#control.writeCredentialFiles(target, credentialFiles);
+            yield* connection.writeCredentialFiles(credentialFiles);
           }
           return yield* adapterSync(() =>
             parseRuntimeAdapterLaunchResult({
@@ -1285,7 +1289,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
           );
         }),
       });
-    });
+    }).pipe(Effect.scoped);
   }
 
   /** Stage the launch files and start the runner in its normal boot. */
@@ -1483,7 +1487,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
             ...(input.runId === undefined ? {} : { runId: input.runId }),
           });
         });
-        yield* this.#awaitReady(name, scope);
+        yield* this.#awaitReady(name, scope).pipe(Effect.scoped);
         return { outcome: "restarted" } as const;
       }).pipe(
         Effect.catch((error) =>
