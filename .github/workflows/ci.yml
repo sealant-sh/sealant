@@ -34,6 +34,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A pull request's merge commit and its first parent, the base: the changeset check reads
+          # what the pull request changed in .changeset/.
+          fetch-depth: 2
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -68,6 +72,19 @@ jobs:
           tooling/scripts/release-manifest.test.mjs tooling/scripts/release-publication.test.mjs
           tooling/scripts/release-overrides.test.mjs tooling/scripts/release-npm.test.mjs
           tooling/scripts/workflow-concurrency.test.mjs tooling/scripts/workflow-checks.test.mjs
+          tooling/scripts/check-changesets.test.mjs
+
+      # A changeset the Version workflow cannot consume merged green and then failed Version on every
+      # push to main (sealant#796, SLNT-1685; mend#2127, SLNT-1659). `changeset version` runs on a
+      # scratch copy and must exit 0 and consume every changeset the pull request added or changed.
+      # Without one it ends at once. A dispatch has no base, so it checks every pending changeset.
+      - name: Changesets the Version workflow can consume
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            node tooling/scripts/check-changesets.mjs --base HEAD^1
+          else
+            node tooling/scripts/check-changesets.mjs
+          fi
 
       - name: Run lint
         run: pnpm lint
