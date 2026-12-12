@@ -1,5 +1,13 @@
 # @sealant/sdk
 
+## 0.40.3
+
+### Patch Changes
+
+- 656d219: Keep DNS and HTTPS working when a Mac workspace starts or resumes and Docker attaches its networks
+  in a different order.
+  - @sealant/api-contracts@0.40.3
+
 ## 0.40.2
 
 ### Patch Changes
