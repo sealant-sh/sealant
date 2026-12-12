@@ -804,7 +804,7 @@ const macOptions = (health = macHealth()) => ({
 });
 
 describe("HostVmRuntimeAdapter · mac-vmd backend (Apple Silicon Virtualization.framework)", () => {
-  it("creates, connects mend-vmd-link, and starts the runner without /dev/kvm, merging Mac hostIps", async () => {
+  it("names the Mac link before start so Docker's network order cannot move its restrictions", async () => {
     const h = await make({ macVmd: macOptions() });
     h.networks.set("mend-vmd-link", new Set());
     const result = await h.adapter.launch(onHostVm(cases.gitSource));
@@ -822,16 +822,20 @@ describe("HostVmRuntimeAdapter · mac-vmd backend (Apple Silicon Virtualization.
       (args) => args[0] === "create" && args.includes("--name") && args.includes(name),
     );
     const connectIndex = h.calls.findIndex(
-      (args) =>
-        args[0] === "network" &&
-        args[1] === "connect" &&
-        args[2] === "mend-vmd-link" &&
-        args[3] === name,
+      (args) => args[0] === "network" && args[1] === "connect" && args.at(-1) === name,
     );
     const startIndex = h.calls.findIndex((args) => args[0] === "start" && args[1] === name);
     expect(createIndex).toBeGreaterThan(-1);
     expect(connectIndex).toBeGreaterThan(createIndex);
     expect(startIndex).toBeGreaterThan(connectIndex);
+    expect(h.calls[connectIndex]).toEqual([
+      "network",
+      "connect",
+      "--driver-opt",
+      "com.docker.network.endpoint.ifname=vmd0",
+      "mend-vmd-link",
+      name,
+    ]);
 
     const create = h.calls[createIndex] ?? [];
     expect(valuesOf(create, "--device")).toEqual(["/dev/net/tun:/dev/net/tun"]);
@@ -855,7 +859,7 @@ describe("HostVmRuntimeAdapter · mac-vmd backend (Apple Silicon Virtualization.
       "--vmd-token-file",
       "/run/sealant-vmd/token",
       "--vmd-interface",
-      "eth1",
+      "vmd0",
       "--vm-name",
       name,
       "--mode",

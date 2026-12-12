@@ -145,6 +145,9 @@ export const HOST_VM_IMAGES_TARGET = "/var/lib/sealant/images";
 export const HOST_VM_DATA_TARGET = "/var/lib/sealant/data";
 export const HOST_VM_CONTROL_TARGET = "/run/sealant";
 const HOST_VM_MAC_VMD_TOKEN_TARGET = "/run/sealant-vmd/token";
+// Docker can attach the two networks in either order. The runner restricts traffic by
+// interface name, so give the Mac link its own name outside Docker's automatic ethN range.
+const MAC_VMD_LINK_INTERFACE = "vmd0";
 
 const macVmdHealthSchema = Schema.Struct({
   protocolVersion: Schema.Int,
@@ -802,7 +805,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     const telemetryEnv = runnerTelemetryEnvArgs(input.telemetry, input.egress);
     const macVmd = this.#macVmd;
     if (macVmd !== undefined) {
-      const vmdIface = input.mode === "normal" ? "eth1" : "eth0";
+      const vmdIface = input.mode === "normal" ? MAC_VMD_LINK_INTERFACE : "eth0";
       return [
         "create",
         "--name",
@@ -842,8 +845,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         // The guest's RAM lives on macOS inside sealant-vz-worker, not inside the Docker VM;
         // cap only the runner's own overhead here.
         ...dockerMemoryArgs(HOST_VM_CONTAINER_OVERHEAD_BYTES),
-        // Normal mode starts on `<name>-isolated` (`eth0`) and connects `vmdLinkNetwork` (`eth1`)
-        // before `docker start`; recovery mode connects only `vmdLinkNetwork` (`eth0`).
+        // Normal mode adds the Mac link before start. Recovery has only the Mac link (eth0).
         "--network",
         input.egress?.network ?? macVmd.vmdLinkNetwork,
         ...telemetryEnv,
@@ -980,7 +982,14 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     }
     await this.#run("docker", args);
     if (input.mode === "normal") {
-      await this.#run("docker", ["network", "connect", macVmd.vmdLinkNetwork, input.name]);
+      await this.#run("docker", [
+        "network",
+        "connect",
+        "--driver-opt",
+        `com.docker.network.endpoint.ifname=${MAC_VMD_LINK_INTERFACE}`,
+        macVmd.vmdLinkNetwork,
+        input.name,
+      ]);
     }
     await this.#run("docker", ["start", input.name]);
   }
