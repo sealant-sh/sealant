@@ -769,9 +769,7 @@ describe("createWorkspace package ids", () => {
       expect(containerfile).toContain(
         "chromium-browser-snapshots/Linux_x64/1735811/chrome-linux.zip",
       );
-      expect(containerfile).toContain(
-        "ln -sf /opt/chromium-1735811/chrome /usr/local/bin/chromium",
-      );
+      expect(containerfile).toContain("ln -sf /opt/chromium/chrome /usr/local/bin/chromium");
     }),
   );
 });
