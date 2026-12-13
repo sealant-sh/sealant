@@ -22,8 +22,8 @@
  * Measured on 2026-10-30 by installing on x86_64 (aarch64 from the repository indexes only):
  * every family packages `tigervnc`, `xauth`, `xdpyinfo`, `openbox` and `fonts-dejavu`; Fedora 41
  * installs `chromium` as `chromium-browser`. Ubuntu 24.04's distribution package requires snapd,
- * so Ubuntu uses checksum-pinned upstream Chromium snapshot 1735811 on x86_64 instead. There is
- * no pinned aarch64 archive, so Ubuntu Chromium is refused on ARM during image planning.
+ * so Ubuntu uses upstream Chromium on x86_64 and Chrome for Testing on aarch64. The Chromium
+ * snapshot bucket has no Linux ARM64 builds. Both archives are pinned by checksum.
  *
  * Measured on 2026-10-31 by installing on x86_64 (aarch64 from repository indexes only):
  * Arch, Fedora 41 and Ubuntu 24.04 start XFCE with `dbus-run-session`. nixpkgs installs the
@@ -77,8 +77,8 @@ export interface ReleaseInstall {
    * /usr/local/bin as programs: a shell plugin is sourced, not run.
    */
   readonly directory?: string;
-  /** Copy the complete extracted directory, retaining resources beside its executable. */
-  readonly tree?: { readonly root: string; readonly directory: string };
+  /** Copy the sole member's parent directory, retaining resources beside its executable. */
+  readonly tree?: { readonly directory: string };
 }
 
 export interface FamilyInstall {
@@ -247,16 +247,20 @@ const bunx = "ln -sf /usr/local/bin/bun /usr/local/bin/bunx";
 
 const chromium: ReleaseInstall = {
   name: "chromium",
-  version: "1735811",
+  version: "1735811 (x86_64), Chrome for Testing 159.0.8154.59 (aarch64)",
   format: "zip",
   archives: {
     x86_64: {
       url: "https://storage.googleapis.com/chromium-browser-snapshots/Linux_x64/1735811/chrome-linux.zip",
       sha256: "3bffe88b3d7456b103c403602e6a2cb449071f1b51ee98fed750625c436e9977",
     },
+    aarch64: {
+      url: "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux-arm64/chrome-linux-arm64.zip",
+      sha256: "fe56e982b4c76a71884a0ebc624ad8c0e47a8b64675bca90e588036adfac3fe9",
+    },
   },
-  members: { x86_64: ["chrome-linux/chrome"] },
-  tree: { root: "chrome-linux", directory: "/opt/chromium-1735811" },
+  members: { x86_64: ["chrome-linux/chrome"], aarch64: ["chrome-linux-arm64/chrome"] },
+  tree: { directory: "/opt/chromium" },
 };
 
 const fd: CatalogEntry = {
@@ -322,7 +326,7 @@ export const WORKSPACE_PACKAGE_CATALOG: Readonly<Record<string, CatalogEntry>> =
         "libxfixes3",
         "libxrandr2",
       ],
-      postInstall: ["ln -sf /opt/chromium-1735811/chrome /usr/local/bin/chromium"],
+      postInstall: ["ln -sf /opt/chromium/chrome /usr/local/bin/chromium"],
     },
     nix: { packages: ["chromium"] },
   },
@@ -630,7 +634,7 @@ export const releaseInstallCommands = (release: ReleaseInstall): readonly string
   const installAll =
     release.tree === undefined
       ? `${release.directory === undefined ? "mkdir -p /usr/local/bin; " : ""}for m in $members; do ${installOne}; done`
-      : `mkdir -p ${shellSingleQuote(release.tree.directory)}; cp -a "$d/"${shellSingleQuote(release.tree.root)}"/." ${shellSingleQuote(release.tree.directory)}`;
+      : `mkdir -p ${shellSingleQuote(release.tree.directory)}; cp -a "$d/\${members%/*}/." ${shellSingleQuote(release.tree.directory)}`;
   const zip = release.format === "zip";
   const archive = `$d/archive.${zip ? "zip" : "tar.gz"}`;
   const unpack = zip ? `unzip -q "${archive}" -d "$d"` : `tar -xzf "${archive}" -C "$d"`;

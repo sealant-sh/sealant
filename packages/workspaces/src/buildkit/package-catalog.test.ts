@@ -225,16 +225,15 @@ describe("the workspace package catalog", () => {
     }
   });
 
-  it("installs the complete checksum-pinned Ubuntu Chromium tree and refuses ARM before build", () => {
+  it("installs the complete checksum-pinned Ubuntu Chromium tree for the target architecture", () => {
     expect(unsupportedWorkspacePackages("ubuntu", ["chromium"])).toEqual([]);
     const text = containerfileFor("ubuntu", ["chromium"]);
     expect(text).toContain("Linux_x64/1735811/chrome-linux.zip");
     expect(text).toContain("3bffe88b3d7456b103c403602e6a2cb449071f1b51ee98fed750625c436e9977");
-    expect(text).toContain('cp -a "$d/"');
-    expect(text).toContain("/opt/chromium-1735811");
+    expect(text).toContain('cp -a "$d/');
+    expect(text).toContain("/opt/chromium/chrome");
     expect(text).toContain("libnss3");
     expect(text).not.toMatch(/apt-get install[^\n]*chromium-browser/);
-    expect(familyInstall("chromium", "ubuntu")?.release?.archives.aarch64).toBeUndefined();
   });
 
   it("installs the screen's XFCE components and private session bus, without desktop extras", () => {

@@ -477,14 +477,15 @@ describe("native recipe boundary", () => {
     expect(unit).not.toContain("ConditionPathExists");
   });
 
-  it("refuses Ubuntu Chromium on ARM during planning", () => {
+  it("plans a native browser for an Ubuntu screen on ARM64", () => {
     const base = spec();
-    expect(() =>
-      planWorkspaceImageBuild({
-        blueprint: { ...base, tooling: { packages: [{ id: "chromium" }] } },
-        platform: "linux/arm64",
-      }),
-    ).toThrow(/no verified release/);
+    const { containerfile } = planWorkspaceImageBuild({
+      blueprint: { ...base, tooling: { packages: [{ id: "chromium" }] } },
+      platform: "linux/arm64",
+    });
+    expect(containerfile).toMatch(
+      /aarch64\) url='[^']+linux-arm64\/chrome-linux-arm64.zip'; sha=[a-f0-9]{64}; members='chrome-linux-arm64\/chrome'/,
+    );
   });
 
   it("rejects cached or relabelled daemon bytes before any guest work", () => {
