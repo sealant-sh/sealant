@@ -46,12 +46,12 @@ RUN apt-get update \
 # Pinned Antigravity CLI for the keep-fresh sweeper (`agy models`, zero LLM tokens).
 RUN set -eu \
   && case "$(uname -m)" in \
-       x86_64) arch=x64; dir=linux-x64; sha=83311d3f354567612dc16c1ae2ea9b503d6f6833aa4e138d39aa229da3f3bb99b0e4d7cca0bce4796b0060d6a51d8113eb7449ed5dc0e7900bf217107ea5bff9 ;; \
-       aarch64|arm64) arch=arm64; dir=linux-arm; sha=c9b29bba475f63a1a80161ae93ba72b221c7a586d9851e4d0061546704bab66d6b2760b25d716d191724fc7564f3246456ee151e28aa37af48dbcd72bdc6c463 ;; \
+       x86_64) arch=x64; dir=linux-x64; sha=de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868 ;; \
+       aarch64|arm64) arch=arm64; dir=linux-arm; sha=9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83 ;; \
        *) echo "antigravity: no release for $(uname -m)" >&2; exit 1 ;; \
      esac \
   && tmp="$(mktemp -d)" \
-  && curl -fsSL --retry 3 -o "$tmp/agy.tar.gz" "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.14-5302690847260672/$dir/cli_linux_$arch.tar.gz" \
+  && curl -fsSL --retry 3 -o "$tmp/agy.tar.gz" "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/$dir/cli_linux_$arch.tar.gz" \
   && echo "$sha  $tmp/agy.tar.gz" | sha512sum -c - \
   && tar -xzf "$tmp/agy.tar.gz" -C "$tmp" \
   && install -m 0755 "$tmp/antigravity" /usr/local/bin/agy \

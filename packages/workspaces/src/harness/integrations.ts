@@ -30,11 +30,11 @@ export interface HarnessIntegration {
  * changing one rebuilds only its own layer. How to bump: apps/docs/contents/concepts/harnesses.md.
  */
 export const HARNESS_VERSIONS = {
-  opencode: "1.18.34",
-  codex: "0.160.1",
-  "claude-code": "2.1.292",
+  opencode: "1.19.6",
+  codex: "0.177.4",
+  "claude-code": "2.1.346",
   pi: "1.0.4",
-  antigravity: "1.5.14",
+  antigravity: "1.5.30",
 } as const satisfies Record<HarnessId, string>;
 
 /**
@@ -43,11 +43,11 @@ export const HARNESS_VERSIONS = {
  *   https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<platform>.json
  */
 const ANTIGRAVITY_RELEASE = {
-  build: `${HARNESS_VERSIONS.antigravity}-5302690847260672`,
+  build: `${HARNESS_VERSIONS.antigravity}-6546581994995712`,
   sha512: {
-    x64: "83311d3f354567612dc16c1ae2ea9b503d6f6833aa4e138d39aa229da3f3bb99b0e4d7cca0bce4796b0060d6a51d8113eb7449ed5dc0e7900bf217107ea5bff9",
+    x64: "de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868",
     arm64:
-      "c9b29bba475f63a1a80161ae93ba72b221c7a586d9851e4d0061546704bab66d6b2760b25d716d191724fc7564f3246456ee151e28aa37af48dbcd72bdc6c463",
+      "9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83",
   },
 } as const;
 
