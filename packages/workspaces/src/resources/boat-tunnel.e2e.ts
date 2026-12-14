@@ -1164,18 +1164,21 @@ except OSError as e:
   out['error']=type(e).__name__
 print(json.dumps(out))
 `;
+    // Readiness is the peer handshake, not the configure acknowledgement: WireGuard's first
+    // initiation can be lost before the relay carries it, and the next comes 5 s later, past the
+    // client DNS forwarder's 2 s upstream timeout. Wait for it, as a caller must, before using the
+    // tunnel. Confirm the handshake and its container-local age are observed on the client peer.
+    const verifiedStatus = await pollClientStatus((parsed) => parsed.peerHandshake === "verified");
+    expect(verifiedStatus.latestHandshakeEpoch).toBeGreaterThan(0);
+    expect(verifiedStatus.latestHandshakeAgeSeconds).not.toBeNull();
+    expect(verifiedStatus.latestHandshakeAgeSeconds!).toBeGreaterThanOrEqual(0);
+
     const dbProbe1 = await execJson(
       ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
       { host: "db", port: 31000 },
     );
     expect(dbProbe1.code).toBe(0);
     expect(JSON.parse(dbProbe1.stdout)).toMatchObject({ data: "db-ok" });
-
-    // Confirm WireGuard handshake and container-local age are observed on the client peer.
-    const verifiedStatus = await pollClientStatus((parsed) => parsed.peerHandshake === "verified");
-    expect(verifiedStatus.latestHandshakeEpoch).toBeGreaterThan(0);
-    expect(verifiedStatus.latestHandshakeAgeSeconds).not.toBeNull();
-    expect(verifiedStatus.latestHandshakeAgeSeconds!).toBeGreaterThanOrEqual(0);
 
     // Exact-QNAME split DNS proof: server dnsmasq uses suffix matching on sealant.gateway.invalid,
     // so sub.sealant.gateway.invalid would resolve to 100.127.255.253 if client ever forwarded it.
@@ -1407,10 +1410,12 @@ except OSError as e:
     });
     expect(cfg2Res.code, cfg2Res.stderr).toBe(0);
 
+    // The rotated keys need a new handshake (status reads it for the new peer key) before use.
     await pollClientStatus(
       (parsed) =>
         parsed.config.keyGeneration === 2 &&
-        JSON.stringify(parsed.config.aliases) === '["cache","db"]',
+        JSON.stringify(parsed.config.aliases) === '["cache","db"]' &&
+        parsed.peerHandshake === "verified",
     );
 
     // Replaying older keyGeneration 1 must be refused (monotonic anti-downgrade).
@@ -1447,24 +1452,17 @@ except OSError as e:
     expect(teardownRes.code, teardownRes.stderr).toBe(0);
     expect(JSON.parse(teardownRes.stdout)).toEqual({ tornDown: true });
 
-    // Idempotent repeat teardown on an owned client gateway succeeds cleanly.
-    const repeatTeardownRes = await execJson([
-      "exec",
-      clientGw,
-      "python3",
-      "-I",
-      "-B",
-      "/usr/local/lib/sealant/gateway.py",
-      "teardown",
-    ]);
-    expect(repeatTeardownRes.code, repeatTeardownRes.stderr).toBe(0);
-    expect(JSON.parse(repeatTeardownRes.stdout)).toEqual({ tornDown: true });
-
     const dbProbeAfterTeardown = await execJson(
       ["exec", "-i", wsContainer, "python3", "-c", resolveAndConnect],
       { host: "db", port: 31000 },
     );
     expect(JSON.parse(dbProbeAfterTeardown.stdout)).toHaveProperty("error");
+
+    // Teardown also stops the gateway's serve loop, the container's PID 1, so the sidecar exits 0
+    // and a `--restart on-failure` policy leaves it down. Wait for that exit: a second exec into the
+    // stopping container is SIGKILLed with it (137). A repeat teardown on an owned client gateway is
+    // idempotent in the gateway program itself, which test_gateway.py proves without a container.
+    expect(await docker("wait", clientGw)).toBe("0");
   } finally {
     activeRelayConn?.destroy();
     relayServer?.close();
