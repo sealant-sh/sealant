@@ -1,5 +1,7 @@
 # @sealant/api-contracts
 
+## 0.40.3
+
 ## 0.40.2
 
 ## 0.40.1

@@ -1,5 +1,17 @@
 # @sealant/sdk
 
+## 0.40.3
+
+### Patch Changes
+
+- 656d219: Keep DNS and HTTPS working when a Mac workspace starts or resumes and Docker attaches its networks
+  in a different order.
+- 3ef154d: Ubuntu workspaces on ARM64 can install the `chromium` package for browser testing. It uses Google's
+  checksum-verified Chrome for Testing build and starts with the `chromium` command.
+- cc11142: New workspace images include Codex 0.177.4, Claude Code 2.1.346, Antigravity 1.5.30 and OpenCode
+  1.19.6 for newer models.
+  - @sealant/api-contracts@0.40.3
+
 ## 0.40.2
 
 ### Patch Changes
