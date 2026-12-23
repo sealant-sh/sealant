@@ -160,7 +160,7 @@ describe("workspace.credentials", () => {
     ]);
   });
 
-  it("lowers pi's and opencode's logins onto the person's Codex accounts and maps them back", async () => {
+  it("keeps pi and OpenCode account selections separate when putting and listing a home", async () => {
     const { client, requests } = makeStub();
     await workspaceOver(client).credentials.put({
       home: "/home/m4ria0000",
@@ -171,18 +171,22 @@ describe("workspace.credentials", () => {
     expect(requests[0]?.body).toMatchObject({
       payload: { pi: "default", opencode: "work" },
     });
-    const withPi = {
+    const withAgents = {
       ...home,
-      accounts: { ...home.accounts, pi: { connectedAccountId: "cacc_codex", name: "default" } },
+      accounts: {
+        ...home.accounts,
+        pi: { connectedAccountId: "cacc_pi", name: "default" },
+        opencode: { connectedAccountId: "cacc_opencode", name: "work" },
+      },
     };
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- stubs only the client methods this test calls; HttpApiClient methods are generic over a response mode a stub cannot answer.
     const listed = await workspaceOver({
       workspaces: {
         listWorkspaceCredentials: () =>
-          Effect.succeed({ workspaceId: "ws_1", runId: "run_1", homes: [withPi] }),
+          Effect.succeed({ workspaceId: "ws_1", runId: "run_1", homes: [withAgents] }),
       },
     } as unknown as ControlPlaneClient).credentials.list();
-    expect(listed[0]?.accounts.pi).toEqual({ connectedAccountId: "cacc_codex", name: "default" });
+    expect(listed[0]?.accounts).toEqual(withAgents.accounts);
   });
 
   it("sends a partial put and reports the providers it left out", async () => {

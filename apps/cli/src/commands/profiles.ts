@@ -43,7 +43,8 @@ export const parseClearList = (raw: string): ParsedClearList => {
   if (entries.length === 0) {
     return {
       ok: false,
-      reason: "--clear needs at least one provider (claude, codex, github, antigravity).",
+      reason:
+        "--clear needs at least one provider (claude, codex, github, antigravity, pi, opencode).",
     };
   }
   const providers: Array<ConnectedAccountProvider> = [];
@@ -52,7 +53,7 @@ export const parseClearList = (raw: string): ParsedClearList => {
     if (!parsed.success) {
       return {
         ok: false,
-        reason: `Unknown provider "${entry}" in --clear (expected claude, codex, github, or antigravity).`,
+        reason: `Unknown provider "${entry}" in --clear (expected claude, codex, github, antigravity, pi, or opencode).`,
       };
     }
     if (!providers.includes(parsed.data)) {
@@ -120,11 +121,13 @@ const profilesListCommand = Command.make("list", {}, () =>
         byProvider("codex"),
         byProvider("github"),
         byProvider("antigravity"),
+        byProvider("pi"),
+        byProvider("opencode"),
       ]);
     }
     yield* Console.log(
       renderTable(
-        ["NAME", "SLUG", "STATUS", "CLAUDE", "CODEX", "GITHUB", "ANTIGRAVITY"],
+        ["NAME", "SLUG", "STATUS", "CLAUDE", "CODEX", "GITHUB", "ANTIGRAVITY", "PI", "OPENCODE"],
         rows,
         palette,
       ),
@@ -191,12 +194,14 @@ const profilesBindCommand = Command.make(
     codex: accountNameFlag("codex"),
     github: accountNameFlag("github"),
     antigravity: accountNameFlag("antigravity"),
+    pi: accountNameFlag("pi"),
+    opencode: accountNameFlag("opencode"),
     clear: Flag.String("clear").pipe(
       Flag.optional,
       Flag.withDescription("Comma-separated providers to unbind (e.g. --clear claude,codex)"),
     ),
   },
-  ({ antigravity, claude, clear, codex, github, profile }) =>
+  ({ antigravity, claude, clear, codex, github, pi, opencode, profile }) =>
     Effect.gen(function* () {
       const settings = yield* currentSettings;
       const client = yield* ControlPlaneClientService;
@@ -207,7 +212,7 @@ const profilesBindCommand = Command.make(
         readonly provider: ConnectedAccountProvider;
         readonly accountName: string;
       }> = [];
-      const flagByProvider = { claude, codex, github, antigravity };
+      const flagByProvider = { claude, codex, github, antigravity, pi, opencode };
       for (const provider of CONNECTED_ACCOUNT_PROVIDERS) {
         const accountName = Option.getOrUndefined(flagByProvider[provider]);
         if (accountName !== undefined) {
@@ -229,7 +234,7 @@ const profilesBindCommand = Command.make(
         return yield* Effect.fail(
           new CliFailure({
             message: "Nothing to do.",
-            hint: "Pass at least one of --claude/--codex/--github/--antigravity <name>, or --clear <providers>.",
+            hint: "Pass at least one of --claude/--codex/--github/--antigravity/--pi/--opencode <name>, or --clear <providers>.",
           }),
         );
       }

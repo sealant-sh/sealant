@@ -1,5 +1,9 @@
 import { Button } from "@sealant/ui";
-import type { ConnectedAccountProvider, ConnectedAccountSummary } from "@sealant/validators";
+import {
+  agentAuthJsonForUpload,
+  type ConnectedAccountProvider,
+  type ConnectedAccountSummary,
+} from "@sealant/validators";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMemo, useState, type FormEvent, type ReactNode } from "react";
@@ -40,6 +44,25 @@ const PROVIDERS: readonly ProviderCopy[] = [
     commandNote: "Run on your machine, then paste the contents of ~/.codex/auth.json below.",
     footnote:
       "This is OpenAI's documented pattern for running Codex on another machine. Workspaces receive a copy without the refresh token; Sealant refreshes it in the background and pushes the new login to running workspaces.",
+  },
+  {
+    provider: "pi",
+    name: "pi",
+    valueProp: "Run pi in your workspaces with your ChatGPT subscription.",
+    command: "pi",
+    commandNote: "Use /login to sign in to ChatGPT, then paste ~/.pi/agent/auth.json below.",
+    footnote:
+      "Only the openai-codex login is uploaded. Sealant keeps it fresh and sends workspaces a copy without the refresh token.",
+  },
+  {
+    provider: "opencode",
+    name: "OpenCode",
+    valueProp: "Run OpenCode in your workspaces with your ChatGPT subscription.",
+    command: "opencode auth login",
+    commandNote:
+      "Choose OpenAI and sign in with ChatGPT, then paste ~/.local/share/opencode/auth.json below.",
+    footnote:
+      "Only the openai login is uploaded. Sealant keeps it fresh and sends workspaces a copy without the refresh token.",
   },
   {
     provider: "github",
@@ -123,9 +146,9 @@ function ConnectedAccountsSettingsPage() {
           Connected accounts
         </h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-muted-foreground">
-          Bring your own Claude, Codex, and Antigravity logins and a GitHub token. You run the
-          official tool once on your machine and paste the result here; Sealant stores it encrypted
-          and injects it into your workspaces. Sealant never signs in on your behalf.
+          Connect your agent logins and GitHub token. Run the official tool on your machine and
+          paste the result here. Sealant stores it encrypted and injects it into your workspaces.
+          Sealant never signs in on your behalf.
         </p>
       </header>
 
@@ -242,11 +265,19 @@ function ProviderCard({
       return;
     }
 
+    const upload =
+      copy.provider === "pi" || copy.provider === "opencode"
+        ? agentAuthJsonForUpload(copy.provider, normalized)
+        : normalized;
+    if (upload === undefined) {
+      setValidationError(`Paste ${copy.name}'s auth.json with a ChatGPT OAuth login.`);
+      return;
+    }
     setValidationError(null);
     setStatusMessage(null);
     connectMutation.mutate({
       provider: copy.provider,
-      secret: normalized,
+      secret: upload,
       ...(account === null ? {} : { accountId: account.connectedAccountId }),
     });
   };
@@ -340,7 +371,7 @@ function ProviderCard({
           </NumberedStep>
 
           <NumberedStep index={2} title="Paste the result" note={copy.footnote}>
-            {copy.provider === "codex" || copy.provider === "antigravity" ? (
+            {copy.provider !== "github" && copy.provider !== "claude" ? (
               <textarea
                 value={secret}
                 onChange={(event) => {
@@ -350,9 +381,13 @@ function ProviderCard({
                 rows={6}
                 className="w-full rounded-lg border border-input bg-background px-3 py-2.5 font-mono text-xs leading-relaxed text-foreground placeholder:text-faint focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
                 placeholder={
-                  copy.provider === "codex"
-                    ? '{ "OPENAI_API_KEY": null, "tokens": { ... } }'
-                    : '{ "token": { "access_token": "...", "refresh_token": "...", "expiry": "..." } }'
+                  copy.provider === "pi"
+                    ? '{ "openai-codex": { "type": "oauth", ... } }'
+                    : copy.provider === "opencode"
+                      ? '{ "openai": { "type": "oauth", ... } }'
+                      : copy.provider === "codex"
+                        ? '{ "OPENAI_API_KEY": null, "tokens": { ... } }'
+                        : '{ "token": { "access_token": "...", "refresh_token": "...", "expiry": "..." } }'
                 }
                 autoComplete="off"
                 spellCheck={false}
@@ -371,9 +406,7 @@ function ProviderCard({
                 spellCheck={false}
               />
             )}
-            {copy.provider === "codex" ||
-            copy.provider === "claude" ||
-            copy.provider === "antigravity" ? (
+            {copy.provider !== "github" ? (
               <p className="mt-2 text-xs leading-relaxed text-faint">
                 This value is sensitive — it authenticates as you. It is masked in transit and
                 stored encrypted.
@@ -453,7 +486,11 @@ function AccountMetadata({ account }: { readonly account: ConnectedAccountSummar
     );
   }
 
-  if (account.provider === "codex") {
+  if (
+    account.provider === "codex" ||
+    account.provider === "pi" ||
+    account.provider === "opencode"
+  ) {
     const identity =
       readString(account.metadata, "email") ?? readString(account.metadata, "accountId");
     const synced =
@@ -461,7 +498,7 @@ function AccountMetadata({ account }: { readonly account: ConnectedAccountSummar
 
     return (
       <p className="font-mono text-xs text-muted-foreground break-all">
-        {identity ?? "codex session"} · {synced ?? connected}
+        {identity ?? `${account.provider} session`} · {synced ?? connected}
       </p>
     );
   }

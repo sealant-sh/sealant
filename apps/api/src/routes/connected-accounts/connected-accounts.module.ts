@@ -19,6 +19,8 @@ import {
 } from "@sealant/api-contracts";
 import {
   antigravityTokenCanRefresh,
+  parseAgentAuthJson,
+  CODEX_COPY_REFRESH_TOKEN,
   apiKeyMetadata,
   anthropicSecretKindOf,
   CLAUDE_TOKEN_PREFIX,
@@ -362,6 +364,21 @@ export const normalizeSecret = (
             : { tokenType: "gh-cli", scopesVerified: false },
         );
       }
+      case "pi":
+      case "opencode": {
+        const parsed = parseAgentAuthJson(provider, secret);
+        if (!parsed.valid)
+          return yield* new ConnectedAccountBadRequestError({ message: parsed.reason });
+        if (parsed.entry.refresh === CODEX_COPY_REFRESH_TOKEN) {
+          return yield* new ConnectedAccountBadRequestError({
+            message: `Sign in with ${provider} and connect its original auth.json. A workspace copy cannot refresh.`,
+          });
+        }
+        return credentialOf([provider, parsed.payload], {
+          ...parsed.metadata,
+          connectedVia: "paste",
+        });
+      }
       case "antigravity": {
         const parsed = parseAntigravityTokenJson(secret);
 
@@ -416,6 +433,8 @@ const providerLabel = {
   codex: "Codex",
   github: "GitHub",
   antigravity: "Antigravity",
+  pi: "pi",
+  opencode: "OpenCode",
 } as const;
 const loginLabel = { subscription: "subscription login", "api-key": "API key" } as const;
 
@@ -508,10 +527,10 @@ const parseConnectEndpoint = (
   request: CreateConnectedAccountRequest,
 ): Effect.Effect<EndpointUrl | undefined, ConnectedAccountBadRequestError> => {
   if (request.endpoint === undefined) return Effect.succeed(undefined);
-  if (request.provider === "github" || request.provider === "antigravity") {
+  if (request.provider !== "claude" && request.provider !== "codex") {
     return Effect.fail(
       new ConnectedAccountBadRequestError({
-        message: `A${request.provider === "antigravity" ? "n Antigravity login" : " GitHub token"} has no endpoint; connect it without one.`,
+        message: `Connect ${providerLabel[request.provider]} without an endpoint. Only API keys accept one.`,
       }),
     );
   }
@@ -529,7 +548,7 @@ const parseConnectEndpoint = (
 };
 
 const loginMismatch = (
-  provider: "claude" | "codex" | "antigravity",
+  provider: Exclude<ConnectedAccountProvider, "github">,
   expected: ConnectedAccountLoginClass,
   actual: ConnectedAccountLoginClass,
 ): string =>

@@ -276,6 +276,7 @@ describe("pushCredentialCopy re-reads the account before writing at $HOME", () =
                 byId(
                   connectedAccountRow({
                     id: "cacc_1",
+                    provider: "codex",
                     archivedAt: null,
                     encryptedPayload: `sealed:${JSON.stringify(payload)}`,
                   }),
@@ -610,50 +611,53 @@ describe("pushCredentialCopy into homes holding pi's and opencode's logins", () 
     account("cacc_claude", "usr_alice", "claude"),
   ];
 
-  it.effect(
-    "leaves out a pi or opencode file the home refuses and writes the rest once more",
-    () => {
-      const { homes, layer } = homesOf(ready, accounts);
-      const ran: RanScript[] = [];
-      // opencode's auth.json has a second hard link (a capture brought it back into saved state):
-      // every script that writes it is refused, 85.
-      const channel: HomeCredentialChannel = {
-        run: (target, script, stdin) =>
-          Effect.sync(() => {
-            ran.push({ target: JSON.stringify(target), script, stdin });
-            return {
-              exitCode: script.includes('.local/share/opencode/auth.json" openai ')
-                ? HOME_SCRIPT_EXIT.opencodeLoginOutside
-                : 0,
-            };
-          }),
+  for (const [provider, key] of [
+    ["pi", "openai-codex"],
+    ["opencode", "openai"],
+  ] as const) {
+    it.effect(`pushes the stored ${provider} copy only into its own placement`, () => {
+      const entry = {
+        type: "oauth",
+        access: "new-access",
+        refresh: "new-refresh",
+        expires: 1_900_000_000_000,
+        accountId: "acct",
       };
+      const payload = JSON.stringify({ authJson: JSON.stringify({ [key]: entry }) });
+      const { homes, layer } = homesOf(ready, [
+        ...accounts,
+        account("cacc_agent", "usr_alice", provider, payload),
+      ]);
+      const ran: RanScript[] = [];
       return Effect.gen(function* () {
         yield* hold(homes, "/home/alice", "usr_alice", "generation-alice", [
+          [provider, "cacc_agent"],
           ["codex", "cacc_codex"],
-          ["pi", "cacc_codex"],
-          ["opencode", "cacc_codex"],
         ]);
         const summary = yield* pushCredentialCopy({
-          connectedAccountId: "cacc_codex",
-          provider: "codex",
-          copyJson: codexCopy(jwt(1_900_000_000)),
+          connectedAccountId: "cacc_agent",
+          provider,
+          copyJson: "stale",
           controlChannel: silentLaunchChannel,
-          homeChannel: channel,
+          homeChannel: recordingHomeChannel(ran),
+          credentialCipher: {
+            encrypt: (plaintext) => Effect.succeed({ sealed: plaintext, keyId: "k" }),
+            decrypt: (sealed) => Effect.succeed(sealed.slice("sealed:".length)),
+          },
         });
-        expect(summary).toMatchObject({ written: 1, failed: 0 });
-        expect(ran).toHaveLength(2);
-        // The second run writes the new Codex login and pi's entry, without opencode's.
-        const second = ran[1];
-        expect(second?.script).toContain(".codex/auth.json");
-        expect(second?.script).toContain("openai-codex");
-        expect(second?.script).not.toContain('.local/share/opencode/auth.json" openai ');
-        const payloads = (second?.stdin ?? "").split("\n").filter((line) => line.length > 0);
-        expect(payloads).toHaveLength(2);
-        expect(Buffer.from(payloads[0] ?? "", "base64").toString("utf8")).toContain("tokens");
+        expect(summary.written).toBe(1);
+        expect(ran).toHaveLength(1);
+        const files = (ran[0]?.stdin ?? "").trim().split("\n");
+        expect(files).toHaveLength(1);
+        expect(JSON.parse(Buffer.from(files[0] ?? "", "base64").toString())).toEqual({
+          ...entry,
+          refresh: "sealant-copy-cannot-refresh",
+        });
+        expect(ran[0]?.script).toContain(` ${key} `);
+        expect(ran[0]?.script).not.toContain(".codex/auth.json");
       }).pipe(Effect.provide(layer));
-    },
-  );
+    });
+  }
 
   it.effect("leaves a home's placements alone once the account holds a key", () => {
     const key = JSON.stringify({ apiKey: "sk-proj-FAKEcodexkeyforthetests0000wxyz" });
@@ -686,45 +690,35 @@ describe("pushCredentialCopy into homes holding pi's and opencode's logins", () 
     }).pipe(Effect.provide(layer));
   });
 
-  it.effect(
-    "writes a Codex refresh into the home's codex, pi and opencode logins in one script",
-    () => {
-      const { homes, layer } = homesOf(ready, accounts);
-      const ran: RanScript[] = [];
-      return Effect.gen(function* () {
-        yield* hold(homes, "/home/alice", "usr_alice", "generation-alice", [
-          ["codex", "cacc_codex"],
-          ["pi", "cacc_codex"],
-          ["opencode", "cacc_codex"],
-          ["claude", "cacc_claude"],
-        ]);
-        const access = jwt(1_900_000_000);
-        const summary = yield* pushCredentialCopy({
-          connectedAccountId: "cacc_codex",
-          provider: "codex",
-          copyJson: codexCopy(access),
-          controlChannel: silentLaunchChannel,
-          homeChannel: recordingHomeChannel(ran),
-        });
-        expect(summary.written).toBe(1);
-        expect(ran).toHaveLength(1);
-        const payloads = (ran[0]?.stdin ?? "")
-          .split("\n")
-          .filter((line) => line.length > 0)
-          .map((line) => Buffer.from(line, "base64").toString("utf8"));
-        expect(payloads).toHaveLength(3);
-        expect(JSON.parse(payloads[1] ?? "{}")).toEqual({
-          type: "oauth",
-          access,
-          refresh: "sealant-copy-cannot-refresh",
-          expires: 1_900_000_000_000,
-          accountId: "acc_1",
-        });
-        expect(ran[0]?.script).toContain("openai-codex");
-        expect(ran[0]?.script).toContain("openai");
-        // Claude's login is another account's: not touched by a Codex refresh.
-        expect(ran[0]?.script).not.toContain(".claude/.credentials.json");
-      }).pipe(Effect.provide(layer));
-    },
-  );
+  it.effect("a Codex refresh leaves even legacy pi and opencode placements alone", () => {
+    const { homes, layer } = homesOf(ready, accounts);
+    const ran: RanScript[] = [];
+    return Effect.gen(function* () {
+      yield* hold(homes, "/home/alice", "usr_alice", "generation-alice", [
+        ["codex", "cacc_codex"],
+        ["pi", "cacc_codex"],
+        ["opencode", "cacc_codex"],
+        ["claude", "cacc_claude"],
+      ]);
+      const access = jwt(1_900_000_000);
+      const summary = yield* pushCredentialCopy({
+        connectedAccountId: "cacc_codex",
+        provider: "codex",
+        copyJson: codexCopy(access),
+        controlChannel: silentLaunchChannel,
+        homeChannel: recordingHomeChannel(ran),
+      });
+      expect(summary.written).toBe(1);
+      expect(ran).toHaveLength(1);
+      const payloads = (ran[0]?.stdin ?? "")
+        .split("\n")
+        .filter((line) => line.length > 0)
+        .map((line) => Buffer.from(line, "base64").toString("utf8"));
+      expect(payloads).toEqual([codexCopy(access)]);
+      expect(ran[0]?.script).not.toContain("openai-codex");
+      expect(ran[0]?.script).not.toContain(".local/share/opencode/auth.json");
+      // Claude's login is another account's: not touched by a Codex refresh.
+      expect(ran[0]?.script).not.toContain(".claude/.credentials.json");
+    }).pipe(Effect.provide(layer));
+  });
 });

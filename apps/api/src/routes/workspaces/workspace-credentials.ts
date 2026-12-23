@@ -28,7 +28,8 @@ import {
 } from "@sealant/api-contracts";
 import {
   antigravityTokenCopy,
-  chatgptLoginEntry,
+  piAuthJsonCopy,
+  opencodeAuthJsonCopy,
   claudeCredentialsFile,
   codexLoginFile,
   CredentialCipher,
@@ -87,7 +88,7 @@ import { resolveSelectedConnectedAccount } from "./connected-account-selection.j
  * `POST /v1/workspaces/:id/credentials` puts one person's Claude, Codex and GitHub logins into one
  * home: copies written the way a launch writes them (no Claude refresh token, a placeholder Codex
  * one, GitHub as the CLI's `hosts.yml`), owned by the home's owner, mode 0600, and kept refreshed
- * there. pi's and opencode's ChatGPT logins are made from the person's Codex account and merged
+ * there. pi's and opencode's ChatGPT logins are merged
  * into each tool's `auth.json` as one entry, leaving the person's own logins there alone. A home
  * holds one person's logins for as long as it is held: a put naming anyone else is refused
  * (`home-held`), never written over. `DELETE` releases the home (its files are removed and its
@@ -310,27 +311,6 @@ const homeLoginFor = <E, R>(
       try: () => parseStoredCredential(accountProvider, plaintext),
       catch: () => unusable,
     });
-    const [, payload] = credential;
-    // pi's and opencode's entry is always the file's ChatGPT login, whatever else the file holds.
-    if (provider === "pi" || provider === "opencode") {
-      return yield* Effect.try({
-        try: () => {
-          if ("apiKey" in payload || !("authJson" in payload)) {
-            throw new Error("an API key is not a ChatGPT login");
-          }
-          return {
-            content: chatgptLoginEntry(payload.authJson),
-            login: { kind: "subscription" } satisfies WorkspaceCredentialPlacementLogin,
-          };
-        },
-        catch: () =>
-          new WorkspaceConflictError({
-            message: `Connected codex account "${account.name}" is not a ChatGPT login (an API key, or a login with no account id), so it cannot be ${provider}'s login. Nothing was written.`,
-            code: "connected-account-unsupported",
-            provider: accountProvider,
-          }),
-      });
-    }
     const login = yield* Effect.try({
       try: () => placedLoginOf(...credential),
       catch: () => unusable,
@@ -374,6 +354,10 @@ const homeLoginFile = (
       return codexLoginFile(payload);
     case "claude":
       return "apiKey" in payload ? payload.apiKey : claudeCredentialsFile(payload);
+    case "pi":
+      return piAuthJsonCopy(payload.authJson);
+    case "opencode":
+      return opencodeAuthJsonCopy(payload.authJson);
     case "antigravity":
       return antigravityTokenCopy(payload.tokenJson);
   }
@@ -478,7 +462,7 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
     if (named.length === 0) {
       return yield* new WorkspaceBadRequestError({
         message:
-          "Name the claude, codex, github or antigravity account to put into the home, or null to remove one.",
+          "Name the claude, codex, github, antigravity, pi or opencode account to put into the home, or null to remove one.",
       });
     }
     if ((payload.uid === undefined) !== (payload.gid === undefined)) {

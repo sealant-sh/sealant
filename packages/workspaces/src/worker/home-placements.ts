@@ -23,7 +23,7 @@ import {
   buildHomeCredentialScript,
   HOME_CREDENTIAL_FILES,
   HOME_SCRIPT_EXIT,
-  homeCredentialProviderOf,
+  isMergedLogin,
   homeLoginOfRefusal,
   homeLoginsKept,
   homeScriptEnded,
@@ -89,9 +89,7 @@ const landedBeforeRefusal = (
 ): readonly HomeCredentialProvider[] => {
   const refused = homeLoginOfRefusal(exitCode);
   return refused === "pi" || refused === "opencode"
-    ? writes.filter(
-        (provider) => homeCredentialProviderOf(HOME_CREDENTIAL_FILES[provider]) !== undefined,
-      )
+    ? writes.filter((provider) => !isMergedLogin(provider))
     : [];
 };
 

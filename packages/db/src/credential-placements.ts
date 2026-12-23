@@ -45,9 +45,6 @@ export interface HomeChange<A> {
   readonly releasing?: true;
 }
 
-const sourceOf = (provider: Provider): string =>
-  provider === "pi" || provider === "opencode" ? "codex" : provider;
-
 const removing = (placement: Placement): Placement => ({ ...placement, state: "removing" });
 
 /**
@@ -178,7 +175,7 @@ export const beginHomeWrite = (
       account?.status !== "active" ||
       account.revision !== write.revision ||
       account.ownerUserId !== input.onBehalfOfUserId ||
-      account.provider !== sourceOf(write.provider)
+      account.provider !== write.provider
     );
   };
   for (const kept of input.keptKeys ?? []) {

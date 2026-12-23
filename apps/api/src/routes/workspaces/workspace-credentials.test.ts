@@ -141,25 +141,26 @@ const aliceChatGpt = account({
     }),
   })}`,
 });
-const aliceAmbiguousChatGpt = account({
-  id: "cacc_alice_ambiguous",
-  provider: "codex",
-  kind: "auth-json",
-  name: "ambiguous",
-  encryptedPayload: `sealed:${JSON.stringify({
-    authJson: JSON.stringify({
-      OPENAI_API_KEY: "sk-proj-FAKEleftbesidethetokens0000abcd",
-      tokens: { access_token: chatgptAccess, refresh_token: "rt-ambiguous", account_id: "acct_2" },
-    }),
-  })}`,
-});
-const aliceKeylessCodex = account({
-  id: "cacc_alice_keyless",
-  provider: "codex",
-  kind: "auth-json",
-  name: "keyless",
-  encryptedPayload: `sealed:${JSON.stringify({ authJson: JSON.stringify({ auth_mode: "apikey" }) })}`,
-});
+const agentAccount = (provider: "pi" | "opencode") =>
+  account({
+    id: `cacc_alice_${provider}`,
+    provider,
+    kind: `${provider}-auth-json`,
+    name: "chatgpt",
+    encryptedPayload: `sealed:${JSON.stringify({
+      authJson: JSON.stringify({
+        [provider === "pi" ? "openai-codex" : "openai"]: {
+          type: "oauth",
+          access: chatgptAccess,
+          refresh: "rt-chatgpt",
+          expires: 1_900_000_000_000,
+          accountId: provider,
+        },
+      }),
+    })}`,
+  });
+const alicePi = agentAccount("pi");
+const aliceOpencode = agentAccount("opencode");
 const aliceCorruptCodex = account({
   id: "cacc_alice_corrupt",
   provider: "codex",
@@ -233,8 +234,8 @@ const accounts: ConnectedAccount[] = [
   aliceInvalid,
   aliceCorruptCodex,
   aliceChatGpt,
-  aliceAmbiguousChatGpt,
-  aliceKeylessCodex,
+  alicePi,
+  aliceOpencode,
   aliceSetupToken,
   aliceCodexKey,
   aliceLegacyCodexKey,
@@ -746,15 +747,15 @@ describe("putWorkspaceCredentials", () => {
       }),
   );
 
-  it.effect("writes pi's and opencode's ChatGPT logins from the person's Codex account", () =>
+  it.effect("writes pi's and opencode's ChatGPT logins from separate accounts", () =>
     Effect.gen(function* () {
       const world = newWorld();
       const answer = succeeded(
         yield* world.put({ onBehalfOfUserId: ALICE, pi: "chatgpt", opencode: "chatgpt" }),
       );
       expect(answer.home.accounts).toEqual({
-        pi: { connectedAccountId: aliceChatGpt.id, name: "chatgpt" },
-        opencode: { connectedAccountId: aliceChatGpt.id, name: "chatgpt" },
+        pi: { connectedAccountId: alicePi.id, name: "chatgpt" },
+        opencode: { connectedAccountId: aliceOpencode.id, name: "chatgpt" },
       });
       expect(world.ran).toHaveLength(1);
       const entry = {
@@ -764,66 +765,33 @@ describe("putWorkspaceCredentials", () => {
         expires: 1_900_000_000_000,
         accountId: "acct_1",
       };
-      expect(world.ran[0]?.payloads.map((payload) => JSON.parse(payload))).toEqual([entry, entry]);
+      expect(world.ran[0]?.payloads.map((payload) => JSON.parse(payload))).toEqual([
+        { ...entry, accountId: "pi" },
+        { ...entry, accountId: "opencode" },
+      ]);
       // The stored refresh token never leaves the store.
       expect(world.ran[0]?.payloads.join("")).not.toContain("rt-chatgpt");
       expect(world.ran[0]?.script).toContain("openai-codex");
       expect(heldLogins(world)).toEqual([
-        { provider: "pi", connectedAccountId: aliceChatGpt.id },
-        { provider: "opencode", connectedAccountId: aliceChatGpt.id },
+        { provider: "pi", connectedAccountId: alicePi.id },
+        { provider: "opencode", connectedAccountId: aliceOpencode.id },
       ]);
     }),
   );
 
-  it.effect(
-    "records pi's and opencode's placements as the ChatGPT login they are, whatever else the file holds",
-    () =>
-      Effect.gen(function* () {
+  it.effect("a Codex account ID cannot select either tool's login", () =>
+    Effect.gen(function* () {
+      for (const provider of ["pi", "opencode"] as const) {
         const world = newWorld();
-        const answer = succeeded(
-          yield* world.put({ onBehalfOfUserId: ALICE, pi: "ambiguous", opencode: "ambiguous" }),
-        );
-        expect(answer.home.placements?.map((row) => [row.provider, row.login])).toEqual([
-          ["pi", { kind: "subscription" }],
-          ["opencode", { kind: "subscription" }],
-        ]);
-        expect(world.ran[0]?.payloads.join("")).not.toContain("sk-proj-");
-      }),
-  );
-
-  it.effect(
-    "refuses pi's login from a Codex file that names a key and holds none as not a ChatGPT login",
-    () =>
-      Effect.gen(function* () {
-        const world = newWorld();
-        expect(failed(yield* world.put({ onBehalfOfUserId: ALICE, pi: "keyless" }))).toMatchObject({
-          code: "connected-account-unsupported",
-          provider: "codex",
-          message: expect.stringContaining("not a ChatGPT login"),
-        });
-        expect(world.ran).toEqual([]);
-      }),
-  );
-
-  it.effect(
-    "refuses pi's login from a Codex account that is not a ChatGPT login, or that is missing",
-    () =>
-      Effect.gen(function* () {
-        const world = newWorld();
-        expect(failed(yield* world.put({ onBehalfOfUserId: ALICE, pi: "default" }))).toMatchObject({
-          _tag: "WorkspaceConflictError",
-          code: "connected-account-unsupported",
-          provider: "codex",
-        });
-        expect(world.ran).toEqual([]);
         expect(
-          failed(yield* world.put({ onBehalfOfUserId: BOB, opencode: "default" })),
+          failed(yield* world.put({ onBehalfOfUserId: ALICE, [provider]: aliceChatGpt.id })),
         ).toMatchObject({
-          _tag: "WorkspaceNotFoundError",
           code: "connected-account-missing",
-          provider: "codex",
+          provider,
         });
-      }),
+        expect(world.ran).toEqual([]);
+      }
+    }),
   );
 
   it.effect("writes a Codex key as Codex's own key file, a key stored as an auth.json too", () =>
@@ -949,17 +917,6 @@ describe("putWorkspaceCredentials", () => {
     }),
   );
 
-  it.effect("refuses a Codex key as pi's login, with words and nothing written", () =>
-    Effect.gen(function* () {
-      const world = newWorld();
-      expect(failed(yield* world.put({ onBehalfOfUserId: ALICE, pi: "key" }))).toMatchObject({
-        code: "connected-account-unsupported",
-        provider: "codex",
-      });
-      expect(world.ran).toEqual([]);
-    }),
-  );
-
   it.effect("a partial put writes what is connected, in one exec, and says what it left out", () =>
     Effect.gen(function* () {
       const world = newWorld();
@@ -968,8 +925,7 @@ describe("putWorkspaceCredentials", () => {
           onBehalfOfUserId: ALICE,
           claude: "default",
           github: "nope",
-          // Alice's default Codex account is not a ChatGPT login.
-          pi: "default",
+          pi: "missing",
           partial: true,
         }),
       );
@@ -984,8 +940,8 @@ describe("putWorkspaceCredentials", () => {
         },
         {
           provider: "pi",
-          code: "connected-account-unsupported",
-          message: expect.stringContaining("not a ChatGPT login"),
+          code: "connected-account-missing",
+          message: expect.stringContaining("missing"),
         },
       ]);
       expect(world.ran).toHaveLength(1);
@@ -1665,7 +1621,7 @@ describe("placement receipts", () => {
       );
       expect(answer.home.placements?.map((entry) => entry.provider)).toEqual(["opencode"]);
       expect(answer.home.accounts).toEqual({
-        opencode: { connectedAccountId: aliceChatGpt.id, name: "chatgpt" },
+        opencode: { connectedAccountId: aliceOpencode.id, name: "chatgpt" },
       });
     }),
   );

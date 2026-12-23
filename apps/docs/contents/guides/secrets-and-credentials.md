@@ -50,8 +50,8 @@ into a workspace. They are separate from the GitHub App clone path above.
 You can manage connected accounts in two places:
 
 - **Web app:** `/settings/connected-accounts`
-- **CLI:** `sealant auth claude`, `sealant auth codex`, `sealant auth github`,
-  `sealant auth status`, and `sealant auth remove`
+- **CLI:** `sealant auth claude`, `sealant auth codex`, `sealant auth github`, `sealant auth pi`,
+  `sealant auth opencode`, `sealant auth status`, and `sealant auth remove`
 
 The stored provider payloads are:
 
@@ -59,6 +59,8 @@ The stored provider payloads are:
 | -------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Claude   | Token from Anthropic's official `claude setup-token`, or a Claude Code session `.credentials.json` you paste | `CLAUDE_CODE_OAUTH_TOKEN` environment variable (token), or a copy of the session file without its refresh token at `$HOME/.claude/.credentials.json`, mode `600` |
 | Codex    | Official Codex CLI `auth.json`                                                                               | A copy of `auth.json` whose refresh token is a placeholder, at `$HOME/.codex/auth.json`, mode `600`                                                              |
+| pi       | The `openai-codex` ChatGPT entry in pi's `auth.json`                                                         | A copy with a placeholder refresh token merged into `$HOME/.pi/agent/auth.json`                                                                                  |
+| OpenCode | The `openai` ChatGPT entry in OpenCode's `auth.json`                                                         | A copy with a placeholder refresh token merged into `$HOME/.local/share/opencode/auth.json`                                                                      |
 | GitHub   | Token from `gh auth token` or a provided token                                                               | `GITHUB_TOKEN` and `GH_TOKEN` environment variables                                                                                                              |
 
 For Claude, the session-file path is the recommended one: run
@@ -123,6 +125,14 @@ API checks ownership and status, then rewrites the workspace blueprint to opaque
 `connected-account:<id>` refs. Secret material is not copied into the workspace spec. The worker
 resolves those refs immediately before launch, decrypts the stored payloads, and injects env vars or
 files into the running workspace.
+
+### How pi and OpenCode logins stay fresh
+
+Sign in separately with each tool and connect each account to sealant. Use a dedicated login for
+sealant so another machine cannot spend its refresh token. Each hour the worker checks for logins
+that expire within a day. It refreshes each with its own CLI in a private directory and updates only
+the workspaces and homes using that account. Reconnect any existing pi or OpenCode placement that
+used a Codex account by putting the corresponding tool's account into the home.
 
 ### How Claude and Codex logins stay fresh
 

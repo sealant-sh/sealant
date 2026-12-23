@@ -253,12 +253,9 @@ describe("a write's placements", () => {
 
   it("record no placement for a merged login the person's own login kept", () => {
     const pi = placement("cpl_pi", { provider: "pi", path: "/home/m4lice000/.pi/agent/auth.json" });
-    const before = stateOf([pi], [account("cacc_c", { provider: "codex" })]);
+    const before = stateOf([pi], [account("cacc_c", { provider: "pi" })]);
     const began = beginHomeWrite(
-      stateOf(
-        [pi],
-        [account("cacc_a", { provider: "codex" }), account("cacc_c", { provider: "codex" })],
-      ),
+      stateOf([pi], [account("cacc_a", { provider: "pi" }), account("cacc_c", { provider: "pi" })]),
       {
         key,
         onBehalfOfUserId: "alice",

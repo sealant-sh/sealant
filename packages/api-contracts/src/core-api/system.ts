@@ -33,7 +33,7 @@ export const systemIndexResponseSchema = Schema.Struct({
       dotfilesApply: Schema.optional(Schema.Boolean),
       /** `partial: true` on a credentials put: what is connected is written, the rest reported. */
       credentialsPartialPut: Schema.optional(Schema.Boolean),
-      /** `pi` and `opencode` (ChatGPT logins from a Codex account) on a credentials put. */
+      /** `pi` and `opencode` on a credentials put. */
       credentialsPiOpencode: Schema.optional(Schema.Boolean),
       /** `ownerMap` on a capture source: an executor whose restore gives each person their files. */
       captureOwnerMap: Schema.optional(Schema.Boolean),

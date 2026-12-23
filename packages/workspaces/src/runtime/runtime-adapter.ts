@@ -98,9 +98,9 @@ export const credentialFileInjectionSchema = StrictStruct({
       uid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       gid: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
       generation: Schema.String.check(Schema.isPattern(/^[A-Za-z0-9_-]{8,64}$/)),
-      providers: Schema.Array(Schema.Literals(["claude", "codex", "github", "antigravity"])).check(
-        Schema.isMinLength(1),
-      ),
+      providers: Schema.Array(
+        Schema.Literals(["claude", "codex", "github", "antigravity", "pi", "opencode"]),
+      ).check(Schema.isMinLength(1)),
     }),
   ),
 });

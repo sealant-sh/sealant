@@ -345,7 +345,6 @@ export const workspaceCredentialHomeProviderValues = [
   "codex",
   "github",
   "antigravity",
-  // pi's and opencode's ChatGPT logins, made from the person's Codex account (§6c).
   "pi",
   "opencode",
 ] as const;

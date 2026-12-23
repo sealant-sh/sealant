@@ -87,6 +87,7 @@ import { BoatWalletResolver } from "./boat/wallets/service.js";
 import { boundLifecycleStop } from "./lifecycle-stop.js";
 import { processRunExecDispatchEffect, processRunExecJobEffect } from "./process-run-exec-job.js";
 import { reapStrandedRunsEffect } from "./reap-stranded-runs.js";
+import { AGENT_SESSION_REFRESH_INTERVAL_MS } from "./refresh-agent-sessions.js";
 import {
   ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS,
   refreshAntigravityLogin,
@@ -96,6 +97,8 @@ import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
+import { refreshOpencodeSessionCredentials } from "./refresh-opencode-sessions.js";
+import { refreshPiSessionCredentials } from "./refresh-pi-sessions.js";
 import { fromEffect, fromPromise, observedPass, sweep } from "./sweep.js";
 import * as WorkspaceResourcesLayer from "./workspaces/resources/layer.js";
 import { WorkspaceResources } from "./workspaces/resources/service.js";
@@ -838,7 +841,7 @@ const RetentionSweeps = Layer.effectDiscard(
 
 /**
  * Keep-fresh sweepers, each the only refresher of its provider's login: workspaces and inference
- * hold copies of Codex and Antigravity logins that cannot refresh. A Claude subscription is a
+ * hold copies of Codex, pi, OpenCode and Antigravity logins that cannot refresh. A Claude subscription is a
  * year-long `claude setup-token`, which never rotates, so it has no sweeper. They need the
  * credential cipher; without SEALANT_CREDENTIALS_KEY there is nothing to refresh.
  */
@@ -863,6 +866,12 @@ const CredentialRefreshSweeps = Layer.effectDiscard(
       },
       refreshCodexSessionCredentials(options),
     );
+    const hourly = {
+      every: AGENT_SESSION_REFRESH_INTERVAL_MS,
+      firstAfter: AGENT_SESSION_REFRESH_INTERVAL_MS,
+    };
+    yield* sweep("pi_session_refresh", hourly, refreshPiSessionCredentials(options));
+    yield* sweep("opencode_session_refresh", hourly, refreshOpencodeSessionCredentials(options));
     yield* sweep(
       "antigravity_session_refresh",
       {

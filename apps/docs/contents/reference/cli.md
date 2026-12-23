@@ -43,11 +43,13 @@ sealant auth remove claude --name default
 
 Provider commands:
 
-| Command               | What it uploads                                                                                     |
-| --------------------- | --------------------------------------------------------------------------------------------------- |
-| `sealant auth claude` | A token from Anthropic's official `claude setup-token`. Use `--token` for non-interactive runs.     |
-| `sealant auth codex`  | The official Codex CLI session file: `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. Use `--file`. |
-| `sealant auth github` | A GitHub token, usually captured from `gh auth token`. Use `--token` for non-interactive runs.      |
+| Command                 | What it uploads                                                                                     |
+| ----------------------- | --------------------------------------------------------------------------------------------------- |
+| `sealant auth claude`   | A token from Anthropic's official `claude setup-token`. Use `--token` for non-interactive runs.     |
+| `sealant auth codex`    | The official Codex CLI session file: `$CODEX_HOME/auth.json` or `~/.codex/auth.json`. Use `--file`. |
+| `sealant auth pi`       | Only the `openai-codex` ChatGPT login in `~/.pi/agent/auth.json`.                                   |
+| `sealant auth opencode` | Only the `openai` ChatGPT login in `~/.local/share/opencode/auth.json`.                             |
+| `sealant auth github`   | A GitHub token, usually captured from `gh auth token`. Use `--token` for non-interactive runs.      |
 
 Common flags:
 
@@ -55,7 +57,8 @@ Common flags:
 - `--yes` / `-y` skips confirmation prompts where the command supports it.
 - `sealant auth claude --token <token>` and `sealant auth github --token <token>` avoid interactive
   capture.
-- `sealant auth codex --file <path>` uploads a specific Codex `auth.json`.
+- `sealant auth codex --file <path>` uploads a specific Codex `auth.json`. The same flag works for
+  pi and OpenCode.
 
 The CLI validates credential shape locally before upload. GitHub tokens also get a live
 `api.github.com/user` preflight; a token must include `repo`, and `workflow` is recommended.
@@ -68,11 +71,13 @@ those bindings through `/v1/profiles`.
 ```sh
 sealant profiles list
 sealant profiles bind <profile-slug-or-id> --claude default --codex default --github work
+sealant profiles bind <profile-slug-or-id> --pi default --opencode work
 sealant profiles bind <profile-slug-or-id> --clear claude,codex
 ```
 
-`--claude`, `--codex`, and `--github` take connected-account names. `--clear` takes a
-comma-separated provider list. A provider cannot be both set and cleared in the same command.
+`--claude`, `--codex`, `--pi`, `--opencode`, `--antigravity`, and `--github` take connected-account
+names. `--clear` takes a comma-separated provider list. A provider cannot be both set and cleared in
+the same command.
 
 ## Automation notes
 

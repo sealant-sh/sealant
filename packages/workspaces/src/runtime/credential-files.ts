@@ -9,6 +9,9 @@
 import {
   buildHomeCredentialScript,
   HOME_SCRIPT_EXIT,
+  HOME_CREDENTIAL_FILES,
+  HOME_MERGED_LOGINS,
+  MERGED_LOGIN_PROGRAM,
   type HomeScriptExit,
   type HomeScriptResult,
   homeScriptEnded,
@@ -60,6 +63,11 @@ export const buildCredentialFileWriteScript = (
     );
   }
 
+  for (const provider of ["pi", "opencode"] as const) {
+    if (file.path === `$HOME/${HOME_CREDENTIAL_FILES[provider]}`) {
+      return `umask 077 && mkdir -p "$(dirname "${file.path}")" && root=0 node -e ${singleQuoted(MERGED_LOGIN_PROGRAM)} "${file.path}" ${HOME_MERGED_LOGINS[provider]} "$HOME" put`;
+    }
+  }
   return `umask 077 && mkdir -p "$(dirname "${file.path}")" && base64 -d > "${file.path}" && chmod ${file.mode} "${file.path}"`;
 };
 

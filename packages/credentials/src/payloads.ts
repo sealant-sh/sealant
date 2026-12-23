@@ -11,7 +11,14 @@ Payloads carry ONLY the secret material; non-secret display/ops data is extracte
 `metadata` column at connect time (see `parseCodexAuthJson`).
 */
 
-export const connectedAccountProviders = ["claude", "codex", "github", "antigravity"] as const;
+export const connectedAccountProviders = [
+  "claude",
+  "codex",
+  "github",
+  "antigravity",
+  "pi",
+  "opencode",
+] as const;
 export type ConnectedAccountProvider = (typeof connectedAccountProviders)[number];
 
 export const connectedAccountProviderSchema = Schema.Literals(connectedAccountProviders);
@@ -681,6 +688,73 @@ export const extractAntigravitySecrets = (tokenJson: string): readonly string[] 
   }
 };
 
+/** Only this entry of each multi-provider file belongs to the connected account. */
+export const agentAuthKeys = { pi: "openai-codex", opencode: "openai" } as const;
+export type AgentAuthProvider = keyof typeof agentAuthKeys;
+const agentAuthPayloadSchema = Schema.Struct({ authJson: Schema.NonEmptyString });
+export type AgentAuthPayload = typeof agentAuthPayloadSchema.Type;
+export const parseAgentAuthPayload = Schema.decodeUnknownSync(agentAuthPayloadSchema);
+
+function readAgentEntry(provider: AgentAuthProvider, raw: string) {
+  try {
+    return asRecord(asRecord(JSON.parse(raw))?.[agentAuthKeys[provider]]);
+  } catch {
+    return undefined;
+  }
+}
+
+/** Discard all other logins and unknown fields before sealing or passing a file to a CLI. */
+export function parseAgentAuthJson(provider: AgentAuthProvider, raw: string) {
+  const key = agentAuthKeys[provider];
+  const value = readAgentEntry(provider, raw);
+  const access = asNonEmptyString(value?.access)?.trim();
+  const refresh = asNonEmptyString(value?.refresh)?.trim();
+  if (value?.type !== "oauth" || !access || !refresh) {
+    return {
+      valid: false,
+      reason: `auth.json needs a ${key} OAuth login with access and refresh tokens.`,
+    } as const;
+  }
+  const claims = decodeJwtPayloadClaims(access);
+  const accountId =
+    asNonEmptyString(value.accountId)?.trim() ?? (claims && extractAccountIdFromClaims(claims));
+  const expires =
+    value.expires ?? (typeof claims?.exp === "number" ? claims.exp * 1000 : undefined);
+  if (
+    !accountId ||
+    typeof expires !== "number" ||
+    !Number.isSafeInteger(expires) ||
+    expires <= 0 ||
+    expires > 8_640_000_000_000_000
+  ) {
+    return {
+      valid: false,
+      reason: `The ${key} login needs an account ID and an expiry in milliseconds.`,
+    } as const;
+  }
+  const entry = { type: "oauth", access, refresh, expires, accountId } as const;
+  return {
+    valid: true,
+    entry,
+    payload: { authJson: JSON.stringify({ [key]: entry }) },
+    metadata: {
+      expiresAt: expires,
+      accountId,
+      ...(access.length > 4 ? { tokenSuffix: access.slice(-4) } : {}),
+    },
+  } as const;
+}
+
+function extractAgentSecrets(provider: AgentAuthProvider, raw: string): readonly string[] {
+  const entry = readAgentEntry(provider, raw);
+  return [entry?.access, entry?.refresh].filter(
+    (v): v is string => typeof v === "string" && v.length > 0,
+  );
+}
+
+export const extractPiSecrets = (raw: string) => extractAgentSecrets("pi", raw);
+export const extractOpencodeSecrets = (raw: string) => extractAgentSecrets("opencode", raw);
+
 export const connectedAccountKinds = [
   "oauth-token",
   "credentials-json",
@@ -688,6 +762,8 @@ export const connectedAccountKinds = [
   "gh-cli-token",
   "api-key",
   "antigravity-token",
+  "pi-auth-json",
+  "opencode-auth-json",
 ] as const;
 export type ConnectedAccountKind = (typeof connectedAccountKinds)[number];
 
@@ -697,6 +773,7 @@ export const parseConnectedAccountKind = (kind: string): ConnectedAccountKind | 
 export type ProviderCredentialPayload =
   | readonly ["claude", ClaudeCredentialPayload]
   | readonly ["codex", CodexCredentialPayload]
+  | readonly ["pi" | "opencode", AgentAuthPayload]
   | readonly ["github", GitHubCredentialPayload]
   | readonly ["antigravity", AntigravityTokenPayload];
 
@@ -711,6 +788,9 @@ export const parseStoredCredential = (
       return ["claude", parseClaudeCredentialPayload(parsed)];
     case "codex":
       return ["codex", parseCodexCredentialPayload(parsed)];
+    case "pi":
+    case "opencode":
+      return [provider, parseAgentAuthPayload(parsed)];
     case "github":
       return ["github", parseGitHubCredentialPayload(parsed)];
     case "antigravity":
@@ -722,6 +802,8 @@ export const credentialKindOf = (
   ...credential: ProviderCredentialPayload
 ): ConnectedAccountKind => {
   const [provider, payload] = credential;
+  if (provider === "pi") return "pi-auth-json";
+  if (provider === "opencode") return "opencode-auth-json";
   if (provider === "github") return "gh-cli-token";
   if (provider === "antigravity") return "antigravity-token";
   if ("apiKey" in payload) return "api-key";
@@ -739,7 +821,8 @@ export const loginClassOf = (
 ): ConnectedAccountLoginClass | undefined => {
   const [provider, payload] = credential;
   if (provider === "github") return undefined;
-  if (provider === "antigravity") return "subscription";
+  if (provider === "antigravity" || provider === "pi" || provider === "opencode")
+    return "subscription";
   if ("apiKey" in payload) return "api-key";
   if (provider === "claude") return "subscription";
   return codexAuthJsonLogin(payload.authJson)?.login ?? "subscription";
@@ -755,7 +838,13 @@ export type PlacedLogin =
 
 export const placedLoginOf = (...credential: ProviderCredentialPayload): PlacedLogin => {
   const [provider, payload] = credential;
-  if (provider === "github" || provider === "antigravity") return { kind: "subscription" };
+  if (
+    provider === "github" ||
+    provider === "antigravity" ||
+    provider === "pi" ||
+    provider === "opencode"
+  )
+    return { kind: "subscription" };
   if ("apiKey" in payload) {
     return {
       kind: "api-key",
@@ -779,6 +868,8 @@ const loginClassOfKinds = {
   "api-key": "api-key",
   "gh-cli-token": undefined,
   "antigravity-token": "subscription",
+  "pi-auth-json": "subscription",
+  "opencode-auth-json": "subscription",
 } as const satisfies Record<ConnectedAccountKind, ConnectedAccountLoginClass | undefined>;
 
 /** The login class a stored `kind` says, for reads; a write decision uses {@link loginClassOf}. */

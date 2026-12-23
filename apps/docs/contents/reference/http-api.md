@@ -58,40 +58,39 @@ gaps. See [Execution records](/docs/concepts/execution-records) for what these m
 
 `/v1/workspaces/:workspaceId/credentials` holds people's logins in the homes of a running workspace,
 one person per home.
-`POST { ownerUserId, onBehalfOfUserId, home, uid?, gid?, claude?, codex?, github? }` writes copies
-of that person's accounts (each an account id or name; `null` removes the provider) into `home`,
-owned by the home's owner, mode `0600`, and keeps them refreshed there; GitHub is written as
-`<home>/.config/gh/hosts.yml`. With `uid` and `gid` a home that does not exist yet is made for them.
-`pi` and `opencode` name one of the person's Codex accounts and write its ChatGPT login (no refresh
-token) as one entry of each tool's own `auth.json`: `openai-codex` in `<home>/.pi/agent/auth.json`,
-`openai` in `<home>/.local/share/opencode/auth.json`. The file is merged in place, followed through
-links to where it really is (which must be inside the home and outside `/workspace`), and its other
-entries stay; a login the person made inside pi or opencode is never replaced, and `null` or a
-release removes only sealant's copy. A Codex account that is not a ChatGPT login answers `409`
-`connected-account-unsupported`. A refresh of the Codex login rewrites these entries too. Without
-`node` on the image's system PATH such a put, and a release or put that would remove a pi or
-opencode login whose file exists, answer `409` `home-unusable` and change nothing (a release leaves
-the home held), so no earlier holder's copy is left behind. With `partial: true` the put writes what
-the person has connected and leaves out each provider whose account is refused (missing, invalid or
-unsupported): its login is removed from the home, as `null` would remove it, and the answer's
-`skipped: [{ provider, code, message }]` says which and why, instead of the whole put failing. A
-login file that cannot be written in the home (not a regular file, another hard link, or, for pi's
-and opencode's `auth.json`, really outside it) is left out the same way (`login-file-unusable`), and
-the rest written. Every other refusal still fails it. A home holds one person's logins until it is
-released: a `POST` naming anyone else answers `409` `home-held`. `DELETE ?ownerUserId=&home=`
-releases the home (its login files are removed), and `GET ?ownerUserId=` lists the homes. A home is
-an absolute path, never under `/workspace`, reached without a symbolic link (`409` `home-unusable`
-otherwise); `/root` takes only the workspace owner's logins. A login file that is not a regular
-file, or that has another hard link (a name elsewhere, which could be saved state), is refused `409`
-`home-unusable`, naming it, and nothing is written into it. A login is never in any process's
-arguments or environment: sealant sends it on the exec's standard input, and the executor passes it
-on the same way. Another write into the same home, or too many into the workspace at once, answers
-`409` `home-busy`: nothing was done, try again. Only a service key may call them. A workspace with
-no running executor answers `409` `workspace-not-running`. An account the person cannot name answers
-`404` with `code` `connected-account-missing`, and one marked invalid or holding an unusable
-credential `409` `connected-account-invalid`; both carry the account's `provider` (`claude`,
-`codex`, `github`), so a caller can tell which login is missing without reading the message, and
-nothing is written. A create's explicitly named account is refused the same way.
+`POST { ownerUserId, onBehalfOfUserId, home, uid?, gid?, claude?, codex?, github?, antigravity?, pi?, opencode? }`
+writes copies of that person's accounts (each an account id or name; `null` removes the provider)
+into `home`, owned by the home's owner, mode `0600`, and keeps them refreshed there; GitHub is
+written as `<home>/.config/gh/hosts.yml`. With `uid` and `gid` a home that does not exist yet is
+made for them. Each of `pi` and `opencode` selects its own connected account. The worker merges the
+ChatGPT login into `openai-codex` in `<home>/.pi/agent/auth.json` for pi or `openai` in
+`<home>/.local/share/opencode/auth.json` for OpenCode. Each copy carries a placeholder refresh
+token. The file must resolve inside the home and outside `/workspace`. Other entries and personal
+logins stay in place. Setting the provider to `null` or releasing the home removes only sealant's
+copy. Refreshing a Codex account leaves both files alone. Without `node` on the image's system PATH
+such a put, and a release or put that would remove a pi or opencode login whose file exists, answer
+`409` `home-unusable` and change nothing (a release leaves the home held), so no earlier holder's
+copy is left behind. With `partial: true` the put writes what the person has connected and leaves
+out each provider whose account is refused (missing, invalid or unsupported): its login is removed
+from the home, as `null` would remove it, and the answer's `skipped: [{ provider, code, message }]`
+says which and why, instead of the whole put failing. A login file that cannot be written in the
+home (not a regular file, another hard link, or, for pi's and opencode's `auth.json`, really outside
+it) is left out the same way (`login-file-unusable`), and the rest written. Every other refusal
+still fails it. A home holds one person's logins until it is released: a `POST` naming anyone else
+answers `409` `home-held`. `DELETE ?ownerUserId=&home=` releases the home (its login files are
+removed), and `GET ?ownerUserId=` lists the homes. A home is an absolute path, never under
+`/workspace`, reached without a symbolic link (`409` `home-unusable` otherwise); `/root` takes only
+the workspace owner's logins. A login file that is not a regular file, or that has another hard link
+(a name elsewhere, which could be saved state), is refused `409` `home-unusable`, naming it, and
+nothing is written into it. A login is never in any process's arguments or environment: sealant
+sends it on the exec's standard input, and the executor passes it on the same way. Another write
+into the same home, or too many into the workspace at once, answers `409` `home-busy`: nothing was
+done, try again. Only a service key may call them. A workspace with no running executor answers
+`409` `workspace-not-running`. An account the person cannot name answers `404` with `code`
+`connected-account-missing`, and one marked invalid or holding an unusable credential `409`
+`connected-account-invalid`; both carry the account's `provider` (`claude`, `codex`, `github`), so a
+caller can tell which login is missing without reading the message, and nothing is written. A
+create's explicitly named account is refused the same way.
 
 The account name `default` selects the person's chosen default for the provider, not an account of
 that name, here, on a connect and in a profile binding: a person's first account for a provider is

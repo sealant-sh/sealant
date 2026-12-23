@@ -247,6 +247,10 @@ export interface WorkspaceCredentialsOptions {
   readonly github?: boolean | string;
   /** `true` for the caller's default Antigravity account, or a string naming a specific one. */
   readonly antigravity?: boolean | string;
+  /** Use the default pi account or name a specific pi account. */
+  readonly pi?: boolean | string;
+  /** Use the default OpenCode account or name a specific OpenCode account. */
+  readonly opencode?: boolean | string;
 }
 
 /**
@@ -1527,8 +1531,7 @@ export interface WorkspaceCredentials {
    * `home-held` (another person's home; `/root` for anyone but the owner), `home-unusable`
    * (missing, not a directory, reached through a symbolic link, or a login directory linking out
    * of it), `home-busy` (another write into it is still running: retry), `workspace-not-running`,
-   * `connected-account-invalid`, `connected-account-unsupported` (a Codex account named for pi or
-   * opencode that is not a ChatGPT login, or a Claude API key, which cannot be placed yet); with
+   * `connected-account-invalid`, `connected-account-unsupported` (the login cannot be placed here); with
    * `WorkspaceNotFoundError` for an account `onBehalfOf` cannot name; with
    * `WorkspaceBadGatewayError` when the executor did not confirm the write. The body code is
    * `SealantApiError.reason`; a refused account is `reason` `connected-account-missing` (404) or
@@ -1647,8 +1650,7 @@ export interface WorkspaceCredentialsPutOptions {
   readonly github?: WorkspaceCredentialsAccountChoice;
   readonly antigravity?: WorkspaceCredentialsAccountChoice;
   /**
-   * pi's ChatGPT login, made from one of `onBehalfOf`'s Codex accounts (`true` is their default
-   * Codex account), written as the `openai-codex` entry of `<home>/.pi/agent/auth.json`. The file
+   * pi's ChatGPT login (`true` selects the person's default pi account), written as the `openai-codex` entry of `<home>/.pi/agent/auth.json`. The file
    * is merged: its other entries stay, and a login the person made in pi is never replaced.
    */
   readonly pi?: WorkspaceCredentialsAccountChoice;
@@ -1745,9 +1747,9 @@ export interface WorkspaceCredentialHome {
     readonly codex?: WorkspaceCredentialHomeAccount;
     readonly github?: WorkspaceCredentialHomeAccount;
     readonly antigravity?: WorkspaceCredentialHomeAccount;
-    /** The Codex account pi's ChatGPT login is made from. */
+    /** The pi account placed in this home. */
     readonly pi?: WorkspaceCredentialHomeAccount;
-    /** The Codex account opencode's ChatGPT login is made from. */
+    /** The opencode account placed in this home. */
     readonly opencode?: WorkspaceCredentialHomeAccount;
   };
 }
@@ -3071,10 +3073,16 @@ export interface BoatAccountsNamespace {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Connected accounts (the client's owner's Claude / Codex / GitHub credentials)
+// Connected accounts
 // ---------------------------------------------------------------------------------------------
 
-export type ConnectedAccountProvider = "claude" | "codex" | "github" | "antigravity";
+export type ConnectedAccountProvider =
+  | "claude"
+  | "codex"
+  | "github"
+  | "antigravity"
+  | "pi"
+  | "opencode";
 export type ConnectedAccountStatus = "active" | "invalid" | "archived";
 
 /** A connected account as every surface sees it — NEVER carries secret material. */
@@ -3100,7 +3108,7 @@ export interface ConnectedAccount {
   readonly name: string;
   /**
    * Provider-shaped payload kind: oauth-token | credentials-json | auth-json | gh-cli-token |
-   * api-key.
+   * api-key | antigravity-token | pi-auth-json | opencode-auth-json.
    */
   readonly kind: string;
   readonly status: ConnectedAccountStatus;
@@ -3121,7 +3129,7 @@ export interface ConnectedAccount {
    * from a control plane without `connectedAccountDefaults`.
    */
   readonly credentialRevision?: number;
-  /** Claude and Codex only: the account's login class. Absent from an older control plane. */
+  /** The login class of an agent account. Absent from an older control plane. */
   readonly login?: ConnectedAccountLogin;
 }
 
@@ -3139,12 +3147,13 @@ interface ConnectConnectedAccountBase {
   readonly provider: ConnectedAccountProvider;
   /**
    * Provider-shaped plaintext, passed through and sealed server-side: a Claude setup token, API key
-   * or verbatim `.credentials.json`, a verbatim Codex `auth.json` or an OpenAI API key, or a GitHub
-   * token. Never logged.
+   * or verbatim `.credentials.json`, a verbatim Codex `auth.json` or an OpenAI API key, an Antigravity
+   * OAuth file, or a GitHub token. For pi and OpenCode send an auth.json with only the
+   * `openai-codex` or `openai` OAuth entry respectively. Never logged.
    */
   readonly secret: string;
   /**
-   * Claude and Codex: the login class `secret` must be. A secret of the other class is refused
+   * For agent accounts, the login class `secret` must be. A secret of the other class is refused
    * before anything is stored. Needs `features().connectedAccountLoginClass`.
    */
   readonly login?: ConnectedAccountLoginClass;

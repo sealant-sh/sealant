@@ -6,7 +6,7 @@ import { PersonId } from "./person-id.js";
 const NonEmptyString = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed());
 
 /*
-Connected provider accounts (Claude / Codex / GitHub credentials). Same trust model as ssh-keys:
+Connected provider accounts. Same trust model as ssh-keys:
 the internal API trusts the caller-supplied `ownerUserId`; the web tRPC proxy and the CLI inject
 the session/configured user inside the deployment's trust boundary.
 
@@ -23,11 +23,37 @@ after that only `makeDefault` on a connect, or `setConnectedAccountDefault`, cha
 Disconnecting the default leaves the person without one: no other account is chosen for them.
 */
 
+/** Narrow a multi-provider auth.json before it leaves the machine that owns it. */
+export function agentAuthJsonForUpload(
+  provider: "pi" | "opencode",
+  raw: string,
+): string | undefined {
+  const key = provider === "pi" ? "openai-codex" : "openai";
+  try {
+    const file = Schema.decodeUnknownSync(
+      Schema.Struct({
+        [key]: Schema.Struct({
+          type: Schema.Literal("oauth"),
+          access: NonEmptyString,
+          refresh: NonEmptyString,
+          expires: Schema.optional(Schema.Number),
+          accountId: Schema.optional(NonEmptyString),
+        }),
+      }),
+    )(JSON.parse(raw));
+    return JSON.stringify(file);
+  } catch {
+    return undefined;
+  }
+}
+
 export const connectedAccountProviderSchema = Schema.Literals([
   "claude",
   "codex",
   "github",
   "antigravity",
+  "pi",
+  "opencode",
 ]);
 export type ConnectedAccountProvider = typeof connectedAccountProviderSchema.Type;
 
@@ -57,7 +83,7 @@ export const connectedAccountLoginClassSchema = Schema.Literals(["subscription",
 export type ConnectedAccountLoginClass = typeof connectedAccountLoginClassSchema.Type;
 
 /**
- * A Claude or Codex account's login class; a key with its last four characters, and the host of the
+ * An agent account's login class; a key with its last four characters, and the host of the
  * endpoint it sends its requests to when it has one (the endpoint's full URL is never in a summary).
  */
 export const connectedAccountLoginSchema = Schema.Union([
@@ -76,7 +102,7 @@ export const connectedAccountSummarySchema = Schema.Struct({
   provider: connectedAccountProviderSchema,
   name: NonEmptyString,
   // "oauth-token" | "credentials-json" (claude) | "auth-json" (codex) | "gh-cli-token" (github) |
-  // "api-key" (claude, codex).
+  // "api-key" (claude, codex) | "antigravity-token" | "pi-auth-json" | "opencode-auth-json".
   kind: NonEmptyString,
   status: connectedAccountStatusSchema,
   // NON-secret display/ops data (claude token suffix, codex account id/email, github login+scopes).
@@ -94,7 +120,7 @@ export const connectedAccountSummarySchema = Schema.Struct({
    * stores different bytes. Absent from older control planes.
    */
   credentialRevision: Schema.optional(Schema.Int),
-  /** Claude and Codex only: the account's login class. Absent from older control planes. */
+  /** The login class of an agent account. Absent from older control planes. */
   login: Schema.optional(connectedAccountLoginSchema),
 });
 export type ConnectedAccountSummary = typeof connectedAccountSummarySchema.Type;
@@ -117,14 +143,12 @@ export const createConnectedAccountRequestSchema = Schema.Struct({
   /** Make the connected account the owner's default for the provider, in the same write. */
   makeDefault: Schema.optional(Schema.Boolean),
   /**
-   * Claude and Codex only: the login class the caller expects the secret to be. A secret of the
+   * For agent accounts, the login class the caller expects the secret to be. A secret of the
    * other class is refused (`400`) before anything is stored.
    */
   login: Schema.optional(connectedAccountLoginClassSchema),
-  // Provider-shaped plaintext: claude setup-token, API key or verbatim .credentials.json contents /
-  // verbatim codex auth.json contents or an OpenAI API key / github token. Encrypted server-side;
-  // never stored or echoed back as-is. Not trimmed here — pasted credential files are stored
-  // verbatim.
+  // Provider-shaped plaintext. For pi and OpenCode, send only the ChatGPT entry of auth.json
+  // (agentAuthJsonForUpload). The server seals that entry and discards all other fields.
   secret: Schema.String.check(Schema.isNonEmpty()),
   /**
    * Claude and Codex API keys only: the base URL of a compatible endpoint to send this login's
@@ -291,5 +315,5 @@ export const ConnectedAccountsGroup = HttpApiGroup.make("connectedAccounts")
   )
   .annotate(
     OpenApi.Description,
-    "Connected provider accounts (Claude / Codex / GitHub credentials). Secret material is never returned by any endpoint.",
+    "Connected provider accounts. Secret material is never returned by any endpoint.",
   );

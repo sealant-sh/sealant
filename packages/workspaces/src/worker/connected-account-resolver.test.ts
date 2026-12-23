@@ -609,3 +609,44 @@ describe("resolveCredentialInjections for an Antigravity login about to expire",
     }).pipe(Effect.provide(provideAccounts(accounts)));
   });
 });
+
+for (const [provider, key, path] of [
+  ["pi", "openai-codex", ".pi/agent/auth.json"],
+  ["opencode", "openai", ".local/share/opencode/auth.json"],
+] as const) {
+  it.effect(`launches with a non-refreshable ${provider} file`, () => {
+    const entry = {
+      type: "oauth",
+      access: "access",
+      refresh: "refresh",
+      expires: 1_900_000_000_000,
+      accountId: "acct",
+    };
+    const row = createAccount({
+      provider,
+      kind: `${provider}-auth-json`,
+      encryptedPayload: `sealed:${JSON.stringify({ authJson: JSON.stringify({ [key]: entry }) })}`,
+    });
+    return Effect.gen(function* () {
+      const plan = yield* resolveCredentialInjections({
+        credentialCipher: fakeCipher,
+        blueprint: createBlueprint([{ provider, ref: "connected-account:cacc_1" }]),
+      });
+      expect(plan.launchCredentialInjections).toEqual([
+        {
+          provider,
+          connectedAccountId: row.id,
+          injection: "file",
+          copy: true,
+          login: "subscription",
+        },
+      ]);
+      const file = plan.injections[0];
+      if (file?.kind !== "file") throw new Error("Missing file");
+      expect(file.path).toBe(`$HOME/${path}`);
+      expect(JSON.parse(Buffer.from(file.contentBase64, "base64").toString())).toEqual({
+        [key]: { ...entry, refresh: "sealant-copy-cannot-refresh" },
+      });
+    }).pipe(Effect.provide(provideAccounts(connectedAccountRepoStub([row]))));
+  });
+}
