@@ -121,6 +121,17 @@ export const buildCreateWorkspaceRequest = (
       { code: "invalid_create_options" },
     );
   }
+  const normalizedNodeOrgId = options.nodeOrganizationId?.trim();
+  if (
+    normalizedNodeOrgId !== undefined &&
+    normalizedNodeOrgId.length > 0 &&
+    normalizedNodeId === undefined
+  ) {
+    throw new SealantError(
+      "workspaces.create `nodeOrganizationId` targets an organization-scoped paired node and requires `nodeId`.",
+      { code: "invalid_create_options" },
+    );
+  }
   const effectiveNodeRuntime =
     normalizedNodeId === undefined ? undefined : (options.nodeRuntime ?? runtimeFromOption);
   if (effectiveNodeRuntime === "docker" && options.networkPolicy?.requireVmIsolation === true) {
@@ -300,6 +311,9 @@ export const buildCreateWorkspaceRequest = (
     ...(options.boatAccountId === undefined ? {} : { boatAccountId: options.boatAccountId }),
     ...(normalizedNodeId === undefined ? {} : { nodeId: normalizedNodeId }),
     ...(effectiveNodeRuntime === undefined ? {} : { nodeRuntime: effectiveNodeRuntime }),
+    ...(normalizedNodeOrgId === undefined || normalizedNodeOrgId.length === 0
+      ? {}
+      : { nodeOrganizationId: normalizedNodeOrgId }),
     // Sent only when it asks for a channel: absent is the control plane's default (none).
     ...(options.executorSockets?.capture === true || options.executorSockets?.session === true
       ? {

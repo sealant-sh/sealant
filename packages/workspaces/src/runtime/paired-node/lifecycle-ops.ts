@@ -64,6 +64,7 @@ export interface PairedNodeLifecycleOpsDeps {
   readonly assertOwnedAndConnected: (
     nodeId: string,
     ownerUserId: string,
+    organizationId?: string | null,
   ) => Effect.Effect<unknown, Error>;
   readonly resolveOwnedOwner: (input: {
     readonly nodeId: string;
@@ -71,14 +72,20 @@ export interface PairedNodeLifecycleOpsDeps {
     readonly explicitOwnerUserId?: string;
     readonly runId?: string;
     readonly resourceId?: string;
-  }) => Effect.Effect<string, RuntimeAdapterError>;
+  }) => Effect.Effect<
+    { readonly ownerUserId: string; readonly organizationId: string | undefined },
+    RuntimeAdapterError
+  >;
   readonly resolveAuthorizedOwner: (input: {
     readonly nodeId: string;
     readonly boundOwnerUserId?: string;
     readonly explicitOwnerUserId?: string;
     readonly runId?: string;
     readonly resourceId?: string;
-  }) => Effect.Effect<string, RuntimeAdapterError>;
+  }) => Effect.Effect<
+    { readonly ownerUserId: string; readonly organizationId: string | undefined },
+    RuntimeAdapterError
+  >;
 }
 
 /**
@@ -102,7 +109,7 @@ export const buildPairedNodeLifecycleOps = (
         outcome: "not-found",
       } satisfies RuntimeAdapterStopResult;
     }
-    const ownerUserId = yield* deps.resolveOwnedOwner({
+    const { ownerUserId, organizationId } = yield* deps.resolveOwnedOwner({
       nodeId: parsed.nodeId,
       ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
       ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
@@ -127,12 +134,13 @@ export const buildPairedNodeLifecycleOps = (
     const stopOutcome = yield* Effect.result(
       Effect.gen(function* () {
         yield* deps
-          .assertOwnedAndConnected(parsed.nodeId, ownerUserId)
+          .assertOwnedAndConnected(parsed.nodeId, ownerUserId, organizationId)
           .pipe(Effect.mapError(runtimeAdapterError));
         const rpcAnswer = yield* deps.hub
           .callRpc({
             nodeId: parsed.nodeId,
             ownerUserId,
+            ...(organizationId === undefined ? {} : { organizationId }),
             timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
             request: {
               method: "stop",
@@ -180,7 +188,7 @@ export const buildPairedNodeLifecycleOps = (
     if (parsed === undefined) {
       return { state: "missing", detail: "Unrecognized paired-node resource id." } as const;
     }
-    const ownerUserId = yield* deps.resolveAuthorizedOwner({
+    const { ownerUserId, organizationId } = yield* deps.resolveAuthorizedOwner({
       nodeId: parsed.nodeId,
       ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
       ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
@@ -190,6 +198,7 @@ export const buildPairedNodeLifecycleOps = (
       .callRpc({
         nodeId: parsed.nodeId,
         ownerUserId,
+        ...(organizationId === undefined ? {} : { organizationId }),
         timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
         request: {
           method: "inspect",
@@ -209,7 +218,7 @@ export const buildPairedNodeLifecycleOps = (
     if (parsed === undefined) {
       return { outcome: "missing" } satisfies RuntimeAdapterRecoverResult;
     }
-    const ownerUserId = yield* deps.resolveAuthorizedOwner({
+    const { ownerUserId, organizationId } = yield* deps.resolveAuthorizedOwner({
       nodeId: parsed.nodeId,
       ...(boundOwnerUserId === undefined ? {} : { boundOwnerUserId }),
       ...(input.ownerUserId === undefined ? {} : { explicitOwnerUserId: input.ownerUserId }),
@@ -236,6 +245,7 @@ export const buildPairedNodeLifecycleOps = (
       .callRpc({
         nodeId: parsed.nodeId,
         ownerUserId,
+        ...(organizationId === undefined ? {} : { organizationId }),
         timeout: PAIRED_NODE_LAUNCH_TIMEOUT,
         request: {
           method: "recover",
@@ -342,7 +352,13 @@ export const buildPairedNodeLifecycleOps = (
     };
     return deps.hub.subscribeEvents((envelope) =>
       Effect.sync(() => {
-        if (boundOwnerUserId !== undefined && envelope.ownerUserId !== boundOwnerUserId) return;
+        if (
+          allowed === undefined &&
+          boundOwnerUserId !== undefined &&
+          envelope.ownerUserId !== boundOwnerUserId
+        ) {
+          return;
+        }
         if (envelope.event.type !== "runtime-exit") return;
         const resourceId = formatPairedNodeResourceId(envelope.nodeId, envelope.event.resourceId);
         if (allowed !== undefined && !allowed.has(resourceId)) return;

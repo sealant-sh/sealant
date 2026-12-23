@@ -129,4 +129,85 @@ describe("NodePairingService", () => {
       }
     }).pipe(Effect.provide(makeTestLayer())),
   );
+
+  it.effect(
+    "enforces organization-scoped node visibility and isolation while keeping personal nodes single-owner",
+    () =>
+      Effect.gen(function* () {
+        const pairing = yield* NodePairingService;
+
+        // Organization scope without organizationId fails closed with invalid-scope.
+        const missingOrg = yield* Effect.flip(
+          pairing.createPairing({
+            ownerUserId: "usr_alice",
+            scope: "organization",
+            name: "bad-org-node",
+          }),
+        );
+        expect(missingOrg).toBeInstanceOf(NodePairingInvalidError);
+        if (missingOrg instanceof NodePairingInvalidError) {
+          expect(missingOrg.reason).toBe("invalid-scope");
+        }
+
+        const personalPair = yield* pairing.createPairing({
+          ownerUserId: "usr_alice",
+          scope: "personal",
+          organizationId: "org_acme",
+          name: "alice-personal-mac",
+        });
+        const personalNode = (yield* pairing.exchangePairing({ code: personalPair.code })).node;
+        expect(personalNode.scope).toBe("personal");
+
+        const orgPair = yield* pairing.createPairing({
+          ownerUserId: "usr_alice",
+          scope: "organization",
+          organizationId: "org_acme",
+          name: "acme-team-mac",
+        });
+        const orgNode = (yield* pairing.exchangePairing({ code: orgPair.code })).node;
+        expect(orgNode.scope).toBe("organization");
+        expect(orgNode.organizationId).toBe("org_acme");
+
+        const otherOrgPair = yield* pairing.createPairing({
+          ownerUserId: "usr_charlie",
+          scope: "organization",
+          organizationId: "org_other",
+          name: "other-org-mac",
+        });
+        const otherOrgNode = (yield* pairing.exchangePairing({ code: otherOrgPair.code })).node;
+
+        // Bob listing with org_acme sees acme-team-mac, NEVER alice-personal-mac or other-org-mac.
+        const bobVisible = yield* pairing.listNodes("usr_bob", { organizationId: "org_acme" });
+        expect(bobVisible.map((n) => n.id)).toEqual([orgNode.id]);
+
+        // Bob without organizationId sees none of Alice's nodes.
+        expect(yield* pairing.listNodes("usr_bob")).toEqual([]);
+
+        // Bob with org_acme can access acme-team-mac, but NEVER alice-personal-mac or other-org-mac.
+        const allowedOrg = yield* pairing.assertNodeOwner({
+          nodeId: orgNode.id,
+          ownerUserId: "usr_bob",
+          organizationId: "org_acme",
+        });
+        expect(allowedOrg.id).toBe(orgNode.id);
+
+        const deniedPersonal = yield* Effect.flip(
+          pairing.assertNodeOwner({
+            nodeId: personalNode.id,
+            ownerUserId: "usr_bob",
+            organizationId: "org_acme",
+          }),
+        );
+        expect(deniedPersonal).toBeInstanceOf(NodeNotFoundError);
+
+        const deniedOtherOrg = yield* Effect.flip(
+          pairing.assertNodeOwner({
+            nodeId: otherOrgNode.id,
+            ownerUserId: "usr_bob",
+            organizationId: "org_acme",
+          }),
+        );
+        expect(deniedOtherOrg).toBeInstanceOf(NodeNotFoundError);
+      }).pipe(Effect.provide(makeTestLayer())),
+  );
 });

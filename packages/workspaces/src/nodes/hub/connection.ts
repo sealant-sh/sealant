@@ -1,3 +1,4 @@
+import type { ComputeNodeScope } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import {
   Cause,
@@ -94,6 +95,7 @@ export interface ActiveNodeConnection {
   readonly connectionId: string;
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly scope: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly socket: NodeSocket;
   readonly liveness: NodeHubLivenessSettings;

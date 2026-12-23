@@ -78,6 +78,7 @@ export const make: Effect.Effect<
   const requireOwnedConnection = (
     nodeId: string,
     ownerUserId: string,
+    organizationId?: string | null,
   ): Effect.Effect<ActiveNodeConnection, NodeOfflineError | NodeOwnershipError> =>
     Effect.suspend<ActiveNodeConnection, NodeOfflineError | NodeOwnershipError, never>(() => {
       const conn = active.get(nodeId);
@@ -89,8 +90,16 @@ export const make: Effect.Effect<
           }),
         );
       }
-      // Fail closed on owner mismatch (A27).
-      if (conn.ownerUserId !== ownerUserId) {
+      // Fail closed on owner mismatch (A27); organization-scoped nodes additionally authorize
+      // callers presenting the matching organizationId.
+      const authorized =
+        conn.ownerUserId === ownerUserId ||
+        (conn.scope === "organization" &&
+          conn.organizationId !== null &&
+          organizationId != null &&
+          organizationId.length > 0 &&
+          conn.organizationId === organizationId);
+      if (!authorized) {
         return Effect.fail(
           new NodeOwnershipError({
             nodeId,
@@ -277,6 +286,7 @@ export const make: Effect.Effect<
             connectionId: randomUUID(),
             nodeId: input.nodeId,
             ownerUserId: input.ownerUserId,
+            scope: input.scope ?? "personal",
             organizationId: input.organizationId,
             socket: input.socket,
             liveness: input.liveness ?? DEFAULT_NODE_HUB_LIVENESS,
@@ -461,6 +471,7 @@ export const make: Effect.Effect<
         return {
           nodeId: conn.nodeId,
           ownerUserId: conn.ownerUserId,
+          scope: conn.scope,
           organizationId: conn.organizationId,
           connectedAt: conn.connectedAt,
           lastHeartbeatAt: conn.lastHeartbeatAt,
@@ -469,18 +480,30 @@ export const make: Effect.Effect<
       }),
 
     callRpc: Effect.fn("sealant.node.call_rpc")(function* (input) {
-      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      const conn = yield* requireOwnedConnection(
+        input.nodeId,
+        input.ownerUserId,
+        input.organizationId,
+      );
       return yield* callNodeRpc(conn, input);
     }),
 
     openStream: Effect.fn("sealant.node.open_stream")(function* (input) {
-      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      const conn = yield* requireOwnedConnection(
+        input.nodeId,
+        input.ownerUserId,
+        input.organizationId,
+      );
       return yield* openMultiplexedStream(conn, input);
     }),
 
     reserveResourceTunnelStreamId: Effect.fn("sealant.node.reserve_resource_tunnel_stream")(
       function* (input) {
-        const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+        const conn = yield* requireOwnedConnection(
+          input.nodeId,
+          input.ownerUserId,
+          input.organizationId,
+        );
         for (let attempts = 0; attempts < 65_536; attempts += 1) {
           const candidate = allocateStreamId(conn);
           if (!conn.resourceTunnels.has(candidate) && !conn.streams.has(candidate)) {
@@ -492,12 +515,20 @@ export const make: Effect.Effect<
     ),
 
     openResourceTunnel: Effect.fn("sealant.node.open_resource_tunnel")(function* (input) {
-      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      const conn = yield* requireOwnedConnection(
+        input.nodeId,
+        input.ownerUserId,
+        input.organizationId,
+      );
       return yield* openResourceTunnelChannel(conn, input);
     }),
 
     sendResourceDatagram: Effect.fn("sealant.node.send_resource_datagram")(function* (input) {
-      const conn = yield* requireOwnedConnection(input.nodeId, input.ownerUserId);
+      const conn = yield* requireOwnedConnection(
+        input.nodeId,
+        input.ownerUserId,
+        input.organizationId,
+      );
       yield* sendBoundedFrame(conn, {
         kind: "resource-datagram",
         streamId: input.streamId,

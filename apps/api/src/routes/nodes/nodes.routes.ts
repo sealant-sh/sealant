@@ -145,6 +145,7 @@ export const formatComputeNodeWire = (
   return {
     id: node.id,
     ownerUserId: node.ownerUserId,
+    scope: node.scope,
     organizationId: node.organizationId,
     name: node.name,
     status: node.revokedAt !== null ? "revoked" : live !== undefined ? "online" : node.status,
@@ -161,6 +162,15 @@ export const formatComputeNodeWire = (
             diskFreeBytes: caps.diskFreeBytes,
             cachedImageDigests: [...caps.cachedImageDigests],
             nodeAgentVersion: caps.nodeAgentVersion,
+            ...(caps.memoryAvailableBytes === undefined
+              ? {}
+              : { memoryAvailableBytes: caps.memoryAvailableBytes }),
+            ...(caps.cpuLoad1m === undefined ? {} : { cpuLoad1m: caps.cpuLoad1m }),
+            ...(caps.activeWorkspaces === undefined
+              ? {}
+              : { activeWorkspaces: caps.activeWorkspaces }),
+            ...(caps.maxWorkspaces === undefined ? {} : { maxWorkspaces: caps.maxWorkspaces }),
+            ...(caps.draining === undefined ? {} : { draining: caps.draining }),
           },
     lastSeenAt: (live?.lastHeartbeatAt ?? node.lastSeenAt)?.toISOString() ?? null,
     revokedAt: node.revokedAt?.toISOString() ?? null,

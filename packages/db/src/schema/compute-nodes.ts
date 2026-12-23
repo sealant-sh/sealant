@@ -20,6 +20,10 @@ export type ComputeNodeStatus = (typeof computeNodeStatusValues)[number];
 export const computeNodeRuntimeValues = ["docker", "host-vm"] as const;
 export type ComputeNodeRuntime = (typeof computeNodeRuntimeValues)[number];
 
+/** Who may schedule Cloud sessions on a paired compute node (`personal` vs `organization`). */
+export const computeNodeScopeValues = ["personal", "organization"] as const;
+export type ComputeNodeScope = (typeof computeNodeScopeValues)[number];
+
 /** Capabilities advertised by a paired compute node on connect and heartbeat. */
 export interface ComputeNodeCapabilitiesRecord {
   readonly runtimes: readonly ComputeNodeRuntime[];
@@ -30,6 +34,16 @@ export interface ComputeNodeCapabilitiesRecord {
   readonly diskFreeBytes: number;
   readonly cachedImageDigests: readonly string[];
   readonly nodeAgentVersion: string;
+  /** Live available memory in bytes (`MemAvailable` on Linux, free+inactive on macOS). */
+  readonly memoryAvailableBytes?: number;
+  /** 1-minute OS CPU load average (`os.loadavg()[0]`). */
+  readonly cpuLoad1m?: number;
+  /** Workspaces currently running on this node. */
+  readonly activeWorkspaces?: number;
+  /** Operator or auto-computed maximum concurrent workspaces on this node. */
+  readonly maxWorkspaces?: number;
+  /** When true, the node accepts no new placements while existing workspaces finish. */
+  readonly draining?: boolean;
 }
 
 /**
@@ -43,6 +57,7 @@ export const computeNodes = pgTable(
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    scope: text().$type<ComputeNodeScope>().notNull().default("personal"),
     organizationId: text("organization_id"),
     name: text().notNull(),
     status: text().$type<ComputeNodeStatus>().notNull().default("offline"),
@@ -59,7 +74,13 @@ export const computeNodes = pgTable(
   },
   (table) => [
     index("compute_nodes_owner_user_id_idx").on(table.ownerUserId),
+    index("compute_nodes_org_scope_idx").on(table.organizationId, table.scope),
     check("compute_nodes_status_check", sql`${table.status} in ('online', 'offline', 'revoked')`),
+    check("compute_nodes_scope_check", sql`${table.scope} in ('personal', 'organization')`),
+    check(
+      "compute_nodes_org_scope_consistency",
+      sql`(${table.scope} <> 'organization') or (${table.organizationId} is not null)`,
+    ),
     check(
       "compute_nodes_revoked_consistency",
       sql`(${table.status} = 'revoked') = (${table.revokedAt} is not null)`,
@@ -106,6 +127,7 @@ export const computeNodePairings = pgTable(
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => user.id, { onDelete: "cascade" }),
+    scope: text().$type<ComputeNodeScope>().notNull().default("personal"),
     organizationId: text("organization_id"),
     name: text().notNull(),
     codeHash: text("code_hash").notNull().unique(),
@@ -117,7 +139,14 @@ export const computeNodePairings = pgTable(
       .notNull()
       .$defaultFn(() => new Date()),
   },
-  (table) => [index("compute_node_pairings_owner_user_id_idx").on(table.ownerUserId)],
+  (table) => [
+    index("compute_node_pairings_owner_user_id_idx").on(table.ownerUserId),
+    check("compute_node_pairings_scope_check", sql`${table.scope} in ('personal', 'organization')`),
+    check(
+      "compute_node_pairings_org_scope_consistency",
+      sql`(${table.scope} <> 'organization') or (${table.organizationId} is not null)`,
+    ),
+  ],
 );
 
 /** Durable lifecycle state of a paired-node WireGuard-over-WSS resource tunnel (ADR 0030, SLNT-1585). */

@@ -21,6 +21,9 @@ export type ComputeNodeStatusWire = typeof computeNodeStatusSchema.Type;
 export const computeNodeRuntimeSchema = Schema.Literals(["docker", "host-vm"]);
 export type ComputeNodeRuntimeWire = typeof computeNodeRuntimeSchema.Type;
 
+export const computeNodeScopeSchema = Schema.Literals(["personal", "organization"]);
+export type ComputeNodeScopeWire = typeof computeNodeScopeSchema.Type;
+
 export const computeNodeCapabilitiesSchema = Schema.Struct({
   runtimes: Schema.Array(computeNodeRuntimeSchema),
   os: NonEmptyString,
@@ -30,12 +33,18 @@ export const computeNodeCapabilitiesSchema = Schema.Struct({
   diskFreeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   cachedImageDigests: Schema.Array(Schema.String),
   nodeAgentVersion: NonEmptyString,
+  memoryAvailableBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  cpuLoad1m: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  activeWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  maxWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  draining: Schema.optionalKey(Schema.Boolean),
 });
 export type ComputeNodeCapabilitiesWire = typeof computeNodeCapabilitiesSchema.Type;
 
 export const computeNodeSchema = Schema.Struct({
   id: NonEmptyString,
   ownerUserId: PersonId,
+  scope: computeNodeScopeSchema,
   organizationId: Schema.NullOr(NonEmptyString),
   name: NonEmptyString,
   status: computeNodeStatusSchema,
@@ -50,6 +59,7 @@ export type ComputeNodeWire = typeof computeNodeSchema.Type;
 
 export const createNodePairingRequestSchema = Schema.Struct({
   ownerUserId: PersonId,
+  scope: Schema.optionalKey(computeNodeScopeSchema),
   organizationId: Schema.optional(Schema.NullOr(NonEmptyString)),
   name: NonEmptyString,
   ttlSeconds: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))),
@@ -59,6 +69,7 @@ export type CreateNodePairingRequest = typeof createNodePairingRequestSchema.Typ
 export const createNodePairingResponseSchema = Schema.Struct({
   pairingId: NonEmptyString,
   ownerUserId: PersonId,
+  scope: computeNodeScopeSchema,
   organizationId: Schema.NullOr(NonEmptyString),
   name: NonEmptyString,
   /** Single-use pairing code (`slnt_pair_...`), shown once and never stored in plaintext. */
@@ -69,6 +80,7 @@ export type CreateNodePairingResponse = typeof createNodePairingResponseSchema.T
 
 export const listNodesQuerySchema = Schema.Struct({
   ownerUserId: PersonId,
+  organizationId: Schema.optional(NonEmptyString),
 });
 export type ListNodesQuery = typeof listNodesQuerySchema.Type;
 
@@ -79,6 +91,7 @@ export type ListNodesResponse = typeof listNodesResponseSchema.Type;
 
 export const getNodeQuerySchema = Schema.Struct({
   ownerUserId: PersonId,
+  organizationId: Schema.optional(NonEmptyString),
 });
 export type GetNodeQuery = typeof getNodeQuerySchema.Type;
 
@@ -89,6 +102,7 @@ export type GetNodeResponse = typeof getNodeResponseSchema.Type;
 
 export const revokeNodeQuerySchema = Schema.Struct({
   ownerUserId: PersonId,
+  organizationId: Schema.optional(NonEmptyString),
 });
 export type RevokeNodeQuery = typeof revokeNodeQuerySchema.Type;
 
@@ -364,7 +378,10 @@ const nodePreservationParams = Schema.Struct({
   nodeId: NonEmptyString,
   preservationId: nodePreservationIdSchema,
 });
-const nodeOwnerQuerySchema = Schema.Struct({ ownerUserId: PersonId });
+const nodeOwnerQuerySchema = Schema.Struct({
+  ownerUserId: PersonId,
+  organizationId: Schema.optional(NonEmptyString),
+});
 
 export const NodesGroup = HttpApiGroup.make("nodes")
   .add(

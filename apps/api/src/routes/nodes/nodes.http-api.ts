@@ -172,6 +172,7 @@ export const NodesHandlers: Layer.Layer<
         const created = yield* pairing
           .createPairing({
             ownerUserId: payload.ownerUserId,
+            ...(payload.scope === undefined ? {} : { scope: payload.scope }),
             ...(payload.organizationId === undefined
               ? {}
               : { organizationId: payload.organizationId }),
@@ -188,6 +189,7 @@ export const NodesHandlers: Layer.Layer<
         return {
           pairingId: created.pairingId,
           ownerUserId: created.ownerUserId,
+          scope: created.scope,
           organizationId: created.organizationId,
           name: created.name,
           code: Redacted.value(created.code),
@@ -201,7 +203,12 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const rows = yield* pairing
-          .listNodes(query.ownerUserId)
+          .listNodes(
+            query.ownerUserId,
+            query.organizationId === undefined
+              ? undefined
+              : { organizationId: query.organizationId },
+          )
           .pipe(
             Effect.mapError((failure) => new NodeInternalServerError({ message: failure.message })),
           );
@@ -217,7 +224,11 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .getNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .getNode({
+            nodeId: params.nodeId,
+            ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
+          })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -235,7 +246,11 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const revoked = yield* pairing
-          .revokeNode({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .revokeNode({
+            nodeId: params.nodeId,
+            ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
+          })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -345,7 +360,11 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({
+            nodeId: params.nodeId,
+            ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
+          })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -357,6 +376,7 @@ export const NodesHandlers: Layer.Layer<
           .callRpc({
             nodeId: node.id,
             ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
             timeout: LOCAL_TICKET_RPC_TIMEOUT,
             request: {
               method: "local-ticket.grant",
@@ -406,7 +426,11 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({
+            nodeId: params.nodeId,
+            ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
+          })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -418,6 +442,7 @@ export const NodesHandlers: Layer.Layer<
           .callRpc({
             nodeId: node.id,
             ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
             timeout: LOCAL_TICKET_RPC_TIMEOUT,
             request: {
               method: "local-ticket.renew",
@@ -460,7 +485,11 @@ export const NodesHandlers: Layer.Layer<
         const pairing = yield* NodePairingService;
         const hub = yield* NodeWssHub;
         const node = yield* pairing
-          .assertNodeOwner({ nodeId: params.nodeId, ownerUserId: query.ownerUserId })
+          .assertNodeOwner({
+            nodeId: params.nodeId,
+            ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
+          })
           .pipe(
             Effect.mapError((failure) =>
               failure instanceof NodeNotFoundError
@@ -472,6 +501,7 @@ export const NodesHandlers: Layer.Layer<
           .callRpc({
             nodeId: node.id,
             ownerUserId: query.ownerUserId,
+            ...(query.organizationId === undefined ? {} : { organizationId: query.organizationId }),
             timeout: LOCAL_TICKET_RPC_TIMEOUT,
             request: {
               method: "local-ticket.revoke",

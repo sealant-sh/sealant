@@ -146,9 +146,15 @@ export const makeWith = (
         return yield* runIdResolver(resourceId).pipe(Effect.mapError(runtimeAdapterError));
       });
 
-    const assertOwned = (nodeId: string, ownerUserId: string) =>
+    const assertOwned = (nodeId: string, ownerUserId: string, organizationId?: string | null) =>
       Effect.gen(function* () {
-        const asserted = yield* Effect.result(pairing.assertNodeOwner({ nodeId, ownerUserId }));
+        const asserted = yield* Effect.result(
+          pairing.assertNodeOwner({
+            nodeId,
+            ownerUserId,
+            ...(organizationId == null ? {} : { organizationId }),
+          }),
+        );
         if (Result.isFailure(asserted)) {
           const cause = asserted.failure;
           if (cause instanceof NodeNotFoundError) {
@@ -159,11 +165,16 @@ export const makeWith = (
           }
           return yield* new NodeOfflineError({ nodeId, message: cause.message });
         }
+        return asserted.success;
       });
 
-    const assertOwnedAndConnected = (nodeId: string, ownerUserId: string) =>
+    const assertOwnedAndConnected = (
+      nodeId: string,
+      ownerUserId: string,
+      organizationId?: string | null,
+    ) =>
       Effect.gen(function* () {
-        yield* assertOwned(nodeId, ownerUserId);
+        yield* assertOwned(nodeId, ownerUserId, organizationId);
         const live = yield* hub.connectionInfo(nodeId);
         if (live === undefined) {
           return yield* new NodeOfflineError({
@@ -171,13 +182,44 @@ export const makeWith = (
             message: `Compute node '${nodeId}' is offline.`,
           });
         }
-        if (live.ownerUserId !== ownerUserId) {
+        const authorized =
+          live.ownerUserId === ownerUserId ||
+          (live.scope === "organization" &&
+            live.organizationId !== null &&
+            organizationId != null &&
+            organizationId.length > 0 &&
+            live.organizationId === organizationId);
+        if (!authorized) {
           return yield* new NodeOwnershipError({
             nodeId,
             message: `Compute node '${nodeId}' does not belong to the acting owner.`,
           });
         }
         return live;
+      });
+
+    /**
+     * Resolves an organizationId when an already-verified workspace owner operates on their own
+     * workspace hosted on an organization-scoped node. Personal nodes always return `undefined`.
+     */
+    const resolveOrgAccessForExistingWorkspace = (input: {
+      readonly nodeId: string;
+      readonly ownerUserId: string;
+      readonly runId?: string;
+      readonly resourceId?: string;
+    }): Effect.Effect<string | undefined> =>
+      Effect.gen(function* () {
+        const live = yield* hub.connectionInfo(input.nodeId);
+        if (live === undefined || live.scope !== "organization" || live.organizationId === null) {
+          return undefined;
+        }
+        if (live.ownerUserId === input.ownerUserId) return live.organizationId;
+        if (ownerResolver === undefined) return undefined;
+        const resolved = yield* ownerResolver({
+          ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(input.resourceId === undefined ? {} : { resourceId: input.resourceId }),
+        });
+        return resolved === input.ownerUserId ? live.organizationId : undefined;
       });
 
     /**
@@ -190,7 +232,10 @@ export const makeWith = (
       readonly explicitOwnerUserId?: string;
       readonly runId?: string;
       readonly resourceId?: string;
-    }): Effect.Effect<string, RuntimeAdapterError> =>
+    }): Effect.Effect<
+      { readonly ownerUserId: string; readonly organizationId: string | undefined },
+      RuntimeAdapterError
+    > =>
       Effect.gen(function* () {
         const direct = input.boundOwnerUserId?.trim() || input.explicitOwnerUserId?.trim();
         const ownerUserId =
@@ -210,8 +255,16 @@ export const makeWith = (
             }),
           );
         }
-        yield* assertOwned(input.nodeId, ownerUserId).pipe(Effect.mapError(runtimeAdapterError));
-        return ownerUserId;
+        const organizationId = yield* resolveOrgAccessForExistingWorkspace({
+          nodeId: input.nodeId,
+          ownerUserId,
+          ...(input.runId === undefined ? {} : { runId: input.runId }),
+          ...(input.resourceId === undefined ? {} : { resourceId: input.resourceId }),
+        });
+        yield* assertOwned(input.nodeId, ownerUserId, organizationId).pipe(
+          Effect.mapError(runtimeAdapterError),
+        );
+        return { ownerUserId, organizationId };
       });
 
     /**
@@ -224,13 +277,18 @@ export const makeWith = (
       readonly explicitOwnerUserId?: string;
       readonly runId?: string;
       readonly resourceId?: string;
-    }): Effect.Effect<string, RuntimeAdapterError> =>
+    }): Effect.Effect<
+      { readonly ownerUserId: string; readonly organizationId: string | undefined },
+      RuntimeAdapterError
+    > =>
       Effect.gen(function* () {
-        const ownerUserId = yield* resolveOwnedOwner(input);
-        yield* assertOwnedAndConnected(input.nodeId, ownerUserId).pipe(
-          Effect.mapError(runtimeAdapterError),
-        );
-        return ownerUserId;
+        const resolved = yield* resolveOwnedOwner(input);
+        yield* assertOwnedAndConnected(
+          input.nodeId,
+          resolved.ownerUserId,
+          resolved.organizationId,
+        ).pipe(Effect.mapError(runtimeAdapterError));
+        return resolved;
       });
 
     const lifecycleDeps = {
@@ -281,9 +339,14 @@ export const makeWith = (
           );
         }
 
-        const live = yield* assertOwnedAndConnected(nodeId, ownerUserId).pipe(
+        const nodeOrganizationId = input.blueprint.runtime.nodeOrganizationId;
+        const live = yield* assertOwnedAndConnected(nodeId, ownerUserId, nodeOrganizationId).pipe(
           Effect.mapError(runtimeAdapterError),
         );
+        const hubOrgId =
+          live.scope === "organization" && live.organizationId !== null
+            ? live.organizationId
+            : undefined;
 
         // Fail-closed VM isolation check: never downgrade explicit host-vm or requireVmIsolation,
         // and require positive advertisement of `host-vm` in the node's live capabilities.
@@ -332,6 +395,7 @@ export const makeWith = (
           .callRpc({
             nodeId,
             ownerUserId,
+            ...(hubOrgId === undefined ? {} : { organizationId: hubOrgId }),
             timeout: PAIRED_NODE_LAUNCH_TIMEOUT,
             request: {
               method: "launch",
@@ -386,6 +450,7 @@ export const makeWith = (
           .callRpc({
             nodeId,
             ownerUserId,
+            ...(hubOrgId === undefined ? {} : { organizationId: hubOrgId }),
             timeout: PAIRED_NODE_LIFECYCLE_TIMEOUT,
             request: {
               method: "stop",
@@ -454,10 +519,19 @@ export const makeWith = (
 
       openControlChannel: (input) =>
         Effect.gen(function* () {
-          yield* assertOwnedAndConnected(input.nodeId, input.ownerUserId);
+          const organizationId =
+            input.organizationId ??
+            (yield* resolveOrgAccessForExistingWorkspace({
+              nodeId: input.nodeId,
+              ownerUserId: input.ownerUserId,
+              runId: input.runId,
+              resourceId: formatPairedNodeResourceId(input.nodeId, input.resourceId),
+            }));
+          yield* assertOwnedAndConnected(input.nodeId, input.ownerUserId, organizationId);
           const stream = yield* hub.openStream({
             nodeId: input.nodeId,
             ownerUserId: input.ownerUserId,
+            ...(organizationId == null ? {} : { organizationId }),
             kind: "control",
             open: {
               resourceId: input.resourceId,
@@ -469,10 +543,18 @@ export const makeWith = (
 
       openForwardChannel: (input) =>
         Effect.gen(function* () {
-          yield* assertOwnedAndConnected(input.nodeId, input.ownerUserId);
+          const organizationId =
+            input.organizationId ??
+            (yield* resolveOrgAccessForExistingWorkspace({
+              nodeId: input.nodeId,
+              ownerUserId: input.ownerUserId,
+              resourceId: formatPairedNodeResourceId(input.nodeId, input.resourceId),
+            }));
+          yield* assertOwnedAndConnected(input.nodeId, input.ownerUserId, organizationId);
           const stream = yield* hub.openStream({
             nodeId: input.nodeId,
             ownerUserId: input.ownerUserId,
+            ...(organizationId == null ? {} : { organizationId }),
             kind: "forward",
             open: {
               resourceId: input.resourceId,

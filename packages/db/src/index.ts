@@ -743,11 +743,13 @@ export {
   type ComputeNodeCapabilitiesRecord,
   type ComputeNodePairing,
   type ComputeNodeRuntime,
+  type ComputeNodeScope,
   type ComputeNodeStatus,
   type ComputeNodeToken,
   type ComputeNodeTunnel,
   type ComputeNodeTunnelState,
   computeNodeRuntimeValues,
+  computeNodeScopeValues,
   computeNodeStatusValues,
   computeNodeTunnelStateValues,
 } from "./schema.js";

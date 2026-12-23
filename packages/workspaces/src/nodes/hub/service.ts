@@ -1,3 +1,4 @@
+import type { ComputeNodeScope } from "@sealant/db";
 import {
   type Cause,
   Context,
@@ -134,6 +135,7 @@ export type NodeHubCallError =
 export interface AttachNodeConnectionInput {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly scope?: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly socket: NodeSocket;
   readonly liveness?: NodeHubLivenessSettings;
@@ -143,6 +145,7 @@ export interface AttachNodeConnectionInput {
 export interface NodeConnectionSnapshot {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly scope: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly connectedAt: Date;
   readonly lastHeartbeatAt: Date;
@@ -162,12 +165,14 @@ export type OpenNodeStreamInput =
   | {
       readonly nodeId: string;
       readonly ownerUserId: string;
+      readonly organizationId?: string | null;
       readonly kind: "control";
       readonly open: NodeControlOpen;
     }
   | {
       readonly nodeId: string;
       readonly ownerUserId: string;
+      readonly organizationId?: string | null;
       readonly kind: "forward";
       readonly open: NodeForwardOpen;
     };
@@ -190,6 +195,7 @@ export type NodeResourceTunnelCloseReason = "revoked" | "replaced" | "disconnect
 export interface OpenNodeResourceTunnelInput {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly organizationId?: string | null;
   /** Optional explicit streamId (1..0x7fffffff); allocated by the hub when omitted. */
   readonly streamId?: number;
 }
@@ -227,6 +233,7 @@ export interface NodeWssClientService {
   readonly callRpc: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
     readonly request: NodeRpcRequest;
     readonly timeout?: Duration.Input;
   }) => Effect.Effect<unknown, NodeHubCallError>;
@@ -248,6 +255,7 @@ export interface NodeWssClientService {
   readonly reserveResourceTunnelStreamId: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<number, NodeOfflineError | NodeOwnershipError>;
   /**
    * Opens a scoped bidirectional WireGuard datagram channel (`ResourceDatagram` frames) to
@@ -288,6 +296,7 @@ export interface NodeWssHubService extends NodeWssClientService {
   readonly sendResourceDatagram: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
     readonly streamId: number;
     readonly datagram: Uint8Array;
   }) => Effect.Effect<void, NodeOfflineError | NodeOwnershipError | NodeStreamClosedError>;

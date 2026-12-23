@@ -13,7 +13,12 @@ import { CurrentRequestPriority, SealantApiClient } from "../api-client/service.
 import { SealantConfig } from "../config/service.js";
 import { currentOwner } from "../context.js";
 import { transported } from "../errors.js";
-import { Nodes, type PairNodeOptions } from "./service.js";
+import { Nodes, type NodeScopeOptions, type PairNodeOptions } from "./service.js";
+
+const scopeQuery = (ownerUserId: string, options?: NodeScopeOptions) => ({
+  ownerUserId,
+  ...(options?.organizationId === undefined ? {} : { organizationId: options.organizationId }),
+});
 
 export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | SealantConfig> =
   Effect.gen(function* () {
@@ -28,6 +33,7 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
           payload: {
             ownerUserId,
             name: options.name,
+            ...(options.scope === undefined ? {} : { scope: options.scope }),
             ...(options.organizationId === undefined
               ? {}
               : { organizationId: options.organizationId }),
@@ -37,26 +43,26 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
         .pipe(transported("Nodes.pair"));
     });
 
-    const list = Effect.fnUntraced(function* () {
+    const list = Effect.fnUntraced(function* (options?: NodeScopeOptions) {
       const ownerUserId = yield* owner;
       const response = yield* client.nodes
-        .listNodes({ query: { ownerUserId } })
+        .listNodes({ query: scopeQuery(ownerUserId, options) })
         .pipe(transported("Nodes.list"));
       return response.nodes;
     });
 
-    const get = Effect.fnUntraced(function* (nodeId: string) {
+    const get = Effect.fnUntraced(function* (nodeId: string, options?: NodeScopeOptions) {
       const ownerUserId = yield* owner;
       const response = yield* client.nodes
-        .getNode({ params: { nodeId }, query: { ownerUserId } })
+        .getNode({ params: { nodeId }, query: scopeQuery(ownerUserId, options) })
         .pipe(transported("Nodes.get"));
       return response.node;
     });
 
-    const revoke = Effect.fnUntraced(function* (nodeId: string) {
+    const revoke = Effect.fnUntraced(function* (nodeId: string, options?: NodeScopeOptions) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .revokeNode({ params: { nodeId }, query: { ownerUserId } })
+        .revokeNode({ params: { nodeId }, query: scopeQuery(ownerUserId, options) })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.revoke"),
@@ -103,10 +109,15 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
     const grantLocalTicket = Effect.fnUntraced(function* (
       nodeId: string,
       payload: GrantNodeLocalTicketRequest,
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .grantNodeLocalTicket({ params: { nodeId }, query: { ownerUserId }, payload })
+        .grantNodeLocalTicket({
+          params: { nodeId },
+          query: scopeQuery(ownerUserId, options),
+          payload,
+        })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.grantLocalTicket"),
@@ -116,10 +127,15 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
     const renewLocalTicket = Effect.fnUntraced(function* (
       nodeId: string,
       payload: RenewNodeLocalTicketRequest,
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .renewNodeLocalTicket({ params: { nodeId }, query: { ownerUserId }, payload })
+        .renewNodeLocalTicket({
+          params: { nodeId },
+          query: scopeQuery(ownerUserId, options),
+          payload,
+        })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.renewLocalTicket"),
@@ -129,10 +145,15 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
     const revokeLocalTickets = Effect.fnUntraced(function* (
       nodeId: string,
       payload: RevokeNodeLocalTicketsRequest,
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .revokeNodeLocalTickets({ params: { nodeId }, query: { ownerUserId }, payload })
+        .revokeNodeLocalTickets({
+          params: { nodeId },
+          query: scopeQuery(ownerUserId, options),
+          payload,
+        })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.revokeLocalTickets"),
@@ -142,10 +163,15 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
     const sendFenceNotice = Effect.fnUntraced(function* (
       nodeId: string,
       payload: SendNodeFenceNoticeRequest,
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .sendNodeFenceNotice({ params: { nodeId }, query: { ownerUserId }, payload })
+        .sendNodeFenceNotice({
+          params: { nodeId },
+          query: scopeQuery(ownerUserId, options),
+          payload,
+        })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.sendFenceNotice"),
@@ -156,12 +182,13 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
       nodeId: string,
       preservationId: string,
       payload: ExportNodePreservationRequest = {},
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
         .exportNodePreservation({
           params: { nodeId, preservationId },
-          query: { ownerUserId },
+          query: scopeQuery(ownerUserId, options),
           payload,
         })
         .pipe(
@@ -173,10 +200,14 @@ export const make: Effect.Effect<Nodes["Service"], never, SealantApiClient | Sea
     const discardPreservation = Effect.fnUntraced(function* (
       nodeId: string,
       preservationId: string,
+      options?: NodeScopeOptions,
     ) {
       const ownerUserId = yield* owner;
       return yield* client.nodes
-        .discardNodePreservation({ params: { nodeId, preservationId }, query: { ownerUserId } })
+        .discardNodePreservation({
+          params: { nodeId, preservationId },
+          query: scopeQuery(ownerUserId, options),
+        })
         .pipe(
           Effect.provideService(CurrentRequestPriority, "interactive"),
           transported("Nodes.discardPreservation"),

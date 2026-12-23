@@ -4,12 +4,14 @@ import type {
   ComputeNode,
   ComputeNodeCapabilitiesRecord,
   ComputeNodePairing,
+  ComputeNodeScope,
   ComputeNodeToken,
 } from "../../schema.js";
 
 export interface CreateComputeNodePairingInput {
   readonly id: string;
   readonly ownerUserId: string;
+  readonly scope?: ComputeNodeScope;
   readonly organizationId?: string | null;
   readonly name: string;
   readonly codeHash: string;
@@ -103,9 +105,11 @@ export interface ComputeNodesRepoService {
   readonly getNodeForOwner: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<ComputeNode | undefined, ComputeNodeRepoError>;
   readonly listNodesForOwner: (
     ownerUserId: string,
+    options?: { readonly organizationId?: string | null },
   ) => Effect.Effect<readonly ComputeNode[], ComputeNodeRepoError>;
   /**
    * Resolves a bearer token hash only when the token is unrevoked and unexpired AND its node is
@@ -150,6 +154,7 @@ export interface ComputeNodesRepoService {
   readonly revokeNodeForOwner: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
     readonly at: Date;
   }) => Effect.Effect<ComputeNode | null, ComputeNodeRepoError>;
   /**
@@ -169,6 +174,9 @@ export interface ComputeNodesRepoService {
   readonly isDigestAuthorizedForOwner: (input: {
     readonly ownerUserId: string;
     readonly digest: string;
+    readonly nodeId?: string;
+    readonly scope?: ComputeNodeScope;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<boolean, ComputeNodeRepoError>;
   /**
    * Resolves the authoritative persisted `workspace_attempts.owner_user_id` for a workspace run

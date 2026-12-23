@@ -36,9 +36,14 @@ const sampleTunnel = (ownerUserId: string, keyGeneration = 1) => ({
   rotatedAt: keyGeneration > 1 ? "2026-12-07T00:05:00.000Z" : null,
 });
 
-const sampleNode = (id: string, ownerUserId: string) => ({
+const sampleNode = (
+  id: string,
+  ownerUserId: string,
+  scope: "personal" | "organization" = "personal",
+) => ({
   id,
   ownerUserId,
+  scope,
   organizationId: "org_sealant",
   name: "workstation",
   status: "online" as const,
@@ -52,6 +57,11 @@ const sampleNode = (id: string, ownerUserId: string) => ({
     diskFreeBytes: 500 * 1024 ** 3,
     cachedImageDigests: [],
     nodeAgentVersion: "0.40.0",
+    memoryAvailableBytes: 42 * 1024 ** 3,
+    cpuLoad1m: 1.25,
+    activeWorkspaces: 2,
+    maxWorkspaces: 8,
+    draining: false,
   },
   lastSeenAt: "2026-12-07T00:00:00.000Z",
   revokedAt: null,
@@ -60,7 +70,12 @@ const sampleNode = (id: string, ownerUserId: string) => ({
 });
 
 const decodePairPayload = Schema.decodeUnknownSync(
-  Schema.Struct({ ownerUserId: Schema.String, name: Schema.String }),
+  Schema.Struct({
+    ownerUserId: Schema.String,
+    name: Schema.String,
+    scope: Schema.optionalKey(Schema.Literals(["personal", "organization"])),
+    organizationId: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
 );
 
 describe("Nodes Effect service", () => {
@@ -91,7 +106,8 @@ describe("Nodes Effect service", () => {
                 JSON.stringify({
                   pairingId: "pair_1",
                   ownerUserId: parsed.ownerUserId,
-                  organizationId: "org_sealant",
+                  scope: parsed.scope ?? "personal",
+                  organizationId: parsed.organizationId ?? "org_sealant",
                   name: parsed.name,
                   code: "slnt_pair_secret_code",
                   expiresAt: "2026-12-07T00:05:00.000Z",

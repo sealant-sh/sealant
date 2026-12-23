@@ -89,7 +89,7 @@ export type {
 } from "./sessions/service.js";
 export * as SessionsLayer from "./sessions/layer.js";
 export { Nodes } from "./nodes/service.js";
-export type { NodesShape, PairNodeOptions } from "./nodes/service.js";
+export type { NodesShape, NodeScopeOptions, PairNodeOptions } from "./nodes/service.js";
 export * as NodesLayer from "./nodes/layer.js";
 
 // The composed layers.
@@ -198,6 +198,7 @@ export type {
   CloseNodeTunnelResponse,
   ComputeNodeCapabilitiesWire,
   ComputeNodeRuntimeWire,
+  ComputeNodeScopeWire,
   ComputeNodeStatusWire,
   ComputeNodeWire,
   CreateNodePairingResponse,

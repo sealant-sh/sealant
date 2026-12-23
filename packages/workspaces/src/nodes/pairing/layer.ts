@@ -51,6 +51,14 @@ export const make: Effect.Effect<NodePairingService["Service"], never, ComputeNo
             message: "Node name must be between 1 and 120 non-whitespace characters.",
           });
         }
+        const scope = input.scope ?? "personal";
+        const organizationId = input.organizationId ?? null;
+        if (scope === "organization" && (organizationId === null || organizationId.trim() === "")) {
+          return yield* new NodePairingInvalidError({
+            reason: "invalid-scope",
+            message: "Organization-scoped compute nodes require a non-empty organizationId.",
+          });
+        }
         const now = yield* currentDate;
         const ttlSeconds = clampTtlSeconds(input.ttlSeconds);
         const expiresAt = new Date(now.getTime() + ttlSeconds * 1_000);
@@ -62,7 +70,8 @@ export const make: Effect.Effect<NodePairingService["Service"], never, ComputeNo
           .createPairing({
             id: pairingId,
             ownerUserId: input.ownerUserId,
-            organizationId: input.organizationId ?? null,
+            scope,
+            organizationId,
             name,
             codeHash,
             expiresAt,
@@ -72,6 +81,7 @@ export const make: Effect.Effect<NodePairingService["Service"], never, ComputeNo
         return {
           pairingId: created.id,
           ownerUserId: created.ownerUserId,
+          scope: created.scope,
           organizationId: created.organizationId,
           name: created.name,
           code: Redacted.make(rawCode),
@@ -180,6 +190,7 @@ export const make: Effect.Effect<NodePairingService["Service"], never, ComputeNo
         return {
           nodeId: active.node.id,
           ownerUserId: active.node.ownerUserId,
+          scope: active.node.scope,
           organizationId: active.node.organizationId,
           tokenId: active.token.id,
           name: active.node.name,
@@ -208,14 +219,21 @@ export const make: Effect.Effect<NodePairingService["Service"], never, ComputeNo
         return node;
       }),
 
-      listNodes: Effect.fn("sealant.node.list_nodes")(function* (ownerUserId) {
-        return yield* repo.listNodesForOwner(ownerUserId).pipe(Effect.mapError(mapStoreError));
+      listNodes: Effect.fn("sealant.node.list_nodes")(function* (ownerUserId, options) {
+        return yield* repo
+          .listNodesForOwner(ownerUserId, options)
+          .pipe(Effect.mapError(mapStoreError));
       }),
 
       revokeNode: Effect.fn("sealant.node.revoke_node")(function* (input) {
         const at = yield* currentDate;
         const revoked = yield* repo
-          .revokeNodeForOwner({ nodeId: input.nodeId, ownerUserId: input.ownerUserId, at })
+          .revokeNodeForOwner({
+            nodeId: input.nodeId,
+            ownerUserId: input.ownerUserId,
+            ...(input.organizationId === undefined ? {} : { organizationId: input.organizationId }),
+            at,
+          })
           .pipe(Effect.mapError(mapStoreError));
         if (revoked === null) {
           return yield* new NodeNotFoundError({
