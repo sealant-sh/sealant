@@ -24,7 +24,7 @@ export interface WorkspaceStopRequestedMessage {
 }
 
 /**
- * Stopping a runtime is bounded (credential sync-back + container removal); the expiry reaper
+ * Stopping a runtime is bounded (a capture drain + container removal); the expiry reaper
  * picks up any stop that is lost anyway, so a short active window is enough.
  */
 export const workspaceLifecycleQueue = defineJobQueue(workspaceLifecycleQueueName, {

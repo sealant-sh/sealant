@@ -47,7 +47,6 @@ import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 
 import { refreshAntigravitySessionAccount } from "./refresh-antigravity-sessions.js";
-import { refreshClaudeSessionAccount } from "./refresh-claude-sessions.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -67,15 +66,6 @@ const antigravityToken = (refreshToken: string, expiresAt: number) =>
       access_token: `ya29.${refreshToken}`,
       refresh_token: refreshToken,
       expiry: new Date(expiresAt).toISOString(),
-    },
-  });
-
-const claudeSession = (refreshToken: string, expiresAt: number) =>
-  JSON.stringify({
-    claudeAiOauth: {
-      accessToken: `sk-ant-oat01-${refreshToken}`,
-      refreshToken: `sk-ant-ort01-${refreshToken}`,
-      expiresAt,
     },
   });
 
@@ -127,7 +117,7 @@ const serviceLayer = (running: ReturnType<typeof runtimeInstanceRow>[] = []) => 
   );
 };
 
-const account = (provider: "claude" | "antigravity", payload: object, expiresAt: number) =>
+const account = (payload: object, expiresAt: number) =>
   Effect.gen(function* () {
     const db = yield* SealantDB;
     const owner = `user_keep_fresh_${randomUUID()}`;
@@ -136,9 +126,9 @@ const account = (provider: "claude" | "antigravity", payload: object, expiresAt:
     return yield* (yield* ConnectedAccountRepo).createConnectedAccount({
       id: `cacc_${randomUUID()}`,
       ownerUserId: owner,
-      provider,
+      provider: "antigravity",
       name: "default",
-      kind: provider === "claude" ? "credentials-json" : "antigravity-token",
+      kind: "antigravity-token",
       encryptedPayload: `sealed:${plaintext}`,
       encryptionKeyId: "k-test",
       payloadSha256: sha256Hex(plaintext),
@@ -155,28 +145,25 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       () =>
         Effect.gen(function* () {
           const now = Date.now();
-          const stale = now + 10 * MINUTE;
-          const listed = yield* account(
-            "claude",
-            { credentialsJson: claudeSession("rt-old", stale) },
-            stale,
-          );
-          const fresh = now + 8 * HOUR;
-          yield* rotate(listed, { credentialsJson: claudeSession("rt-new", fresh) }, fresh);
+          const stale = now + 5 * MINUTE;
+          const listed = yield* account({ tokenJson: antigravityToken("rt-old", stale) }, stale);
+          const fresh = now + HOUR;
+          yield* rotate(listed, { tokenJson: antigravityToken("rt-new", fresh) }, fresh);
 
           // Run against the listed row, the CLI would spend rt-old; it is never started.
-          const outcome = yield* refreshClaudeSessionAccount({
+          const outcome = yield* refreshAntigravitySessionAccount({
             account: listed,
             credentialCipher: fakeCipher,
             targetOptions: {},
             now,
+            runRefresh: () => Promise.reject(new Error("a fresh login is never refreshed")),
           });
 
           expect(outcome).toBe("fresh");
           const after = yield* stored(listed.id);
           expect(after?.refreshClaimedUntil).toBeNull();
           expect(after?.encryptedPayload).toBe(
-            `sealed:${JSON.stringify({ credentialsJson: claudeSession("rt-new", fresh) })}`,
+            `sealed:${JSON.stringify({ tokenJson: antigravityToken("rt-new", fresh) })}`,
           );
         }).pipe(Effect.provide(serviceLayer())),
     );
@@ -185,7 +172,6 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       Effect.gen(function* () {
         const now = Date.now();
         const listed = yield* account(
-          "antigravity",
           { tokenJson: antigravityToken("rt-spent", now + 5 * MINUTE) },
           now + 5 * MINUTE,
         );
@@ -222,7 +208,6 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       Effect.gen(function* () {
         const now = Date.now();
         const listed = yield* account(
-          "antigravity",
           { tokenJson: antigravityToken("rt-1", now + 5 * MINUTE) },
           now + 5 * MINUTE,
         );
@@ -258,7 +243,6 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
       Effect.gen(function* () {
         const now = Date.now();
         const listed = yield* account(
-          "antigravity",
           { tokenJson: antigravityToken("rt-1", now + 5 * MINUTE) },
           now + 5 * MINUTE,
         );

@@ -14,7 +14,6 @@ import {
   type DaemonEventInit,
   daemonEvent,
   exitedEvent,
-  FAKE_CIPHER,
   FAKE_TARGET,
   fakeExecWorld,
   isChangesReading,
@@ -83,39 +82,32 @@ describe("an exec whose answer is lost after it was sent", () => {
   );
 });
 
-type Bounds = { readonly budget: Duration.Input; readonly syncBackDeadline: Duration.Input };
-const FULL_BOUNDS: Bounds = { budget: "30 minutes", syncBackDeadline: "30 seconds" };
+type Bounds = { readonly budget: Duration.Input };
+const FULL_BOUNDS: Bounds = { budget: "30 minutes" };
 
 /** The run and its commands' output, with its services still to provide. */
 const executeAnswer = (
   args: readonly string[],
   bounds: Bounds = FULL_BOUNDS,
-  keyConfigured = true,
   outputLimitBytes = 1024,
 ) =>
   executeExecRun({
     run: { id: RUN, workspaceId: "ws_1", ownerUserId: "usr_1", harnessId: "exec" },
-    executor: {
-      target: FAKE_TARGET,
-      attemptId: "run_launch",
-      launchCredentialInjections: [],
-      ...(keyConfigured ? { credentialCipher: FAKE_CIPHER } : {}),
-    },
+    executor: { target: FAKE_TARGET },
     commands: commandsOf(args),
     ...bounds,
     outputLimitBytes,
   });
 
 /** The run, with its services still to provide: a test can wrap one first. */
-const executeRun = (args: readonly string[], bounds: Bounds = FULL_BOUNDS, keyConfigured = true) =>
-  executeAnswer(args, bounds, keyConfigured).pipe(Effect.map((answer) => answer.run));
+const executeRun = (args: readonly string[], bounds: Bounds = FULL_BOUNDS) =>
+  executeAnswer(args, bounds).pipe(Effect.map((answer) => answer.run));
 
 const execute = (
   world: ReturnType<typeof fakeExecWorld>,
   args: readonly string[],
   bounds: Bounds = FULL_BOUNDS,
-  keyConfigured = true,
-) => executeRun(args, bounds, keyConfigured).pipe(Effect.provide(world.layer));
+) => executeRun(args, bounds).pipe(Effect.provide(world.layer));
 
 const interruptedReason = `Run ${RUN} was interrupted before it completed: no further command was sent, and one already started may still be running.`;
 const budgetReason = `Run ${RUN} ran past its budget: no further command was sent, and one already started may still be running.`;
@@ -151,7 +143,7 @@ describe("an exec run executed in its request", () => {
       const w = fakeExecWorld();
       const run = yield* execute(w, ["2", "0"]);
       expect(runCommands(w)).toEqual([["2"], ["0"]]);
-      expect(w.steps).toEqual(["create", "claim", "completed", "sync-back"]);
+      expect(w.steps).toEqual(["create", "claim", "completed"]);
       expect(run).toMatchObject({ id: RUN, status: "completed", exitCode: 0 });
     }),
   );
@@ -168,7 +160,7 @@ describe("an exec run executed in its request", () => {
         expect(Exit.hasInterrupts(exit)).toBe(true);
         expect(runCommands(w)).toEqual([["hang"]]);
         expect(w.epochs).toEqual([{ suspicious: true }]);
-        expect(w.steps).toEqual(["create", "claim", "failed", "sync-back"]);
+        expect(w.steps).toEqual(["create", "claim", "failed"]);
         expect(w.row()).toMatchObject({
           status: "failed",
           errorMessage: interruptedReason,
@@ -193,7 +185,7 @@ describe("what an exec run in its request answers with", () => {
   it.effect("the first bytes of each stream past its limit, saying some were left out", () =>
     Effect.gen(function* () {
       const w = fakeExecWorld({ prints: true });
-      const { commands } = yield* executeAnswer(["12345"], FULL_BOUNDS, true, 3).pipe(
+      const { commands } = yield* executeAnswer(["12345"], FULL_BOUNDS, 3).pipe(
         Effect.provide(w.layer),
       );
       expect(commands).toEqual([
@@ -207,7 +199,6 @@ describe("what an exec run in its request answers with", () => {
       const w = fakeExecWorld();
       const { run, commands } = yield* executeAnswer(["hang", "0"], {
         budget: "300 millis",
-        syncBackDeadline: "100 millis",
       }).pipe(Effect.provide(w.layer));
       expect(run).toMatchObject({ status: "failed", errorMessage: budgetReason });
       expect(commands).toEqual([{ exitCode: null, stdout: "", stderr: "", truncated: false }]);
@@ -215,33 +206,18 @@ describe("what an exec run in its request answers with", () => {
   );
 });
 
-// Live: these hold the run to its budget on the wall clock, which the test clock would not move.
+// Live: this holds the run to its budget on the wall clock, which the test clock would not move.
 describe("an exec run in its request, against its budget", () => {
-  const bounds = { budget: "300 millis", syncBackDeadline: "100 millis" } as const;
-
-  it.live(
-    "past its budget, with a sync-back that never answers, answers within the budget with the failed run",
-    () =>
-      Effect.gen(function* () {
-        const w = fakeExecWorld({ syncBack: "hangs" });
-        const started = Date.now();
-        const run = yield* execute(w, ["hang", "0"], bounds);
-        expect(Date.now() - started).toBeLessThan(300 + 100);
-        expect(runCommands(w)).toEqual([["hang"]]);
-        expect(w.steps).toEqual(["create", "claim", "failed", "sync-back", "sync-back stopped"]);
-        expect(run).toMatchObject({ id: RUN, status: "failed", errorMessage: budgetReason });
-      }),
-  );
-
-  it.live(
-    "whose commands completed before the sync-back stalled answers with the completed run",
-    () =>
-      Effect.gen(function* () {
-        const w = fakeExecWorld({ syncBack: "hangs" });
-        const run = yield* execute(w, ["0"], bounds);
-        expect(w.steps).toEqual(["create", "claim", "completed", "sync-back", "sync-back stopped"]);
-        expect(run).toMatchObject({ id: RUN, status: "completed", exitCode: 0 });
-      }),
+  it.live("past its budget answers within the budget with the failed run", () =>
+    Effect.gen(function* () {
+      const w = fakeExecWorld();
+      const started = Date.now();
+      const run = yield* execute(w, ["hang", "0"], { budget: "300 millis" });
+      expect(Date.now() - started).toBeLessThan(300 + 100);
+      expect(runCommands(w)).toEqual([["hang"]]);
+      expect(w.steps).toEqual(["create", "claim", "failed"]);
+      expect(run).toMatchObject({ id: RUN, status: "failed", errorMessage: budgetReason });
+    }),
   );
 });
 
@@ -303,18 +279,6 @@ describe("an exec run in its request whose record fails it", () => {
   );
 });
 
-describe("the credential sync-back after an exec run in its request", () => {
-  it.effect("does not run without a credentials cipher, as the worker's helpers skip one", () =>
-    Effect.gen(function* () {
-      const w = fakeExecWorld();
-      const bounds = { budget: "30 minutes", syncBackDeadline: "30 seconds" } as const;
-      const run = yield* execute(w, ["0"], bounds, false);
-      expect(run).toMatchObject({ status: "completed" });
-      expect(w.steps).toEqual(["create", "claim", "completed"]);
-    }),
-  );
-});
-
 describe("an exec run in its request whose completion answer is lost", () => {
   it.effect("answers with the completed run, and never writes it off as failed", () =>
     Effect.gen(function* () {
@@ -355,7 +319,7 @@ describe("an exec run in its request whose persistence stalls", () => {
   const BUDGET_MS = 60;
   /** What the timers may add on top of the budget. */
   const SLACK_MS = 40;
-  const bounds: Bounds = { budget: Duration.millis(BUDGET_MS), syncBackDeadline: "10 millis" };
+  const bounds: Bounds = { budget: Duration.millis(BUDGET_MS) };
 
   /** The run with one boundary 300 ms slow, answered (success or failure) and timed. */
   const probe = (stalled: "create" | "read" | "settlement" | "closeEpoch", command: "0" | "hang") =>
@@ -365,7 +329,7 @@ describe("an exec run in its request whose persistence stalls", () => {
       const answered = yield* Effect.gen(function* () {
         const runs = yield* RunRepo;
         const sink = yield* TelemetrySink;
-        return yield* executeRun([command], bounds, false).pipe(
+        return yield* executeRun([command], bounds).pipe(
           Effect.provideService(RunRepo, {
             ...runs,
             createRun: (input) =>

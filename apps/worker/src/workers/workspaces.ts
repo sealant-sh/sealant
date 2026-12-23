@@ -89,10 +89,6 @@ import {
   refreshAntigravitySessionCredentials,
 } from "./refresh-antigravity-sessions.js";
 import {
-  CLAUDE_SESSION_REFRESH_INTERVAL_MS,
-  refreshClaudeSessionCredentials,
-} from "./refresh-claude-sessions.js";
-import {
   CODEX_SESSION_REFRESH_INTERVAL_MS,
   refreshCodexSessionCredentials,
 } from "./refresh-codex-sessions.js";
@@ -229,7 +225,6 @@ const BuildConsumer = consumerLayer(
 const RunExecConsumer = consumerLayer(
   Effect.gen(function* () {
     const env = yield* WorkerSettings;
-    const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
     const { targetOptions } = yield* WorkspaceTargets;
     return consumeRunExecJobs({
       concurrency: env.RUN_EXEC_QUEUE_CONCURRENCY,
@@ -237,7 +232,6 @@ const RunExecConsumer = consumerLayer(
         processRunExecDispatchEffect({
           runId: message.runId,
           workerId: env.WORKER_ID,
-          ...(credentialCipher === undefined ? {} : { credentialCipher }),
           targetOptions,
         }).pipe(
           Effect.tapCause((cause) =>
@@ -257,7 +251,6 @@ const RunExecConsumer = consumerLayer(
           ...(message.checkedExecutorRunId === undefined
             ? {}
             : { checkedExecutorRunId: message.checkedExecutorRunId }),
-          ...(credentialCipher === undefined ? {} : { credentialCipher }),
           targetOptions,
         }).pipe(
           Effect.tapCause((cause) =>
@@ -501,7 +494,6 @@ const RuntimeSweeps = Layer.effectDiscard(
           observedPass(
             "workspace_expiry",
             reapExpiredWorkspacesEffect({
-              ...cipher,
               runtimeAdapters: runtimes.runtimeAdapters,
               targetOptions: drainTargetOptions,
               captureDrain: drain,
@@ -765,10 +757,10 @@ const RetentionSweeps = Layer.effectDiscard(
 );
 
 /**
- * Keep-fresh sweepers, each the only refresher of its provider's login: claude SESSION credentials
- * only stay fresh when the official CLI runs against them, and workspaces and inference hold copies
- * of Codex and Antigravity logins that cannot refresh. They need the credential cipher; without
- * SEALANT_CREDENTIALS_KEY there is nothing to refresh.
+ * Keep-fresh sweepers, each the only refresher of its provider's login: workspaces and inference
+ * hold copies of Codex and Antigravity logins that cannot refresh. A Claude subscription is a
+ * year-long `claude setup-token`, which never rotates, so it has no sweeper. They need the
+ * credential cipher; without SEALANT_CREDENTIALS_KEY there is nothing to refresh.
  */
 const CredentialRefreshSweeps = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -783,14 +775,6 @@ const CredentialRefreshSweeps = Layer.effectDiscard(
         ? {}
         : { antigravityCliPath: env.ANTIGRAVITY_CLI_PATH }),
     };
-    yield* sweep(
-      "claude_session_refresh",
-      {
-        every: CLAUDE_SESSION_REFRESH_INTERVAL_MS,
-        firstAfter: CLAUDE_SESSION_REFRESH_INTERVAL_MS,
-      },
-      refreshClaudeSessionCredentials(options),
-    );
     yield* sweep(
       "codex_session_refresh",
       {

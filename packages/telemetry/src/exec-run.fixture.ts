@@ -2,32 +2,24 @@
  * A scripted workspace for exec recorder tests, typed end to end: a daemon session, the telemetry
  * sink, and a run repository that keeps one run's row. A command's first argument says how the
  * daemon answers it: an exit code, `hang` (it never exits), `lost` (the exec's answer is lost) or
- * `refused` (the daemon refuses it, error 3). Every other exec (the changes reading, a sync-back
- * read) exits with `readExitCode`. A call nothing scripts dies, naming itself. With `prints`, a
+ * `refused` (the daemon refuses it, error 3). Every other exec (the changes reading) exits with
+ * `readExitCode`. A call nothing scripts dies, naming itself. With `prints`, a
  * command prints its first argument to stdout and `<argument> on stderr` to stderr before it exits.
  */
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import {
-  ConnectedAccountRepo,
-  type ConnectedAccountRepoService,
   type CreateRunInput,
   type Run,
   type RunExecClaim,
   RunRepo,
   type RunRepoService,
   RunRepoUnexpectedError,
-  WorkspaceAttemptRepo,
-  type WorkspaceAttemptRepoService,
   type Workspace,
   WorkspaceRepo,
   type WorkspaceRepoService,
   type WorkspaceRuntimeInstance,
   WorkspaceRuntimeInstanceRepo,
   type WorkspaceRuntimeInstanceRepoService,
-  ConnectedAccountSyncRepo,
-  type ConnectedAccountSyncRepoService,
-  ConnectedAccountBindingRepo,
-  type ConnectedAccountBindingRepoService,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
   type WorkspaceRuntimeLaunchRepoService,
@@ -51,7 +43,6 @@ import {
   SealantRuntime,
   type SealantSession,
   type SealantTarget,
-  type SyncBackWorkspaceCredentialsInput,
   TransportError,
   workingTreeChangesScript,
 } from "@sealant/workspaces";
@@ -66,12 +57,6 @@ export const FAKE_TARGET: SealantTarget = {
 };
 
 const unscripted = (call: string) => () => Effect.die(`unscripted call ${call}`);
-
-/** A credentials cipher, as an API or worker with SEALANT_CREDENTIALS_KEY holds one. */
-export const FAKE_CIPHER: NonNullable<SyncBackWorkspaceCredentialsInput["credentialCipher"]> = {
-  encrypt: unscripted("encrypt"),
-  decrypt: unscripted("decrypt"),
-};
 
 /** What a test gives to build a daemon event: any envelope field, the payload included. */
 export type DaemonEventInit = MessageInitShape<typeof EventEnvelopeSchema>;
@@ -186,15 +171,13 @@ export interface FakeExecWorldOptions {
   /** `markRunCompleted` and `markRunFailed` fail; reads still answer. */
   readonly failTerminalWrites?: boolean;
   readonly failRead?: boolean;
-  /** The credential sync-back's first read: answers (nothing to sync) or never answers. */
-  readonly syncBack?: "answers" | "hangs";
   /** A run's command prints before it exits (see the module comment). */
   readonly prints?: boolean;
 }
 
 export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
   const sent: SealantExecOptions[] = [];
-  /** What happened, in order: `create`, `claim`, `completed`, `failed`, `sync-back`, ... */
+  /** What happened, in order: `create`, `claim`, `completed`, `failed`, ... */
   const steps: string[] = [];
   const epochs: Array<{ readonly suspicious: boolean }> = [];
   const hanging = Deferred.makeUnsafe<void>();
@@ -360,56 +343,6 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
           }),
   };
 
-  const attempts: WorkspaceAttemptRepoService = {
-    createQueuedAttempt: unscripted("createQueuedAttempt"),
-    getAttemptById: unscripted("getAttemptById"),
-    getAttemptSnapshotByRunId: () =>
-      options.syncBack === "hangs"
-        ? Effect.sync(() => steps.push("sync-back")).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() => Effect.sync(() => steps.push("sync-back stopped"))),
-          )
-        : Effect.sync(() => {
-            steps.push("sync-back");
-            return undefined;
-          }),
-    setAttemptSnapshot: unscripted("setAttemptSnapshot"),
-    markAttemptRunning: unscripted("markAttemptRunning"),
-    markAttemptSucceeded: unscripted("markAttemptSucceeded"),
-    markAttemptFailed: unscripted("markAttemptFailed"),
-    markAttemptCancelled: unscripted("markAttemptCancelled"),
-    listAttempts: unscripted("listAttempts"),
-  };
-
-  const accounts: ConnectedAccountRepoService &
-    ConnectedAccountSyncRepoService &
-    ConnectedAccountBindingRepoService = {
-    createConnectedAccount: unscripted("createConnectedAccount"),
-    getById: unscripted("getById"),
-    getByOwnerProviderName: unscripted("getByOwnerProviderName"),
-    listByOwner: unscripted("listByOwner"),
-    listByOwnerProvider: unscripted("listByOwnerProvider"),
-    hasApiKeyHistory: unscripted("hasApiKeyHistory"),
-    withOwnerLock: unscripted("withOwnerLock"),
-    getDefault: unscripted("getDefault"),
-    setDefault: unscripted("setDefault"),
-    backfillDefaults: Effect.die("unscripted call backfillDefaults"),
-    listActiveByProviderKind: unscripted("listActiveByProviderKind"),
-    listKindUnchecked: unscripted("listKindUnchecked"),
-    replacePayload: unscripted("replacePayload"),
-    updateSyncState: unscripted("updateSyncState"),
-    markInvalid: unscripted("markInvalid"),
-    claimRefresh: unscripted("claimRefresh"),
-    releaseRefresh: unscripted("releaseRefresh"),
-    archiveAndClearDefault: unscripted("archiveAndClearDefault"),
-    restore: unscripted("restore"),
-    setProfileBinding: unscripted("setProfileBinding"),
-    clearProfileBinding: unscripted("clearProfileBinding"),
-    listProfileBindings: unscripted("listProfileBindings"),
-    listBindingsForAccount: unscripted("listBindingsForAccount"),
-    getBindingsForProfileWithAccounts: unscripted("getBindingsForProfileWithAccounts"),
-  };
-
   const layer = Layer.mergeAll(
     Layer.succeed(SealantRuntime, {
       connect: () => Effect.succeed(session),
@@ -417,10 +350,6 @@ export const fakeExecWorld = (options: FakeExecWorldOptions = {}) => {
     }),
     Layer.succeed(TelemetrySink, sink),
     Layer.succeed(RunRepo, runs),
-    Layer.succeed(WorkspaceAttemptRepo, attempts),
-    Layer.succeed(ConnectedAccountRepo, accounts),
-    Layer.succeed(ConnectedAccountSyncRepo, accounts),
-    Layer.succeed(ConnectedAccountBindingRepo, accounts),
   );
 
   return {

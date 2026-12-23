@@ -16,8 +16,8 @@ and the mutated file is read back and persisted newest-wins (`persistCodexAuthJs
 @sealant/workspaces, guarded by `isNewerCodexAuthRefresh` — the refresh token ROTATES, so an
 equal-or-older write-back could permanently brick the credential).
 
-The freshness guard itself stays in @sealant/workspaces next to the workspace sync-back; this
-module only owns the filesystem mechanics, mirroring claude-session.ts's config-dir section.
+The freshness guard itself stays in @sealant/workspaces next to the persist core; this module only
+owns the filesystem mechanics, mirroring claude-session.ts's config-dir section.
 */
 
 /** Env var the official Codex CLI honors for relocating its home (auth.json, config, sessions). */

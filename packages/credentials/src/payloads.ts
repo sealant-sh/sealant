@@ -177,7 +177,7 @@ export interface ClaudeCredentialsMetadata {
   /** Last 4 characters of the access token — display parity with setup-token accounts. */
   readonly tokenSuffix?: string;
   readonly subscriptionType?: string;
-  /** `claudeAiOauth.expiresAt` (epoch millis) — the sync-back's newest-wins freshness marker. */
+  /** `claudeAiOauth.expiresAt` (epoch millis): when the stored session file expires. */
   readonly expiresAt?: number;
   /**
    * `claudeAiOauth.refreshTokenExpiresAt` (epoch millis): when the grant itself dies, not the

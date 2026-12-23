@@ -952,9 +952,6 @@ const driveOne = (
       runId: instance.runId,
       stopReason: "expired",
       runtimeAdapters: options.runtimeAdapters,
-      ...(options.credentialCipher === undefined
-        ? {}
-        : { credentialCipher: options.credentialCipher }),
       ...(options.targetOptions === undefined ? {} : { targetOptions: options.targetOptions }),
       captureDrain: {
         ledger: options.captureDrain.ledger,

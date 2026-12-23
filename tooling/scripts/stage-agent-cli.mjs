@@ -11,9 +11,8 @@ import { dirname, join } from "node:path";
  * SDK shipped with. Run from the repo root in the builder stage (where pnpm installed the lockfile
  * version), then COPY `<out-dir>/node_modules` next to dist/ in the runtime stage.
  *
- * Any consumer that bundles the SDK needs this: apps/api (inference) and apps/worker (the claude
- * session keep-fresh sweeper — its refresh ping spawns the same CLI). A missing platform package
- * fails resolution here, aborting the image build for that arch instead of failing per-sweep at
+ * Any consumer that bundles the SDK needs this: apps/api (inference). A missing platform package
+ * fails resolution here, aborting the image build for that arch instead of failing per-request at
  * runtime.
  */
 const [appDir, outDir] = process.argv.slice(2);

@@ -166,8 +166,8 @@ export interface UpdateConnectedAccountSyncStateInput {
   readonly id: string;
   /**
    * Keys to set in the stored metadata, merged into it in one statement: every other key stays as
-   * the row holds it at the write, never as the caller read it. A refresh, a sync-back or a
-   * reconnect may have written `expiresAt` since.
+   * the row holds it at the write, never as the caller read it. A refresh or a reconnect may have
+   * written `expiresAt` since.
    */
   readonly metadataPatch?: Record<string, unknown>;
   readonly lastSyncedAt?: Date;

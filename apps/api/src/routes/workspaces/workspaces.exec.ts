@@ -12,7 +12,6 @@ import {
   EXEC_SYNC_OUTPUT_LIMIT_BYTES,
   type ExecWorkspaceSyncResponse,
 } from "@sealant/api-contracts";
-import { CredentialCipher } from "@sealant/credentials";
 import { RunRepo, WorkspaceRepo } from "@sealant/db";
 import { currentTraceCarrier } from "@sealant/observability";
 import { executeExecRun } from "@sealant/telemetry";
@@ -21,8 +20,6 @@ import { schemaIssues } from "@sealant/validators/schema";
 import { type ProcessUserChannel, DaemonConnections, runExecDispatchOf } from "@sealant/workspaces";
 import { Duration, Effect, Result, Schema } from "effect";
 
-import { revealed } from "../../config/secrets.js";
-import { ApiEnv } from "../../config/service.js";
 import { wakeDispatchedRun } from "../../services/control-plane-capabilities/wake.js";
 import {
   checkProcessUser,
@@ -184,12 +181,11 @@ export const execWorkspace = Effect.fn("sealant.workspace.exec")(function* (
 /**
  * The bounds of an exec in its request. `admission` bounds the checks before the run exists;
  * `budget`, the SDK's exec budget, is one deadline for the run from its creation to its read
- * back, of which `syncBack` is the credential sync-back's share.
+ * back.
  */
 const EXEC_IN_REQUEST_BOUNDS = {
   admission: Duration.minutes(1),
   budget: Duration.minutes(30),
-  syncBack: Duration.seconds(30),
 } satisfies Record<string, Duration.Input>;
 
 /**
@@ -207,7 +203,6 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
     readonly bounds?: Partial<Record<keyof typeof EXEC_IN_REQUEST_BOUNDS, Duration.Input>>;
   },
 ) {
-  const env = yield* ApiEnv;
   const bounds = { ...EXEC_IN_REQUEST_BOUNDS, ...input.bounds };
   const { workspace, executor } = yield* admitExec(input).pipe(
     Effect.flatMap((admitted) =>
@@ -227,11 +222,6 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
   );
   const asUserRun = executor.asUserRun;
   const runId = `run_${yield* randomId}`;
-  // As the worker decides: the API always holds a cipher, one that refuses every call without the key.
-  const credentialCipher =
-    (revealed(env.SEALANT_CREDENTIALS_KEY)?.trim() ?? "") === ""
-      ? undefined
-      : yield* CredentialCipher;
   const answer = yield* executeExecRun({
     run: {
       id: runId,
@@ -241,16 +231,10 @@ export const execWorkspaceInRequest = Effect.fn("sealant.workspace.exec_and_wait
       mode: "one-shot",
       ...(asUserRun === undefined ? {} : { processUser: asUserRun.user }),
     },
-    executor: {
-      target: executor.target,
-      attemptId: executor.instance.runId,
-      launchCredentialInjections: executor.instance.launchCredentialInjections ?? [],
-      ...(credentialCipher === undefined ? {} : { credentialCipher }),
-    },
+    executor: { target: executor.target },
     commands: execCommands(input.payload),
     ...(asUserRun === undefined ? {} : { user: asUserRun.user }),
     budget: bounds.budget,
-    syncBackDeadline: bounds.syncBack,
     outputLimitBytes: EXEC_SYNC_OUTPUT_LIMIT_BYTES,
   }).pipe(
     Effect.catchTags({

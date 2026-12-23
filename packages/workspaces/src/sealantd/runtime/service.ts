@@ -412,8 +412,8 @@ export const snapFailureSummary = (
  * processes keep running).
  *
  * After a final flush the daemon refuses exec, sessions, sftp, execution starts, binds and
- * replans for good: the executor is never reused, and whatever must be read from it (credential
- * sync-back) is read before.
+ * replans for good: the executor is never reused, and whatever must be read from it is read
+ * before.
  *
  * Sent as the wire's `CaptureFlushArgs { kind = 1, deadline_ms = 2, grace_ms = 3 }` (sealantd
  * 0.19.0). A daemon before 0.19.0 reads the message as empty and runs its only flush, whatever
@@ -857,7 +857,7 @@ export interface SealantSession {
   /**
    * Starts a process whose stdout and stderr come back over a channel of their own (sealantd's
    * exec-attach): every byte as the process wrote it, never redacted, never dropped, then how it
-   * exited. For internal reads that must be byte-exact (credential sync-back); what it carries is
+   * exited. For internal reads and scripts that must be byte-exact; what it carries is
    * never recorded, so a caller must never log it. Everything else uses {@link SealantSession.exec},
    * whose recorded output is masked. With `stdin`, the caller feeds it with
    * {@link SealantSession.writeStdin} and {@link SealantSession.closeStdin} by the process id, which

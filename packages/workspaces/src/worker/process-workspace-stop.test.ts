@@ -6,18 +6,12 @@
  */
 import { describe, expect, it, vi } from "@effect/vitest";
 import {
-  ConnectedAccountRepo,
   WorkspaceAttemptRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
-  type ConnectedAccountRepoService,
   type Workspace,
   type WorkspaceAttemptRepoService,
   type WorkspaceRuntimeInstance,
-  ConnectedAccountSyncRepo,
-  type ConnectedAccountSyncRepoService,
-  ConnectedAccountBindingRepo,
-  type ConnectedAccountBindingRepoService,
   WorkspaceRuntimeLaunchRepo,
   WorkspaceRuntimeRemainsRepo,
 } from "@sealant/db";
@@ -131,9 +125,6 @@ interface Harness {
     | WorkspaceRuntimeLaunchRepo
     | WorkspaceRuntimeRemainsRepo
     | WorkspaceAttemptRepo
-    | ConnectedAccountRepo
-    | ConnectedAccountSyncRepo
-    | ConnectedAccountBindingRepo
     | SealantRuntime
   >;
 }
@@ -207,8 +198,7 @@ const makeHarness = (input: {
     }),
   );
 
-  // The pre-teardown credential sync-back consults the attempt snapshot before the adapter stop;
-  // returning undefined makes it a logged no-op without touching accounts or the exec bridge.
+  // The stop reads the attempt snapshot to learn whether the run is capture-sourced.
   const getAttemptSnapshotByRunId = vi.fn((runId: string) =>
     Effect.succeed(
       input.captureSourced === true
@@ -221,11 +211,6 @@ const makeHarness = (input: {
     fakeService<WorkspaceAttemptRepoService>({
       getAttemptSnapshotByRunId,
     }),
-  );
-  const connectedAccountRepoLayer = Layer.mergeAll(
-    Layer.succeed(ConnectedAccountRepo, fakeService<ConnectedAccountRepoService>({})),
-    Layer.succeed(ConnectedAccountSyncRepo, fakeService<ConnectedAccountSyncRepoService>({})),
-    Layer.succeed(ConnectedAccountBindingRepo, fakeService<ConnectedAccountBindingRepoService>({})),
   );
   const sealantRuntimeLayer =
     input.daemon ??
@@ -244,7 +229,6 @@ const makeHarness = (input: {
       workspaceRepoLayer,
       runtimeInstanceRepoLayer,
       attemptRepoLayer,
-      connectedAccountRepoLayer,
       sealantRuntimeLayer,
     ),
   };
@@ -540,83 +524,7 @@ describe("processWorkspaceStopEffect", () => {
       }),
   );
 
-  it.effect(
-    "runs the credential sync-back BEFORE the container is destroyed (docker teardown path)",
-    () =>
-      Effect.gen(function* () {
-        const harness = makeHarness({
-          // A git-sourced run: no captures, so a plain stop removes it.
-          captureSourced: false,
-          workspace: workspaceRow({ latestRunId: "run_old" }),
-          instance: runtimeInstance(),
-        });
-        const order: string[] = [];
-        harness.getAttemptSnapshotByRunId.mockImplementation((_runId: string) => {
-          order.push("sync-back");
-          return Effect.succeed(undefined);
-        });
-        const stop = vi.fn(async () => {
-          order.push("adapter-stop");
-          return {
-            adapter: "docker" as const,
-            resourceId: "container-1",
-            outcome: "stopped" as const,
-          };
-        });
-
-        yield* processWorkspaceStopEffect({
-          workspaceId: "ws_1",
-          runId: "run_old",
-          stopReason: "user",
-          runtimeAdapters: [stubAdapter(stop)],
-        }).pipe(Effect.provide(harness.layer));
-
-        // Rotated session files can only be read while the container is alive.
-        expect(order).toEqual(["sync-back", "adapter-stop", "adapter-stop"]);
-      }),
-  );
-
-  it.effect(
-    "skips the sync-back when the adapter reports the runtime already ended, and still tears down",
-    () =>
-      Effect.gen(function* () {
-        const harness = makeHarness({
-          // A git-sourced run: no captures, so a plain stop removes it.
-          captureSourced: false,
-          workspace: workspaceRow({ latestRunId: "run_old" }),
-          instance: runtimeInstance(),
-        });
-        const order: string[] = [];
-        harness.getAttemptSnapshotByRunId.mockImplementation((_runId: string) => {
-          order.push("sync-back");
-          return Effect.succeed(undefined);
-        });
-        const stop = vi.fn(async () => {
-          order.push("adapter-stop");
-          return {
-            adapter: "docker" as const,
-            resourceId: "container-1",
-            outcome: "not-found" as const,
-          };
-        });
-        const inspect = vi.fn(async () => ({ state: "missing" as const }));
-
-        yield* processWorkspaceStopEffect({
-          workspaceId: "ws_1",
-          runId: "run_old",
-          stopReason: "user",
-          runtimeAdapters: [stubAdapter(stop, inspect)],
-        }).pipe(Effect.provide(harness.layer));
-
-        expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
-        // Nothing to read from a runtime that is gone: straight to the (idempotent) teardown.
-        expect(order).toEqual(["adapter-stop", "adapter-stop"]);
-        expect(harness.markStopped).toHaveBeenCalledTimes(1);
-        expect(harness.setWorkspaceStatus).toHaveBeenCalledWith({ id: "ws_1", status: "stopped" });
-      }),
-  );
-
-  it.effect("keeps the sync-back when the liveness read itself fails", () =>
+  it.effect("tears down a runtime the adapter reports already ended", () =>
     Effect.gen(function* () {
       const harness = makeHarness({
         // A git-sourced run: no captures, so a plain stop removes it.
@@ -625,21 +533,15 @@ describe("processWorkspaceStopEffect", () => {
         instance: runtimeInstance(),
       });
       const order: string[] = [];
-      harness.getAttemptSnapshotByRunId.mockImplementation((_runId: string) => {
-        order.push("sync-back");
-        return Effect.succeed(undefined);
-      });
       const stop = vi.fn(async () => {
         order.push("adapter-stop");
         return {
           adapter: "docker" as const,
           resourceId: "container-1",
-          outcome: "stopped" as const,
+          outcome: "not-found" as const,
         };
       });
-      const inspect = vi.fn(async () => {
-        throw new Error("daemon unreachable");
-      });
+      const inspect = vi.fn(async () => ({ state: "missing" as const }));
 
       yield* processWorkspaceStopEffect({
         workspaceId: "ws_1",
@@ -648,7 +550,11 @@ describe("processWorkspaceStopEffect", () => {
         runtimeAdapters: [stubAdapter(stop, inspect)],
       }).pipe(Effect.provide(harness.layer));
 
-      expect(order).toEqual(["sync-back", "adapter-stop", "adapter-stop"]);
+      expect(inspect).toHaveBeenCalledWith({ resourceId: "container-1" });
+      // A runtime that is gone goes straight to the (idempotent) teardown.
+      expect(order).toEqual(["adapter-stop", "adapter-stop"]);
+      expect(harness.markStopped).toHaveBeenCalledTimes(1);
+      expect(harness.setWorkspaceStatus).toHaveBeenCalledWith({ id: "ws_1", status: "stopped" });
     }),
   );
 });
@@ -1043,50 +949,6 @@ describe("processWorkspaceStopEffect · drain before stop", () => {
 
         expect(outcome).toBe("stopped");
         expect(daemon.calls).toEqual(["flush"]);
-      }),
-  );
-
-  // Live: the drain polls the daemon and measures its windows on the real clock.
-  it.live(
-    "reads credentials back BEFORE the final flush (the daemon refuses exec after it), once",
-    () =>
-      Effect.gen(function* () {
-        const order: string[] = [];
-        const daemon = fakeCaptureDaemon([captureStatus({ pending: 2, uploadedBytes: 1 })]);
-        const connect = daemon.connect.getMockImplementation();
-        daemon.connect.mockImplementation((...args: Parameters<NonNullable<typeof connect>>) => {
-          order.push("daemon");
-          return connect?.(...args) ?? Effect.die("no implementation");
-        });
-        const harness = makeHarness({
-          workspace: workspaceRow(),
-          instance: runtimeInstance({ sourceKind: "capture" }),
-          daemon: daemon.layer,
-        });
-        harness.getAttemptSnapshotByRunId.mockImplementation((_runId: string) =>
-          Effect.sync(() => {
-            order.push("sync-back");
-            return undefined;
-          }),
-        );
-        const ledger = inMemoryCaptureDrainLedger();
-        const run = () =>
-          processWorkspaceStopEffect({
-            workspaceId: "ws_1",
-            runId: "run_old",
-            stopReason: "expired",
-            runtimeAdapters: [stubAdapter(stopped())],
-            captureDrain: { ledger, settings: FAST, budgetMs: 2, label: "test reaper" },
-          }).pipe(Effect.provide(harness.layer));
-
-        expect(yield* run()).toBe("draining");
-        expect(order[0]).toBe("sync-back");
-        expect(order.indexOf("sync-back")).toBeLessThan(order.indexOf("daemon"));
-
-        // The next sweep continues the drain; the daemon already had its FINAL flush, so no exec.
-        order.length = 0;
-        yield* run();
-        expect(order).not.toContain("sync-back");
       }),
   );
 

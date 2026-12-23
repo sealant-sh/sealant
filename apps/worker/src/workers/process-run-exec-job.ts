@@ -6,17 +6,13 @@ import { randomUUID } from "node:crypto";
  * the API can run an exec in its own request with the same recording; the dotfiles framing stays
  * here.
  */
-import type { CredentialCipherService } from "@sealant/credentials";
 import {
-  ConnectedAccountRepo,
   type RunExecClaim,
   RunExecDispatchRepo,
   type RunExecDispatchRepoError,
   RunRepo,
-  WorkspaceAttemptRepo,
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
-  ConnectedAccountSyncRepo,
 } from "@sealant/db";
 import { logFailure } from "@sealant/observability";
 import {
@@ -85,12 +81,6 @@ export interface ProcessRunExecJobOptions {
   readonly checkedExecutorRunId?: string;
   /** For tests: how the user is checked again on another executor (default: the live channel). */
   readonly processUserChannel?: ProcessUserChannel;
-  /**
-   * Decrypt/encrypt for connected-account credentials; undefined when SEALANT_CREDENTIALS_KEY is
-   * not configured. Only exercised by the best-effort credential sync-backs (codex auth.json,
-   * claude session .credentials.json) after the run.
-   */
-  readonly credentialCipher?: CredentialCipherService;
   /** How this worker reaches each runtime family (client TLS for Kubernetes). */
   readonly targetOptions?: SealantTargetDerivationOptions;
   /** The delivery's span (`sealant.job.process`): the run's execution is traced beneath it. */
@@ -131,14 +121,9 @@ const resolveRuntimeTarget = (runId: string, targetOptions: SealantTargetDerivat
         }),
       );
     }
-    // attemptId keys the stored attempt snapshot, from which the sync-back re-derives the launch
-    // blueprint (and thus the workspace's connected-account refs). The instance row additionally
-    // carries the launch-time injection shapes; null (legacy rows) means "nothing file-injected".
-    return {
-      target,
-      attemptId: workspace.latestRunId,
-      launchCredentialInjections: instance.launchCredentialInjections ?? [],
-    };
+    // attemptId names the executor the run reached, so a process user checked on another is
+    // checked again.
+    return { target, attemptId: workspace.latestRunId };
   });
 
 /**
@@ -344,9 +329,6 @@ type ExecuteRunRequirements =
   | RunRepo
   | WorkspaceRepo
   | WorkspaceRuntimeInstanceRepo
-  | WorkspaceAttemptRepo
-  | ConnectedAccountRepo
-  | ConnectedAccountSyncRepo
   | SealantRuntime
   | TelemetrySink;
 
@@ -376,7 +358,7 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
   Effect.gen(function* () {
     const runs = yield* RunRepo;
     const { command, commands, dotfiles, user } = options;
-    const { target, attemptId, launchCredentialInjections } = yield* resolveRuntimeTarget(
+    const { target, attemptId } = yield* resolveRuntimeTarget(
       options.runId,
       options.targetOptions ?? {},
     ).pipe(
@@ -407,7 +389,7 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
     }
 
     if (dotfiles !== undefined) {
-      // A home's dotfiles touch no login and no worktree: no credential sync-back, no changes.
+      // A home's dotfiles touch no worktree: no changes to read.
       yield* produceDotfilesRun(options.runId, target, dotfiles).pipe(
         Effect.onError(() =>
           runs
@@ -428,16 +410,7 @@ const executeClaimedRun = (options: ProcessRunExecJobOptions) =>
           ? produceHarnessRun(options.runId, target, command)
           : Effect.void; // unreachable: the framing guard rejected the neither-set case
 
-    yield* settleClaimedRun(
-      {
-        runId: options.runId,
-        attemptId,
-        target,
-        launchCredentialInjections,
-        credentialCipher: options.credentialCipher,
-      },
-      produce,
-    );
+    yield* settleClaimedRun({ runId: options.runId, target }, produce);
   });
 
 /**
@@ -527,7 +500,7 @@ export const withDispatchLease = <A, E, R>(
 
 export interface ProcessRunExecDispatchOptions extends Pick<
   ProcessRunExecJobOptions,
-  "credentialCipher" | "targetOptions" | "processUserChannel"
+  "targetOptions" | "processUserChannel"
 > {
   readonly runId: string;
   /** This worker (`WORKER_ID`); each claim adds a token of its own. */
@@ -626,9 +599,6 @@ export const runDispatchedRun = <E, R>(
       lease,
       execute({
         ...parsed.success,
-        ...(options.credentialCipher === undefined
-          ? {}
-          : { credentialCipher: options.credentialCipher }),
         ...(options.targetOptions === undefined ? {} : { targetOptions: options.targetOptions }),
         ...(options.processUserChannel === undefined
           ? {}

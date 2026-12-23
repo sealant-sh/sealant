@@ -8604,11 +8604,8 @@ describe.runIf(databaseUrl !== undefined).each([
     expect(f.flushedAtDelete).toEqual([["final"]]);
     expect(f.close.daemon.flushRequests.map((request) => request?.kind)).toEqual(["final"]);
     expect(s.provider.deleteCalls).toBe(1);
-    // Nothing at warning level or above, from any path or from the adapter's own runtime. (The
-    // fixture's run has no stored attempt, which the stop's credential sync-back says.)
-    const said = () =>
-      f.close.logged.filter((line) => !line.includes("Credential sync-back skipped"));
-    expect(said()).toEqual([]);
+    // Nothing at warning level or above, from any path or from the adapter's own runtime.
+    expect(f.close.logged).toEqual([]);
     expect(await released(s, runId)).toMatchObject(REMOVED);
     expect(await execute(s.runtimes.getRuntimeInstanceByRunId(runId))).toMatchObject({
       status: "stopped",
@@ -8631,7 +8628,7 @@ describe.runIf(databaseUrl !== undefined).each([
     await execute(f.close.sweep({ limit: 20 }));
     expect(await f.stopRun()).toBe("stopped");
     expect(s.provider.deleteCalls).toBe(1);
-    expect(said()).toEqual([]);
+    expect(f.close.logged).toEqual([]);
     if (tunnelled) expect(s.gateway.removeCalls).toBe(1);
   };
 

@@ -58,7 +58,7 @@ describe.skipIf(DATABASE_URL === undefined)("a connected account's sync state (P
           metadata: { expiresAt: oldExpiry, subscriptionType: "max" },
         });
 
-        // The refresh persists the rotated login, with its new expiry, as the sync-back does.
+        // The refresh persists the rotated login with its new expiry, as the sweeper does.
         yield* syncs.replacePayload({
           id: listed.id,
           expectedRevision: listed.credentialRevision,

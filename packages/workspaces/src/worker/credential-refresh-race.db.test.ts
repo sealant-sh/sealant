@@ -13,7 +13,6 @@ import {
 } from "@sealant/db";
 import { Effect, Layer, Redacted } from "effect";
 
-import { persistClaudeCredentialsIfNewer } from "./claude-credentials-sync-back.js";
 import { persistCodexAuthJsonIfNewer } from "./codex-auth-sync-back.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
@@ -22,18 +21,6 @@ const fakeCipher: CredentialCipherService = {
   encrypt: (plaintext) => Effect.succeed({ sealed: `sealed:${plaintext}`, keyId: "k-test" }),
   decrypt: (sealed) => Effect.succeed(sealed.slice("sealed:".length)),
 };
-
-const HOUR = 3_600_000;
-
-const claudeFile = (label: string, expiresAt: number) =>
-  JSON.stringify({
-    claudeAiOauth: {
-      accessToken: `sk-ant-oat01-fake-${label}`,
-      refreshToken: `sk-ant-ort01-fake-${label}`,
-      expiresAt,
-      scopes: ["user:inference"],
-    },
-  });
 
 const codexFile = (label: string, lastRefresh: string) =>
   JSON.stringify({
@@ -93,36 +80,6 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
     const stored = (id: string) =>
       run(Effect.flatMap(ConnectedAccountRepo, (accounts) => accounts.getById(id)));
 
-    it.effect("keeps the reconnected Claude login when the old one's refresh comes back", () =>
-      Effect.gen(function* () {
-        const now = Date.now();
-        const first = yield* account({
-          provider: "claude",
-          kind: "credentials-json",
-          payload: JSON.stringify({ credentialsJson: claudeFile("a", now - HOUR) }),
-        });
-        expect(first.credentialRevision).toBe(1);
-        const reconnected = JSON.stringify({ credentialsJson: claudeFile("b", now + HOUR) });
-        expect((yield* reconnect(first.id, reconnected))?.credentialRevision).toBe(2);
-
-        const outcome = yield* run(
-          persistClaudeCredentialsIfNewer({
-            connectedAccountId: first.id,
-            observedCredentialsJson: claudeFile("a-refreshed", now + 8 * HOUR),
-            credentialCipher: fakeCipher,
-            source: "test",
-            sourceRevision: first.credentialRevision,
-          }),
-        );
-
-        expect(outcome).toBe("skipped-superseded");
-        expect(yield* stored(first.id)).toMatchObject({
-          encryptedPayload: `sealed:${reconnected}`,
-          credentialRevision: 2,
-        });
-      }),
-    );
-
     it.effect("keeps the reconnected Codex login when the old one's refresh comes back", () =>
       Effect.gen(function* () {
         const first = yield* account({
@@ -155,17 +112,16 @@ describe.skipIf(DATABASE_URL === undefined)("a refresh racing a reconnect (Postg
 
     it.effect("stores a refresh of the credential that is still there", () =>
       Effect.gen(function* () {
-        const now = Date.now();
         const first = yield* account({
-          provider: "claude",
-          kind: "credentials-json",
-          payload: JSON.stringify({ credentialsJson: claudeFile("a", now - HOUR) }),
+          provider: "codex",
+          kind: "auth-json",
+          payload: JSON.stringify({ authJson: codexFile("a", "2026-10-01T00:00:00.000Z") }),
         });
 
         const outcome = yield* run(
-          persistClaudeCredentialsIfNewer({
+          persistCodexAuthJsonIfNewer({
             connectedAccountId: first.id,
-            observedCredentialsJson: claudeFile("a-refreshed", now + 8 * HOUR),
+            observedAuthJson: codexFile("a-refreshed", "2026-10-03T00:00:00.000Z"),
             credentialCipher: fakeCipher,
             source: "test",
             sourceRevision: first.credentialRevision,

@@ -35,7 +35,7 @@ the refresh, and the mutated file is read back and persisted newest-wins.
 */
 
 // ---------------------------------------------------------------------------
-// Freshness guards (shared by workspace sync-backs, inference, and the sweeper)
+// Freshness guards for a stored Claude session file
 // ---------------------------------------------------------------------------
 
 /** Upper bound on how far ahead an observed claudeAiOauth.expiresAt may plausibly sit. */
