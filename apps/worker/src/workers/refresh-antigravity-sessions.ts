@@ -2,12 +2,18 @@
  * Keep-fresh sweeper for Antigravity personal Google OAuth logins (kind "antigravity-token") —
  * docs/connected-accounts-design.md §6a "One refresher".
  *
- * Google OAuth access tokens expire after 60 minutes, and `agy acp` rejects `session/new` once a
- * token without `refresh_token` is within 5 minutes of expiry. The store holds the only
- * `refresh_token`; workspaces receive a stripped access-token-only copy. This sweeper scans every
- * 10 minutes with a 20-minute horizon, materializes the stored token with a past `token.expiry`
- * into a private 0700 HOME, runs `agy models` (zero LLM tokens), persists the refreshed token
- * newest-wins, and pushes the new stripped copy to every running workspace and home holding it.
+ * Google OAuth access tokens expire after 60 minutes, and `agy` refreshes a token itself once it is
+ * within 5 minutes of expiry; `agy acp` rejects `session/new` for a token without `refresh_token`
+ * in that window. The store holds the only `refresh_token`; workspaces receive a stripped
+ * access-token-only copy.
+ *
+ * Refresh follows use. Every minute the sweeper looks only at logins a running workspace or a held
+ * home holds: a login nobody is using is never refreshed. One within 5 minutes of expiry, or past
+ * it, is materialized exactly as stored into a private 0700 HOME, and `agy models` (zero LLM tokens)
+ * refreshes it as it would anywhere. The refreshed token is persisted newest-wins and its stripped
+ * copy pushed to every running workspace and home holding it. A launch or a home placement asks for
+ * the same refresh of the login it is about to use, so a login idle for hours is fresh before
+ * anyone gets a copy.
  */
 import { spawn } from "node:child_process";
 import { join } from "node:path";
@@ -23,13 +29,21 @@ import {
   removeAntigravityHome,
   type CredentialCipherService,
 } from "@sealant/credentials";
-import { ConnectedAccountRepo, type ConnectedAccount, ConnectedAccountSyncRepo } from "@sealant/db";
+import {
+  ConnectedAccountRepo,
+  type ConnectedAccount,
+  ConnectedAccountSyncRepo,
+  CredentialPlacementRepo,
+  WorkspaceRuntimeInstanceRepo,
+  type WorkspaceRuntimeInstance,
+} from "@sealant/db";
 import {
   childProcessEnv,
+  instancesHoldingAccount,
   persistAntigravityTokenIfNewer,
   type SealantTargetDerivationOptions,
 } from "@sealant/workspaces";
-import { Cause, Clock, Effect, Predicate } from "effect";
+import { Cause, Clock, Effect } from "effect";
 
 import {
   pushRefreshedCopy,
@@ -39,14 +53,18 @@ import {
 } from "./keep-fresh.js";
 import { fromPromise, SweepPassError } from "./sweep.js";
 
-/** How often the sweeper scans. Google access tokens live 60 minutes. */
-export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 10 * 60 * 1_000;
+/**
+ * How often the sweeper looks at the logins in use. It reads one row per login and each running
+ * workspace, so once a minute costs little and keeps a copy's last minutes before expiry short.
+ */
+export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 60 * 1_000;
 
 /**
- * Refresh any token expiring within 20 minutes (or already expired): two sweep windows ahead of
- * `agy`'s 5-minute client refresh buffer.
+ * Refresh a token within this long of its expiry, or past it: `agy`'s own refresh threshold. The
+ * stored token goes to `agy` as it is, so `agy` refreshes it only inside this window; a wider one
+ * would hand it a token it leaves alone.
  */
-export const ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS = 20 * 60 * 1_000;
+export const ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS = 5 * 60 * 1_000;
 
 /** How long one account's refresh (CLI, persist, push) may hold its claim. */
 const REFRESH_CLAIM_MS = 5 * 60 * 1_000;
@@ -64,21 +82,6 @@ export const needsAntigravitySessionRefresh = (
   return (
     storedExpiresAt !== undefined && storedExpiresAt <= now + ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS
   );
-};
-
-/**
- * The private copy `agy models` runs on: the stored file WITH its `refresh_token`, with
- * `token.expiry` marked 2 minutes in the past so the CLI refreshes immediately rather than waiting
- * for its internal 5-minute threshold.
- */
-export const antigravityDueForRefresh = (tokenJson: string, now: number): string => {
-  const parsed: unknown = JSON.parse(tokenJson);
-  const document = Predicate.isObject(parsed) ? parsed : {};
-  const token = Predicate.isObject(document["token"]) ? document["token"] : {};
-  return JSON.stringify({
-    ...document,
-    token: { ...token, expiry: new Date(now - 2 * 60_000).toISOString() },
-  });
 };
 
 const buildEnv = (home: string): Record<string, string | undefined> =>
@@ -187,8 +190,7 @@ const refreshOneAccount = Effect.fn("sealant.credential.refresh_login", {
       Effect.acquireUseRelease(
         // A home that cannot be made (no writable tmp dir) is a failed refresh, not a crash.
         Effect.try({
-          try: () =>
-            provisionAntigravityHome({ tokenJson: antigravityDueForRefresh(tokenJson, now) }),
+          try: () => provisionAntigravityHome({ tokenJson }),
           catch: (cause) => new SweepPassError({ sweep: "antigravity_provision", cause }),
         }),
         (provisioned) =>
@@ -261,45 +263,66 @@ export interface RefreshAntigravitySessionCredentialsOptions {
 }
 
 /**
- * One sweeper tick: scan active Antigravity accounts and refresh every one due. Returns the number
+ * Refreshes one login if it is due, from the row as it stands once claimed, and records what came
+ * of it on the account. The sweep, a launch and a home placement all come here. Never fails.
+ */
+// Untraced: the refresh it runs is the span (`sealant.credential.refresh_login`).
+export const refreshAntigravityLogin = Effect.fnUntraced(function* (
+  options: RefreshAntigravitySessionCredentialsOptions,
+  account: ConnectedAccount,
+) {
+  // Read when the account's turn comes: the claim and the staleness check measure from now.
+  const now = yield* Clock.currentTimeMillis;
+  const outcome = yield* refreshOneAccount({
+    account,
+    credentialCipher: options.credentialCipher,
+    targetOptions: options.targetOptions ?? {},
+    now,
+    ...(options.antigravityCliPath === undefined ? {} : { cliPath: options.antigravityCliPath }),
+  });
+  if (outcome !== "skipped" && outcome !== "fresh") {
+    yield* (yield* ConnectedAccountSyncRepo)
+      .updateSyncState({ id: account.id, metadataPatch: { lastRefreshOutcome: outcome } })
+      .pipe(
+        Effect.catch((error) =>
+          Effect.logWarning(
+            `keep-fresh sweeper: could not record the Antigravity refresh outcome for ${account.id}.`,
+            Cause.fail(error),
+          ),
+        ),
+      );
+  }
+  return outcome;
+});
+
+/**
+ * Whether a running workspace or a held home holds a copy of the login: its launch file-injected
+ * it at `$HOME`, or a home has a subscription placement of it. Only a login in use is refreshed.
+ */
+const inUse = (accountId: string, running: readonly WorkspaceRuntimeInstance[]) =>
+  instancesHoldingAccount(running, accountId).length > 0
+    ? Effect.succeed(true)
+    : Effect.flatMap(CredentialPlacementRepo, (placements) =>
+        placements.homesHoldingSubscription(accountId),
+      ).pipe(Effect.map((homes) => homes.length > 0));
+
+/**
+ * One sweeper tick: refresh every Antigravity login in use that is due. Returns the number
  * refreshed. Never rejects on per-account trouble; only infrastructure failures reject.
  */
 export const refreshAntigravitySessionCredentials = Effect.fn(
   "sealant.credential.antigravity_refresh_sweep",
 )(function* (options: RefreshAntigravitySessionCredentialsOptions) {
-  const accounts = yield* ConnectedAccountRepo;
-  const syncs = yield* ConnectedAccountSyncRepo;
-  const candidates = yield* accounts.listActiveByProviderKind({
+  const candidates = yield* (yield* ConnectedAccountRepo).listActiveByProviderKind({
     provider: "antigravity",
     kind: "antigravity-token",
   });
+  if (candidates.length === 0) return 0;
+  const running = yield* (yield* WorkspaceRuntimeInstanceRepo).listRunningInstances();
   let refreshed = 0;
   for (const account of candidates) {
-    // Read when the account's turn comes: the claim and the staleness check measure from now.
-    const now = yield* Clock.currentTimeMillis;
-    const outcome = yield* refreshOneAccount({
-      account,
-      credentialCipher: options.credentialCipher,
-      targetOptions: options.targetOptions ?? {},
-      now,
-      ...(options.antigravityCliPath === undefined ? {} : { cliPath: options.antigravityCliPath }),
-    });
-    if (outcome === "refreshed") refreshed += 1;
-    if (outcome !== "skipped" && outcome !== "fresh") {
-      yield* syncs
-        .updateSyncState({
-          id: account.id,
-          metadataPatch: { lastRefreshOutcome: outcome },
-        })
-        .pipe(
-          Effect.catch((error) =>
-            Effect.logWarning(
-              `keep-fresh sweeper: could not record the Antigravity refresh outcome for ${account.id}.`,
-              Cause.fail(error),
-            ),
-          ),
-        );
-    }
+    if (!(yield* inUse(account.id, running))) continue;
+    if ((yield* refreshAntigravityLogin(options, account)) === "refreshed") refreshed += 1;
   }
   return refreshed;
 });

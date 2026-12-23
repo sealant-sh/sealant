@@ -1,6 +1,7 @@
 import { describe, expect, it } from "@effect/vitest";
 import type { CredentialCipherService, CredentialInjection } from "@sealant/credentials";
 import {
+  antigravityTokenCopy,
   claudeCredentialsCopy,
   codexAuthJsonCopy,
   CredentialCipherError,
@@ -536,4 +537,75 @@ describe("resolveCredentialInjections with an API key", () => {
       }
     }),
   );
+});
+
+/** An Antigravity login as `agy` writes it, its refresh token included. */
+const antigravityToken = (refreshToken: string) =>
+  JSON.stringify({
+    token: {
+      access_token: `ya29.${refreshToken}`,
+      refresh_token: refreshToken,
+      expiry: "2026-12-23T12:00:00.000Z",
+    },
+  });
+
+describe("resolveCredentialInjections for an Antigravity login about to expire", () => {
+  const antigravityAccount = (overrides: Partial<ConnectedAccount> = {}) =>
+    createAccount({
+      provider: "antigravity",
+      kind: "antigravity-token",
+      encryptedPayload: `sealed:${JSON.stringify({ tokenJson: antigravityToken("rt-stale") })}`,
+      ...overrides,
+    });
+  const blueprint = createBlueprint([{ provider: "antigravity", ref: "connected-account:cacc_1" }]);
+  /** The store, which the refresher replaces the account in, as a refresh or a refusal does. */
+  const store = (refreshed: ConnectedAccount) => {
+    const rows = [antigravityAccount()];
+    const refreshAntigravityLogin = vi.fn((_account: ConnectedAccount) =>
+      Effect.sync(() => {
+        rows[0] = refreshed;
+      }),
+    );
+    return { accounts: connectedAccountRepoStub(rows), refreshAntigravityLogin };
+  };
+
+  it.effect("is refreshed before it is planned, and the launch gets the refreshed copy", () => {
+    const { accounts, refreshAntigravityLogin } = store(
+      antigravityAccount({
+        encryptedPayload: `sealed:${JSON.stringify({ tokenJson: antigravityToken("rt-fresh") })}`,
+        credentialRevision: 2,
+      }),
+    );
+
+    return Effect.gen(function* () {
+      const resolved = yield* resolveCredentialInjections({
+        blueprint,
+        credentialCipher: fakeCipher,
+        refreshAntigravityLogin,
+      });
+
+      expect(refreshAntigravityLogin).toHaveBeenCalledOnce();
+      const files = resolved.injections.filter((injection) => injection.kind === "file");
+      expect(
+        files.map((file) => Buffer.from(file.contentBase64, "base64").toString("utf8")),
+      ).toEqual([antigravityTokenCopy(antigravityToken("rt-fresh"))]);
+      expect(resolved.credentialVersions).toEqual([{ id: "cacc_1", version: "2" }]);
+    }).pipe(Effect.provide(provideAccounts(accounts)));
+  });
+
+  it.effect("fails the launch when its refresh was refused", () => {
+    const { accounts, refreshAntigravityLogin } = store(
+      antigravityAccount({ status: "invalid", invalidAt: new Date() }),
+    );
+
+    return Effect.gen(function* () {
+      const error = yield* resolveCredentialInjections({
+        blueprint,
+        credentialCipher: fakeCipher,
+        refreshAntigravityLogin,
+      }).pipe(Effect.flip);
+
+      expect(error.errorCode).toBe("connected-account-invalid");
+    }).pipe(Effect.provide(provideAccounts(accounts)));
+  });
 });

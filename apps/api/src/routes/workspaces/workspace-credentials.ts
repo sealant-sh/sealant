@@ -56,6 +56,7 @@ import {
   type WorkspaceCredentialPlacementLogin,
   type WorkspaceRuntimeInstance,
 } from "@sealant/db";
+import { currentTraceCarrier } from "@sealant/observability";
 import {
   buildHomeCredentialScript,
   homeLoginOfRefusal,
@@ -71,10 +72,11 @@ import {
   writeIntoHome,
   type HomeCredentialChannel,
 } from "@sealant/workspaces";
-import { Duration, Effect, Option, Result, Semaphore } from "effect";
+import { Cause, Duration, Effect, Option, Result, Semaphore } from "effect";
 
 import { revealed } from "../../config/secrets.js";
 import { ApiEnv } from "../../config/service.js";
+import { CredentialRefreshPublisherService } from "../../services/control-plane-capabilities/service.js";
 import { requestTargetOptions } from "../../services/control-target-options/layer.js";
 import { requireServiceKeyOr } from "../../services/service-principals.js";
 import { internalErrors } from "../internal-error.js";
@@ -676,6 +678,9 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
             return putWritten({
               generation,
               skipped,
+              antigravityAccountIds: selected.flatMap(({ provider, account, login }) =>
+                provider === "antigravity" && login.kind === "subscription" ? [account.id] : [],
+              ),
               home: yield* toHomeView(
                 { home: payload.home, onBehalfOfUserId: person },
                 yield* placements.state(homeKey),
@@ -717,6 +722,26 @@ export const putWorkspaceCredentials = Effect.fn("sealant.credential.put_workspa
       ),
     );
 
+    // The home holds these Antigravity logins now, and the sweep refreshes only logins in use: the
+    // worker, which holds `agy`, refreshes one about to expire at once rather than at its next pass.
+    const refreshes = yield* CredentialRefreshPublisherService;
+    const trace = yield* currentTraceCarrier;
+    yield* Effect.forEach(
+      answer.antigravityAccountIds,
+      (connectedAccountId) =>
+        refreshes
+          .publishRefreshRequested({ connectedAccountId, trace })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `Asking the worker to refresh Antigravity account ${connectedAccountId} failed; its sweep refreshes it within a minute.`,
+                Cause.fail(error),
+              ),
+            ),
+          ),
+      { discard: true },
+    );
+
     return {
       workspaceId: workspace.id,
       runId: instance.runId,
@@ -731,6 +756,8 @@ const MAX_PUT_RESOLUTIONS_WHILE_REVISIONS_MOVE = 3;
 interface PutAnswer {
   readonly generation: string;
   readonly skipped: readonly WorkspaceCredentialSkip[];
+  /** The Antigravity subscription logins written: the worker is asked to refresh each. */
+  readonly antigravityAccountIds: readonly string[];
   readonly home: WorkspaceCredentialHome;
 }
 

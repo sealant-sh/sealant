@@ -346,10 +346,16 @@ throwaway logins wherever something refreshed):
   call gets. The persist cores refuse a copy (`skipped-copy`), so none can replace the stored login.
 - **The worker is the only refresher.** `refresh-codex-sessions.ts` (hourly, a day before the access
   token's `exp`, through `codex app-server`) and `refresh-antigravity-sessions.ts` (through
-  `agy models`). Claude had `refresh-claude-sessions.ts` until Dec 2026; it was retired once Claude
-  subscriptions connected as a year-long `claude setup-token`, which never rotates. One refresh per
-  login at a time across workers: `connected_accounts. refresh_claimed_until`. The stored file is
-  persisted before anything else is done with it.
+  `agy models`). _Dec 2026:_ the Antigravity refresher follows use. Every minute it looks only at
+  logins a running workspace or a held home holds, and refreshes one within 5 minutes of expiry
+  (`agy`'s own refresh window) from the stored token exactly as stored, never with its expiry moved.
+  A launch refreshes a due login before it is injected, and a home put asks the worker to (the
+  `credential-refreshes` queue; the API holds no `agy`), so a login nobody used for hours is fresh
+  before anyone gets a copy, and a login nobody uses is never refreshed. Claude had
+  `refresh-claude-sessions.ts` until Dec 2026; it was retired once Claude subscriptions connected as
+  a year-long `claude setup-token`, which never rotates. One refresh per login at a time across
+  workers: `connected_accounts. refresh_claimed_until`. The stored file is persisted before anything
+  else is done with it.
 - **Push.** `pushCredentialCopy` writes the new copy into every running runtime instance whose
   launch file-injected the account, and into every home that holds it (§6c), in parallel, over the
   control connection (the launch's exec-with-stdin write), never the run-exec queue. Claude's

@@ -75,3 +75,21 @@ export class BoatResourceLinkPublisherService extends Context.Service<
   BoatResourceLinkPublisherService,
   BoatResourceLinkPublisher
 >()("@sealant/api/services/control-plane-capabilities/BoatResourceLinkPublisherService") {}
+
+export interface CredentialRefreshPublisher {
+  /**
+   * Tell the worker that a home now holds a copy of this login, so it refreshes the login now if it
+   * is about to expire (only the worker holds the provider's CLI). The worker's sweep refreshes it
+   * within a minute anyway: a message that is not delivered loses nothing.
+   */
+  readonly publishRefreshRequested: (input: {
+    readonly connectedAccountId: string;
+    /** The request's trace, which the refresh continues (`currentTraceCarrier`). */
+    readonly trace?: TraceCarrier | undefined;
+  }) => Effect.Effect<void, JobQueuePublishError>;
+}
+
+export class CredentialRefreshPublisherService extends Context.Service<
+  CredentialRefreshPublisherService,
+  CredentialRefreshPublisher
+>()("@sealant/api/services/control-plane-capabilities/CredentialRefreshPublisherService") {}
