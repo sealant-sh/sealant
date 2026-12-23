@@ -277,11 +277,7 @@ describe("describeSpanName", () => {
     ["sealant.daemon.close_session", "sealant.daemon", "call daemon: close session"],
     ["sealant.events.end", "sealant.events", "close event stream"],
     ["sealant.run.reap_stranded", "sealant.run", "reap stranded runs"],
-    [
-      "sealant.credential.claude_refresh_sweep",
-      "sealant.credential",
-      "sweep claude login refreshes",
-    ],
+    ["sealant.credential.codex_refresh_sweep", "sealant.credential", "sweep codex login refreshes"],
     ["sealant.workspace.image_retention", "sealant.workspace", "reap old workspace images"],
     ["sealant.sdk.workspaces.create_workspace", "sealant.sdk", "create workspace"],
     ["sealant.sdk.sessions.create_session", "sealant.sdk", "create session"],

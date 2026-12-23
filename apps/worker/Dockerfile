@@ -20,14 +20,10 @@ RUN pnpm install --frozen-lockfile
 # from its environment at run time.
 ARG SENTRY_RELEASE=""
 RUN pnpm --filter @sealant/worker build
-# The bundled Agent SDK spawns its vendored `claude` CLI (the session keep-fresh sweeper's refresh
-# ping), resolved at runtime as @anthropic-ai/claude-agent-sdk-{platform}-{arch} from a node_modules
-# next to the bundle. Stage the builder-resolved platform package so the runtime carries it at the
-# version the bundle expects — mirrors apps/api/Dockerfile.
-RUN node tooling/scripts/stage-agent-cli.mjs apps/worker /staged
-# Same for the Codex CLI: the Codex keep-fresh sweeper spawns @openai/codex/bin/codex.js
-# (`app-server`), which resolves its @openai/codex-{platform}-{arch} vendored binary next to the
-# bundle — mirrors apps/api/Dockerfile.
+# The Codex keep-fresh sweeper spawns @openai/codex/bin/codex.js (`app-server`), which resolves its
+# @openai/codex-{platform}-{arch} vendored binary from a node_modules next to the bundle. Stage the
+# builder-resolved packages so the runtime carries them at the version the bundle expects — mirrors
+# apps/api/Dockerfile.
 RUN node tooling/scripts/stage-codex-cli.mjs apps/worker /staged
 # What a Boat workspace image's recipe copies into the VM (the guest agent, its Boat host mode,
 # the bind CLI, the Docker installer and the agent's unit) and the pinned sealantd runtime, staged
@@ -69,13 +65,11 @@ RUN node dist/boat-assets-check.mjs
 # What a MicroVM workspace image's recipe copies in: the in-VM agent and the guest-local Docker
 # installer. The MicroVM image builder reads them from beside dist/ and sends them with each build.
 COPY --from=builder /app/packages/workspaces/microvm-image/ ./microvm-image/
-# The Agent SDK's platform package (the keep-fresh sweeper spawns its `claude` binary) — see the
-# builder stage.
+# The Codex CLI the keep-fresh sweeper spawns — see the builder stage.
 COPY --from=builder /staged/node_modules ./node_modules
-# Assert the vendored claude binary resolves exactly the way the bundle will resolve it at runtime,
-# per arch — a broken layout must fail the image build, not the first sweep in production.
-RUN node -e "const{createRequire}=require('node:module');const p=createRequire('/app/dist/index.js').resolve('@anthropic-ai/claude-agent-sdk-'+process.platform+'-'+process.arch+'/claude');require('node:fs').accessSync(p);console.log('claude CLI resolvable: '+p)"
-# Same assert for the Codex CLI: the launcher AND its platform binary package must both resolve.
+# Assert the Codex CLI resolves exactly the way the bundle will resolve it at runtime, per arch: the
+# launcher AND its platform binary package. A broken layout must fail the image build, not the
+# first sweep in production.
 RUN node -e "const{createRequire}=require('node:module');const r=createRequire('/app/dist/index.js');const launcher=r.resolve('@openai/codex/bin/codex.js');require('node:fs').accessSync(launcher);const platform=createRequire(r.resolve('@openai/codex/package.json')).resolve('@openai/codex-'+process.platform+'-'+process.arch+'/package.json');console.log('codex CLI resolvable: '+launcher+' (+ '+platform+')')"
 # Runs as root so it can reach the mounted /var/run/docker.sock (host root:docker).
 CMD ["node", "dist/index.js"]

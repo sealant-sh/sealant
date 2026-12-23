@@ -23,8 +23,6 @@ import {
   type SealantSession,
   type SealantTarget,
   splitWorkingTreeChanges,
-  syncBackWorkspaceCredentials,
-  type SyncBackWorkspaceCredentialsInput,
   workingTreeChangesScript,
 } from "@sealant/workspaces";
 import {
@@ -430,10 +428,10 @@ export const produceHarnessRun = (runId: string, target: SealantTarget, command:
       : runs.markRunFailed({ id: runId, exitCode, ...changes });
   });
 
-/** A claimed run: where its processes run, and what its credential sync-back reads afterwards. */
-export interface ClaimedRun extends Omit<SyncBackWorkspaceCredentialsInput, "credentialCipher"> {
+/** A claimed run: which run it is and where its processes run. */
+export interface ClaimedRun {
   readonly runId: string;
-  readonly credentialCipher?: SyncBackWorkspaceCredentialsInput["credentialCipher"];
+  readonly target: SealantTarget;
 }
 
 /** The run's row was never written: nothing ran, so asking again is safe. */
@@ -502,11 +500,10 @@ const stoppedShortReason = (runId: string, cause: Cause.Cause<unknown>) =>
       : "Run execution failed before completion.";
 
 /**
- * Runs a claimed run's work so that every way out moves the run off `running`, a defect included,
- * and the credential sync-back runs on each: the CLIs may have rotated their session files even
- * when the run failed, and it never fails. An interruption sends no further command, and says a
- * process already started may still be running: it is not stopped. A failure whose record cannot
- * be written fails with `ExecRunUnsettledError`, never passing for a settled run.
+ * Runs a claimed run's work so that every way out moves the run off `running`, a defect included.
+ * An interruption sends no further command, and says a process already started may still be
+ * running: it is not stopped. A failure whose record cannot be written fails with
+ * `ExecRunUnsettledError`, never passing for a settled run.
  */
 export const settleClaimedRun = <E, R>(run: ClaimedRun, produce: Effect.Effect<void, E, R>) =>
   Effect.gen(function* () {
@@ -515,16 +512,7 @@ export const settleClaimedRun = <E, R>(run: ClaimedRun, produce: Effect.Effect<v
       Effect.catchCause((cause) =>
         failStoppedRun(runs, run.runId, cause).pipe(Effect.andThen(Effect.failCause(cause))),
       ),
-      Effect.ensuring(syncBack(run)),
     );
-  });
-
-const syncBack = (run: ClaimedRun) =>
-  syncBackWorkspaceCredentials({
-    attemptId: run.attemptId,
-    target: run.target,
-    launchCredentialInjections: run.launchCredentialInjections,
-    credentialCipher: run.credentialCipher,
   });
 
 class ExecBudgetExceeded extends Schema.TaggedError<ExecBudgetExceeded>()(
@@ -536,11 +524,10 @@ class ExecBudgetExceeded extends Schema.TaggedError<ExecBudgetExceeded>()(
  * An exec run executed in the caller's own fiber (an API request) rather than queued: the run is
  * created and claimed, its commands run in order with the worker's recording, and the settled run
  * is returned, completed or failed, a run past its budget too. Its commands live only in this
- * fiber, and each reaches only its own exec, never a later command, the changes reading or the
- * credential sync-back.
+ * fiber, and each reaches only its own exec, never a later command or the changes reading.
  *
  * `budget` is one deadline for the whole of it: creating the run, the commands, the record's
- * close, writing a failure, the credential sync-back (`syncBackDeadline`) and reading the run back.
+ * close, writing a failure and reading the run back.
  * Each write, read and close waits at most a tenth of the budget (ten seconds at most), and the
  * commands get what those leave; once that is spent no command is sent. A write that does not
  * finish in time answers as the run's state is then known: not created (nothing ran), unsettled,
@@ -555,7 +542,6 @@ export const executeExecRun = (input: {
   readonly commands: readonly RunExecCommand[];
   readonly user?: string;
   readonly budget: Duration.Input;
-  readonly syncBackDeadline: Duration.Input;
   readonly outputLimitBytes: number;
 }) =>
   Effect.gen(function* () {
@@ -563,10 +549,9 @@ export const executeExecRun = (input: {
     const id = input.run.id;
     const outputs: CommandOutputs = { limitBytes: input.outputLimitBytes, commands: [] };
     const budgetMs = Duration.toMillis(input.budget);
-    const syncBackDeadline = Duration.fromInputUnsafe(input.syncBackDeadline);
     const step = Duration.millis(Math.min(10_000, budgetMs / 10));
-    // After the commands: the record's close, a failure's write, the sync-back, the read back.
-    const tailMs = 3 * Duration.toMillis(step) + Duration.toMillis(syncBackDeadline);
+    // After the commands: the record's close, a failure's write, the read back.
+    const tailMs = 3 * Duration.toMillis(step);
     const commandsEnd = (yield* Clock.currentTimeMillis) + budgetMs - tailMs;
     const untilCommandsEnd = Effect.map(Clock.currentTimeMillis, (now) =>
       Duration.millis(Math.max(0, commandsEnd - now)),
@@ -626,19 +611,6 @@ export const executeExecRun = (input: {
                         ),
                 ),
               ),
-            ),
-            // Without a credentials key there is nothing to seal a rotated login with.
-            Effect.ensuring(
-              input.executor.credentialCipher === undefined
-                ? Effect.void
-                : Effect.interruptible(syncBack({ ...input.executor, runId: id })).pipe(
-                    Effect.timeout(syncBackDeadline),
-                    Effect.catchTag("TimeoutError", () =>
-                      Effect.logWarning(
-                        `Run ${id}: its credential sync-back ran past its deadline.`,
-                      ),
-                    ),
-                  ),
             ),
           ),
         ),

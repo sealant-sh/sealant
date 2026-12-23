@@ -15,15 +15,10 @@ import {
 } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import { connectedAccountRow } from "@sealant/db/testing/rows";
-import { newWorkspaceSchema, type NewWorkspace } from "@sealant/validators";
-import { Effect, Layer, Schema } from "effect";
+import { Effect, Layer } from "effect";
 import { vi } from "vitest";
 
-import {
-  isNewerCodexAuthRefresh,
-  persistCodexAuthJsonIfNewer,
-  syncBackCodexAuthJson,
-} from "./codex-auth-sync-back.js";
+import { isNewerCodexAuthRefresh, persistCodexAuthJsonIfNewer } from "./codex-auth-sync-back.js";
 
 const fakeCipher: CredentialCipherService = {
   encrypt: (plaintext) => Effect.succeed({ sealed: `sealed:${plaintext}`, keyId: "k-test" }),
@@ -71,17 +66,6 @@ const provideAccounts = (
     Layer.succeed(ConnectedAccountSyncRepo, fakeService(stub)),
     Layer.succeed(ConnectedAccountBindingRepo, fakeService(stub)),
   );
-
-const codexBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
-  sources: { workspace: { url: "https://github.com/example/repo.git" } },
-  harness: { id: "opencode" },
-  runtime: { credentialRefs: [{ provider: "codex", ref: "connected-account:cacc_codex" }] },
-});
-
-const noCodexBlueprint: NewWorkspace = Schema.decodeUnknownSync(newWorkspaceSchema)({
-  sources: { workspace: { url: "https://github.com/example/repo.git" } },
-  harness: { id: "opencode" },
-});
 
 const authJsonWithRefresh = (lastRefresh: string): string =>
   JSON.stringify({ tokens: { refresh_token: "rt-rotated" }, last_refresh: lastRefresh });
@@ -148,159 +132,8 @@ describe("isNewerCodexAuthRefresh", () => {
   });
 });
 
-describe("syncBackCodexAuthJson", () => {
-  it.effect("persists a strictly newer auth.json with merged metadata and sync bookkeeping", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-    const rotated = authJsonWithRefresh("2026-07-04T12:00:00.000Z");
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed(rotated),
-      });
-
-      const expectedPlaintext = JSON.stringify({ authJson: rotated });
-      expect(accounts.replacePayload).toHaveBeenCalledWith({
-        id: "cacc_codex",
-        encryptedPayload: `sealed:${expectedPlaintext}`,
-        encryptionKeyId: "k-test",
-        payloadSha256: sha256Hex(expectedPlaintext),
-        // A stored account always carries its revision, and the write is fenced on it.
-        expectedRevision: 1,
-        metadata: expect.objectContaining({
-          lastRefresh: "2026-07-04T12:00:00.000Z",
-          // Pre-existing metadata untouched by the parse survives the merge.
-          authMode: "chatgpt",
-        }),
-      });
-      expect(accounts.updateSyncState).toHaveBeenCalledWith(
-        expect.objectContaining({ id: "cacc_codex", lastSyncedAt: expect.any(Date) }),
-      );
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("never writes when the observed refresh is equal to the stored one", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed(authJsonWithRefresh("2026-07-01T00:00:00.000Z")),
-      });
-
-      expect(accounts.replacePayload).not.toHaveBeenCalled();
-      expect(accounts.updateSyncState).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("never writes when the observed refresh is older than the stored one", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed(authJsonWithRefresh("2026-06-01T00:00:00.000Z")),
-      });
-
-      expect(accounts.replacePayload).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("skips (with a warning, not a failure) when auth.json cannot be read", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.fail(new Error("container is gone")),
-      });
-
-      expect(accounts.replacePayload).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("skips when the observed auth.json is invalid", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed("{ this is not json"),
-      });
-
-      expect(accounts.replacePayload).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("no-ops without touching the repo when the blueprint has no codex ref", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount());
-    const readAuthJson = vi.fn(() =>
-      Effect.succeed(authJsonWithRefresh("2026-07-04T00:00:00.000Z")),
-    );
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: noCodexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson,
-      });
-
-      expect(readAuthJson).not.toHaveBeenCalled();
-      expect(accounts.getById).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("skips when the connected account has been archived since launch", () => {
-    const accounts = connectedAccountRepoStub(createCodexAccount({ archivedAt: new Date() }));
-
-    return Effect.gen(function* () {
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed(authJsonWithRefresh("2026-07-04T00:00:00.000Z")),
-      });
-
-      expect(accounts.replacePayload).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-
-  it.effect("degrades to a warning when the repo write fails", () => {
-    const accounts = {
-      getById: vi.fn((_id: string) =>
-        Effect.succeed({ ...createCodexAccount(), isDefault: false }),
-      ),
-      replacePayload: vi.fn((_input: unknown) =>
-        Effect.fail(
-          new ConnectedAccountRepoUnexpectedError({
-            operation: "replacePayload",
-            message: "db down",
-            cause: new Error("db down"),
-          }),
-        ),
-      ),
-      updateSyncState: vi.fn((_input: unknown) => Effect.succeed(undefined)),
-    };
-
-    return Effect.gen(function* () {
-      // Must not fail even though replacePayload does.
-      yield* syncBackCodexAuthJson({
-        blueprint: codexBlueprint,
-        credentialCipher: fakeCipher,
-        readAuthJson: () => Effect.succeed(authJsonWithRefresh("2026-07-04T00:00:00.000Z")),
-      });
-
-      expect(accounts.updateSyncState).not.toHaveBeenCalled();
-    }).pipe(Effect.provide(provideAccounts(accounts)));
-  });
-});
-
 describe("persistCodexAuthJsonIfNewer", () => {
-  it.effect("persists a strictly newer auth.json and reports 'synced'", () => {
+  it.effect("persists a strictly newer auth.json with merged metadata and reports 'synced'", () => {
     const accounts = connectedAccountRepoStub(createCodexAccount());
     const rotated = authJsonWithRefresh("2026-07-04T12:00:00.000Z");
 
@@ -310,12 +143,27 @@ describe("persistCodexAuthJsonIfNewer", () => {
         observedAuthJson: rotated,
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("synced");
-      expect(accounts.replacePayload).toHaveBeenCalledOnce();
-      expect(accounts.updateSyncState).toHaveBeenCalledOnce();
+      const expectedPlaintext = JSON.stringify({ authJson: rotated });
+      expect(accounts.replacePayload).toHaveBeenCalledExactlyOnceWith({
+        id: "cacc_codex",
+        encryptedPayload: `sealed:${expectedPlaintext}`,
+        encryptionKeyId: "k-test",
+        payloadSha256: sha256Hex(expectedPlaintext),
+        // The write is fenced on the revision the file was refreshed from.
+        expectedRevision: 1,
+        metadata: expect.objectContaining({
+          lastRefresh: "2026-07-04T12:00:00.000Z",
+          // Pre-existing metadata untouched by the parse survives the merge.
+          authMode: "chatgpt",
+        }),
+      });
+      expect(accounts.updateSyncState).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ id: "cacc_codex", lastSyncedAt: expect.any(Date) }),
+      );
     }).pipe(Effect.provide(provideAccounts(accounts)));
   });
 
@@ -328,7 +176,7 @@ describe("persistCodexAuthJsonIfNewer", () => {
         observedAuthJson: authJsonWithRefresh("2026-07-01T00:00:00.000Z"),
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("skipped-not-newer");
@@ -348,7 +196,7 @@ describe("persistCodexAuthJsonIfNewer", () => {
         }),
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("skipped-copy");
@@ -365,7 +213,7 @@ describe("persistCodexAuthJsonIfNewer", () => {
         observedAuthJson: "{ not json",
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("skipped-invalid-file");
@@ -382,7 +230,7 @@ describe("persistCodexAuthJsonIfNewer", () => {
         observedAuthJson: authJsonWithRefresh("2026-07-04T00:00:00.000Z"),
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("skipped-account-unavailable");
@@ -412,7 +260,7 @@ describe("persistCodexAuthJsonIfNewer", () => {
         observedAuthJson: authJsonWithRefresh("2026-07-04T00:00:00.000Z"),
         credentialCipher: fakeCipher,
         source: "test",
-        sourceRevision: "unknown",
+        sourceRevision: 1,
       });
 
       expect(outcome).toBe("failed");

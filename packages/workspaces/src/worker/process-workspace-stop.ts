@@ -1,4 +1,3 @@
-import type { CredentialCipherService } from "@sealant/credentials";
 import {
   WorkspaceAttemptRepo,
   WorkspaceRepo,
@@ -42,7 +41,6 @@ import {
   type DeletionTicket,
 } from "./capture-drain.js";
 import { swallowingFailure as sharedSwallowingFailure } from "./errors.js";
-import { syncBackWorkspaceCredentials } from "./harness-credentials-sync-back.js";
 import { linkToLaunch } from "./launch-trace.js";
 
 /**
@@ -109,13 +107,6 @@ export interface ProcessWorkspaceStopEffectOptions {
   readonly runId: string;
   readonly stopReason: WorkspaceRuntimeInstanceStopReason;
   readonly runtimeAdapters: readonly RuntimeAdapterLifecycle[];
-  /**
-   * Enables the best-effort credential sync-back before the container is destroyed (rotated
-   * claude/codex session files must not die with the runtime — interactive/PTY sessions rotate
-   * tokens without ever running another exec job). Undefined when SEALANT_CREDENTIALS_KEY is not
-   * configured on the worker; the sync-back then only warns for workspaces that carry refs.
-   */
-  readonly credentialCipher?: CredentialCipherService;
   /** How this worker reaches each runtime family (client TLS for Kubernetes). */
   readonly targetOptions?: SealantTargetDerivationOptions;
   /** Where this worker staged launch material; defaults to host directories (Docker). */
@@ -144,8 +135,8 @@ const swallowingFailure = (operation: string) =>
 
 /**
  * What the adapter knows of the runtime: `running`, `exited` (ended, its disk may remain) or
- * `missing`. Unknown — no `inspect`, or a failed read — counts as `running`, so the sync-back
- * keeps its chance and nothing is taken for gone.
+ * `missing`. Unknown — no `inspect`, or a failed read — counts as `running`, so nothing is taken
+ * for gone.
  */
 const runtimeState = (
   adapter: RuntimeAdapterLifecycle,
@@ -535,7 +526,6 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
           return yield* discardRuntime(drain, recorded.discardRequested, claim);
         }
         const state = yield* runtimeState(adapter, resourceId);
-        const drainedBefore = captureSourced ? recorded : undefined;
         const executor = { runId: options.runId, resourceId, reference };
         // The one preservation policy: may this executor (and its disk) be removed now? Weighed
         // on the evidence as it stands AFTER the last thing learned about the executor (its
@@ -656,21 +646,6 @@ export const processWorkspaceStopEffect = Effect.fn("sealant.workspace.remove_ru
             yield* drain.ledger.markRetained(options.runId, `executor exited · ${ended.reason}`);
           }
           return stopOutcome("kept");
-        }
-
-        // LAST CHANCE to read rotated session credentials out of the container: the official CLIs
-        // refresh claude/codex session files in-place, and an interactive/PTY workspace may never run
-        // another exec job to sync them. Best-effort by construction (the helper never fails). It
-        // runs BEFORE the drain: after a FINAL flush the daemon refuses exec for good, so a sync-back
-        // after it would read nothing — and so it is skipped once a drain has reached the daemon. An
-        // unaddressable runtime (e.g. Kubernetes without client TLS) is skipped.
-        if (target !== undefined && drainedBefore?.lastProgressAt === undefined) {
-          yield* syncBackWorkspaceCredentials({
-            attemptId: options.runId,
-            target,
-            launchCredentialInjections: instance.launchCredentialInjections ?? [],
-            credentialCipher: options.credentialCipher,
-          });
         }
 
         // A removal the runtime was asked to make whose outcome nobody recorded (its issuer's hold

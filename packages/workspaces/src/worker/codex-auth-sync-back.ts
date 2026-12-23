@@ -4,30 +4,21 @@ import {
   loginClassOf,
   parseCodexAuthJson,
   parseCodexCredentialPayload,
-  parseConnectedAccountRef,
   sha256Hex,
   type CredentialCipherService,
 } from "@sealant/credentials";
 import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
-import type { NewWorkspace } from "@sealant/validators";
 import { Cause, Effect } from "effect";
 
 import { readStoredCodexLastRefresh } from "./connected-account-resolver.js";
 
 /*
-Codex auth.json sync-back (design doc §2 codex / §6). The official Codex CLI inside the workspace
-refreshes its session and ROTATES the refresh token, mutating $HOME/.codex/auth.json. After a run
-completes, the worker reads the file back and persists it — but ONLY when its `last_refresh` is
-strictly newer than the stored copy's. Writing an equal-or-older copy back could clobber a fresher
-rotation persisted by another run and permanently brick the credential.
-
-Concurrency note: the safe model is one live copy per credential. Concurrent workspaces sharing a
-codex account can still race refreshes against each other inside OpenAI's systems — v1 accepts
-that and applies newest-wins persistence on our side; the comparison below only guards OUR stored
-copy against regressions.
-
-Everything here is best-effort: the run already completed, so a failed sync-back (container gone,
-unreadable file, repo hiccup) degrades to a logged warning, never a job failure.
+Persisting a refreshed Codex auth.json (design doc §2 codex / §6a). The official Codex CLI ROTATES
+the refresh token when it refreshes, so the store's login is replaced ONLY when the observed
+`last_refresh` is strictly newer than the stored copy's: writing an equal-or-older file back could
+clobber a fresher rotation and permanently brick the credential. Workspaces hold copies that cannot
+refresh, so the only observer is the store's own refresher (the keep-fresh sweeper), which passes
+the revision it refreshed from.
 */
 
 /**
@@ -87,20 +78,16 @@ export interface PersistCodexAuthJsonIfNewerInput {
   /** The observed (possibly CLI-rotated) auth.json contents. */
   readonly observedAuthJson: string;
   readonly credentialCipher: CredentialCipherService;
-  /** Names the observation path in the outcome log line (e.g. "workspace sync-back"). */
+  /** Names the observation path in the outcome log line (e.g. "keep-fresh sweeper"). */
   readonly source: string;
-  /**
-   * The credential revision the observed file was written from. `"unknown"` for a workspace
-   * sync-back, which records no revision at launch and relies on newest-wins alone.
-   */
-  readonly sourceRevision: number | "unknown";
+  /** The credential revision the observed file was written from. */
+  readonly sourceRevision: number;
 }
 
 /**
- * The shared persist core, sibling of `persistClaudeCredentialsIfNewer`: decide whether an
- * observed auth.json may replace the stored copy (parse → newest-wins on `last_refresh`) and
- * write it if so. Used by the workspace sync-back and the inference engine's point-of-use
- * refresh. Never fails; every call logs exactly one outcome line and returns the outcome.
+ * The shared persist core: decide whether an observed auth.json may replace the stored copy
+ * (parse → newest-wins on `last_refresh`) and write it if so. Used by the keep-fresh sweeper. Never
+ * fails; every call logs exactly one outcome line and returns the outcome.
  */
 export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_refreshed_login", {
   attributes: { "sealant.credential.provider": "codex" },
@@ -146,7 +133,7 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
       return "skipped-account-unavailable" as const;
     }
 
-    if (input.sourceRevision !== "unknown" && account.credentialRevision !== input.sourceRevision) {
+    if (account.credentialRevision !== input.sourceRevision) {
       yield* Effect.logInfo(
         `${describe} skipped-superseded: the observed file came from credential revision ${input.sourceRevision}; the account now holds revision ${account.credentialRevision}.`,
       );
@@ -217,85 +204,4 @@ export const persistCodexAuthJsonIfNewer = Effect.fn("sealant.credential.save_re
   );
 
   return outcome;
-});
-
-export interface SyncBackCodexAuthJsonInput<R = never, E = never> {
-  /** The launch blueprint (re-derived from the stored attempt snapshot; carries only refs). */
-  readonly blueprint: NewWorkspace;
-  /** Undefined when SEALANT_CREDENTIALS_KEY is not configured on the worker. */
-  readonly credentialCipher: CredentialCipherService | undefined;
-  /**
-   * Reads the workspace's current `$HOME/.codex/auth.json` contents (e.g. an exec into the
-   * container). May fail — the container can already be gone; that only warns.
-   */
-  readonly readAuthJson: () => Effect.Effect<string, E, R>;
-}
-
-const warn = (message: string, cause?: unknown): Effect.Effect<void> =>
-  cause === undefined ? Effect.logWarning(message) : Effect.logWarning(message, cause);
-
-/**
- * Best-effort persistence of a workspace's refreshed codex auth.json after a run completes.
- *
- * No-ops (fast) when the blueprint has no codex credentialRef. Never fails: every abnormal
- * condition is reported as a log warning so run completion is unaffected.
- */
-export const syncBackCodexAuthJson = Effect.fnUntraced(function* <R = never, E = never>(
-  input: SyncBackCodexAuthJsonInput<R, E>,
-) {
-  const codexRefs = input.blueprint.runtime.credentialRefs.filter(
-    (credentialRef) => credentialRef.provider === "codex",
-  );
-
-  if (codexRefs.length === 0) {
-    return;
-  }
-
-  if (input.credentialCipher === undefined) {
-    yield* warn(
-      "Codex auth sync-back skipped: SEALANT_CREDENTIALS_KEY is not configured on the worker.",
-    );
-    return;
-  }
-
-  const cipher = input.credentialCipher;
-
-  const rawAuthJson = yield* input
-    .readAuthJson()
-    .pipe(
-      Effect.catch((cause) =>
-        warn(
-          "Codex auth sync-back skipped: could not read $HOME/.codex/auth.json from the workspace (the container may already be gone).",
-          cause,
-        ).pipe(Effect.as(undefined)),
-      ),
-    );
-
-  if (rawAuthJson === undefined || rawAuthJson.trim().length === 0) {
-    return;
-  }
-
-  const parsed = parseCodexAuthJson(rawAuthJson);
-
-  if (!parsed.valid) {
-    yield* warn(`Codex auth sync-back skipped: workspace auth.json is invalid (${parsed.reason}).`);
-    return;
-  }
-
-  for (const codexRef of codexRefs) {
-    const connectedAccountId = parseConnectedAccountRef(codexRef.ref);
-
-    if (connectedAccountId === undefined) {
-      yield* warn(`Codex auth sync-back skipped for unparseable ref '${codexRef.ref}'.`);
-      continue;
-    }
-
-    yield* persistCodexAuthJsonIfNewer({
-      connectedAccountId,
-      observedAuthJson: rawAuthJson,
-      credentialCipher: cipher,
-      source: "workspace sync-back",
-      sourceRevision: "unknown",
-    });
-  }
 });

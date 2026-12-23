@@ -26,11 +26,11 @@ const PROVIDERS: readonly ProviderCopy[] = [
     provider: "claude",
     name: "Claude",
     valueProp: "Run Claude Code and the Agent SDK inside your workspaces on your own subscription.",
-    command: "CLAUDE_CONFIG_DIR=~/.config/sealant/claude-session claude",
+    command: "claude setup-token",
     commandNote:
-      "Run on your machine and use /login inside it — that writes a fresh session file to ~/.config/sealant/claude-session/.credentials.json without touching your main Claude login. Requires Claude Pro or Max.",
+      "Run on your machine. It signs you in to Claude in your browser and prints a token that lasts a year. Requires Claude Pro or Max.",
     footnote:
-      "Paste the contents of ~/.config/sealant/claude-session/.credentials.json (recommended: presents as your subscription). A `claude setup-token` value (sk-ant-oat01-…) also works, but Anthropic treats setup tokens as API auth, so some models are credit-gated when used interactively. Stored encrypted; only used by the official Claude Code CLI / Agent SDK inside your workspaces.",
+      "Paste the token it prints (sk-ant-oat01-…). Workspaces get it as CLAUDE_CODE_OAUTH_TOKEN, and only the official Claude Code CLI and Agent SDK use it. Anthropic treats a setup token as API auth, so some models need credits when you use them interactively.",
   },
   {
     provider: "codex",
@@ -39,7 +39,7 @@ const PROVIDERS: readonly ProviderCopy[] = [
     command: "codex login",
     commandNote: "Run on your machine, then paste the contents of ~/.codex/auth.json below.",
     footnote:
-      "This is OpenAI's documented pattern for running Codex on another machine. Workspaces refresh it; Sealant syncs it back.",
+      "This is OpenAI's documented pattern for running Codex on another machine. Workspaces receive a copy without the refresh token; Sealant refreshes it in the background and pushes the new login to running workspaces.",
   },
   {
     provider: "github",
@@ -64,29 +64,6 @@ const PROVIDERS: readonly ProviderCopy[] = [
 
 const isCredentialsKeyError = (message: string): boolean =>
   message.toUpperCase().includes("SEALANT_CREDENTIALS_KEY");
-
-/** Local shape check for a pasted Claude Code session .credentials.json (claudeAiOauth object). */
-const isClaudeSessionCredentials = (value: string): boolean => {
-  try {
-    const parsed: unknown = JSON.parse(value);
-
-    if (typeof parsed !== "object" || parsed === null || !("claudeAiOauth" in parsed)) {
-      return false;
-    }
-
-    const oauth: unknown = parsed.claudeAiOauth;
-
-    return (
-      typeof oauth === "object" &&
-      oauth !== null &&
-      "accessToken" in oauth &&
-      typeof oauth.accessToken === "string" &&
-      oauth.accessToken.length > 0
-    );
-  } catch {
-    return false;
-  }
-};
 
 const readString = (
   metadata: ConnectedAccountSummary["metadata"],
@@ -219,13 +196,13 @@ function ProviderCard({
 
   const validate = (value: string): string | null => {
     if (copy.provider === "claude") {
-      if (value.startsWith("sk-ant-oat01-") || isClaudeSessionCredentials(value)) {
+      if (value.startsWith("sk-ant-oat01-")) {
         return null;
       }
 
       return value.startsWith("{")
-        ? "That doesn't look like a session file. Paste the full contents of .credentials.json — a JSON object with a claudeAiOauth.accessToken."
-        : "Paste the JSON contents of the session .credentials.json file, or a setup token starting with sk-ant-oat01-.";
+        ? "Sealant no longer refreshes a Claude session file, so it would stop working within hours. Run claude setup-token and paste the token it prints."
+        : "Paste the token claude setup-token prints. It starts with sk-ant-oat01-.";
     }
 
     if (copy.provider === "codex") {
@@ -363,9 +340,7 @@ function ProviderCard({
           </NumberedStep>
 
           <NumberedStep index={2} title="Paste the result" note={copy.footnote}>
-            {copy.provider === "codex" ||
-            copy.provider === "claude" ||
-            copy.provider === "antigravity" ? (
+            {copy.provider === "codex" || copy.provider === "antigravity" ? (
               <textarea
                 value={secret}
                 onChange={(event) => {
@@ -377,9 +352,7 @@ function ProviderCard({
                 placeholder={
                   copy.provider === "codex"
                     ? '{ "OPENAI_API_KEY": null, "tokens": { ... } }'
-                    : copy.provider === "antigravity"
-                      ? '{ "token": { "access_token": "...", "refresh_token": "...", "expiry": "..." } }'
-                      : '{ "claudeAiOauth": { ... } } — or sk-ant-oat01-...'
+                    : '{ "token": { "access_token": "...", "refresh_token": "...", "expiry": "..." } }'
                 }
                 autoComplete="off"
                 spellCheck={false}
@@ -393,7 +366,7 @@ function ProviderCard({
                   setValidationError(null);
                 }}
                 className="h-11 w-full rounded-lg border border-input bg-background px-3 font-mono text-sm text-foreground placeholder:text-faint focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:outline-none"
-                placeholder="gho_..."
+                placeholder={copy.provider === "claude" ? "sk-ant-oat01-..." : "gho_..."}
                 autoComplete="off"
                 spellCheck={false}
               />
@@ -447,10 +420,8 @@ function ProviderCard({
 
       <p className="mt-5 border-t border-rule-faint pt-4 text-xs leading-relaxed text-muted-foreground">
         Prefer the terminal? Run{" "}
-        <span className="font-mono text-foreground">sealant auth {copy.provider}</span>{" "}
-        {copy.provider === "claude"
-          ? "— it connects a setup token; session files paste here."
-          : "— it does the same thing."}
+        <span className="font-mono text-foreground">sealant auth {copy.provider}</span> — it does
+        the same thing.
       </p>
     </section>
   );

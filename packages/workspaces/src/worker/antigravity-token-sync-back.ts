@@ -12,8 +12,7 @@ import { ConnectedAccountRepo, ConnectedAccountSyncRepo } from "@sealant/db";
 import { Cause, Effect } from "effect";
 
 /*
-Antigravity OAuth token persistence core (sibling of claude-credentials-sync-back.ts and
-codex-auth-sync-back.ts).
+Antigravity OAuth token persistence core (sibling of codex-auth-sync-back.ts).
 
 The store holds the only Google OAuth refresh token of an Antigravity login (§6a "One refresher").
 The keep-fresh worker refreshes it via `agy models` against a private 0700 HOME and persists the
@@ -48,7 +47,7 @@ export interface PersistAntigravityTokenIfNewerInput {
   /** Names the observation path in the outcome log line (e.g. "keep-fresh sweeper"). */
   readonly source: string;
   /** The credential revision the observed file was read from. */
-  readonly sourceRevision: number | "unknown";
+  readonly sourceRevision: number;
 }
 
 export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save_refreshed_login", {
@@ -95,7 +94,7 @@ export const persistAntigravityTokenIfNewer = Effect.fn("sealant.credential.save
       return "skipped-account-unavailable" as const;
     }
 
-    if (input.sourceRevision !== "unknown" && account.credentialRevision !== input.sourceRevision) {
+    if (account.credentialRevision !== input.sourceRevision) {
       yield* Effect.logInfo(
         `${describe} skipped-superseded: the observed file came from credential revision ${input.sourceRevision}; the account now holds revision ${account.credentialRevision}.`,
       );

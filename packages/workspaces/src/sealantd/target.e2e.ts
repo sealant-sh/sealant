@@ -46,7 +46,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { Effect, Redacted } from "effect";
+import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
@@ -65,11 +65,7 @@ import {
   isImagePresent,
 } from "./boot.js";
 import * as SealantRuntimeLayer from "./runtime/layer.js";
-import {
-  execInWorkspace,
-  readWorkspaceFileUnredacted,
-  sealantTargetForDockerContainer,
-} from "./target.js";
+import { execInWorkspace, sealantTargetForDockerContainer } from "./target.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -344,35 +340,6 @@ describe.skipIf(!imageAvailable)(
         }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
       );
       expect(echoed.stdout).toBe("***REDACTED***|***REDACTED***");
-    }, 45_000);
-
-    it("a login file reads back whole over the attached channel, while its recorded output stays masked", async () => {
-      expect(containerId).toBeDefined();
-      const target = sealantTargetForDockerContainer(containerId!);
-      const login = '{"claudeAiOauth":{"accessToken":"sk-ant-oat01-e2eRawTokenValue0123456789"}}';
-      await docker([
-        "exec",
-        containerId!,
-        "sh",
-        "-c",
-        `mkdir -p /tmp/login && printf %s '${login}' > /tmp/login/.credentials.json`,
-      ]);
-
-      const recorded = await Effect.runPromise(
-        execInWorkspace(target, {
-          executable: "sh",
-          args: ["-c", 'cat "/tmp/login/.credentials.json"'],
-        }).pipe(Effect.provide(SealantRuntimeLayer.layer)),
-      );
-      expect(recorded.stdout).toContain("***REDACTED***");
-      expect(recorded.stdout).not.toContain("e2eRawTokenValue");
-
-      const raw = await Effect.runPromise(
-        readWorkspaceFileUnredacted(target, "/tmp/login/.credentials.json").pipe(
-          Effect.provide(SealantRuntimeLayer.layer),
-        ),
-      );
-      expect(Redacted.value(raw)).toBe(login);
     }, 45_000);
 
     it("secret-marker names in container env are DROPPED by the daemon filter", async () => {

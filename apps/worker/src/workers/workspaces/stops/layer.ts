@@ -15,10 +15,10 @@ import {
   type LaunchStopRequest,
   type RuntimeAdapterId,
 } from "@sealant/workspaces";
-import { Effect, FiberSet, Layer, Option, Queue, type Scope } from "effect";
+import { Effect, FiberSet, Layer, Queue, type Scope } from "effect";
 
 import type { WorkerServices } from "../../../data-access.js";
-import { WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
+import { type WorkerCredentialCipher, WorkerSettings } from "../../../settings/service.js";
 import type { BoatLaunching } from "../../boat/launching/service.js";
 import type { BoatRunSweeps } from "../../boat/run-sweeps/service.js";
 import { observedPass } from "../../sweep.js";
@@ -37,15 +37,9 @@ import { WorkspaceStops, type WorkspaceStopsService } from "./service.js";
 export const make: Effect.Effect<
   WorkspaceStops["Service"],
   never,
-  | WorkerSettings
-  | WorkerCredentialCipher
-  | WorkspaceRuntimes
-  | WorkspaceTargets
-  | WorkerServices
-  | Scope.Scope
+  WorkerSettings | WorkspaceRuntimes | WorkspaceTargets | WorkerServices | Scope.Scope
 > = Effect.gen(function* () {
   const env = yield* WorkerSettings;
-  const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
   const { runtimeAdapters, launchMaterialStager } = yield* WorkspaceRuntimes;
   const { drainTargetOptions } = yield* WorkspaceTargets;
 
@@ -92,7 +86,6 @@ export const make: Effect.Effect<
   };
   const stopBase = {
     runtimeAdapters,
-    ...(credentialCipher === undefined ? {} : { credentialCipher }),
     targetOptions: drainTargetOptions,
     ...(launchMaterialStager === undefined ? {} : { launchMaterialStager }),
   };
@@ -159,7 +152,7 @@ export const make: Effect.Effect<
 export const layerNoDeps: Layer.Layer<
   WorkspaceStops,
   never,
-  WorkerSettings | WorkerCredentialCipher | WorkspaceRuntimes | WorkspaceTargets | WorkerServices
+  WorkerSettings | WorkspaceRuntimes | WorkspaceTargets | WorkerServices
 > = Layer.effect(WorkspaceStops, make);
 
 /** Owns the runtimes and targets it stops with; the root supplies settings, repositories and Boat. */

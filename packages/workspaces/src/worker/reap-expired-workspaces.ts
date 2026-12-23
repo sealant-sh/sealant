@@ -1,4 +1,3 @@
-import type { CredentialCipherService } from "@sealant/credentials";
 import {
   WorkspaceRepo,
   WorkspaceRuntimeInstanceRepo,
@@ -17,12 +16,6 @@ export interface ReapExpiredWorkspacesOptions {
   readonly runtimeAdapters: readonly RuntimeAdapterLifecycle[];
   /** Upper bound on workspaces stopped per tick, so a sweep can't run unbounded. Defaults to 5. */
   readonly maxReapsPerTick?: number;
-  /**
-   * Enables the shared stop path's pre-teardown credential sync-back (rotated claude/codex
-   * session files are read back before the container is destroyed). Undefined when
-   * SEALANT_CREDENTIALS_KEY is not configured on the worker.
-   */
-  readonly credentialCipher?: CredentialCipherService;
   /** How this worker reaches each runtime family (client TLS for Kubernetes). */
   readonly targetOptions?: SealantTargetDerivationOptions;
   /**
@@ -81,7 +74,7 @@ const reapTrace = (instance: WorkspaceRuntimeInstance, reason: string) =>
   });
 
 export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOptions) => {
-  const { maxReapsPerTick, runtimeAdapters, credentialCipher, targetOptions } = options;
+  const { maxReapsPerTick, runtimeAdapters, targetOptions } = options;
   const maxReaps = maxReapsPerTick ?? DEFAULT_MAX_REAPS_PER_TICK;
   const drainFor = (label: string) =>
     options.captureDrain === undefined
@@ -120,7 +113,6 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
             runId: instance.runId,
             stopReason: "failed",
             runtimeAdapters,
-            ...(credentialCipher === undefined ? {} : { credentialCipher }),
             ...(targetOptions === undefined ? {} : { targetOptions }),
             ...drainFor("orphan reaper"),
           }).pipe(reapTrace(instance, "orphaned"));
@@ -143,7 +135,6 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
           runId: instance.runId,
           stopReason: expired ? "expired" : "user",
           runtimeAdapters,
-          ...(credentialCipher === undefined ? {} : { credentialCipher }),
           ...(targetOptions === undefined ? {} : { targetOptions }),
           ...drainFor(
             expired ? "expiry reaper" : superseded ? "superseded reaper" : "stranded reaper",
@@ -177,7 +168,6 @@ export const reapExpiredWorkspacesEffect = (options: ReapExpiredWorkspacesOption
         runId: instance.runId,
         stopReason: "failed",
         runtimeAdapters,
-        ...(credentialCipher === undefined ? {} : { credentialCipher }),
         ...(targetOptions === undefined ? {} : { targetOptions }),
         ...drainFor("retained launch"),
       }).pipe(

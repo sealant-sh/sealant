@@ -9,7 +9,6 @@
  */
 import { afterEach, beforeAll, describe, expect, it, vi } from "@effect/vitest";
 import { WorkspacesGroup } from "@sealant/api-contracts";
-import { CredentialCipherLayer } from "@sealant/credentials";
 import { WorkspaceCaptureDrainRepo } from "@sealant/db";
 import { fakeService } from "@sealant/db/testing/fake-service";
 import {
@@ -27,7 +26,7 @@ import { testApiEnv } from "../../config/api-env.fixture.js";
 import * as ExecutorAnswersLayer from "../../services/executor-answers/layer.js";
 import { ExecutorAnswers } from "../../services/executor-answers/service.js";
 
-/** The API's settings: a service key, and no credentials key unless a test adds one. */
+/** The API's settings: a service key. */
 const SETTINGS = { SEALANT_SERVICE_KEYS: "svc-test" };
 
 let workspacesModule: typeof import("./workspaces.module.js");
@@ -37,8 +36,7 @@ beforeAll(async () => {
 });
 
 const OWNER = "usr_alice";
-const KEY = Buffer.alloc(32, 7).toString("base64");
-type Bounds = Partial<Record<"admission" | "budget" | "syncBack", Duration.Input>>;
+type Bounds = Partial<Record<"admission" | "budget", Duration.Input>>;
 
 const world = (
   options: FakeExecWorldOptions & { readonly ready?: boolean; readonly answers?: boolean } = {},
@@ -47,7 +45,6 @@ const world = (
   const services = Layer.mergeAll(
     exec.layer,
     Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
-    CredentialCipherLayer.layerFromOptions({ key: KEY }),
     fakeWorkspaceRepos(OWNER, {
       ...(options.ready === undefined ? {} : { ready: options.ready }),
       ...(options.answers === undefined ? {} : { answers: options.answers }),
@@ -56,11 +53,7 @@ const world = (
   // One set of kept answers per world, as one API process has.
   const answers = Layer.succeed(ExecutorAnswers, Effect.runSync(ExecutorAnswersLayer.make));
   const serviceLayer = Layer.mergeAll(services, answers, testApiEnv(SETTINGS));
-  const run = (
-    args: readonly string[],
-    bounds?: Bounds,
-    settings: Readonly<Record<string, string>> = SETTINGS,
-  ) =>
+  const run = (args: readonly string[], bounds?: Bounds) =>
     Effect.result(
       workspacesModule
         .execWorkspaceInRequest({
@@ -71,7 +64,7 @@ const world = (
           },
           ...(bounds === undefined ? {} : { bounds }),
         })
-        .pipe(Effect.provide(Layer.mergeAll(services, answers, testApiEnv(settings)))),
+        .pipe(Effect.provide(serviceLayer)),
     );
   return { ...exec, layer: serviceLayer, run };
 };
@@ -96,7 +89,7 @@ describe("an exec run in its request", () => {
   it.live("past its budget sends no further command, and answers with the failed run", () =>
     Effect.gen(function* () {
       const w = world();
-      const answered = yield* w.run(["hang", "0"], { budget: "150 millis", syncBack: "50 millis" });
+      const answered = yield* w.run(["hang", "0"], { budget: "150 millis" });
       if (!Result.isSuccess(answered)) throw new Error("expected the settled run");
       const runId = answered.success.run.runId;
       expect(answered.success.run).toMatchObject({
@@ -161,29 +154,6 @@ describe("an exec run in its request", () => {
         _tag: "WorkspaceInternalServerError",
         message: `Exec run ${unreadable.runId} settled but could not be read back; its commands may have run, so read it at GET /v1/runs/${unreadable.runId} rather than running them again.`,
       });
-    }),
-  );
-});
-
-describe("the credential sync-back after an exec in its request", () => {
-  it.effect("runs when the credentials key is configured", () =>
-    Effect.gen(function* () {
-      const w = world();
-      const answered = yield* w.run(["0"], undefined, {
-        ...SETTINGS,
-        SEALANT_CREDENTIALS_KEY: KEY,
-      });
-      expect(Result.isSuccess(answered)).toBe(true);
-      expect(w.steps).toContain("sync-back");
-    }),
-  );
-
-  it.effect("does not run without the key, though the API always has a cipher", () =>
-    Effect.gen(function* () {
-      const w = world();
-      const answered = yield* w.run(["0"], undefined, SETTINGS);
-      expect(Result.isSuccess(answered)).toBe(true);
-      expect(w.steps).not.toContain("sync-back");
     }),
   );
 });

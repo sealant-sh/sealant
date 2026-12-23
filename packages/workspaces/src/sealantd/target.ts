@@ -20,7 +20,7 @@ import type { Duplex } from "node:stream";
 import { StreamKind } from "@sealant/runtime-client";
 import type { EventEnvelope } from "@sealant/runtime-protocol";
 import type { RuntimeAdapterId } from "@sealant/validators";
-import { Duration, Effect, Redacted, Schema, type Scope, Stream } from "effect";
+import { Duration, Effect, Schema, type Scope, Stream } from "effect";
 
 import {
   formatPairedNodeEndpoint,
@@ -405,7 +405,7 @@ export class ExecInWorkspaceTimeout extends Schema.TaggedError<ExecInWorkspaceTi
  *
  * STDOUT here is the daemon's recorded output, which masks token-shaped text and may drop chunks
  * under pressure: right for showing or checking a command's result, wrong for reading back a file
- * that must be byte-exact. Read those with {@link readWorkspaceFileUnredacted}.
+ * that must be byte-exact.
  *
  * Requires `SealantRuntime` in context (e.g. `SealantRuntimeLayer.layer`). All failures
  * land on the typed error channel.
@@ -473,80 +473,6 @@ export const execInWorkspace = (
             timeoutMillis,
           }),
         ),
-    }),
-  );
-};
-
-/** The default bound on {@link readWorkspaceFileUnredacted}. */
-export const READ_WORKSPACE_FILE_TIMEOUT_MS = 30_000;
-/** The largest file {@link readWorkspaceFileUnredacted} reads: a login file is a few KiB. */
-export const READ_WORKSPACE_FILE_MAX_BYTES = 1024 * 1024;
-
-/** A workspace file could not be read whole (missing, unreadable, too large, cut short). */
-export class WorkspaceFileReadError extends Schema.TaggedError<WorkspaceFileReadError>()(
-  "WorkspaceFileReadError",
-  { path: Schema.String, reason: Schema.String },
-) {}
-
-/**
- * INTERNAL. Reads one file of a workspace exactly as it is on disk, for a caller that stores it
- * back (credential sync-back): over the daemon's exec-attach channel, which carries the process's
- * bytes as written, never redacted and never dropped. The recorded output {@link execInWorkspace}
- * reads masks token-shaped text, so a login read that way would be stored back as
- * `***REDACTED***`.
- *
- * The contents come back `Redacted`, so a log or an error that picks them up prints nothing. Never
- * log the unwrapped value. `path` is expanded by the workspace's shell (`$HOME` is the daemon
- * user's); it must be a constant, never input. Fails with {@link WorkspaceFileReadError} unless the
- * whole file arrived and `cat` exited 0, and with {@link ExecInWorkspaceTimeout} past
- * `timeoutMillis` (default {@link READ_WORKSPACE_FILE_TIMEOUT_MS}).
- */
-export const readWorkspaceFileUnredacted = (
-  target: SealantTarget,
-  path: string,
-  options: { readonly timeoutMillis?: number; readonly maxBytes?: number } = {},
-): Effect.Effect<
-  Redacted.Redacted,
-  SealantError | ExecInWorkspaceTimeout | WorkspaceFileReadError,
-  SealantRuntime
-> => {
-  const timeoutMillis = options.timeoutMillis ?? READ_WORKSPACE_FILE_TIMEOUT_MS;
-  const maxBytes = options.maxBytes ?? READ_WORKSPACE_FILE_MAX_BYTES;
-  const refused = (reason: string) => new WorkspaceFileReadError({ path, reason });
-  return Effect.scoped(
-    Effect.gen(function* () {
-      const runtime = yield* SealantRuntime;
-      const session = yield* runtime.connect(target);
-      // stderr is discarded so the channel, which carries both, holds the file's bytes alone.
-      const process = yield* session.execAttached({
-        executable: "sh",
-        args: ["-c", `exec cat -- "${path}" 2>/dev/null`],
-        timeoutMillis,
-      });
-      const chunks: Uint8Array[] = [];
-      let size = 0;
-      yield* process.output.pipe(
-        Stream.runForEach((chunk) => {
-          size += chunk.byteLength;
-          if (size > maxBytes) return Effect.fail(refused(`it is larger than ${maxBytes} bytes`));
-          chunks.push(chunk);
-          return Effect.void;
-        }),
-      );
-      const exit = yield* process.exit;
-      if (exit.error !== undefined) return yield* refused("the daemon ended its read");
-      if (exit.exitCode !== 0)
-        return yield* refused(
-          exit.exitCode === undefined
-            ? `the read ended by signal ${String(exit.signal ?? "unknown")}`
-            : `the read exited with code ${exit.exitCode}`,
-        );
-      return Redacted.make(Buffer.concat(chunks).toString("utf8"));
-    }),
-  ).pipe(
-    Effect.timeoutOrElse({
-      duration: Duration.millis(timeoutMillis),
-      orElse: () => Effect.fail(new ExecInWorkspaceTimeout({ executable: "cat", timeoutMillis })),
     }),
   );
 };

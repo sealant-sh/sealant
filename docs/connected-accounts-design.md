@@ -55,21 +55,23 @@ posture.
   Claude subscription through the Agent SDK". Don't run `claude --bare` (ignores the env var).
   Internal features (run summaries) must go through the Agent SDK, never raw `POST /v1/messages`.
 - **Refresh story** _(superseded for session files by §6a, Oct 2026: the worker is the only
-  refresher and every other copy has no refresh token)_: setup tokens: none — detect 401s → mark the
-  account `invalid` → prompt re-auth; record `connectedAt` and nudge near the 12-month mark. Session
-  files: the official CLI refreshes the session in-container; Sealant syncs the mutated file back
-  after runs **and on every container teardown path** (workspace stop, expiry reap — interactive/PTY
-  sessions rotate tokens without ever running an exec job), newest-wins on `claudeAiOauth.expiresAt`
-  (mirrors the codex sync-back). _Extended (Aug 2026):_ the control plane also lets the CLI refresh
-  outside workspaces, always through a private per-invocation `CLAUDE_CONFIG_DIR` (0700 dir / 0600
-  file) holding the decrypted session file: (a) **inference at point of use** runs the Agent SDK
-  against that config dir instead of passing the access token via env, so an expired token is
-  refreshed by the CLI right where it is consumed; (b) a **keep-fresh worker sweeper** scans active
-  session-file accounts every ~15 minutes and, for any expiring within ~30 minutes, runs a minimal
-  one-turn official-CLI exchange against such a config dir (deliberately spending a trivial slice of
-  the subscription — operator-approved). Both read the rotated file back and persist it through the
-  same newest-wins + 30-day-plausibility guards. The hard rule is unchanged: Sealant NEVER calls
-  Anthropic's token endpoint — every refresh is performed by the official CLI/Agent SDK.
+  refresher and every other copy has no refresh token; and in Dec 2026 the session-file refresher
+  was retired: a Claude subscription connects as a setup token, and a session file already stored is
+  used until it expires)_: setup tokens: none — detect 401s → mark the account `invalid` → prompt
+  re-auth; record `connectedAt` and nudge near the 12-month mark. Session files: the official CLI
+  refreshes the session in-container; Sealant syncs the mutated file back after runs **and on every
+  container teardown path** (workspace stop, expiry reap — interactive/PTY sessions rotate tokens
+  without ever running an exec job), newest-wins on `claudeAiOauth.expiresAt` (mirrors the codex
+  sync-back). _Extended (Aug 2026):_ the control plane also lets the CLI refresh outside workspaces,
+  always through a private per-invocation `CLAUDE_CONFIG_DIR` (0700 dir / 0600 file) holding the
+  decrypted session file: (a) **inference at point of use** runs the Agent SDK against that config
+  dir instead of passing the access token via env, so an expired token is refreshed by the CLI right
+  where it is consumed; (b) a **keep-fresh worker sweeper** scans active session-file accounts every
+  ~15 minutes and, for any expiring within ~30 minutes, runs a minimal one-turn official-CLI
+  exchange against such a config dir (deliberately spending a trivial slice of the subscription —
+  operator-approved). Both read the rotated file back and persist it through the same newest-wins +
+  30-day-plausibility guards. The hard rule is unchanged: Sealant NEVER calls Anthropic's token
+  endpoint — every refresh is performed by the official CLI/Agent SDK.
 - Always offer `ANTHROPIC_API_KEY` as a first-class alternative; it is Anthropic's stated preference
   for products and our fallback if policy shifts again (four swings Jan–Jun 2026).
 
@@ -291,6 +293,8 @@ In `packages/sandboxes`:
     `docker exec -i <c> sh -c 'umask 077 && mkdir -p "$(dirname <path>)" && base64 -d > <path>'`
     with content piped over stdin — file bytes never appear in argv, image layers, or
     `docker inspect`. `$HOME` expansion happens inside the container shell.
+- _Retired Dec 2026: every launch file-injects a copy that cannot rotate (§6a), so nothing is read
+  back from a workspace. The two sync-back bullets and the limitation below are the v1 record._
 - **Codex sync-back:** when a run-exec job completes (and on sandbox stop where reachable), the
   worker `docker exec cat`s `$HOME/.codex/auth.json`, parses `last_refresh`, and updates the stored
   credential iff strictly newer (`last_synced_at` bookkeeping). Never write an older copy.
@@ -340,12 +344,12 @@ throwaway logins wherever something refreshed):
 - **Copies cannot rotate.** `@sealant/credentials` `claudeCredentialsCopy` (no `refreshToken`) and
   `codexAuthJsonCopy` (`CODEX_COPY_REFRESH_TOKEN`) produce every file a workspace or an inference
   call gets. The persist cores refuse a copy (`skipped-copy`), so none can replace the stored login.
-- **The worker is the only refresher.** `refresh-claude-sessions.ts` (every 15 min, an hour before
-  expiry, the private copy's `expiresAt` marked as passed so the CLI refreshes on its ping) and
-  `refresh-codex-sessions.ts` (hourly, a day before the access token's `exp`, through
-  `codex app-server`). One refresh per login at a time across workers:
-  `connected_accounts. refresh_claimed_until`. The stored file is persisted before anything else is
-  done with it.
+- **The worker is the only refresher.** `refresh-codex-sessions.ts` (hourly, a day before the access
+  token's `exp`, through `codex app-server`) and `refresh-antigravity-sessions.ts` (through
+  `agy models`). Claude had `refresh-claude-sessions.ts` until Dec 2026; it was retired once Claude
+  subscriptions connected as a year-long `claude setup-token`, which never rotates. One refresh per
+  login at a time across workers: `connected_accounts. refresh_claimed_until`. The stored file is
+  persisted before anything else is done with it.
 - **Push.** `pushCredentialCopy` writes the new copy into every running runtime instance whose
   launch file-injected the account, and into every home that holds it (§6c), in parallel, over the
   control connection (the launch's exec-with-stdin write), never the run-exec queue. Claude's
@@ -353,9 +357,10 @@ throwaway logins wherever something refreshed):
   between gets a 401, re-reads the file and retries. Codex's previous token stays valid.
 - **Refused means ended.** A refused refresh marks the account `invalid` (`markInvalid`): the
   resolver refuses launches with it, and inference answers `reconnect Claude` / `reconnect Codex`.
-- **Read-back only for older launches.** The runtime instance row marks copies (`copy: true` in
-  `launch_credential_injections`); sync-back skips them and still reads workspaces launched before
-  copies, whose files can rotate, until they end.
+- **No read-back.** The runtime instance row marks copies (`copy: true` in
+  `launch_credential_injections`). Until Dec 2026 a sync-back still read workspaces launched before
+  copies; with none of those left it was removed, and no worker path reads a login out of a
+  workspace.
 
 **Unchanged.** Sealant never calls a provider's OAuth or token endpoint: every sign-in is the
 provider's own flow, every refresh is the provider's own CLI. A login belongs to its owner and is
