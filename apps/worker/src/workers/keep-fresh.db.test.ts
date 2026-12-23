@@ -8,7 +8,8 @@
  * SEALANT_TEST_DATABASE_URL.
  */
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { describe, expect, layer } from "@effect/vitest";
@@ -46,7 +47,10 @@ import {
 import { Effect, Fiber, Layer, Redacted } from "effect";
 import { TestClock } from "effect/testing";
 
-import { refreshAntigravitySessionAccount } from "./refresh-antigravity-sessions.js";
+import {
+  refreshAntigravitySessionAccount,
+  refreshAntigravitySessionCredentials,
+} from "./refresh-antigravity-sessions.js";
 
 const DATABASE_URL = process.env.SEALANT_TEST_DATABASE_URL;
 
@@ -86,6 +90,42 @@ const rotate = (listed: ConnectedAccount, payload: object, expiresAt: number) =>
   });
 
 const stored = (id: string) => Effect.flatMap(ConnectedAccountRepo, (repo) => repo.getById(id));
+
+/**
+ * A stand-in for `agy` at `cli`: it keeps the login it was handed in `handed`, and refreshes it to
+ * `refreshed`, as `agy models` does to a token inside its refresh window.
+ */
+const fakeAgy = (refreshed: string) => {
+  const dir = mkdtempSync(join(tmpdir(), "fake-agy-"));
+  const cli = join(dir, "agy");
+  const handed = join(dir, "handed.json");
+  writeFileSync(
+    cli,
+    [
+      "#!/bin/sh",
+      `token="$HOME/${ANTIGRAVITY_TOKEN_REL_PATH}"`,
+      `cp "$token" '${handed}'`,
+      `printf '%s' '${refreshed}' > "$token"`,
+      "",
+    ].join("\n"),
+  );
+  chmodSync(cli, 0o755);
+  return {
+    cli,
+    handed: () => (existsSync(handed) ? readFileSync(handed, "utf8") : undefined),
+    remove: () => rmSync(dir, { recursive: true, force: true }),
+  };
+};
+
+/** A running workspace that file-injected `accountId`, with no address a push could reach. */
+const runningWith = (accountId: string) =>
+  runtimeInstanceRow({
+    runId: `run_${randomUUID()}`,
+    resourceId: "",
+    launchCredentialInjections: [
+      { provider: "antigravity", connectedAccountId: accountId, injection: "file", copy: true },
+    ],
+  });
 
 /** The repos live, and the running workspaces `running` lists: none unless given. */
 const serviceLayer = (running: ReturnType<typeof runtimeInstanceRow>[] = []) => {
@@ -178,8 +218,8 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
         // Rotated, and due again: a reconnect stored a login close to its expiry.
         yield* rotate(
           listed,
-          { tokenJson: antigravityToken("rt-current", now + 10 * MINUTE) },
-          now + 10 * MINUTE,
+          { tokenJson: antigravityToken("rt-current", now + 4 * MINUTE) },
+          now + 4 * MINUTE,
         );
 
         const handed: string[] = [];
@@ -276,6 +316,77 @@ describe.skipIf(DATABASE_URL === undefined)("the keep-fresh sweepers (Postgres)"
         expect((yield* stored(listed.id))?.refreshClaimedUntil).toEqual(successorUntil);
       }).pipe(Effect.provide(serviceLayer())),
     );
+
+    it.effect("never refreshes a login nobody is using, however close to its expiry", () =>
+      Effect.gen(function* () {
+        const now = Date.now();
+        const listed = yield* account(
+          { tokenJson: antigravityToken("rt-idle", now + 2 * MINUTE) },
+          now + 2 * MINUTE,
+        );
+        const agy = fakeAgy(antigravityToken("rt-never", now + HOUR));
+
+        const { refreshed, handed } = yield* refreshAntigravitySessionCredentials({
+          credentialCipher: fakeCipher,
+          antigravityCliPath: agy.cli,
+        }).pipe(
+          Effect.map((count) => ({ refreshed: count, handed: agy.handed() })),
+          Effect.ensuring(Effect.sync(agy.remove)),
+        );
+
+        expect(refreshed).toBe(0);
+        expect(handed).toBeUndefined();
+        const after = yield* stored(listed.id);
+        expect(after?.encryptedPayload).toBe(listed.encryptedPayload);
+        expect(after?.refreshClaimedUntil).toBeNull();
+        expect(after?.metadata).not.toHaveProperty("lastRefreshOutcome");
+      }).pipe(Effect.provide(serviceLayer())),
+    );
+
+    describe("a login a running workspace holds", () => {
+      const accountId = `cacc_${randomUUID()}`;
+
+      it.effect("is refreshed near its expiry from the stored token exactly as stored", () =>
+        Effect.gen(function* () {
+          const db = yield* SealantDB;
+          const now = Date.now();
+          const owner = `user_keep_fresh_${randomUUID()}`;
+          yield* db
+            .insert(user)
+            .values({ id: owner, name: "in use", email: `${owner}@example.test` });
+          const tokenJson = antigravityToken("rt-held", now + 2 * MINUTE);
+          const plaintext = JSON.stringify({ tokenJson });
+          yield* (yield* ConnectedAccountRepo).createConnectedAccount({
+            id: accountId,
+            ownerUserId: owner,
+            provider: "antigravity",
+            name: "default",
+            kind: "antigravity-token",
+            encryptedPayload: `sealed:${plaintext}`,
+            encryptionKeyId: "k-test",
+            payloadSha256: sha256Hex(plaintext),
+            metadata: { expiresAt: now + 2 * MINUTE },
+          });
+          const refreshedToken = antigravityToken("rt-new", now + HOUR);
+          const agy = fakeAgy(refreshedToken);
+
+          const { refreshed, handed } = yield* refreshAntigravitySessionCredentials({
+            credentialCipher: fakeCipher,
+            antigravityCliPath: agy.cli,
+          }).pipe(
+            Effect.map((count) => ({ refreshed: count, handed: agy.handed() })),
+            Effect.ensuring(Effect.sync(agy.remove)),
+          );
+
+          expect(refreshed).toBe(1);
+          // agy refreshes inside its own window: the expiry it is handed is the stored one.
+          expect(handed).toBe(tokenJson);
+          expect((yield* stored(accountId))?.encryptedPayload).toBe(
+            `sealed:${JSON.stringify({ tokenJson: refreshedToken })}`,
+          );
+        }).pipe(Effect.provide(serviceLayer([runningWith(accountId)]))),
+      );
+    });
 
     describe("a refreshed copy a running workspace missed", () => {
       const accountId = `cacc_${randomUUID()}`;

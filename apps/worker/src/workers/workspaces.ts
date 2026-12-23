@@ -13,6 +13,8 @@
  */
 import {
   ComputeNodeTunnelsRepo,
+  type ConnectedAccount,
+  ConnectedAccountRepo,
   type ControlPlaneEventBus,
   type ResourceDomainRepo,
   type ResourceInstanceRepo,
@@ -33,6 +35,7 @@ import {
   boatResourceObligations,
   type BoatSharedStop,
   consumeBoatResourceLinkJobs,
+  consumeCredentialRefreshJobs,
   consumeRunExecJobs,
   consumeWorkspaceBuildJobs,
   consumeWorkspaceLifecycleJobs,
@@ -86,6 +89,7 @@ import { processRunExecDispatchEffect, processRunExecJobEffect } from "./process
 import { reapStrandedRunsEffect } from "./reap-stranded-runs.js";
 import {
   ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS,
+  refreshAntigravityLogin,
   refreshAntigravitySessionCredentials,
 } from "./refresh-antigravity-sessions.js";
 import {
@@ -131,6 +135,11 @@ const BOAT_LAUNCH_REPORT_INTERVAL = Duration.minutes(1);
 const BOAT_KEY_REFRESH_INTERVAL = Duration.hours(1);
 const BOAT_IMAGE_RETENTION_BOOT_DELAY = Duration.minutes(1);
 const PLACEMENT_SWEEP_INTERVAL = Duration.seconds(30);
+/**
+ * How many asked-for refreshes run at once. Each runs `agy` for a few seconds; a burst of homes put
+ * for different people should not wait on one another, nor start a CLI per home at once.
+ */
+const CREDENTIAL_REFRESH_JOB_CONCURRENCY = 4;
 
 /** The assembly's pieces, which the consumers and sweeps below yield. */
 export type WorkspaceAssemblyServices =
@@ -358,8 +367,58 @@ const BoatLinkConsumer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerR
  * shutdown every consumer stops fetching at once and each waits for its delivery in hand. One after
  * another, the later ones would keep taking deliveries while the first drained.
  */
+// A login the API just put into a home is refreshed when the API says so, if it is about to expire,
+// not at the sweep's next pass a minute later. The sweep is the fallback: a delivery that is lost
+// or fails costs that minute. Without a credentials key no login was put, and nothing consumes.
+const CredentialRefreshConsumer: Layer.Layer<
+  never,
+  JobQueueConsumerStartError,
+  ConsumerRequirements
+> = Layer.unwrap(
+  Effect.gen(function* () {
+    const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
+    if (credentialCipher === undefined) return Layer.empty;
+    const env = yield* WorkerSettings;
+    const { targetOptions } = yield* WorkspaceTargets;
+    const options = {
+      credentialCipher,
+      targetOptions,
+      ...(env.ANTIGRAVITY_CLI_PATH === undefined
+        ? {}
+        : { antigravityCliPath: env.ANTIGRAVITY_CLI_PATH }),
+    };
+    return consumerLayer(
+      Effect.sync(() =>
+        consumeCredentialRefreshJobs({
+          concurrency: CREDENTIAL_REFRESH_JOB_CONCURRENCY,
+          onMessage: ({ message, span }) =>
+            Effect.gen(function* () {
+              const account = yield* (yield* ConnectedAccountRepo).getById(
+                message.connectedAccountId,
+              );
+              if (account === undefined || account.provider !== "antigravity") return;
+              yield* refreshAntigravityLogin(options, account);
+            }).pipe(
+              Effect.tapCause((cause) =>
+                Effect.logError("Credential refresh job failed; the sweep refreshes it", cause),
+              ),
+              Effect.annotateLogs({ connectedAccountId: message.connectedAccountId }),
+              Effect.withParentSpan(span),
+            ),
+        }),
+      ),
+    );
+  }),
+);
+
 export const ConsumersLayer: Layer.Layer<never, JobQueueConsumerStartError, ConsumerRequirements> =
-  Layer.mergeAll(BuildConsumer, RunExecConsumer, LifecycleConsumer, BoatLinkConsumer);
+  Layer.mergeAll(
+    BuildConsumer,
+    RunExecConsumer,
+    LifecycleConsumer,
+    BoatLinkConsumer,
+    CredentialRefreshConsumer,
+  );
 
 /** The build pipeline's options, shared by the consumer and the reaper that re-drives it. */
 const buildOptions = Effect.gen(function* () {
@@ -367,6 +426,26 @@ const buildOptions = Effect.gen(function* () {
   const runtimes = yield* WorkspaceRuntimes;
   const stops = yield* WorkspaceStops;
   const credentialCipher = Option.getOrUndefined(yield* WorkerCredentialCipher);
+  const { targetOptions } = yield* WorkspaceTargets;
+  // A launch refreshes an Antigravity login about to expire as the sweep would, on the root's
+  // services: the sweep refreshes only logins in use, and this one is not yet.
+  const workerServices = yield* captureServices<WorkerServices>();
+  const refreshAntigravity =
+    credentialCipher === undefined
+      ? {}
+      : {
+          refreshAntigravityLogin: (account: ConnectedAccount) =>
+            refreshAntigravityLogin(
+              {
+                credentialCipher,
+                targetOptions,
+                ...(env.ANTIGRAVITY_CLI_PATH === undefined
+                  ? {}
+                  : { antigravityCliPath: env.ANTIGRAVITY_CLI_PATH }),
+              },
+              account,
+            ).pipe(Effect.asVoid, Effect.provideContext(workerServices)),
+        };
   return {
     workerId: env.WORKER_ID,
     leaseDurationMs: env.WORKSPACE_BUILD_JOB_LEASE_DURATION_MS,
@@ -378,6 +457,7 @@ const buildOptions = Effect.gen(function* () {
     gitHubSourceIntegration: runtimes.gitHubSourceIntegration,
     registryClient: runtimes.registryClient,
     ...(credentialCipher === undefined ? {} : { credentialCipher }),
+    ...refreshAntigravity,
     ...(runtimes.launchMaterialStager === undefined
       ? {}
       : { launchMaterialStager: runtimes.launchMaterialStager }),

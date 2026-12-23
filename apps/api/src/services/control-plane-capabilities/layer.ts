@@ -2,6 +2,7 @@ import { PackageResolutionCacheRepo } from "@sealant/db";
 import { JobQueue } from "@sealant/jobs";
 import {
   publishBoatResourceLinkChanged,
+  publishCredentialRefreshRequested,
   publishRunExecWakeUp,
   publishWorkspaceStopRequested,
 } from "@sealant/workspaces";
@@ -13,6 +14,7 @@ import { createRegistryClient } from "../../lib/create-registry-client.js";
 import { makeWorkspaceBuildJobPublisher } from "../../lib/create-workspace-build-job-publisher.js";
 import {
   BoatResourceLinkPublisherService,
+  CredentialRefreshPublisherService,
   PackageStandardizerService,
   RegistryClientService,
   RunExecPublisherService,
@@ -75,6 +77,15 @@ const boatResourceLinkPublisher: Layer.Layer<BoatResourceLinkPublisherService, n
     })),
   );
 
+const credentialRefreshPublisher: Layer.Layer<CredentialRefreshPublisherService, never, JobQueue> =
+  Layer.effect(
+    CredentialRefreshPublisherService,
+    Effect.map(JobQueue, (jobs) => ({
+      publishRefreshRequested: ({ trace, ...input }) =>
+        publishCredentialRefreshRequested(input, trace).pipe(Effect.provideService(JobQueue, jobs)),
+    })),
+  );
+
 /** Every capability above, over the API's settings and the package resolution cache. */
 export const layer: Layer.Layer<
   | PackageStandardizerService
@@ -82,7 +93,8 @@ export const layer: Layer.Layer<
   | WorkspaceBuildJobPublisherService
   | RunExecPublisherService
   | WorkspaceLifecyclePublisherService
-  | BoatResourceLinkPublisherService,
+  | BoatResourceLinkPublisherService
+  | CredentialRefreshPublisherService,
   never,
   PackageResolutionCacheRepo | ApiEnv | JobQueue
 > = Layer.mergeAll(
@@ -92,4 +104,5 @@ export const layer: Layer.Layer<
   runExecPublisher,
   workspaceLifecyclePublisher,
   boatResourceLinkPublisher,
+  credentialRefreshPublisher,
 );

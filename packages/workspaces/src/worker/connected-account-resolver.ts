@@ -52,6 +52,13 @@ export interface ResolveCredentialInjectionsInput {
    * job visibly (mirrors the gitHubSourceIntegration-unavailable path).
    */
   readonly credentialCipher: CredentialCipherService | undefined;
+  /**
+   * Refreshes an Antigravity login that is about to expire, as the keep-fresh sweep would, before
+   * its copy is planned: a login nobody used for hours is stale, and the sweep refreshes only
+   * logins in use. The worker's refresher, which holds `agy`. Never fails. Absent: the login is
+   * planned as stored.
+   */
+  readonly refreshAntigravityLogin?: (account: ConnectedAccount) => Effect.Effect<void>;
 }
 
 /** `$HOME/<file>` → `<home>/<file>`: where a launch with a `credentialsHome` writes a login. */
@@ -199,9 +206,22 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
         });
       }
 
-      const account = yield* accounts
+      const listed = yield* accounts
         .getById(connectedAccountId)
         .pipe(Effect.mapError(toWorkspaceBuildJobProcessingError));
+      const refresh = input.refreshAntigravityLogin;
+      // Read again after the refresh: it may have stored a new login, or marked this one invalid.
+      const account =
+        refresh !== undefined &&
+        listed !== undefined &&
+        listed.provider === "antigravity" &&
+        listed.status === "active" &&
+        isUsableAccount(listed)
+          ? yield* refresh(listed).pipe(
+              Effect.andThen(() => accounts.getById(listed.id)),
+              Effect.mapError(toWorkspaceBuildJobProcessingError),
+            )
+          : listed;
 
       if (account === undefined || !isUsableAccount(account)) {
         return yield* workspaceBuildJobProcessingError({

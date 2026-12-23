@@ -45,6 +45,7 @@ import {
 import { Deferred, Effect, Fiber, Layer, Redacted, Result, Schema } from "effect";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+import { CredentialRefreshPublisherService } from "../../services/control-plane-capabilities/service.js";
 
 /** Every database handle this file opens, closed once its tests are done. */
 const databases = makeSealantDBs();
@@ -164,6 +165,12 @@ describe.skipIf(DATABASE_URL === undefined)("credential placements (Postgres)", 
           Layer.succeed(SealantRuntime, fakeService<SealantRuntime["Service"]>({})),
         ),
         Layer.provideMerge(testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY })),
+        // No worker here: a refresh asked for is dropped, as one that is never delivered.
+        Layer.provideMerge(
+          Layer.succeed(CredentialRefreshPublisherService, {
+            publishRefreshRequested: () => Effect.void,
+          }),
+        ),
       );
     const run = <A, E>(
       effect: Effect.Effect<A, E, Layer.Success<ReturnType<typeof serviceLayer>> | SealantDB>,

@@ -116,6 +116,7 @@ import { ConnectedAccountDefaultsBackfillLayer } from "./services/connected-acco
 import * as ControlPlaneCapabilitiesLayer from "./services/control-plane-capabilities/layer.js";
 import type {
   BoatResourceLinkPublisherService,
+  CredentialRefreshPublisherService,
   PackageStandardizerService,
   RegistryClientService,
   RunExecPublisherService,
@@ -384,6 +385,7 @@ export type RequestServices =
   | RunExecPublisherService
   | WorkspaceLifecyclePublisherService
   | BoatResourceLinkPublisherService
+  | CredentialRefreshPublisherService
   | TelemetryQuery
   | TelemetrySink
   | CredentialCipher

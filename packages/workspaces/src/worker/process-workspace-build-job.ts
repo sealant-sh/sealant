@@ -8,6 +8,7 @@ import {
 } from "@sealant/api-contracts/workspace-environment";
 import type { CredentialCipherService, CredentialInjection } from "@sealant/credentials";
 import {
+  type ConnectedAccount,
   ResourceDomainRepo,
   WorkspaceAttemptRepo,
   WorkspaceBuildJobRepo,
@@ -147,6 +148,11 @@ export interface ProcessWorkspaceBuildJobEffectOptions {
    * credentialRefs then fails with a typed misconfiguration error.
    */
   readonly credentialCipher?: CredentialCipherService;
+  /**
+   * Refreshes an Antigravity login about to expire before it is planned into the launch
+   * (`resolveCredentialInjections`). Absent: logins are planned as stored.
+   */
+  readonly refreshAntigravityLogin?: (account: ConnectedAccount) => Effect.Effect<void>;
   /**
    * Stages boot material (dotfiles archives, secret env) for the selected runtime. Defaults to
    * host directories the Docker adapter bind-mounts; Kubernetes deployments inject their own.
@@ -1438,6 +1444,9 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
     const resolvedCredentials = yield* resolveCredentialInjections({
       blueprint: spec,
       credentialCipher: options.credentialCipher,
+      ...(options.refreshAntigravityLogin === undefined
+        ? {}
+        : { refreshAntigravityLogin: options.refreshAntigravityLogin }),
     });
     const credentialsHome = spec.runtime.credentialsHome;
     // The launch's hold on its credentialsHome, written as the home's marker and recorded on its

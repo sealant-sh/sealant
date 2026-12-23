@@ -59,6 +59,7 @@ import { Effect, Fiber, Layer, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+import { CredentialRefreshPublisherService } from "../../services/control-plane-capabilities/service.js";
 import type { RequestPrincipal } from "../../services/service-principals.js";
 
 let routes: typeof import("./workspace-credentials.js");
@@ -208,8 +209,24 @@ const bobClaude = account({
   encryptedPayload: `sealed:${JSON.stringify({ credentialsJson: claudeFile("at-bob") })}`,
 });
 
+const aliceAntigravity = account({
+  id: "cacc_alice_antigravity",
+  provider: "antigravity",
+  kind: "antigravity-token",
+  encryptedPayload: `sealed:${JSON.stringify({
+    tokenJson: JSON.stringify({
+      token: {
+        access_token: "ya29.alice",
+        refresh_token: "rt-alice-google",
+        expiry: "2026-10-01T01:00:00.000Z",
+      },
+    }),
+  })}`,
+});
+
 const accounts: ConnectedAccount[] = [
   aliceClaude,
+  aliceAntigravity,
   aliceWork,
   aliceCodex,
   aliceGitHub,
@@ -230,6 +247,7 @@ const chosenDefaults: ReadonlyMap<string, string> = new Map([
   [`${ALICE} claude`, aliceClaude.id],
   [`${ALICE} codex`, aliceCodex.id],
   [`${ALICE} github`, aliceGitHub.id],
+  [`${ALICE} antigravity`, aliceAntigravity.id],
   [`${BOB} claude`, bobClaude.id],
 ]);
 
@@ -332,8 +350,16 @@ const newWorld = (
           : homes.placements.state(home, accountIds);
       }),
   };
+  /** The accounts the worker was asked to refresh, in order. */
+  const refreshRequests: string[] = [];
   const serviceLayer = Layer.mergeAll(
     testApiEnv({ SEALANT_CREDENTIALS_KEY: TEST_CREDENTIALS_KEY }),
+    Layer.succeed(CredentialRefreshPublisherService, {
+      publishRefreshRequested: ({ connectedAccountId }) =>
+        Effect.sync(() => {
+          refreshRequests.push(connectedAccountId);
+        }),
+    }),
     Layer.succeed(WorkspaceCaptureDrainRepo, fakeService({})),
     Layer.succeed(CredentialCipher, fakeCipher),
     // The tests' own home channel stands in for the live one: no daemon is reached.
@@ -445,6 +471,7 @@ const newWorld = (
       readonly claude?: string | null;
       readonly codex?: string | null;
       readonly github?: string | null;
+      readonly antigravity?: string | null;
       readonly pi?: string | null;
       readonly opencode?: string | null;
       readonly partial?: boolean;
@@ -490,6 +517,7 @@ const newWorld = (
     state,
     homes,
     ran,
+    refreshRequests,
     exits,
     afterRun,
     slowNextRead,
@@ -580,6 +608,17 @@ describe("putWorkspaceCredentials", () => {
           provider: "claude",
         });
       }),
+  );
+
+  it.effect("asks the worker to refresh an Antigravity login it puts, and no other login", () =>
+    Effect.gen(function* () {
+      const world = newWorld();
+      succeeded(yield* world.put({ onBehalfOfUserId: ALICE, codex: "default" }));
+      expect(world.refreshRequests).toEqual([]);
+
+      succeeded(yield* world.put({ onBehalfOfUserId: ALICE, antigravity: "default" }));
+      expect(world.refreshRequests).toEqual([aliceAntigravity.id]);
+    }),
   );
 
   it.effect("writes a setup token as a credentials file", () =>

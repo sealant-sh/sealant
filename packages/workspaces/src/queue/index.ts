@@ -75,3 +75,15 @@ export {
   type BoatResourceLinkConsumerMessage,
   type ConsumeBoatResourceLinkJobsOptions,
 } from "./boat-resource-link-queue.js";
+
+export {
+  consumeCredentialRefreshJobs,
+  credentialRefreshQueue,
+  credentialRefreshQueueName,
+  credentialRefreshRequestedMessageKind,
+  parseCredentialRefreshRequestedMessage,
+  publishCredentialRefreshRequested,
+  type ConsumeCredentialRefreshJobsOptions,
+  type CredentialRefreshConsumerMessage,
+  type CredentialRefreshRequestedMessage,
+} from "./credential-refresh-queue.js";
