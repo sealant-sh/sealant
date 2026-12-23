@@ -260,6 +260,7 @@ export { boatTunnels } from "./boat-tunnels.js";
 export {
   computeNodePairings,
   computeNodeRuntimeValues,
+  computeNodeScopeValues,
   computeNodes,
   computeNodeStatusValues,
   computeNodeTokens,
@@ -269,6 +270,7 @@ export {
   type ComputeNodeCapabilitiesRecord,
   type ComputeNodePairing,
   type ComputeNodeRuntime,
+  type ComputeNodeScope,
   type ComputeNodeStatus,
   type ComputeNodeToken,
   type ComputeNodeTunnel,

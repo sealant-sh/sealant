@@ -1087,6 +1087,11 @@ export interface CreateOptions {
    */
   readonly nodeRuntime?: "docker" | "host-vm";
   /**
+   * Organization id authorizing access to an `"organization"`-scoped paired compute node.
+   * Ignored for `"personal"` nodes, which always enforce strict single-owner isolation.
+   */
+  readonly nodeOrganizationId?: string;
+  /**
    * Connect the executor to the channels you serve in its control scope (`controlScope`), on
    * Docker. A `host-vm` executor always relays both (vsock 1025 to `capture.sock`, 1027 to
    * `session.sock`) and needs neither.

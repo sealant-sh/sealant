@@ -124,6 +124,7 @@ const makeTestLayer = (ownerResolver?: PairedNodeOwnerResolver) => {
 const makeBlueprint = (
   nodeId: string,
   extra?: {
+    readonly nodeOrganizationId?: string;
     readonly nodeRuntime?: "docker" | "host-vm";
     readonly requireVmIsolation?: boolean;
     readonly captureSource?: boolean;
@@ -145,6 +146,9 @@ const makeBlueprint = (
     customization: { enableSealantd: true },
     runtime: {
       nodeId,
+      ...(extra?.nodeOrganizationId === undefined
+        ? {}
+        : { nodeOrganizationId: extra.nodeOrganizationId }),
       ...(extra?.nodeRuntime === undefined ? {} : { nodeRuntime: extra.nodeRuntime }),
     },
     ...(extra?.requireVmIsolation === true
@@ -180,6 +184,8 @@ const ociPublication = {
 
 const pairAndConnect = (input: {
   readonly ownerUserId: string;
+  readonly scope?: "personal" | "organization";
+  readonly organizationId?: string;
   readonly capabilities?: NodeCapabilities;
   readonly onFrame: (frame: NodeFrame, push: (f: NodeFrame) => void) => void;
 }) =>
@@ -189,6 +195,8 @@ const pairAndConnect = (input: {
     const minted = yield* pairing.createPairing({
       ownerUserId: input.ownerUserId,
       name: `${input.ownerUserId}-pc`,
+      ...(input.scope === undefined ? {} : { scope: input.scope }),
+      ...(input.organizationId === undefined ? {} : { organizationId: input.organizationId }),
     });
     const exchanged = yield* pairing.exchangePairing({ code: minted.code });
     const fake = createFakeNodeSocket(input.onFrame);
@@ -197,6 +205,7 @@ const pairAndConnect = (input: {
         .attachConnection({
           nodeId: exchanged.node.id,
           ownerUserId: exchanged.node.ownerUserId,
+          scope: exchanged.node.scope,
           organizationId: exchanged.node.organizationId,
           socket: fake.socket,
         })
@@ -981,5 +990,103 @@ describe("PairedNodeRuntimeAdapter", () => {
       expect(callbackResults).toHaveLength(1);
       expect(callbackResults[0]).toBeInstanceOf(Error);
     }),
+  );
+
+  it.live(
+    "allows organization-scoped node launches only when nodeOrganizationId matches and preserves personal isolation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const { node: orgNode } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            scope: "organization",
+            organizationId: "org_team",
+            capabilities: dockerOnlyCaps,
+            onFrame: (frame, push) => {
+              if (frame.kind === "rpc-request") {
+                const req = decodeRpcReq(decodeJsonPayload(frame.payload));
+                if (req.method === "launch") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({
+                      ok: true,
+                      result: {
+                        resourceId: "ctr_org_1",
+                        reference: ociPublication.image.digestReference,
+                        status: "ready",
+                      },
+                    }),
+                  });
+                } else if (req.method === "stop") {
+                  push({
+                    kind: "rpc-response",
+                    streamId: frame.streamId,
+                    payload: encodeJsonPayload({ ok: true, result: { outcome: "stopped" } }),
+                  });
+                }
+              }
+            },
+          });
+
+          const { node: personalNode } = yield* pairAndConnect({
+            ownerUserId: "usr_alice",
+            scope: "personal",
+            organizationId: "org_team",
+            capabilities: dockerOnlyCaps,
+            onFrame: () => {},
+          });
+
+          const paired = yield* PairedNodeRuntimeAdapter;
+          const bobAdapter = paired.forOwner("usr_bob");
+
+          // Bob without nodeOrganizationId is refused on orgNode.
+          const missingOrg = yield* Effect.result(
+            bobAdapter.launch({
+              runId: "run_org_missing",
+              blueprint: makeBlueprint(orgNode.id),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(missingOrg)).toBe(true);
+
+          // Bob with wrong nodeOrganizationId is refused on orgNode.
+          const wrongOrg = yield* Effect.result(
+            bobAdapter.launch({
+              runId: "run_org_wrong",
+              blueprint: makeBlueprint(orgNode.id, { nodeOrganizationId: "org_other" }),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(wrongOrg)).toBe(true);
+
+          // Bob with matching nodeOrganizationId is still refused on Alice's personal node.
+          const personalBlocked = yield* Effect.result(
+            bobAdapter.launch({
+              runId: "run_personal_blocked",
+              blueprint: makeBlueprint(personalNode.id, { nodeOrganizationId: "org_team" }),
+              publication: ociPublication,
+            }),
+          );
+          expect(Result.isFailure(personalBlocked)).toBe(true);
+
+          // Bob with matching nodeOrganizationId succeeds on Alice's org-scoped node.
+          const launched = yield* bobAdapter.launch({
+            runId: "run_org_ok",
+            blueprint: makeBlueprint(orgNode.id, { nodeOrganizationId: "org_team" }),
+            publication: ociPublication,
+          });
+          expect(launched.resourceId).toBe(formatPairedNodeResourceId(orgNode.id, "ctr_org_1"));
+          yield* bobAdapter.stop({ resourceId: launched.resourceId });
+        }),
+      ).pipe(
+        Effect.provide(
+          makeTestLayer(({ runId, resourceId }) =>
+            Effect.succeed(
+              runId === "run_org_ok" || resourceId?.endsWith(":ctr_org_1") ? "usr_bob" : undefined,
+            ),
+          ),
+        ),
+      ),
   );
 });

@@ -43,11 +43,15 @@ const decodeFenceNoticeAck = Schema.decodeUnknownOption(nodeFenceNoticeAckSchema
 const decodePreservationExportAck = Schema.decodeUnknownOption(nodePreservationExportAckSchema);
 const decodePreservationDiscardAck = Schema.decodeUnknownOption(nodePreservationDiscardAckSchema);
 
-const assertOwnedNode = (nodeId: string, ownerUserId: string) =>
+const assertOwnedNode = (nodeId: string, ownerUserId: string, organizationId?: string) =>
   Effect.gen(function* () {
     const pairing = yield* NodePairingService;
     return yield* pairing
-      .assertNodeOwner({ nodeId, ownerUserId })
+      .assertNodeOwner({
+        nodeId,
+        ownerUserId,
+        ...(organizationId === undefined ? {} : { organizationId }),
+      })
       .pipe(
         Effect.mapError((failure) =>
           failure instanceof NodeNotFoundError
@@ -62,6 +66,7 @@ const callNodePreservationRpc = (options: {
   readonly nodeStatus: "online" | "offline" | "revoked";
   readonly activeConnectionId: string | null;
   readonly ownerUserId: string;
+  readonly organizationId?: string | undefined;
   readonly timeout: Duration.Duration;
   readonly request: NodeRpcRequest;
   readonly offlineReplicaMessage: string;
@@ -73,6 +78,7 @@ const callNodePreservationRpc = (options: {
       .callRpc({
         nodeId: options.nodeId,
         ownerUserId: options.ownerUserId,
+        ...(options.organizationId === undefined ? {} : { organizationId: options.organizationId }),
         timeout: options.timeout,
         request: options.request,
       })
@@ -107,17 +113,22 @@ const callNodePreservationRpc = (options: {
 
 export const handleSendNodeFenceNotice = (input: {
   readonly params: { readonly nodeId: string };
-  readonly query: { readonly ownerUserId: string };
+  readonly query: { readonly ownerUserId: string; readonly organizationId?: string | undefined };
   readonly payload: SendNodeFenceNoticeRequest;
 }) =>
   Effect.gen(function* () {
     yield* requireServiceKey;
-    const node = yield* assertOwnedNode(input.params.nodeId, input.query.ownerUserId);
+    const node = yield* assertOwnedNode(
+      input.params.nodeId,
+      input.query.ownerUserId,
+      input.query.organizationId,
+    );
     const rpcOutcome = yield* callNodePreservationRpc({
       nodeId: node.id,
       nodeStatus: node.status,
       activeConnectionId: node.activeConnectionId,
       ownerUserId: input.query.ownerUserId,
+      organizationId: input.query.organizationId,
       timeout: FENCE_NOTICE_RPC_TIMEOUT,
       request: {
         method: "fence-notice",
@@ -183,18 +194,23 @@ export const handleSendNodeFenceNotice = (input: {
 
 export const handleExportNodePreservation = (input: {
   readonly params: { readonly nodeId: string; readonly preservationId: string };
-  readonly query: { readonly ownerUserId: string };
+  readonly query: { readonly ownerUserId: string; readonly organizationId?: string | undefined };
   readonly payload: ExportNodePreservationRequest;
 }) =>
   Effect.gen(function* () {
     yield* requireServiceKey;
     const effectiveMaxBytes = input.payload.maxBytes ?? MAX_NODE_PRESERVATION_EXPORT_BYTES;
-    const node = yield* assertOwnedNode(input.params.nodeId, input.query.ownerUserId);
+    const node = yield* assertOwnedNode(
+      input.params.nodeId,
+      input.query.ownerUserId,
+      input.query.organizationId,
+    );
     const rpcOutcome = yield* callNodePreservationRpc({
       nodeId: node.id,
       nodeStatus: node.status,
       activeConnectionId: node.activeConnectionId,
       ownerUserId: input.query.ownerUserId,
+      organizationId: input.query.organizationId,
       timeout: PRESERVATION_EXPORT_RPC_TIMEOUT,
       request: {
         method: "preservation.export",
@@ -258,16 +274,21 @@ export const handleExportNodePreservation = (input: {
 
 export const handleDiscardNodePreservation = (input: {
   readonly params: { readonly nodeId: string; readonly preservationId: string };
-  readonly query: { readonly ownerUserId: string };
+  readonly query: { readonly ownerUserId: string; readonly organizationId?: string | undefined };
 }) =>
   Effect.gen(function* () {
     yield* requireServiceKey;
-    const node = yield* assertOwnedNode(input.params.nodeId, input.query.ownerUserId);
+    const node = yield* assertOwnedNode(
+      input.params.nodeId,
+      input.query.ownerUserId,
+      input.query.organizationId,
+    );
     const rpcOutcome = yield* callNodePreservationRpc({
       nodeId: node.id,
       nodeStatus: node.status,
       activeConnectionId: node.activeConnectionId,
       ownerUserId: input.query.ownerUserId,
+      organizationId: input.query.organizationId,
       timeout: PRESERVATION_DISCARD_RPC_TIMEOUT,
       request: {
         method: "preservation.discard",

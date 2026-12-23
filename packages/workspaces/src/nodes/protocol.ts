@@ -175,6 +175,11 @@ export const nodeCapabilitiesSchema = Schema.Struct({
   diskFreeBytes: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   cachedImageDigests: Schema.Array(Schema.String),
   nodeAgentVersion: Schema.NonEmptyString,
+  memoryAvailableBytes: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  cpuLoad1m: Schema.optionalKey(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
+  activeWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  maxWorkspaces: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),
+  draining: Schema.optionalKey(Schema.Boolean),
 });
 export type NodeCapabilities = typeof nodeCapabilitiesSchema.Type;
 

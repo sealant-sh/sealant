@@ -58,6 +58,7 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
               .values({
                 id: input.id,
                 ownerUserId: input.ownerUserId,
+                scope: input.scope ?? "personal",
                 organizationId: input.organizationId ?? null,
                 name: input.name,
                 codeHash: input.codeHash,
@@ -122,6 +123,7 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
                 .values({
                   id: input.nodeId,
                   ownerUserId: claimed.ownerUserId,
+                  scope: claimed.scope,
                   organizationId: claimed.organizationId,
                   name: nodeName,
                   status: "offline",
@@ -201,28 +203,44 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
         withRepoError(
           "getNodeForOwner",
           Effect.gen(function* () {
+            const accessCondition =
+              input.organizationId != null && input.organizationId.length > 0
+                ? or(
+                    eq(computeNodes.ownerUserId, input.ownerUserId),
+                    and(
+                      eq(computeNodes.scope, "organization"),
+                      eq(computeNodes.organizationId, input.organizationId),
+                    ),
+                  )
+                : eq(computeNodes.ownerUserId, input.ownerUserId);
             const [node] = yield* db
               .select()
               .from(computeNodes)
-              .where(
-                and(
-                  eq(computeNodes.id, input.nodeId),
-                  eq(computeNodes.ownerUserId, input.ownerUserId),
-                ),
-              )
+              .where(and(eq(computeNodes.id, input.nodeId), accessCondition))
               .limit(1);
             return node;
           }),
         ),
 
-      listNodesForOwner: (ownerUserId) =>
+      listNodesForOwner: (ownerUserId, options) =>
         withRepoError(
           "listNodesForOwner",
           Effect.gen(function* () {
+            const orgId = options?.organizationId;
+            const condition =
+              orgId != null && orgId.length > 0
+                ? or(
+                    eq(computeNodes.ownerUserId, ownerUserId),
+                    and(
+                      eq(computeNodes.scope, "organization"),
+                      eq(computeNodes.organizationId, orgId),
+                    ),
+                  )
+                : eq(computeNodes.ownerUserId, ownerUserId);
             return yield* db
               .select()
               .from(computeNodes)
-              .where(eq(computeNodes.ownerUserId, ownerUserId))
+              .where(condition)
               .orderBy(desc(computeNodes.createdAt))
               .limit(200);
           }),
@@ -331,6 +349,16 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
           "revokeNodeForOwner",
           db.transaction((tx) =>
             Effect.gen(function* () {
+              const accessCondition =
+                input.organizationId != null && input.organizationId.length > 0
+                  ? or(
+                      eq(computeNodes.ownerUserId, input.ownerUserId),
+                      and(
+                        eq(computeNodes.scope, "organization"),
+                        eq(computeNodes.organizationId, input.organizationId),
+                      ),
+                    )
+                  : eq(computeNodes.ownerUserId, input.ownerUserId);
               const [node] = yield* tx
                 .update(computeNodes)
                 .set({
@@ -339,12 +367,7 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
                   revokedAt: sql`coalesce(${computeNodes.revokedAt}, ${input.at})`,
                   updatedAt: input.at,
                 })
-                .where(
-                  and(
-                    eq(computeNodes.id, input.nodeId),
-                    eq(computeNodes.ownerUserId, input.ownerUserId),
-                  ),
-                )
+                .where(and(eq(computeNodes.id, input.nodeId), accessCondition))
                 .returning();
               if (node === undefined) {
                 return null;
@@ -419,13 +442,26 @@ export const make: Effect.Effect<ComputeNodesRepo["Service"], never, SealantDB> 
         withRepoError(
           "isDigestAuthorizedForOwner",
           Effect.gen(function* () {
+            const ownerOrOrgNode =
+              input.scope === "organization" &&
+              input.nodeId !== undefined &&
+              input.organizationId != null &&
+              input.organizationId.length > 0
+                ? or(
+                    eq(workspaceAttempts.ownerUserId, input.ownerUserId),
+                    and(
+                      sql`${ociImageBuildJobs.requestPayload}->'runtime'->>'nodeId' = ${input.nodeId}`,
+                      sql`${ociImageBuildJobs.requestPayload}->'runtime'->>'nodeOrganizationId' = ${input.organizationId}`,
+                    ),
+                  )
+                : eq(workspaceAttempts.ownerUserId, input.ownerUserId);
             const [row] = yield* db
               .select({ id: ociImageBuildJobs.id })
               .from(ociImageBuildJobs)
               .innerJoin(workspaceAttempts, eq(ociImageBuildJobs.runId, workspaceAttempts.id))
               .where(
                 and(
-                  eq(workspaceAttempts.ownerUserId, input.ownerUserId),
+                  ownerOrOrgNode,
                   ne(workspaceAttempts.status, "cancelled"),
                   eq(ociImageBuildJobs.status, "succeeded"),
                   or(

@@ -10,7 +10,7 @@ import * as PgClient from "@effect/sql-pg/PgClient";
 import { describe, expect, it } from "@effect/vitest";
 import { newWorkspaceSchema } from "@sealant/validators";
 import { eq, inArray } from "drizzle-orm";
-import { Cause, Effect, Layer, Queue, Redacted, Schema, Stream } from "effect";
+import { Cause, Effect, Exit, Layer, Queue, Redacted, Schema, Stream } from "effect";
 
 import * as SealantDBLayer from "../../client/layer.js";
 import { SealantDB } from "../../client/service.js";
@@ -516,5 +516,196 @@ describe.skipIf(DATABASE_URL === undefined)("ComputeNodesRepo (Postgres)", () =>
         }),
       ).toBeUndefined();
     }).pipe(Effect.scoped, Effect.provide(TestLayer)),
+  );
+
+  it.live(
+    "enforces organization scope visibility, personal isolation, and org-node digest authorization",
+    () =>
+      Effect.gen(function* () {
+        const repo = yield* ComputeNodesRepo;
+        const db = yield* SealantDB;
+        const alice = yield* seedOwner;
+        const bob = yield* seedOwner;
+        const now = new Date();
+        const orgA = `org_a_${randomUUID()}`;
+        const orgB = `org_b_${randomUUID()}`;
+
+        // CHECK constraint rejects scope='organization' without organizationId.
+        const badScopeExit = yield* Effect.exit(
+          repo.createPairing({
+            id: `pair_bad_${randomUUID()}`,
+            ownerUserId: alice,
+            scope: "organization",
+            organizationId: null,
+            name: "invalid-org-node",
+            codeHash: `hash_bad_${randomUUID()}`,
+            expiresAt: new Date(now.getTime() + 60_000),
+          }),
+        );
+        expect(Exit.isFailure(badScopeExit)).toBe(true);
+
+        // Pair one personal node and one organization node for Alice in orgA.
+        const personalCode = `hash_personal_${randomUUID()}`;
+        yield* repo.createPairing({
+          id: `pair_personal_${randomUUID()}`,
+          ownerUserId: alice,
+          scope: "personal",
+          organizationId: orgA,
+          name: "alice-personal",
+          codeHash: personalCode,
+          expiresAt: new Date(now.getTime() + 60_000),
+        });
+        const personalRes = yield* repo.consumePairingAndCreateNode({
+          codeHash: personalCode,
+          nodeId: `node_personal_${randomUUID()}`,
+          tokenId: `tok_personal_${randomUUID()}`,
+          tokenHash: `th_personal_${randomUUID()}`,
+          now,
+        });
+        if (personalRes.outcome !== "consumed") throw new Error("Expected personal node");
+
+        const orgCode = `hash_org_${randomUUID()}`;
+        yield* repo.createPairing({
+          id: `pair_org_${randomUUID()}`,
+          ownerUserId: alice,
+          scope: "organization",
+          organizationId: orgA,
+          name: "team-studio",
+          codeHash: orgCode,
+          expiresAt: new Date(now.getTime() + 60_000),
+        });
+        const orgRes = yield* repo.consumePairingAndCreateNode({
+          codeHash: orgCode,
+          nodeId: `node_org_${randomUUID()}`,
+          tokenId: `tok_org_${randomUUID()}`,
+          tokenHash: `th_org_${randomUUID()}`,
+          now,
+        });
+        if (orgRes.outcome !== "consumed") throw new Error("Expected org node");
+        expect(orgRes.node.scope).toBe("organization");
+        expect(personalRes.node.scope).toBe("personal");
+
+        // Bob in orgA sees only the org node (never Alice's personal node).
+        const bobInOrgA = yield* repo.listNodesForOwner(bob, {
+          organizationId: orgA,
+        });
+        expect(bobInOrgA.map((n) => n.id)).toEqual([orgRes.node.id]);
+        expect(
+          yield* repo.getNodeForOwner({
+            nodeId: personalRes.node.id,
+            ownerUserId: bob,
+            organizationId: orgA,
+          }),
+        ).toBeUndefined();
+        expect(
+          (yield* repo.getNodeForOwner({
+            nodeId: orgRes.node.id,
+            ownerUserId: bob,
+            organizationId: orgA,
+          }))?.id,
+        ).toBe(orgRes.node.id);
+
+        // Bob in orgB or without organizationId sees neither.
+        expect(yield* repo.listNodesForOwner(bob, { organizationId: orgB })).toEqual([]);
+        expect(yield* repo.listNodesForOwner(bob)).toEqual([]);
+
+        // Bob's workspace build targeting Alice's org node authorizes digest pull on that org node only.
+        const bobRunId = `run_org_bob_${randomUUID()}`;
+        const bobDigest = `sha256:${randomUUID().replaceAll("-", "")}${"b".repeat(32)}`;
+        const jobId = `job_org_bob_${randomUUID()}`;
+        yield* Effect.addFinalizer(() =>
+          Effect.orDie(db.delete(ociImageBuildJobs).where(eq(ociImageBuildJobs.id, jobId))).pipe(
+            Effect.ignore,
+          ),
+        );
+        yield* Effect.addFinalizer(() =>
+          Effect.orDie(db.delete(workspaceAttempts).where(eq(workspaceAttempts.id, bobRunId))).pipe(
+            Effect.ignore,
+          ),
+        );
+        yield* db.insert(workspaceAttempts).values({
+          id: bobRunId,
+          ownerUserId: bob,
+          status: "running",
+          triggerType: "api",
+        });
+        const orgSpec = Schema.decodeUnknownSync(newWorkspaceSchema)({
+          version: "1",
+          sources: {
+            workspace: { kind: "git", provider: "generic", url: "https://example.test/r.git" },
+          },
+          harness: { id: "claude-code" },
+          customization: { enableSealantd: true },
+          runtime: { nodeId: orgRes.node.id, nodeOrganizationId: orgA },
+          target: {
+            os: { family: "ubuntu", mode: "prefer" },
+            runtime: { family: "paired-node", mode: "require" },
+          },
+          lifecycle: {
+            startup: {
+              foreground: { kind: "command", run: "sleep infinity", shell: "bash" },
+            },
+          },
+        });
+        yield* db.insert(ociImageBuildJobs).values({
+          id: jobId,
+          runId: bobRunId,
+          status: "succeeded",
+          registryId: "local",
+          repository: "repo",
+          tag: "org-v1",
+          requestPayload: orgSpec,
+          publishedReference: "local/repo:org-v1",
+          publishedDigestReference: `local/repo@${bobDigest}`,
+          publishedDigest: bobDigest,
+        });
+
+        // Authorized when called for the matching org-scoped node.
+        expect(
+          yield* repo.isDigestAuthorizedForOwner({
+            ownerUserId: alice,
+            digest: bobDigest,
+            nodeId: orgRes.node.id,
+            scope: "organization",
+            organizationId: orgA,
+          }),
+        ).toBe(true);
+        // Denied for a personal node or wrong organization.
+        expect(
+          yield* repo.isDigestAuthorizedForOwner({
+            ownerUserId: alice,
+            digest: bobDigest,
+            nodeId: orgRes.node.id,
+            scope: "personal",
+            organizationId: orgA,
+          }),
+        ).toBe(false);
+        expect(
+          yield* repo.isDigestAuthorizedForOwner({
+            ownerUserId: alice,
+            digest: bobDigest,
+            nodeId: orgRes.node.id,
+            scope: "organization",
+            organizationId: orgB,
+          }),
+        ).toBe(false);
+
+        // Org revoke succeeds for Bob in orgA; personal revoke fails for Bob.
+        expect(
+          yield* repo.revokeNodeForOwner({
+            nodeId: personalRes.node.id,
+            ownerUserId: bob,
+            organizationId: orgA,
+            at: now,
+          }),
+        ).toBeNull();
+        const revoked = yield* repo.revokeNodeForOwner({
+          nodeId: orgRes.node.id,
+          ownerUserId: bob,
+          organizationId: orgA,
+          at: now,
+        });
+        expect(revoked?.status).toBe("revoked");
+      }).pipe(Effect.scoped, Effect.provide(TestLayer)),
   );
 });

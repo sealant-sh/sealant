@@ -1,4 +1,4 @@
-import type { ComputeNode } from "@sealant/db";
+import type { ComputeNode, ComputeNodeScope } from "@sealant/db";
 import { Context, Effect, Redacted, Schema } from "effect";
 
 export const DEFAULT_NODE_PAIRING_TTL_SECONDS = 300;
@@ -9,7 +9,14 @@ export const NODE_BEARER_TOKEN_PREFIX = "slnt_node_";
 export class NodePairingInvalidError extends Schema.TaggedError<NodePairingInvalidError>()(
   "NodePairingInvalidError",
   {
-    reason: Schema.Literals(["invalid-name", "invalid-code", "expired", "already-used", "revoked"]),
+    reason: Schema.Literals([
+      "invalid-name",
+      "invalid-scope",
+      "invalid-code",
+      "expired",
+      "already-used",
+      "revoked",
+    ]),
     message: Schema.String,
   },
 ) {}
@@ -46,6 +53,7 @@ export type NodePairingError =
 
 export interface CreateNodePairingInput {
   readonly ownerUserId: string;
+  readonly scope?: ComputeNodeScope;
   readonly organizationId?: string | null;
   readonly name: string;
   readonly ttlSeconds?: number;
@@ -54,6 +62,7 @@ export interface CreateNodePairingInput {
 export interface CreatedNodePairing {
   readonly pairingId: string;
   readonly ownerUserId: string;
+  readonly scope: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly name: string;
   /** Single-use plaintext pairing code, shown once to the owner and never persisted. */
@@ -76,6 +85,7 @@ export interface ExchangedNodePairing {
 export interface AuthenticatedComputeNode {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly scope: ComputeNodeScope;
   readonly organizationId: string | null;
   readonly tokenId: string;
   readonly name: string;
@@ -98,17 +108,21 @@ export interface NodePairingServiceShape {
   readonly assertNodeOwner: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<ComputeNode, NodeNotFoundError | NodePairingStoreError>;
   readonly getNode: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<ComputeNode, NodeNotFoundError | NodePairingStoreError>;
   readonly listNodes: (
     ownerUserId: string,
+    options?: { readonly organizationId?: string | null },
   ) => Effect.Effect<readonly ComputeNode[], NodePairingStoreError>;
   readonly revokeNode: (input: {
     readonly nodeId: string;
     readonly ownerUserId: string;
+    readonly organizationId?: string | null;
   }) => Effect.Effect<ComputeNode, NodeNotFoundError | NodePairingStoreError>;
   readonly revokeAllOwnerNodes: (
     ownerUserId: string,

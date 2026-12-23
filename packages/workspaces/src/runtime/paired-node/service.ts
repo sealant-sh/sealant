@@ -126,6 +126,7 @@ export const parsePairedNodeEndpoint = (endpoint: string): ParsedPairedNodeResou
 export interface PairedNodeControlChannelInput {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly organizationId?: string | null;
   readonly resourceId: string;
   readonly runId: string;
 }
@@ -133,6 +134,7 @@ export interface PairedNodeControlChannelInput {
 export interface PairedNodeForwardChannelInput {
   readonly nodeId: string;
   readonly ownerUserId: string;
+  readonly organizationId?: string | null;
   readonly resourceId: string;
   readonly port: number;
   readonly host?: string;

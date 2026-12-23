@@ -102,6 +102,9 @@ const authenticateAndAuthorizeDigest = (
     const authorizedResult = yield* Effect.result(
       repo.isDigestAuthorizedForOwner({
         ownerUserId: authResult.success.ownerUserId,
+        nodeId: authResult.success.nodeId,
+        scope: authResult.success.scope,
+        organizationId: authResult.success.organizationId,
         digest,
       }),
     );

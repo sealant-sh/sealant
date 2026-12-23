@@ -4,6 +4,7 @@
  * `maxPayload`), and runtime-exit event subscriptions (SSE) to the API process's live `NodeWssHub`
  * over `x-sealant-internal-token`.
  */
+import { computeNodeScopeValues } from "@sealant/db";
 import { logFailure, servicesOf } from "@sealant/observability";
 import {
   type Cause,
@@ -56,6 +57,7 @@ const connectionInfoWireSchema = Schema.Struct({
     Schema.Struct({
       nodeId: Schema.NonEmptyString,
       ownerUserId: Schema.NonEmptyString,
+      scope: Schema.optionalKey(Schema.Literals(computeNodeScopeValues)),
       organizationId: Schema.NullOr(Schema.NonEmptyString),
       connectedAt: Schema.String,
       lastHeartbeatAt: Schema.String,
@@ -149,6 +151,7 @@ export const make = (
           return {
             nodeId: snap.nodeId,
             ownerUserId: snap.ownerUserId,
+            scope: snap.scope ?? "personal",
             organizationId: snap.organizationId,
             connectedAt: new Date(snap.connectedAt),
             lastHeartbeatAt: new Date(snap.lastHeartbeatAt),
@@ -185,6 +188,7 @@ export const make = (
                 },
                 body: JSON.stringify({
                   ownerUserId: input.ownerUserId,
+                  ...(input.organizationId == null ? {} : { organizationId: input.organizationId }),
                   request: input.request,
                   timeoutMs,
                 }),
@@ -338,6 +342,7 @@ export const make = (
             ws.send(
               JSON.stringify({
                 ownerUserId: input.ownerUserId,
+                ...(input.organizationId == null ? {} : { organizationId: input.organizationId }),
                 kind: input.kind,
                 open: input.open,
               }),
@@ -592,7 +597,12 @@ export const make = (
                     ...authHeaders(),
                     "content-type": "application/json",
                   },
-                  body: JSON.stringify({ ownerUserId: input.ownerUserId }),
+                  body: JSON.stringify({
+                    ownerUserId: input.ownerUserId,
+                    ...(input.organizationId == null
+                      ? {}
+                      : { organizationId: input.organizationId }),
+                  }),
                   redirect: "error",
                   signal,
                 },
@@ -668,6 +678,7 @@ export const make = (
             ws.send(
               JSON.stringify({
                 ownerUserId: input.ownerUserId,
+                ...(input.organizationId == null ? {} : { organizationId: input.organizationId }),
                 ...(input.streamId === undefined ? {} : { streamId: input.streamId }),
               }),
             );

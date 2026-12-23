@@ -578,6 +578,11 @@ export const workspaceSpecRuntimeSchema = StrictStruct({
    * `host-vm`, launch fails closed (`unsupported-runtime`) if the node does not advertise `host-vm`.
    */
   nodeRuntime: Schema.optional(Schema.Literals(["docker", "host-vm"])),
+  /**
+   * Organization id authorizing access to an `organization`-scoped paired compute node. Ignored
+   * for `personal` nodes, which always enforce strict single-owner (`ownerUserId`) isolation.
+   */
+  nodeOrganizationId: Schema.optional(nonEmptyStringSchema),
 });
 
 export type WorkspaceEnvFromSource = typeof workspaceEnvFromSourceSchema.Type;

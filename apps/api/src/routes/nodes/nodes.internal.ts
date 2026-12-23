@@ -65,6 +65,7 @@ const bridgeSockets = new WebSocketServer({
 
 const rpcBridgeBodySchema = Schema.Struct({
   ownerUserId: Schema.NonEmptyString,
+  organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
   request: nodeRpcRequestSchema,
   timeoutMs: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))),
 });
@@ -73,11 +74,13 @@ const decodeRpcBody = Schema.decodeUnknownOption(rpcBridgeBodySchema);
 const streamOpenBridgeSchema = Schema.Union([
   Schema.Struct({
     ownerUserId: Schema.NonEmptyString,
+    organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
     kind: Schema.Literal("control"),
     open: nodeControlOpenSchema,
   }),
   Schema.Struct({
     ownerUserId: Schema.NonEmptyString,
+    organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
     kind: Schema.Literal("forward"),
     open: nodeForwardOpenSchema,
   }),
@@ -86,6 +89,7 @@ const decodeStreamOpen = Schema.decodeUnknownOption(streamOpenBridgeSchema);
 
 const resourceTunnelOpenBridgeSchema = Schema.Struct({
   ownerUserId: Schema.NonEmptyString,
+  organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
   streamId: Schema.optionalKey(
     Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(0x7fff_ffff)),
   ),
@@ -94,6 +98,7 @@ const decodeResourceTunnelOpen = Schema.decodeUnknownOption(resourceTunnelOpenBr
 
 const resourceTunnelReserveBridgeSchema = Schema.Struct({
   ownerUserId: Schema.NonEmptyString,
+  organizationId: Schema.optionalKey(Schema.NullOr(Schema.NonEmptyString)),
 });
 const decodeResourceTunnelReserve = Schema.decodeUnknownOption(resourceTunnelReserveBridgeSchema);
 
@@ -133,6 +138,7 @@ const ConnectionRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/connectio
         snapshot: {
           nodeId: snap.nodeId,
           ownerUserId: snap.ownerUserId,
+          scope: snap.scope,
           organizationId: snap.organizationId,
           connectedAt: snap.connectedAt.toISOString(),
           lastHeartbeatAt: snap.lastHeartbeatAt.toISOString(),
@@ -180,6 +186,9 @@ const RpcRoute = HttpRouter.add("POST", "/internal/nodes/:nodeId/rpc", (request)
       hub.callRpc({
         nodeId,
         ownerUserId: decoded.value.ownerUserId,
+        ...(decoded.value.organizationId == null
+          ? {}
+          : { organizationId: decoded.value.organizationId }),
         request: decoded.value.request,
         ...(decoded.value.timeoutMs === undefined
           ? {}
@@ -349,12 +358,18 @@ const StreamsRoute = HttpRouter.add("GET", "/internal/nodes/:nodeId/streams", (r
               ? {
                   nodeId,
                   ownerUserId: openReq.value.ownerUserId,
+                  ...(openReq.value.organizationId == null
+                    ? {}
+                    : { organizationId: openReq.value.organizationId }),
                   kind: "control",
                   open: openReq.value.open,
                 }
               : {
                   nodeId,
                   ownerUserId: openReq.value.ownerUserId,
+                  ...(openReq.value.organizationId == null
+                    ? {}
+                    : { organizationId: openReq.value.organizationId }),
                   kind: "forward",
                   open: openReq.value.open,
                 },
@@ -613,6 +628,9 @@ const ResourceTunnelsRoute = HttpRouter.add(
             hub.openResourceTunnel({
               nodeId,
               ownerUserId: openReq.value.ownerUserId,
+              ...(openReq.value.organizationId == null
+                ? {}
+                : { organizationId: openReq.value.organizationId }),
               ...(openReq.value.streamId === undefined ? {} : { streamId: openReq.value.streamId }),
             }),
           );
@@ -751,6 +769,9 @@ const ResourceTunnelReserveRoute = HttpRouter.add(
         hub.reserveResourceTunnelStreamId({
           nodeId,
           ownerUserId: decoded.value.ownerUserId,
+          ...(decoded.value.organizationId == null
+            ? {}
+            : { organizationId: decoded.value.organizationId }),
         }),
       );
       if (Result.isFailure(reserved)) {

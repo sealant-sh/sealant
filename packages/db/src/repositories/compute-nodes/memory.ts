@@ -54,6 +54,7 @@ export const makeMemoryWith = (
           const pairing: ComputeNodePairing = {
             id: input.id,
             ownerUserId: input.ownerUserId,
+            scope: input.scope ?? "personal",
             organizationId: input.organizationId ?? null,
             name: input.name,
             codeHash: input.codeHash,
@@ -97,6 +98,7 @@ export const makeMemoryWith = (
           const node: ComputeNode = {
             id: input.nodeId,
             ownerUserId: existing.ownerUserId,
+            scope: existing.scope,
             organizationId: existing.organizationId,
             name: nodeName,
             status: "offline",
@@ -134,15 +136,33 @@ export const makeMemoryWith = (
       getNodeForOwner: (input) =>
         Effect.sync(() => {
           const node = nodes.get(input.nodeId);
-          return node !== undefined && node.ownerUserId === input.ownerUserId ? node : undefined;
+          if (node === undefined) return undefined;
+          if (node.ownerUserId === input.ownerUserId) return node;
+          if (
+            node.scope === "organization" &&
+            input.organizationId != null &&
+            input.organizationId.length > 0 &&
+            node.organizationId === input.organizationId
+          ) {
+            return node;
+          }
+          return undefined;
         }),
 
-      listNodesForOwner: (ownerUserId) =>
-        Effect.sync(() =>
-          [...nodes.values()]
-            .filter((node) => node.ownerUserId === ownerUserId)
-            .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()),
-        ),
+      listNodesForOwner: (ownerUserId, query) =>
+        Effect.sync(() => {
+          const orgId = query?.organizationId;
+          return [...nodes.values()]
+            .filter(
+              (node) =>
+                node.ownerUserId === ownerUserId ||
+                (node.scope === "organization" &&
+                  orgId != null &&
+                  orgId.length > 0 &&
+                  node.organizationId === orgId),
+            )
+            .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+        }),
 
       getActiveTokenByHash: (input) =>
         Effect.sync(() => {
@@ -221,7 +241,14 @@ export const makeMemoryWith = (
       revokeNodeForOwner: (input) =>
         Effect.sync(() => {
           const node = nodes.get(input.nodeId);
-          if (node === undefined || node.ownerUserId !== input.ownerUserId) return null;
+          const allowed =
+            node !== undefined &&
+            (node.ownerUserId === input.ownerUserId ||
+              (node.scope === "organization" &&
+                input.organizationId != null &&
+                input.organizationId.length > 0 &&
+                node.organizationId === input.organizationId));
+          if (!allowed) return null;
           const updated: ComputeNode = {
             ...node,
             status: "revoked",

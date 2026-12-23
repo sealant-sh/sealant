@@ -1661,6 +1661,7 @@ describe("createWorkspace · the runtime table (GET /v1/workspaces/runtimes)", (
               Effect.succeed({
                 id: nodeId,
                 ownerUserId,
+                scope: "personal" as const,
                 organizationId: null,
                 name: "test-paired-node",
                 status: "online" as const,

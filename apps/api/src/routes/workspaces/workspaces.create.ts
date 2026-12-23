@@ -341,8 +341,13 @@ const validateCreateRequest = Effect.fn("sealant.workspace.validate_create")(fun
         message: "Paired compute nodes are not enabled on this control plane.",
       });
     }
+    const requestedNodeOrgId = parsedSpec.runtime?.nodeOrganizationId;
     const ownedResult = yield* Effect.result(
-      pairing.value.assertNodeOwner({ nodeId: requestedNodeId, ownerUserId: body.ownerUserId }),
+      pairing.value.assertNodeOwner({
+        nodeId: requestedNodeId,
+        ownerUserId: body.ownerUserId,
+        ...(requestedNodeOrgId === undefined ? {} : { organizationId: requestedNodeOrgId }),
+      }),
     );
     if (Result.isFailure(ownedResult)) {
       const failure = ownedResult.failure;

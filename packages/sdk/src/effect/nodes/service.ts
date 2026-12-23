@@ -4,6 +4,7 @@
  */
 import type {
   CloseNodeTunnelResponse,
+  ComputeNodeScopeWire,
   ComputeNodeWire,
   CreateNodePairingResponse,
   DiscardNodePreservationResponse,
@@ -27,10 +28,17 @@ import type { EndpointError } from "../endpoint.js";
 export interface PairNodeOptions {
   /** Human-readable name for the paired machine (e.g. `"workstation"`). */
   readonly name: string;
-  /** Optional organization scope for the node record. */
+  /** Whether the machine serves only its owner (`personal`) or an entire organization (`organization`). */
+  readonly scope?: ComputeNodeScopeWire | undefined;
+  /** Organization scope for the node record (required when `scope === "organization"`). */
   readonly organizationId?: string | null | undefined;
   /** Optional lifetime for the single-use pairing code in seconds. */
   readonly ttlSeconds?: number | undefined;
+}
+
+export interface NodeScopeOptions {
+  /** Optional organization id to include/authorize organization-scoped team compute nodes. */
+  readonly organizationId?: string | undefined;
 }
 
 export interface NodesShape {
@@ -38,18 +46,19 @@ export interface NodesShape {
   readonly pair: (
     options: PairNodeOptions,
   ) => Effect.Effect<CreateNodePairingResponse, EndpointError<"nodes", "createNodePairing">>;
-  /** List the acting owner's paired compute nodes merged with live connection status. */
-  readonly list: () => Effect.Effect<
-    ReadonlyArray<ComputeNodeWire>,
-    EndpointError<"nodes", "listNodes">
-  >;
-  /** Inspect one paired compute node owned by the acting owner. */
+  /** List the acting owner's paired compute nodes (and optionally an org's team nodes) merged with live connection status. */
+  readonly list: (
+    options?: NodeScopeOptions,
+  ) => Effect.Effect<ReadonlyArray<ComputeNodeWire>, EndpointError<"nodes", "listNodes">>;
+  /** Inspect one paired compute node accessible to the acting owner (or organization). */
   readonly get: (
     nodeId: string,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<ComputeNodeWire, EndpointError<"nodes", "getNode">>;
   /** Revoke a paired compute node's credentials and sever any live connection (close code 4001). */
   readonly revoke: (
     nodeId: string,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<RevokeNodeResponse, EndpointError<"nodes", "revokeNode">>;
   /** List active WireGuard-over-WSS resource tunnels bound to an owned paired compute node. */
   readonly listTunnels: (
@@ -77,16 +86,19 @@ export interface NodesShape {
   readonly grantLocalTicket: (
     nodeId: string,
     request: GrantNodeLocalTicketRequest,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<GrantNodeLocalTicketResponse, EndpointError<"nodes", "grantNodeLocalTicket">>;
   /** Extend the fail-closed validation lease for an active local attach ticket on a paired node. */
   readonly renewLocalTicket: (
     nodeId: string,
     request: RenewNodeLocalTicketRequest,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<RenewNodeLocalTicketResponse, EndpointError<"nodes", "renewNodeLocalTicket">>;
   /** Revoke pending grants and active local loopback connections on a paired compute node. */
   readonly revokeLocalTickets: (
     nodeId: string,
     request: RevokeNodeLocalTicketsRequest,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<
     RevokeNodeLocalTicketsResponse,
     EndpointError<"nodes", "revokeNodeLocalTickets">
@@ -95,12 +107,14 @@ export interface NodesShape {
   readonly sendFenceNotice: (
     nodeId: string,
     request: SendNodeFenceNoticeRequest,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<SendNodeFenceNoticeResponse, EndpointError<"nodes", "sendNodeFenceNotice">>;
   /** Export a bounded git patch/bundle of preserved unsaved edits from a paired compute node. */
   readonly exportPreservation: (
     nodeId: string,
     preservationId: string,
     request?: ExportNodePreservationRequest,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<
     ExportNodePreservationResponse,
     EndpointError<"nodes", "exportNodePreservation">
@@ -109,6 +123,7 @@ export interface NodesShape {
   readonly discardPreservation: (
     nodeId: string,
     preservationId: string,
+    options?: NodeScopeOptions,
   ) => Effect.Effect<
     DiscardNodePreservationResponse,
     EndpointError<"nodes", "discardNodePreservation">

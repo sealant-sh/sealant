@@ -85,6 +85,7 @@ export const NodeConnectRoute: Layer.Layer<
         yield* hub.attachConnection({
           nodeId: authed.nodeId,
           ownerUserId: authed.ownerUserId,
+          scope: authed.scope,
           organizationId: authed.organizationId,
           socket,
           liveness,
