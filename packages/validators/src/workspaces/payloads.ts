@@ -31,6 +31,8 @@ export const newWorkspaceCredentialsSchema = Schema.Struct({
   codex: Schema.optional(TrimmedNonEmpty),
   github: Schema.optional(TrimmedNonEmpty),
   antigravity: Schema.optional(TrimmedNonEmpty),
+  pi: Schema.optional(TrimmedNonEmpty),
+  opencode: Schema.optional(TrimmedNonEmpty),
 });
 
 // A blueprint, still strict and still checked, with the caller's credential selection beside it.

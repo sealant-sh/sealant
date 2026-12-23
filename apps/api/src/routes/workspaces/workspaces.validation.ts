@@ -729,7 +729,7 @@ type WorkspaceCredentialRef = NewWorkspace["runtime"]["credentialRefs"][number];
  */
 const launchRefusal = (account: ConnectedAccount) =>
   Effect.gen(function* () {
-    if (account.provider === "github" || account.provider === "antigravity") return undefined;
+    if (account.provider !== "claude" && account.provider !== "codex") return undefined;
     const cipher = yield* CredentialCipher;
     return yield* cipher.decrypt(account.encryptedPayload).pipe(
       Effect.flatMap((plaintext) =>

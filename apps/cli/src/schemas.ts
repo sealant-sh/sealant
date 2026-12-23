@@ -9,7 +9,14 @@ import { z } from "zod";
  * packages/validators/src/api/connected-accounts.ts.
  */
 
-export const connectedAccountProviderSchema = z.enum(["claude", "codex", "github", "antigravity"]);
+export const connectedAccountProviderSchema = z.enum([
+  "claude",
+  "codex",
+  "github",
+  "antigravity",
+  "pi",
+  "opencode",
+]);
 export type ConnectedAccountProvider = z.infer<typeof connectedAccountProviderSchema>;
 export const CONNECTED_ACCOUNT_PROVIDERS = connectedAccountProviderSchema.options;
 

@@ -389,7 +389,7 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
 
     const connect = (
       ownerUserId: string,
-      provider: "claude" | "codex" | "github",
+      provider: "claude" | "codex" | "github" | "pi" | "opencode",
       secret: string,
       target: {
         readonly name?: string;
@@ -399,6 +399,44 @@ describe.skipIf(DATABASE_URL === undefined)("API-key logins (Postgres)", () => {
       } = {},
     ) => accounts.createConnectedAccount({ payload: { ownerUserId, provider, secret, ...target } });
     const list = (ownerUserId: string) => run(accounts.listConnectedAccounts({ ownerUserId }));
+
+    it.effect("seals only the named tool's ChatGPT login and refuses a workspace copy", () =>
+      Effect.gen(function* () {
+        const owner = yield* keyPerson();
+        for (const [provider, key] of [
+          ["pi", "openai-codex"],
+          ["opencode", "openai"],
+        ] as const) {
+          const entry = {
+            type: "oauth",
+            access: "fake-access-1234",
+            refresh: "fake-refresh",
+            expires: 1_900_000_000_000,
+            accountId: "acct",
+          };
+          const raw = JSON.stringify({
+            [key]: { ...entry, extra: "discard" },
+            other: { key: "unrelated" },
+          });
+          const account = yield* run(connect(owner, provider, raw));
+          expect(account).toMatchObject({
+            kind: `${provider}-auth-json`,
+            login: { kind: "subscription" },
+            metadata: { accountId: "acct", expiresAt: entry.expires, tokenSuffix: "1234" },
+          });
+          expect(yield* sealed(account.connectedAccountId)).toEqual({
+            authJson: JSON.stringify({ [key]: entry }),
+          });
+          expect(JSON.stringify(account)).not.toContain("fake-");
+          for (const refresh of ["", "sealant-copy-cannot-refresh"]) {
+            const error = yield* refusal(
+              connect(owner, provider, JSON.stringify({ [key]: { ...entry, refresh } })),
+            );
+            expect(error).toMatchObject({ _tag: "ConnectedAccountBadRequestError" });
+          }
+        }
+      }),
+    );
 
     it.effect("connects each key shape as an api-key account holding the key alone", () =>
       Effect.gen(function* () {
@@ -700,7 +738,7 @@ describe.skipIf(DATABASE_URL === undefined)("API keys on an endpoint (Postgres)"
 
     const connect = (
       ownerUserId: string,
-      provider: "claude" | "codex" | "github",
+      provider: "claude" | "codex" | "github" | "pi" | "opencode",
       secret: string,
       options: { readonly endpoint?: string; readonly login?: "subscription" | "api-key" } = {},
     ) =>

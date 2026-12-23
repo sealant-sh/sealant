@@ -8,10 +8,20 @@ describe("mapWorkspaceCredentials", () => {
   });
 
   it("maps `true` to the default account name for each provider", () => {
-    expect(mapWorkspaceCredentials({ claude: true, codex: true, github: true })).toEqual({
+    expect(
+      mapWorkspaceCredentials({
+        claude: true,
+        codex: true,
+        github: true,
+        pi: true,
+        opencode: true,
+      }),
+    ).toEqual({
       claude: "default",
       codex: "default",
       github: "default",
+      pi: "default",
+      opencode: "default",
     });
   });
 

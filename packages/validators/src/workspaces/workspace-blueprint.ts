@@ -381,6 +381,8 @@ export const workspaceCredentialProviderSchema = Schema.Literals([
   "codex",
   "github",
   "antigravity",
+  "pi",
+  "opencode",
 ]);
 
 // Opaque connected-account pointer (`connected-account:<id>`), resolved and decrypted by the

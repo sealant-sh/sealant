@@ -231,18 +231,17 @@ These call the live API and work end-to-end:
   `workspace.expire({ in: "2h" })` (TTL; `expire()` expires now, `expire({ in: null })` clears it) —
   plus `create({ ..., ttl: "2h" })` for a create-time TTL
 - **Logins per home:**
-  `workspace.credentials.put({ home, onBehalfOf, claude?, codex?, github?, pi?, opencode? })` writes
-  a person's accounts into one home of the running workspace (`true` is their default account,
-  `null` removes the provider), owned by the home's owner, and keeps them refreshed (`pi` and
-  `opencode` are the person's ChatGPT login from a Codex account, merged into each tool's own
-  `auth.json` beside the logins already there; `partial: true` writes what is connected and reports
-  the rest in the result's `skipped`, so one call serves a person whatever they have connected); a
-  home holds one person's logins until `workspace.credentials.release(home)`, and
-  `workspace.credentials.list()` lists the homes. Needs a service key. A refused account rejects
-  with `SealantApiError` whose `reason` is `connected-account-missing` or
-  `connected-account-invalid` and whose `provider` names the account's provider. Every typed
-  refusal's body code is on `reason` (`home-held`, `user-unsupported`, …); `code` is the error's
-  type.
+  `workspace.credentials.put({ home, onBehalfOf, claude?, codex?, github?, antigravity?, pi?, opencode? })`
+  writes a person's accounts into one home of the running workspace (`true` is their default
+  account, `null` removes the provider), owned by the home's owner, and keeps them refreshed.
+  Connect `pi` and `opencode` separately. Each selects its own account and merges the ChatGPT entry
+  into that tool's `auth.json` beside the logins already there. With `partial: true`, the call
+  writes what is connected and reports the rest in `skipped`. A home holds one person's logins until
+  `workspace.credentials.release(home)`, and `workspace.credentials.list()` lists the homes. Needs a
+  service key. A refused account rejects with `SealantApiError` whose `reason` is
+  `connected-account-missing` or `connected-account-invalid` and whose `provider` names the
+  account's provider. Every typed refusal's body code is on `reason` (`home-held`,
+  `user-unsupported`, …); `code` is the error's type.
 - **Per-person homes:** `create({ credentialsHome: { path, uid, gid } })` writes the launch's logins
   into that home (no login in the environment); `launch.image` (after `ready()`) and
   `workspace.image()` report the image's per-person capability; `workspaces.imageKey(options)` keys

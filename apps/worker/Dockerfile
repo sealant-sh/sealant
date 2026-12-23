@@ -20,6 +20,8 @@ RUN pnpm install --frozen-lockfile
 # from its environment at run time.
 ARG SENTRY_RELEASE=""
 RUN pnpm --filter @sealant/worker build
+# Reuse the workspace image recipes and pins. Only the installers cross into the runtime.
+RUN node --input-type=module -e 'import {getHarnessIntegration} from "./packages/workspaces/src/harness/integrations.ts"; for (const id of ["pi","opencode"]) console.log(getHarnessIntegration(id).installCommand)' > /install-agents.sh
 # The Codex keep-fresh sweeper spawns @openai/codex/bin/codex.js (`app-server`), which resolves its
 # @openai/codex-{platform}-{arch} vendored binary from a node_modules next to the bundle. Stage the
 # builder-resolved packages so the runtime carries them at the version the bundle expects — mirrors
@@ -39,6 +41,8 @@ ENV NODE_ENV=production
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl git \
   && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /install-agents.sh /tmp/install-agents.sh
+RUN sh -e /tmp/install-agents.sh && rm /tmp/install-agents.sh && command -v pi && command -v opencode
 # Pinned Antigravity CLI for the keep-fresh sweeper (`agy models`, zero LLM tokens).
 RUN set -eu \
   && case "$(uname -m)" in \

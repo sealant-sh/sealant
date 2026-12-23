@@ -3,8 +3,12 @@ import {
   claudeCredentialsCopy,
   claudeSetupTokenCredentials,
   codexLoginFile,
+  piAuthJsonCopy,
+  opencodeAuthJsonCopy,
 } from "./copies.js";
+import { agentAuthKeys } from "./payloads.js";
 import type {
+  AgentAuthPayload,
   AntigravityTokenPayload,
   ClaudeSubscriptionPayload,
   CodexCredentialPayload,
@@ -29,6 +33,8 @@ export type CredentialInjection =
 
 export const CLAUDE_OAUTH_TOKEN_ENV_KEY = "CLAUDE_CODE_OAUTH_TOKEN";
 export const CLAUDE_CREDENTIALS_JSON_PATH = "$HOME/.claude/.credentials.json";
+export const PI_AUTH_JSON_PATH = "$HOME/.pi/agent/auth.json";
+export const OPENCODE_AUTH_JSON_PATH = "$HOME/.local/share/opencode/auth.json";
 export const CODEX_AUTH_JSON_PATH = "$HOME/.codex/auth.json";
 export const ANTIGRAVITY_TOKEN_PATH = "$HOME/.gemini/antigravity-cli/antigravity-oauth-token";
 export const GITHUB_TOKEN_ENV_KEYS = ["GITHUB_TOKEN", "GH_TOKEN"] as const;
@@ -42,8 +48,12 @@ export const endpointKeyUnsupported = (accountName: string): string =>
 type PlanCredentialInjectionsArgs =
   | readonly ["claude", ClaudeSubscriptionPayload]
   | readonly ["codex", CodexCredentialPayload]
+  | readonly ["pi" | "opencode", AgentAuthPayload]
   | readonly ["github", GitHubCredentialPayload]
   | readonly ["antigravity", AntigravityTokenPayload];
+
+export const agentAuthFile = (provider: keyof typeof agentAuthKeys, entry: string): string =>
+  JSON.stringify({ [agentAuthKeys[provider]]: JSON.parse(entry) });
 
 export const planCredentialInjections = (
   ...args: PlanCredentialInjectionsArgs
@@ -78,6 +88,20 @@ export const planCredentialInjections = (
           kind: "file",
           path: CODEX_AUTH_JSON_PATH,
           contentBase64: Buffer.from(codexLoginFile(payload), "utf8").toString("base64"),
+          mode: "600",
+        },
+      ];
+    }
+    case "pi":
+    case "opencode": {
+      const copy = provider === "pi" ? piAuthJsonCopy : opencodeAuthJsonCopy;
+      return [
+        {
+          kind: "file",
+          path: provider === "pi" ? PI_AUTH_JSON_PATH : OPENCODE_AUTH_JSON_PATH,
+          contentBase64: Buffer.from(agentAuthFile(provider, copy(payload.authJson))).toString(
+            "base64",
+          ),
           mode: "600",
         },
       ];

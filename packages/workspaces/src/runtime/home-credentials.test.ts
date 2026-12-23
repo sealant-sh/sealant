@@ -764,6 +764,44 @@ describe.skipIf(!dockerAvailable)(
   },
 );
 forEachShell("buildCredentialFileWriteScript for a launch's credentialsHome", () => {
+  it("merges a launch and refresh into each auth.json without replacing other providers", () => {
+    const w = world();
+    const files = [
+      [".pi/agent/auth.json", "openai-codex"],
+      [".local/share/opencode/auth.json", "openai"],
+    ] as const;
+    for (const [relative] of files) {
+      const path = join(w.root, relative);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, JSON.stringify({ other: { type: "api", key: "unrelated" } }));
+    }
+    for (const access of ["initial", "renewed"]) {
+      const entry = {
+        type: "oauth",
+        refresh: "sealant-copy-cannot-refresh",
+        access,
+        expires: 1_900_000_000_000,
+        accountId: "acct",
+      };
+      const { script, stdin } = buildCredentialFilesWriteCommand(
+        files.map(([relative, key]) => file(`$HOME/${relative}`, JSON.stringify({ [key]: entry }))),
+      );
+      const result = spawnSync(shell.path, ["-c", script], {
+        input: stdin,
+        encoding: "utf8",
+        env: { ...w.env, HOME: w.root },
+      });
+      expect(result.status, result.stderr).toBe(0);
+      for (const [relative, key] of files) {
+        expect(JSON.parse(read(join(w.root, relative)))).toEqual({
+          other: { type: "api", key: "unrelated" },
+          [key]: entry,
+        });
+        expect(mode(join(w.root, relative))).toBe(0o600);
+      }
+    }
+  });
+
   it("makes the home for its owner and writes every login in one exec, taking the home", async () => {
     const { buildCredentialFileWriteScript } = await import("./credential-files.js");
     const w = world();

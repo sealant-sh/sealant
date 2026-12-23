@@ -24,7 +24,7 @@ export const authStatusCommand = Command.make("status", {}, () =>
       yield* Console.log("No connected accounts yet.");
       yield* Console.log(
         palette.dim(
-          "Connect one with `sealant auth claude`, `sealant auth codex`, `sealant auth github`, or `sealant auth antigravity`.",
+          "Connect one with `sealant auth claude`, `sealant auth codex`, `sealant auth github`, `sealant auth antigravity`, `sealant auth pi`, or `sealant auth opencode`.",
         ),
       );
       return;

@@ -30,13 +30,7 @@ import {
 const PROCESS_NOT_FOUND: number = ControlErrorCode.PROCESS_NOT_FOUND;
 
 /** The providers a home holds logins for. */
-export type HomeCredentialProvider =
-  | "claude"
-  | "codex"
-  | "github"
-  | "antigravity"
-  | "pi"
-  | "opencode";
+export type HomeCredentialProvider = WholeFileProvider | MergedLoginProvider;
 
 /** Where each provider's login lives, relative to the home. */
 export const HOME_CREDENTIAL_FILES: Readonly<Record<HomeCredentialProvider, string>> = {
@@ -51,7 +45,7 @@ export const HOME_CREDENTIAL_FILES: Readonly<Record<HomeCredentialProvider, stri
 const PLACEMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 /**
- * pi's and opencode's ChatGPT logins (a person's Codex account): ONE entry each in the tool's own
+ * pi's and opencode's ChatGPT logins: ONE entry each in the tool's own
  * `auth.json`, which also holds the person's other logins, so the file is merged, never replaced.
  * The entry's key: `openai-codex` for pi, `openai` for opencode.
  */
@@ -62,7 +56,7 @@ export const HOME_MERGED_LOGINS: Readonly<Record<MergedLoginProvider, string>> =
 
 export type MergedLoginProvider = "pi" | "opencode";
 
-const isMergedLogin = (provider: HomeCredentialProvider): provider is MergedLoginProvider =>
+export const isMergedLogin = (provider: HomeCredentialProvider): provider is MergedLoginProvider =>
   provider === "pi" || provider === "opencode";
 
 /** The refresh token every copy carries (`CODEX_COPY_REFRESH_TOKEN` in @sealant/credentials). */
@@ -91,9 +85,11 @@ const COPY_REFRESH_TOKEN = "sealant-copy-cannot-refresh";
  */
 const MERGED_LOGIN_PROGRAM_EXIT = { outside: 3, unusable: 4, personalLoginKept: 5 } as const;
 
-const MERGED_LOGIN_PROGRAM = [
+export const MERGED_LOGIN_PROGRAM = [
   `const fs=require("fs"),path=require("path"),[file,key,home,mode]=process.argv.slice(1),C=${JSON.stringify(COPY_REFRESH_TOKEN)},put=mode==="put";`,
   `let entry;if(put){try{entry=JSON.parse(Buffer.from(fs.readFileSync(0,"utf8").trim(),"base64").toString("utf8"))}catch{process.exit(${MERGED_LOGIN_PROGRAM_EXIT.unusable})}}`,
+  // Launches carry a single-key file. A put or a push into a held home carries just its entry.
+  `if(put&&entry?.[key])entry=entry[key];`,
   `function resolve(p){for(let i=0;i<40;i++){let st;try{st=fs.lstatSync(p)}catch(e){if(e.code!=="ENOENT")throw e;return path.join(fs.realpathSync(path.dirname(p)),path.basename(p))}`,
   `if(!st.isSymbolicLink())return fs.realpathSync(p);p=path.resolve(fs.realpathSync(path.dirname(p)),fs.readlinkSync(p))}throw new Error("too many links")}`,
   `let real;try{real=resolve(file)}catch{process.exit(put?${MERGED_LOGIN_PROGRAM_EXIT.unusable}:0)}`,
@@ -310,7 +306,7 @@ export const homeLoginsKept = (
 };
 
 /** The exit a whole-file login's write answers when its file is unusable, per provider. */
-const FILE_EXITS: Readonly<Record<HomeFileCredentialProvider, number>> = {
+const FILE_EXITS: Readonly<Record<WholeFileProvider, number>> = {
   claude: HOME_SCRIPT_EXIT.claudeLoginUnusable,
   codex: HOME_SCRIPT_EXIT.codexLoginUnusable,
   github: HOME_SCRIPT_EXIT.githubLoginUnusable,
@@ -591,10 +587,9 @@ export const buildHomeCredentialScript = (input: HomeCredentialScriptInput): str
   // file's name is removed first, never followed. A refusal removes the files this check made, so
   // a refused write leaves no empty login file behind.
   const files = input.writes.flatMap((provider, index) => {
-    const file = homeCredentialProviderOf(HOME_CREDENTIAL_FILES[provider]);
-    return file === undefined
+    return isMergedLogin(provider)
       ? []
-      : [{ path: HOME_CREDENTIAL_FILES[file], exit: FILE_EXITS[file], index }];
+      : [{ path: HOME_CREDENTIAL_FILES[provider], exit: FILE_EXITS[provider], index }];
   });
   if (files.length > 0 || keys.length > 0) {
     inner.push(`made=`, `refuse() { for f in $made; do rm -f "$f"; done; exit "$1"; }`);
@@ -698,20 +693,23 @@ export const buildHomeCredentialScript = (input: HomeCredentialScriptInput): str
   return lines.join("\n");
 };
 
-/** The providers whose login is a whole file of its own (a launch writes only these). */
-export type HomeFileCredentialProvider = "claude" | "codex" | "github" | "antigravity";
-const HOME_FILE_PROVIDERS: readonly HomeFileCredentialProvider[] = [
+/** The providers whose login is a whole file of its own. */
+type WholeFileProvider = "claude" | "codex" | "github" | "antigravity";
+export type HomeFileCredentialProvider = HomeCredentialProvider;
+const HOME_FILE_PROVIDERS: readonly WholeFileProvider[] = [
   "claude",
   "codex",
   "github",
   "antigravity",
 ];
 
-/** Which provider's login file a path relative to a home is, if it is one a launch writes. */
+/** Which provider's login file a path relative to a home is, including merged logins. */
 export const homeCredentialProviderOf = (
   relative: string,
 ): HomeFileCredentialProvider | undefined =>
-  HOME_FILE_PROVIDERS.find((provider) => HOME_CREDENTIAL_FILES[provider] === relative);
+  [...HOME_FILE_PROVIDERS, ...MERGED_LOGIN_PROVIDERS].find(
+    (provider) => HOME_CREDENTIAL_FILES[provider] === relative,
+  );
 
 /**
  * How a script run ended, as its own channel reported it: its exit code, or `undefined` when it

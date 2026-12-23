@@ -341,6 +341,8 @@ export const createWorkspaceCredentialsSchema = Schema.Struct({
   codex: Schema.optional(NonEmptyString),
   github: Schema.optional(NonEmptyString),
   antigravity: Schema.optional(NonEmptyString),
+  pi: Schema.optional(NonEmptyString),
+  opencode: Schema.optional(NonEmptyString),
 });
 export type CreateWorkspaceCredentials = typeof createWorkspaceCredentialsSchema.Type;
 
@@ -1164,8 +1166,7 @@ export type WorkspaceRuntimesResponse = typeof workspaceRuntimesResponseSchema.T
  * (`WorkspaceNotFoundError`, 404: the person has no such account, or it is archived or someone
  * else's) and `connected-account-invalid` (`WorkspaceConflictError`, 409: the account is marked
  * invalid, or holds an unusable credential; reconnect it) and `connected-account-unsupported`
- * (`WorkspaceConflictError`, 409: the account cannot serve what was asked, as a Codex API key cannot
- * be pi's or opencode's ChatGPT login, and a Claude API key cannot be placed yet). Nothing was
+ * (`WorkspaceConflictError`, 409: the account cannot serve what was asked, such as a Claude API key at launch). Nothing was
  * written either way.
  */
 export const connectedAccountRefusalCodes = [
@@ -1177,7 +1178,7 @@ export type ConnectedAccountRefusalCode = (typeof connectedAccountRefusalCodes)[
 
 /**
  * The providers a home holds logins for (docs/connected-accounts-design.md §6c). `pi` and
- * `opencode` are the person's ChatGPT login (a Codex connected account), written into each tool's
+ * `opencode` are separate ChatGPT logins, written into each tool's
  * own `auth.json`.
  */
 export const workspaceCredentialHomeProviders = [
@@ -1192,14 +1193,14 @@ export type WorkspaceCredentialHomeProvider = (typeof workspaceCredentialHomePro
 
 /** The connected account's provider each home provider's login is made from. */
 export const workspaceCredentialHomeAccountProvider: Readonly<
-  Record<WorkspaceCredentialHomeProvider, "claude" | "codex" | "github" | "antigravity">
+  Record<WorkspaceCredentialHomeProvider, WorkspaceCredentialHomeProvider>
 > = {
   claude: "claude",
   codex: "codex",
   github: "github",
   antigravity: "antigravity",
-  pi: "codex",
-  opencode: "codex",
+  pi: "pi",
+  opencode: "opencode",
 };
 
 /**
@@ -1235,8 +1236,7 @@ export const putWorkspaceCredentialsRequestSchema = Schema.Struct({
   github: Schema.optional(Schema.NullOr(NonEmptyString)),
   antigravity: Schema.optional(Schema.NullOr(NonEmptyString)),
   /**
-   * pi's ChatGPT login, made from a Codex account of `onBehalfOfUserId` (an id or a Codex account
-   * name), as the `openai-codex` entry of `<home>/.pi/agent/auth.json`. The file is merged: its
+   * pi's own ChatGPT login for `onBehalfOfUserId`, as the `openai-codex` entry of `<home>/.pi/agent/auth.json`. The file is merged: its
    * other entries stay, and an `openai-codex` login the person made in pi is never replaced.
    */
   pi: Schema.optional(Schema.NullOr(NonEmptyString)),
@@ -1321,9 +1321,9 @@ export const workspaceCredentialHomeSchema = Schema.Struct({
     codex: Schema.optional(workspaceHomeAccountSchema),
     github: Schema.optional(workspaceHomeAccountSchema),
     antigravity: Schema.optional(workspaceHomeAccountSchema),
-    /** The Codex account pi's ChatGPT login is made from. */
+    /** The pi account placed in this home. */
     pi: Schema.optional(workspaceHomeAccountSchema),
-    /** The Codex account opencode's ChatGPT login is made from. */
+    /** The opencode account placed in this home. */
     opencode: Schema.optional(workspaceHomeAccountSchema),
   }),
 });
@@ -1402,8 +1402,7 @@ export type ListWorkspaceCredentialsResponse = typeof listWorkspaceCredentialsRe
  * Stable `code`s of the `WorkspaceConflictError` the credential routes answer:
  * `workspace-not-running` (no ready executor), `connected-account-invalid` (a named account is
  * marked invalid or unusable: reconnect it; `provider` names its provider),
- * `connected-account-unsupported` (a Codex account named for pi or opencode is not a ChatGPT
- * login, or a Claude account is an API key, which cannot be placed yet), `home-held` (the home
+ * `connected-account-unsupported` (this login cannot be placed in the requested home), `home-held` (the home
  * holds another person's logins: release it first; `/root` while the launch's own logins are at
  * `$HOME`, or for anyone but the workspace's owner), `home-unusable` (the home does not exist, is
  * not a directory, is reached through a symbolic link, or a login directory in it links outside

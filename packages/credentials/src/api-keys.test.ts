@@ -158,6 +158,8 @@ describe("kinds", () => {
       undefined,
       "api-key",
       "subscription",
+      "subscription",
+      "subscription",
     ]);
     expect(loginClassOf("github", { token: "gho_fake" })).toBeUndefined();
     expect(loginClassOf("claude", { apiKey: claudeKey })).toBe("api-key");

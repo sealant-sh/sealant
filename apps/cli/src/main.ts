@@ -14,6 +14,8 @@ import { authAntigravityCommand } from "./providers/antigravity.js";
 import { authClaudeCommand } from "./providers/claude.js";
 import { authCodexCommand } from "./providers/codex.js";
 import { authGithubCommand } from "./providers/github.js";
+import { authOpencodeCommand } from "./providers/opencode.js";
+import { authPiCommand } from "./providers/pi.js";
 import { isTerminal, makePalette } from "./render.js";
 
 const authCommand = Command.make("auth").pipe(
@@ -22,6 +24,8 @@ const authCommand = Command.make("auth").pipe(
     authClaudeCommand,
     authCodexCommand,
     authGithubCommand,
+    authPiCommand,
+    authOpencodeCommand,
     authAntigravityCommand,
     authStatusCommand,
     authRemoveCommand,

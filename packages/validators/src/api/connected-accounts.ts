@@ -13,6 +13,8 @@ export const connectedAccountProviderSchema = Schema.Literals([
   "codex",
   "github",
   "antigravity",
+  "pi",
+  "opencode",
 ]);
 
 export const connectedAccountStatusSchema = Schema.Literals(["active", "invalid", "archived"]);
@@ -115,3 +117,5 @@ export type ListConnectedAccountsResponse = typeof listConnectedAccountsResponse
 export type ProfileCredentialBinding = typeof profileCredentialBindingSchema.Type;
 export type SetProfileCredentialBindingRequest =
   typeof setProfileCredentialBindingRequestSchema.Type;
+
+export { agentAuthJsonForUpload } from "@sealant/api-contracts";

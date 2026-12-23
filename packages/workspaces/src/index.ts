@@ -145,3 +145,7 @@ export {
 } from "./runtime/boat/adapter.js";
 export { BoatSnapshotBuilder } from "./images/boat/builder.js";
 export { loadPackagedRuntime } from "./images/boat/assets.js";
+
+export { persistPiAuthJsonIfNewer } from "./worker/pi-auth-sync-back.js";
+
+export { persistOpencodeAuthJsonIfNewer } from "./worker/opencode-auth-sync-back.js";

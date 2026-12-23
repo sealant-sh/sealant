@@ -49,7 +49,10 @@ export {
   claudeCredentialsCopy,
   claudeSetupTokenCredentials,
   CLAUDE_SETUP_TOKEN_EXPIRES_AT,
-  chatgptLoginEntry,
+  piAuthJsonCopy,
+  opencodeAuthJsonCopy,
+  piAuthCanRefresh,
+  opencodeAuthCanRefresh,
   CODEX_COPY_REFRESH_TOKEN,
   codexApiKeyAuthJson,
   codexAuthJsonCanRefresh,
@@ -76,6 +79,9 @@ export {
   CLAUDE_CREDENTIALS_JSON_PATH,
   CLAUDE_OAUTH_TOKEN_ENV_KEY,
   CODEX_AUTH_JSON_PATH,
+  PI_AUTH_JSON_PATH,
+  OPENCODE_AUTH_JSON_PATH,
+  agentAuthFile,
   CONNECTED_ACCOUNT_REF_PREFIX,
   createConnectedAccountRef,
   GITHUB_TOKEN_ENV_KEYS,
@@ -103,6 +109,12 @@ export {
   connectedAccountProviderSchema,
   credentialKindOf,
   extractAntigravitySecrets,
+  extractPiSecrets,
+  extractOpencodeSecrets,
+  parseAgentAuthJson,
+  parseAgentAuthPayload,
+  type AgentAuthProvider,
+  agentAuthKeys,
   extractClaudeOauthCredentials,
   extractCodexSecrets,
   GITHUB_TOKEN_PREFIXES,
@@ -147,3 +159,6 @@ export {
   type ParseCodexAuthJsonResult,
   type ProviderCredentialPayload,
 } from "./payloads.js";
+
+export { provisionPiHome } from "./pi-session.js";
+export { provisionOpencodeHome } from "./opencode-session.js";

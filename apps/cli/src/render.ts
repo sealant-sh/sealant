@@ -95,6 +95,8 @@ export const accountDetails = (account: ConnectedAccountSummary): string => {
       const suffix = metadataString(account.metadata, "tokenSuffix");
       return suffix !== undefined ? `token …${suffix}` : "";
     }
+    case "pi":
+    case "opencode":
     case "codex": {
       return (
         metadataString(account.metadata, "email") ??

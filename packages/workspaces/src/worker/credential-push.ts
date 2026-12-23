@@ -2,7 +2,12 @@ import { isResourceDomainId } from "@sealant/api-contracts";
 import {
   ANTIGRAVITY_TOKEN_PATH,
   antigravityTokenCopy,
-  chatgptLoginEntry,
+  parseAgentAuthPayload,
+  piAuthJsonCopy,
+  opencodeAuthJsonCopy,
+  agentAuthFile,
+  PI_AUTH_JSON_PATH,
+  OPENCODE_AUTH_JSON_PATH,
   CLAUDE_CREDENTIALS_JSON_PATH,
   CODEX_AUTH_JSON_PATH,
   claudeCredentialsFile,
@@ -85,18 +90,14 @@ const PUSH_RETRY = Schedule.exponential("1 second").pipe(
   Schedule.upTo({ times: 3 }),
 );
 
-export type CredentialPushProvider = "claude" | "codex" | "antigravity";
-
-/** The stored login a home's provider is made from: pi's and opencode's are the Codex login. */
-const homeLoginSource = (provider: string): CredentialPushProvider | "github" | undefined =>
-  provider === "pi" || provider === "opencode"
-    ? "codex"
-    : provider === "claude" ||
-        provider === "codex" ||
-        provider === "github" ||
-        provider === "antigravity"
-      ? provider
-      : undefined;
+const launchPaths = {
+  claude: CLAUDE_CREDENTIALS_JSON_PATH,
+  codex: CODEX_AUTH_JSON_PATH,
+  antigravity: ANTIGRAVITY_TOKEN_PATH,
+  pi: PI_AUTH_JSON_PATH,
+  opencode: OPENCODE_AUTH_JSON_PATH,
+};
+export type CredentialPushProvider = keyof typeof launchPaths;
 
 export interface PushCredentialCopyInput {
   readonly connectedAccountId: string;
@@ -134,11 +135,13 @@ export interface CredentialPushSummary {
 export const instancesHoldingAccount = (
   instances: readonly WorkspaceRuntimeInstance[],
   connectedAccountId: string,
+  provider?: CredentialPushProvider,
 ): readonly WorkspaceRuntimeInstance[] =>
   instances.filter((instance) =>
     (instance.launchCredentialInjections ?? []).some(
       (entry) =>
         entry.connectedAccountId === connectedAccountId &&
+        (provider === undefined || entry.provider === provider) &&
         entry.injection === "file" &&
         entry.home === undefined &&
         entry.login !== "api-key",
@@ -154,6 +157,7 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
   const holding = instancesHoldingAccount(
     yield* runtimeInstances.listRunningInstances(),
     input.connectedAccountId,
+    input.provider,
   );
   const homes = yield* (yield* CredentialPlacementRepo).homesHoldingSubscription(
     input.connectedAccountId,
@@ -186,13 +190,13 @@ export const pushCredentialCopy = Effect.fn("sealant.credential.push_copy")(func
           if (target === undefined) return Effect.succeed("unreachable" as const);
           const file = {
             kind: "file" as const,
-            path:
-              input.provider === "claude"
-                ? CLAUDE_CREDENTIALS_JSON_PATH
-                : input.provider === "codex"
-                  ? CODEX_AUTH_JSON_PATH
-                  : ANTIGRAVITY_TOKEN_PATH,
-            contentBase64: Buffer.from(launchCopy.copyJson, "utf8").toString("base64"),
+            path: launchPaths[input.provider],
+            contentBase64: Buffer.from(
+              input.provider === "pi" || input.provider === "opencode"
+                ? agentAuthFile(input.provider, launchCopy.copyJson)
+                : launchCopy.copyJson,
+              "utf8",
+            ).toString("base64"),
             mode: "600",
           };
           const write: Effect.Effect<
@@ -278,32 +282,20 @@ const pushIntoHome = (
               row.state === "ready" &&
               row.login.kind === "subscription" &&
               row.accountId === input.connectedAccountId &&
-              homeLoginSource(row.provider) === input.provider &&
+              row.provider === input.provider &&
               !refused.includes(row.provider),
           );
           if (ready.length === 0) return { result: "released" as const, outcome: keep };
           const current = yield* currentCopy(input);
           if (current === undefined) return { result: "released" as const, outcome: keep };
-          // A Codex copy is also where pi's and opencode's entries come from; a login that is not
-          // a ChatGPT login (an API key) has none, and those entries are left as they are.
-          const writes = ready.flatMap((row) => {
-            const write = {
-              provider: row.provider,
-              accountId: input.connectedAccountId,
-              revision: current.revision,
-              login: row.login,
-              reuse: row.id,
-            };
-            if (row.provider !== "pi" && row.provider !== "opencode") {
-              return [{ ...write, content: current.copyJson }];
-            }
-            try {
-              return [{ ...write, content: chatgptLoginEntry(current.copyJson) }];
-            } catch {
-              return [];
-            }
-          });
-          if (writes.length === 0) return { result: "written" as const, outcome: keep };
+          const writes = ready.map((row) => ({
+            provider: row.provider,
+            accountId: input.connectedAccountId,
+            revision: current.revision,
+            login: row.login,
+            reuse: row.id,
+            content: current.copyJson,
+          }));
           // Fenced by the hold's generation, under the home's lock in the executor: a write the
           // executor runs after the timeout, once the home is released or retaken, writes nothing.
           const ran = yield* writeIntoHome({
@@ -355,7 +347,8 @@ const MAX_PUSH_RESOLUTIONS_WHILE_REVISIONS_MOVE = 3;
 const currentCopy = (input: PushCredentialCopyInput) =>
   Effect.gen(function* () {
     const account = yield* (yield* ConnectedAccountRepo).getById(input.connectedAccountId);
-    if (account === undefined || account.archivedAt !== null) return undefined;
+    if (account === undefined || account.provider !== input.provider || account.archivedAt !== null)
+      return undefined;
     if (input.credentialCipher === undefined) {
       return { revision: account.credentialRevision, copyJson: input.copyJson };
     }
@@ -375,6 +368,10 @@ const subscriptionCopy = (provider: CredentialPushProvider, parsed: unknown) => 
   if (provider === "antigravity") {
     const payload = parseAntigravityTokenPayload(parsed);
     return antigravityTokenCopy(payload.tokenJson);
+  }
+  if (provider === "pi" || provider === "opencode") {
+    const { authJson } = parseAgentAuthPayload(parsed);
+    return provider === "pi" ? piAuthJsonCopy(authJson) : opencodeAuthJsonCopy(authJson);
   }
   const payload = parseCodexCredentialPayload(parsed);
   return "authJson" in payload && loginClassOf("codex", payload) === "subscription"
