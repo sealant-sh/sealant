@@ -93,7 +93,10 @@ again at `346032c0` (SLNT-1578, 2026-12-06): the exit reconciler's pushed-exit w
 checks on a fiber set whose runtime holds the sweep's services only, not the watching fiber's scope,
 span or log annotations (`servicesOf`); each exit still forks the same check on the same scope. No
 ledger transaction, runtime call, guard or order changed; no model change. `sync` moves to
-`346032c0`.
+`346032c0`. Read again at `eb6453b6` (2026-12-23): `process-workspace-stop.ts` no longer reads a
+login back out of a running runtime before its drain (the credential sync-back is gone, with its
+option and the `drainedBefore` it read), one daemon exec fewer before the drain claim and never a
+ledger transaction, observation or removal; no model change. `sync` moves to `eb6453b6`.
 
 ## The promise
 

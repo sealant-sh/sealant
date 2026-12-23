@@ -143,7 +143,10 @@ changed; no model change. `sync` moves to `ffa00af1`. Read again at `9e921cd0` (
 2026-12-07): `process-workspace-build-job.ts` selects `passThroughLaunchMaterialStager` only when
 `prepared.adapterId === "paired-node"`, leaving Boat launches, launch-lease renewal, and every
 covered Boat statement, call, guard, order and column unchanged; no model change. `sync` moves to
-`9e921cd0`.
+`9e921cd0`. Read again at `eb6453b6` (2026-12-23): `process-workspace-stop.ts` no longer reads a
+login back out of a running runtime before its drain (the credential sync-back is gone, with its
+option and the `drainedBefore` it read), one daemon exec fewer before the drain claim and never a
+ledger transaction, observation or removal; no model change. `sync` moves to `eb6453b6`.
 
 ## The two promises
 
