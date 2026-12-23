@@ -133,10 +133,9 @@ export const ociImageBuildJobs = pgTable(
 
 /**
  * How one connected-account credential was ACTUALLY injected at this instance's launch. Recorded
- * so post-run sync-backs can trust launch-time truth instead of the account row's CURRENT payload
- * shape (which a reconnect may have switched while the workspace was alive) — e.g. a claude
- * account reconnected token→session-file mid-run must NOT have this env-injected workspace's
- * harness-written credentials file synced back over the fresh paste.
+ * so a refreshed copy is pushed by launch-time truth instead of the account row's CURRENT payload
+ * shape (which a reconnect may have switched while the workspace was alive): an env-injected
+ * workspace never gets a credentials file written into it.
  */
 export const workspaceCredentialPlacementLoginSchema = Schema.Union([
   Schema.Struct({ kind: Schema.Literal("subscription") }),
@@ -202,8 +201,8 @@ export const workspaceRuntimeInstances = pgTable(
     status: text({ enum: workspaceRuntimeInstanceStatusValues }).notNull().default("pending"),
     adapter: text({ enum: runtimeAdapterIds }),
     resourceId: text("resource_id"),
-    // Null on rows written before this column existed (or before launch succeeded): sync-backs
-    // treat null as "no credential was file-injected here".
+    // Null on rows written before this column existed (or before launch succeeded): read as "no
+    // credential was file-injected here".
     launchCredentialInjections: jsonb("launch_credential_injections").$type<
       readonly WorkspaceLaunchCredentialInjection[]
     >(),

@@ -111,7 +111,7 @@ const toCredentialFreshness = (account: ConnectedAccount): ConnectedAccountCrede
   return {
     accessExpiresAt: storedInstant(account.metadata, "expiresAt"),
     refreshExpiresAt: storedInstant(account.metadata, "refreshTokenExpiresAt"),
-    // The sweeper and the sync-back both stamp lastSyncedAt when they touch a credential.
+    // The keep-fresh sweeper stamps lastSyncedAt when it stores a refreshed credential.
     lastRefreshAt: account.lastSyncedAt?.toISOString() ?? null,
     lastRefreshOutcome,
   };

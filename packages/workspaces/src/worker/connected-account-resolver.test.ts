@@ -103,7 +103,6 @@ describe("resolveCredentialInjections", () => {
       expect(resolved).toEqual({
         credentialVersions: [],
         injections: [],
-        codexAccounts: [],
         launchCredentialInjections: [],
       });
       expect(accounts.getById).not.toHaveBeenCalled();
@@ -250,11 +249,8 @@ describe("resolveCredentialInjections", () => {
         { kind: "env", key: "GITHUB_TOKEN", value: "gho_test" },
         { kind: "env", key: "GH_TOKEN", value: "gho_test" },
       ]);
-      expect(resolved.codexAccounts).toEqual([
-        { connectedAccountId: "cacc_codex", storedLastRefresh: "2026-06-30T00:00:00.000Z" },
-      ]);
-      // Launch-time injection shapes, persisted so post-run sync-backs know what THIS workspace
-      // was seeded with (env-injected claude must never sync the file back).
+      // Launch-time injection shapes, persisted so a refreshed copy is pushed only where THIS
+      // workspace was seeded with a file (an env-injected claude token never gets one).
       expect(resolved.launchCredentialInjections).toEqual([
         {
           provider: "claude",

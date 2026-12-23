@@ -1,5 +1,5 @@
 /**
- * What the Claude, Codex and Antigravity keep-fresh sweepers share (docs/connected-accounts-design.md
+ * What the Codex and Antigravity keep-fresh sweepers share (docs/connected-accounts-design.md
  * §6a "One refresher"): refreshing a login only from the account as it stands once claimed, and
  * pushing the refreshed copy to running workspaces with a mark the next sweep reads when one missed
  * it.

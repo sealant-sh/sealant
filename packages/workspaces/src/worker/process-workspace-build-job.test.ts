@@ -1185,8 +1185,8 @@ describe("processWorkspaceBuildJobEffect", () => {
         // The launch hooks (onReady records the executor at readiness).
         expect.anything(),
       );
-      // The launch-time injection shape is persisted on the runtime instance row so the post-run
-      // sync-back can trust what THIS workspace was actually seeded with.
+      // The launch-time injection shape is persisted on the runtime instance row so a refreshed
+      // copy is pushed only where THIS workspace was actually seeded with a file.
       expect(runtimeInstances.upsertRuntimeInstance).toHaveBeenCalledWith(
         expect.objectContaining({
           launchCredentialInjections: [

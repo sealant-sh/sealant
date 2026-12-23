@@ -16,7 +16,7 @@ export interface ConnectedAccountSyncRepoService {
     input: ReplaceConnectedAccountPayloadInput,
   ) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;
 
-  /** Bookkeeping after launches, sync-backs and sweeps (last_used_at, last_synced_at, metadata keys). */
+  /** Bookkeeping after launches and sweeps (last_used_at, last_synced_at, metadata keys). */
   readonly updateSyncState: (
     input: UpdateConnectedAccountSyncStateInput,
   ) => Effect.Effect<ConnectedAccount | undefined, ConnectedAccountRepoError>;

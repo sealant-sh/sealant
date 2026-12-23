@@ -1432,10 +1432,9 @@ export const processWorkspaceBuildJobEffect = Effect.fn("sealant.workspace.build
       gitHubSourceIntegration: options.gitHubSourceIntegration,
     });
     // Connected-account credentials resolve JUST before launch — blueprints only carry opaque
-    // refs, so nothing secret ever sits in job payloads. Post-run sync-backs re-derive the refs
-    // from the stored attempt snapshot; the runtime instance row additionally records the
-    // NON-secret launch-time injection shapes (env vs file) so a mid-run reconnect that switched
-    // an account's payload shape can never make a sync-back trust the wrong file.
+    // refs, so nothing secret ever sits in job payloads. The runtime instance row records the
+    // NON-secret launch-time injection shapes (env vs file, copy or not), which decide where a
+    // refreshed copy is pushed, whatever a reconnect does to the account's payload shape later.
     const resolvedCredentials = yield* resolveCredentialInjections({
       blueprint: spec,
       credentialCipher: options.credentialCipher,

@@ -122,7 +122,7 @@ const parseWorkspaceSpecFor = (env: ApiSettings, spec: unknown) => {
 };
 
 /**
- * The spec as the attempt snapshot records it. The snapshot backs sync-backs and the workspace
+ * The spec as the attempt snapshot records it. The snapshot backs the stop path and the workspace
  * detail view; the dotfiles archive payloads (multi-MB base64 of the caller's shell configs)
  * belong only in the build job payload the worker consumes, not in the durable, API-visible
  * snapshot.

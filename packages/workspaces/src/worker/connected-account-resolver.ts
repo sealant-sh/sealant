@@ -32,21 +32,14 @@ the injection plan the runtime adapter executes (env vars + in-container files).
 fails the launch LOUDLY — a workspace must never silently run without the auth it asked for.
 */
 
-/** Non-secret bookkeeping the codex sync-back needs after runs complete (design doc §2 codex). */
-export interface ResolvedCodexAccount {
-  readonly connectedAccountId: string;
-  /** `metadata.lastRefresh` as stored at launch time; undefined when never recorded. */
-  readonly storedLastRefresh: string | undefined;
-}
-
 export interface ResolvedCredentialInjections {
   readonly credentialVersions: readonly { readonly id: string; readonly version: string }[];
   readonly injections: readonly CredentialInjection[];
-  readonly codexAccounts: readonly ResolvedCodexAccount[];
   /**
-   * Launch-time record of how each resolved account was injected (env vs file), persisted on the
-   * runtime instance row so post-run sync-backs trust what THIS workspace was seeded with — not
-   * the account's current payload shape, which a reconnect may have switched mid-run.
+   * Launch-time record of how each resolved account was injected (env vs file, copy or not),
+   * persisted on the runtime instance row so a refreshed copy is pushed only where THIS workspace
+   * was seeded with a file — not by the account's current payload shape, which a reconnect may
+   * have switched while it runs.
    */
   readonly launchCredentialInjections: readonly WorkspaceLaunchCredentialInjection[];
 }
@@ -167,7 +160,7 @@ const isUsableAccount = (account: ConnectedAccount): boolean => {
  * Every ref must resolve to an active connected account: missing, archived, or invalid accounts
  * fail with a typed {@link WorkspaceBuildJobProcessingError} naming the provider + ref so the
  * failure is actionable. `last_used_at` is stamped best-effort (bookkeeping must never fail a
- * launch). Codex accounts are additionally surfaced for the post-run auth.json sync-back.
+ * launch).
  */
 export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve_injections")(
   function* (input: ResolveCredentialInjectionsInput) {
@@ -177,7 +170,6 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
       const empty: ResolvedCredentialInjections = {
         credentialVersions: [],
         injections: [],
-        codexAccounts: [],
         launchCredentialInjections: [],
       };
       return empty;
@@ -194,7 +186,6 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
     const accounts = yield* ConnectedAccountRepo;
     const syncs = yield* ConnectedAccountSyncRepo;
     const injections: CredentialInjection[] = [];
-    const codexAccounts: ResolvedCodexAccount[] = [];
     const launchCredentialInjections: WorkspaceLaunchCredentialInjection[] = [];
     const credentialVersions: { id: string; version: string }[] = [];
 
@@ -295,13 +286,6 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
             },
       );
 
-      if (credentialRef.provider === "codex") {
-        codexAccounts.push({
-          connectedAccountId: account.id,
-          storedLastRefresh: readStoredCodexLastRefresh(account.metadata),
-        });
-      }
-
       // Best-effort usage stamp: bookkeeping must never fail a launch.
       yield* syncs.updateSyncState({ id: account.id, lastUsedAt: new Date() }).pipe(
         Effect.catch((error) =>
@@ -317,7 +301,6 @@ export const resolveCredentialInjections = Effect.fn("sealant.credential.resolve
     const resolved: ResolvedCredentialInjections = {
       credentialVersions,
       injections,
-      codexAccounts,
       launchCredentialInjections,
     };
     return resolved;
