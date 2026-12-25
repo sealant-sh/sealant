@@ -8,6 +8,7 @@
  * adapter runs what these build.
  */
 import { parseSubnetPool, type SubnetPool } from "@sealant/db";
+import type { WorkspaceMirrorContainer } from "@sealant/sdk/host-vm/docker-command";
 
 import {
   cidr,
@@ -21,6 +22,11 @@ import {
   type Cidr,
   type IpFamily,
 } from "./cidr.js";
+
+export {
+  mirrorConnectArgv,
+  type WorkspaceMirrorContainer,
+} from "@sealant/sdk/host-vm/docker-command";
 
 /** Every workspace egress network is a `/28`: the workspace and the mirrors that join it. */
 export const WORKSPACE_EGRESS_PREFIX = 28;
@@ -635,12 +641,6 @@ export const workspaceEgressNetworkCreateArgv = (
   name,
 ];
 
-/** A container that joins each workspace's egress network, under the host names it serves. */
-export interface WorkspaceMirrorContainer {
-  readonly container: string;
-  readonly aliases: ReadonlyArray<string>;
-}
-
 const DOCKER_NAME = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/;
 const HOST_NAME =
   /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
@@ -669,15 +669,3 @@ export const parseWorkspaceMirrorContainers = (
   }
   return mirrors;
 };
-
-/** `docker network connect` of one mirror container, under each of its aliases. */
-export const mirrorConnectArgv = (
-  network: string,
-  mirror: WorkspaceMirrorContainer,
-): ReadonlyArray<string> => [
-  "network",
-  "connect",
-  ...mirror.aliases.flatMap((alias) => ["--alias", alias]),
-  network,
-  mirror.container,
-];

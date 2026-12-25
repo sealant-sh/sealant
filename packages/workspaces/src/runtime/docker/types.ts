@@ -2,6 +2,10 @@
  * The `docker` CLI's seams and the adapter's options: what callers and tests hand the adapter.
  */
 
+import type {
+  DockerCommandRunner,
+  DockerWorkspaceSubnets,
+} from "@sealant/sdk/host-vm/docker-command";
 import { Effect, Schema } from "effect";
 
 import type { DaemonSentryConfig } from "../daemon-telemetry.js";
@@ -9,32 +13,13 @@ import type { DockerEgressPolicy, WorkspaceMirrorContainer } from "../docker-egr
 import type { DockerMemoryPolicy } from "../docker-memory-limits.js";
 import type { DockerVolumeMapping } from "../docker-volume-mounts.js";
 
-export interface DockerCommandResult {
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-export interface DockerCommandOptions {
-  /**
-   * Piped to the child's stdin (used for credential file injection so secret bytes never appear
-   * in argv or `docker inspect`).
-   */
-  readonly input?: string;
-  /** Kill the command and fail once it has run this long. Unset: no bound. */
-  readonly timeoutMs?: number;
-  /**
-   * Kill the command and fail once this aborts: the caller gave the call up (its fiber was
-   * interrupted, an `Effect.tryPromise` passes its signal), and a `docker` child must not outlive
-   * it.
-   */
-  readonly signal?: AbortSignal;
-}
-
-export type DockerCommandRunner = (
-  command: string,
-  args: Array<string>,
-  options?: DockerCommandOptions,
-) => Promise<DockerCommandResult>;
+export type {
+  DockerCommandOptions,
+  DockerCommandResult,
+  DockerCommandRunner,
+  DockerWorkspaceSubnets,
+} from "@sealant/sdk/host-vm/docker-command";
+export { WorkspaceSubnetError } from "@sealant/sdk/host-vm/docker-command";
 
 export interface DockerRuntimeCatalog {
   readonly defaultRuntime?: string;
@@ -76,22 +61,6 @@ export class ExecutorReachError extends Schema.TaggedError<ExecutorReachError>()
 ) {}
 
 /** sealant's subnet pool for workspace egress networks, held in its table by name. */
-export interface DockerWorkspaceSubnets {
-  /** The network's subnet: the one it already holds, or a free one. Fails when none is free. */
-  readonly allocate: (input: {
-    readonly name: string;
-    readonly owner: string;
-  }) => Effect.Effect<string, WorkspaceSubnetError>;
-  /** Idempotent: releasing a name that holds nothing does nothing. */
-  readonly release: (name: string) => Effect.Effect<void, WorkspaceSubnetError>;
-}
-
-/** A workspace egress network's subnet could not be allocated or released. */
-export class WorkspaceSubnetError extends Schema.TaggedError<WorkspaceSubnetError>()(
-  "WorkspaceSubnetError",
-  { message: Schema.String, cause: Schema.optional(Schema.Defect()) },
-) {}
-
 /**
  * Per-workspace egress (`SEALANT_DOCKER_WORKSPACE_EGRESS_SUBNETS`, `docker-egress.ts`): every
  * workspace on a bridge network of its own, and the extended private-range guard in its network

@@ -8,7 +8,7 @@ import {
   parseDockerMemoryPolicy,
   parseDockerMemorySetting,
   resolveDockerMemoryLimits,
-} from "./docker-memory-limits.js";
+} from "./memory-limits.js";
 
 const GiB = 1024 ** 3;
 const MiB = 1024 ** 2;

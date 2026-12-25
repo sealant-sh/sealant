@@ -1,10 +1,7 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  isolatedNetworkCreateArgv,
-  probeIsolatedGatewaySupport,
-} from "./docker-isolated-network.js";
-import type { DockerCommandRunner } from "./docker-runtime-adapter.js";
+import type { DockerCommandRunner } from "./docker-command.js";
+import { isolatedNetworkCreateArgv, probeIsolatedGatewaySupport } from "./isolated-network.js";
 
 describe("isolatedNetworkCreateArgv", () => {
   it("makes an internal bridge whose gateway has no host address, IPv6 isolated too when set", () => {

@@ -218,12 +218,14 @@ describe("HostVmStorage.prepareExecutor", () => {
     expect(await readFile(first.dataDiskPath, "utf8")).toBe("work");
     expect(await h.storage.markedBaseImageDigest(name)).toBe(HOST_VM_DIGEST);
 
-    // The tools container gets only what making 65532's files needs.
+    // The tools container gets only what making 65532's files needs, and FSETID so the control
+    // scope keeps its setgid bit when its group is not root's (a paired computer's user).
     const tools = h.calls.find((args) => args[0] === "run" && args.includes("--rm")) ?? [];
     expect(tools.filter((_arg, index) => tools[index - 1] === "--cap-add").toSorted()).toEqual([
       "CHOWN",
       "DAC_OVERRIDE",
       "FOWNER",
+      "FSETID",
     ]);
     const script = tools[tools.indexOf("-c") + 1] ?? "";
     expect(script).toContain('if [ ! -e "$d/data.img" ]; then');

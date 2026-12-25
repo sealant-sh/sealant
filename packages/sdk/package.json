@@ -15,7 +15,9 @@
   "exports": {
     ".": "./src/index.ts",
     "./effect": "./src/effect/index.ts",
-    "./internal/forward": "./src/facade/forward.ts"
+    "./internal/forward": "./src/facade/forward.ts",
+    "./host-vm": "./src/host-vm/index.ts",
+    "./host-vm/*": "./src/host-vm/*.ts"
   },
   "publishConfig": {
     "access": "public",
@@ -27,6 +29,14 @@
       "./effect": {
         "types": "./dist/effect/index.d.ts",
         "import": "./dist/effect/index.js"
+      },
+      "./host-vm": {
+        "types": "./dist/host-vm/index.d.ts",
+        "import": "./dist/host-vm/index.js"
+      },
+      "./host-vm/*": {
+        "types": "./dist/host-vm/*.d.ts",
+        "import": "./dist/host-vm/*.js"
       }
     }
   },
