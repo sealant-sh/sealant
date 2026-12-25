@@ -20,4 +20,4 @@ export {
   HostVmStorage,
   type HostVmStorageOptions,
   parseInspectedImage,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/disk";

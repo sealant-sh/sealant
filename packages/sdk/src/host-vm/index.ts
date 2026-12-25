@@ -11,13 +11,16 @@
  * - `hostVmRunnerArgv` / `hostVmRunnerStartCommands`, `stageHostVmLaunch`: the runner's jail,
  *   mounts and staged boot files.
  * - `EgressProxyOrchestrator`: the workspace's `--internal` isolated network and its `<name>-proxy`.
+ * - `buildProxyPolicyDocument`, `generateExecutorCa`: the proxy's policy and the run's executor CA.
  * - `probeIsolatedGatewaySupport`: whether this Docker Engine isolates a network's gateway.
  */
 export * from "./child-process-env.js";
 export * from "./cidr.js";
 export * from "./disk.js";
+export * from "./executor-ca.js";
 export * from "./docker-command.js";
 export * from "./egress-proxy.js";
+export * from "./egress-proxy-policy.js";
 export * from "./egress-proxy-types.js";
 export * from "./isolated-network.js";
 export * from "./memory-limits.js";

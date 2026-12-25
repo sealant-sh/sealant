@@ -9,4 +9,4 @@ export {
   runtimeCall,
   RuntimeCallError,
   runtimeCallError,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/runtime-call";

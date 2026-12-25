@@ -10,4 +10,4 @@ export {
   parseCidr,
   sortCidrs,
   subtractCidrs,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/cidr";

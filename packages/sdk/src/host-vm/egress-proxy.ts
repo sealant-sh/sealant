@@ -132,6 +132,8 @@ export const egressProxyCreateArgv = (input: {
   readonly isolatedNetwork: string;
   readonly proxyIp: string;
   readonly controlMountArgs: ReadonlyArray<string>;
+  /** The proxy's group (`EGRESS_PROXY_GID` unless the host shares its admin socket another way). */
+  readonly groupId?: number;
 }): ReadonlyArray<string> => {
   const at = (port: number) => `${input.proxyIp}:${String(port)}`;
   return [
@@ -148,7 +150,7 @@ export const egressProxyCreateArgv = (input: {
     "--security-opt",
     "no-new-privileges:true",
     "--user",
-    `${String(EGRESS_PROXY_UID)}:${String(EGRESS_PROXY_GID)}`,
+    `${String(EGRESS_PROXY_UID)}:${String(input.groupId ?? EGRESS_PROXY_GID)}`,
     "--sysctl",
     "net.ipv4.ip_unprivileged_port_start=53",
     "--tmpfs",
@@ -218,6 +220,13 @@ export interface EgressProxyOrchestratorOptions {
    * and chmod, which need the worker to run as root). Tests, which do not, record the call.
    */
   readonly ownControlDirectory?: (directory: string) => Promise<void>;
+  /**
+   * The group the proxy runs as, and so the group its admin socket (0660) is reachable through.
+   * Root's (`EGRESS_PROXY_GID`) by default, for a worker running as root. A host that drives the
+   * proxy as an unprivileged user (a paired computer) names that user's group, and hands the
+   * control directory to it in `ownControlDirectory`.
+   */
+  readonly proxyGroupId?: number;
 }
 
 const ownForProxy = async (directory: string): Promise<void> => {
@@ -300,6 +309,7 @@ export class EgressProxyOrchestrator {
   readonly #healthTimeoutMs: number;
   readonly #adminClient: (socketPath: string) => ProxyAdminClient;
   readonly #ownControlDirectory: (directory: string) => Promise<void>;
+  readonly #proxyGroupId: number;
 
   public constructor(options: EgressProxyOrchestratorOptions) {
     this.#run = options.run;
@@ -312,6 +322,7 @@ export class EgressProxyOrchestrator {
     this.#healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
     this.#adminClient = options.adminClient ?? ((socketPath) => createProxyAdminClient(socketPath));
     this.#ownControlDirectory = options.ownControlDirectory ?? ownForProxy;
+    this.#proxyGroupId = options.proxyGroupId ?? EGRESS_PROXY_GID;
   }
 
   public get image(): string {
@@ -472,7 +483,7 @@ export class EgressProxyOrchestrator {
       await this.#ownControlDirectory(directory);
     } catch (error) {
       throw new Error(
-        `The egress proxy's control directory '${directory}' could not be given to uid ${String(EGRESS_PROXY_UID)}, gid ${String(EGRESS_PROXY_GID)} (the worker must run as root): ${failureText(error)}`,
+        `The egress proxy's control directory '${directory}' could not be given to uid ${String(EGRESS_PROXY_UID)}, gid ${String(this.#proxyGroupId)} (the worker must run as root): ${failureText(error)}`,
         { cause: error },
       );
     }
@@ -501,6 +512,7 @@ export class EgressProxyOrchestrator {
             isolatedNetwork: input.networks.isolated.name,
             proxyIp: input.networks.proxyIp,
             controlMountArgs: this.#controlMountArgs(name),
+            groupId: this.#proxyGroupId,
           }),
         ]);
       } catch (error) {

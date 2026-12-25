@@ -8,7 +8,7 @@
  * adapter runs what these build.
  */
 import { parseSubnetPool, type SubnetPool } from "@sealant/db";
-import type { WorkspaceMirrorContainer } from "@sealant/sdk/host-vm";
+import type { WorkspaceMirrorContainer } from "@sealant/sdk/host-vm/docker-command";
 
 import {
   cidr,
@@ -23,7 +23,10 @@ import {
   type IpFamily,
 } from "./cidr.js";
 
-export { mirrorConnectArgv, type WorkspaceMirrorContainer } from "@sealant/sdk/host-vm";
+export {
+  mirrorConnectArgv,
+  type WorkspaceMirrorContainer,
+} from "@sealant/sdk/host-vm/docker-command";
 
 /** Every workspace egress network is a `/28`: the workspace and the mirrors that join it. */
 export const WORKSPACE_EGRESS_PREFIX = 28;

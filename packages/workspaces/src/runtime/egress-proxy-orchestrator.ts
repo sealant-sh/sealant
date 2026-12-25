@@ -9,7 +9,6 @@ export {
   EGRESS_PROXY_PORTS,
   EGRESS_PROXY_UID,
   egressProxyCreateArgv,
-  type EgressProxyLaunch,
   egressProxyName,
   type EgressProxyNetworks,
   EgressProxyOrchestrator,
@@ -20,4 +19,5 @@ export {
   type LaunchedEgressProxy,
   proxyAddressOf,
   proxyEgressNetworkName,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/egress-proxy";
+export type { EgressProxyLaunch } from "@sealant/sdk/host-vm/egress-proxy-types";

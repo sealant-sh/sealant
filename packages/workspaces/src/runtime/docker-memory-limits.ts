@@ -13,4 +13,4 @@ export {
   parseDockerMemorySetting,
   resolveDockerMemoryLimits,
   WORKSPACE_OOM_SCORE_ADJ,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/memory-limits";

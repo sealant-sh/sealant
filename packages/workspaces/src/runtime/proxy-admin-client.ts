@@ -5,12 +5,14 @@ export {
   type ProxyAdminClient,
   ProxyAdminRefusedError,
   ProxyAdminUnreachableError,
-  type ProxyAllowHost,
-  type ProxyBrokeredSecret,
-  type ProxyHealth,
-  type ProxyHeartbeat,
-  type ProxyPolicyApplied,
-  type ProxyPolicyDocument,
-  type ProxyRevoked,
-  type ProxyRevokeRequest,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/proxy-admin-client";
+export type {
+  ProxyAllowHost,
+  ProxyBrokeredSecret,
+  ProxyHealth,
+  ProxyHeartbeat,
+  ProxyPolicyApplied,
+  ProxyPolicyDocument,
+  ProxyRevoked,
+  ProxyRevokeRequest,
+} from "@sealant/sdk/host-vm/egress-proxy-types";

@@ -9,4 +9,4 @@ export {
   type IsolatedNetworkSpec,
   ISOLATION_PROBE_LABEL,
   probeIsolatedGatewaySupport,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/isolated-network";

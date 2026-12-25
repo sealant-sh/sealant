@@ -42,6 +42,7 @@
 import { readdir, readFile, rm } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
+import type { HostVmBaseImage, HostVmStorage } from "@sealant/sdk/host-vm/disk";
 import {
   DEFAULT_HOST_VM_RUNNER_IMAGE,
   DEFAULT_HOST_VM_SHUTDOWN_GRACE_SECONDS,
@@ -56,7 +57,6 @@ import {
   probeMacVmdHealth,
   readHostVmRecoveryTemplate,
   stageHostVmLaunch,
-  type HostVmBaseImage,
   type HostVmEgressAttachment,
   type HostVmMacVmdHealth,
   type HostVmMacVmdOptions,
@@ -64,8 +64,7 @@ import {
   type HostVmRunnerEgress,
   type HostVmRunnerStartInput,
   type HostVmStagedLaunch,
-  type HostVmStorage,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/runner";
 import { Cause, Effect, Result, Schema, type Scope } from "effect";
 
 import { type DaemonSentryConfig, withLaunchTelemetry } from "./daemon-telemetry.js";
@@ -161,7 +160,7 @@ export {
   type HostVmPolicyPorts,
   type HostVmRunnerEgress,
   type HostVmStagedLaunch,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/runner";
 
 const DEFAULT_CONTAINER_PREFIX = "sealant-vm";
 const DEFAULT_READINESS_TIMEOUT_MS = 180_000;

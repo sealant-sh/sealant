@@ -11,4 +11,4 @@ export {
   type ProxyPolicyDocument,
   type ProxyRevoked,
   type ProxyRevokeRequest,
-} from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/egress-proxy-types";

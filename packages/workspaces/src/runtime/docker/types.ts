@@ -2,7 +2,10 @@
  * The `docker` CLI's seams and the adapter's options: what callers and tests hand the adapter.
  */
 
-import type { DockerCommandRunner, DockerWorkspaceSubnets } from "@sealant/sdk/host-vm";
+import type {
+  DockerCommandRunner,
+  DockerWorkspaceSubnets,
+} from "@sealant/sdk/host-vm/docker-command";
 import { Effect, Schema } from "effect";
 
 import type { DaemonSentryConfig } from "../daemon-telemetry.js";
@@ -15,8 +18,8 @@ export type {
   DockerCommandResult,
   DockerCommandRunner,
   DockerWorkspaceSubnets,
-} from "@sealant/sdk/host-vm";
-export { WorkspaceSubnetError } from "@sealant/sdk/host-vm";
+} from "@sealant/sdk/host-vm/docker-command";
+export { WorkspaceSubnetError } from "@sealant/sdk/host-vm/docker-command";
 
 export interface DockerRuntimeCatalog {
   readonly defaultRuntime?: string;
