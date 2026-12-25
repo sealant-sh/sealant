@@ -645,6 +645,33 @@ only for now (Codex inference is a stated follow-up); sessions are held in memor
 plane and expire after a few idle minutes, so handle a 404 on continuation by restarting the
 exchange.
 
+## Running host VM workspaces on your own machine
+
+`@sealant/sdk/host-vm` is what a host needs to run `host-vm` workspaces itself, each a microVM of
+its own inside a jailed `sealant-vm-runner` container, behind a per-workspace egress proxy.
+sealant's worker runs it on a server, and `mend node` on a paired computer, so both start the same
+jail from the same pinned runner image. It is Node only: it drives the `docker` CLI you hand it and
+writes disks and control files on this machine.
+
+```ts
+import {
+  DEFAULT_HOST_VM_RUNNER_IMAGE,
+  HostVmStorage,
+  hostVmRunnerStartCommands,
+  stageHostVmLaunch,
+} from "@sealant/sdk/host-vm";
+```
+
+- `HostVmStorage`: one read-only ext4 base disk per image digest, one sparse data disk per runner,
+  each runner's control scope, and the free-space floor below which nothing launches.
+- `hostVmRunnerArgv` / `hostVmRunnerStartCommands`: the runner's `docker run` (Linux KVM) or
+  `docker create` + start (Apple Silicon `mac-vmd`): four capabilities, `/dev/kvm` and
+  `/dev/net/tun`, a read-only root, and only its own disks and control scope mounted.
+- `stageHostVmLaunch` / `readHostVmRecoveryTemplate`: the boot and recovery files the runner reads
+  from the control scope before it boots the guest.
+- `EgressProxyOrchestrator`, `probeIsolatedGatewaySupport`: the workspace's `--internal` network
+  with no host-side gateway, and its `<name>-proxy`, which every guest packet goes through.
+
 ## Status
 
 The core loop is real: `workspaces.create()`/`get()`/`list()`, `ready()`, blocking `harness.run()`

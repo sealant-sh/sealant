@@ -39,31 +39,42 @@
  * For the same reason the executor's `resourceId` is its container NAME, which a recreated runner
  * keeps, not the container id, which it does not.
  */
-import { randomBytes } from "node:crypto";
-import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { readdir, readFile, rm } from "node:fs/promises";
 import { join as joinPath, posix } from "node:path";
 
+import {
+  DEFAULT_HOST_VM_RUNNER_IMAGE,
+  DEFAULT_HOST_VM_SHUTDOWN_GRACE_SECONDS,
+  DEFAULT_HOST_VM_STOP_TIMEOUT_SECONDS,
+  DEFAULT_HOST_VM_VCPUS,
+  HOST_VM_GUEST_DOCKER_HOST,
+  HOST_VM_LABEL,
+  HOST_VM_LAUNCH_FILE,
+  hostVmEgressFlags,
+  hostVmMemory,
+  hostVmRunnerStartCommands,
+  probeMacVmdHealth,
+  readHostVmRecoveryTemplate,
+  stageHostVmLaunch,
+  type HostVmBaseImage,
+  type HostVmEgressAttachment,
+  type HostVmMacVmdHealth,
+  type HostVmMacVmdOptions,
+  type HostVmRunnerConfig,
+  type HostVmRunnerEgress,
+  type HostVmRunnerStartInput,
+  type HostVmStagedLaunch,
+  type HostVmStorage,
+} from "@sealant/sdk/host-vm";
 import { Cause, Effect, Result, Schema, type Scope } from "effect";
 
-import {
-  hostVmBaseImageKey,
-  hostVmMountArgs,
-  HOST_VM_RUNNER_UID,
-  type HostVmBaseImage,
-  type HostVmStorage,
-} from "../images/host-vm-disk.js";
-import {
-  type DaemonSentryConfig,
-  type DaemonTelemetry,
-  withLaunchTelemetry,
-} from "./daemon-telemetry.js";
+import { type DaemonSentryConfig, withLaunchTelemetry } from "./daemon-telemetry.js";
 import {
   probeIsolatedGatewaySupport,
   type IsolatedGatewaySupport,
 } from "./docker-isolated-network.js";
 import {
   AUTO_DOCKER_MEMORY_POLICY,
-  dockerMemoryArgs,
   parseDockerHostMemory,
   resolveDockerMemoryLimits,
   type DockerMemoryLimits,
@@ -78,7 +89,7 @@ import {
   type DockerEventStream,
   type DockerEventStreamOpener,
 } from "./docker-runtime-adapter.js";
-import { EGRESS_PROXY_PORTS, type EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
+import type { EgressProxyOrchestrator } from "./egress-proxy-orchestrator.js";
 import {
   connectHealthyControlChannel,
   type ControlChannel,
@@ -129,85 +140,35 @@ import {
   runtimeAdapterError,
 } from "./runtime-call.js";
 
-const MiB = 1024 * 1024;
-const GiB = 1024 * MiB;
+/** The runner's contract moved to `@sealant/sdk/host-vm`, which a paired computer shares. */
+export {
+  DEFAULT_HOST_VM_RUNNER_IMAGE,
+  DEFAULT_HOST_VM_SHUTDOWN_GRACE_SECONDS,
+  DEFAULT_HOST_VM_STOP_TIMEOUT_SECONDS,
+  HOST_VM_BASE_IMAGE_LABEL,
+  HOST_VM_CONTAINER_OVERHEAD_BYTES,
+  HOST_VM_CONTROL_TARGET,
+  HOST_VM_DATA_TARGET,
+  HOST_VM_IMAGES_TARGET,
+  HOST_VM_LABEL,
+  hostVmEgressFlags,
+  hostVmMemory,
+  hostVmRunnerWidens,
+  probeMacVmdHealth,
+  type HostVmBootMode,
+  type HostVmMacVmdHealth,
+  type HostVmMacVmdOptions,
+  type HostVmPolicyPorts,
+  type HostVmRunnerEgress,
+  type HostVmStagedLaunch,
+} from "@sealant/sdk/host-vm";
 
-/**
- * The `sealant-vm-runner` image a host VM runs in: sealantd's multi-arch `vm-runner`, pinned
- * by digest to the same build as the guest's sealantd (`buildkit-builder.ts`), since the runner and
- * `sealantd --vm` speak one boot protocol. `SEALANT_VM_RUNNER_IMAGE` replaces it.
- */
-export const DEFAULT_HOST_VM_RUNNER_IMAGE =
-  "ghcr.io/sealant-sh/vm-runner:0.21.0@sha256:a3c36cabe8e86ed8f6fd185e0bff02f33f30c34a773ad26afb034660b579f563";
-
-/** Where the runner reads its disks and staged files (`sealant-vm-runner` defaults). */
-export const HOST_VM_IMAGES_TARGET = "/var/lib/sealant/images";
-export const HOST_VM_DATA_TARGET = "/var/lib/sealant/data";
-export const HOST_VM_CONTROL_TARGET = "/run/sealant";
-const HOST_VM_MAC_VMD_TOKEN_TARGET = "/run/sealant-vmd/token";
-// Docker can attach the two networks in either order. The runner restricts traffic by
-// interface name, so give the Mac link its own name outside Docker's automatic ethN range.
-const MAC_VMD_LINK_INTERFACE = "vmd0";
-
-const macVmdHealthSchema = Schema.Struct({
-  protocolVersion: Schema.Int,
-  version: Schema.String,
-  instanceNonce: Schema.String,
-  hostIps: Schema.Struct({
-    ipv4: Schema.Array(Schema.String),
-    ipv6: Schema.Array(Schema.String),
-  }),
-  memoryBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  availableMemoryBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  memoryPressure: Schema.Literals(["normal", "warning", "critical"]),
-  diskAvailableImportantBytes: Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0)),
-  workersRunning: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-});
-
-/** Health snapshot returned by macOS `sealant-vmd`'s `GET /v1/health`. */
-export type HostVmMacVmdHealth = typeof macVmdHealthSchema.Type;
-
-/** Configuration for `--vmm-backend mac-vmd` (native Apple Silicon `Virtualization.framework`). */
-export interface HostVmMacVmdOptions {
-  /** Hostname inside Docker for `sealant-vmd` (default `host.docker.internal`). */
-  readonly host: string;
-  /** Loopback port `sealant-vmd` listens on. */
-  readonly port: number;
-  /** Path to `vmd-token` readable by this worker container (for `GET /v1/health` auth). */
-  readonly tokenPath: string;
-  /** Host path to `vmd-token` bind-mounted read-only into `sealant-vm-runner`. */
-  readonly tokenHostPath: string;
-  /** Dedicated `enable_icc=false` Docker bridge giving `sealant-vm-runner` a route to `sealant-vmd`. */
-  readonly vmdLinkNetwork: string;
-  /** Optional guest `eth0` / `tap0` MTU override (defaults to `65520` on mac-vmd). */
-  readonly mtu?: number;
-  /** Test seam: fetches `GET /v1/health` from `sealant-vmd`. */
-  readonly probeHealth?: () => Promise<HostVmMacVmdHealth>;
-}
-
-/** Fetches and validates `GET /v1/health` from macOS `sealant-vmd`. */
-export const probeMacVmdHealth = async (options: {
-  readonly host: string;
-  readonly port: number;
-  readonly tokenPath: string;
-}): Promise<HostVmMacVmdHealth> => {
-  const token = (await readFile(options.tokenPath, "utf8")).trim();
-  const url = `http://${options.host}:${String(options.port)}/v1/health`;
-  const response = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Host: `${options.host}:${String(options.port)}`,
-    },
-    signal: AbortSignal.timeout(5_000),
-  });
-  if (!response.ok) {
-    throw createAdapterError(
-      "adapter-unavailable",
-      `macOS sealant-vmd health check failed at ${url} (HTTP ${String(response.status)}).`,
-    );
-  }
-  return Schema.decodeUnknownSync(macVmdHealthSchema)(await response.json());
-};
+const DEFAULT_CONTAINER_PREFIX = "sealant-vm";
+const DEFAULT_READINESS_TIMEOUT_MS = 180_000;
+const READINESS_POLL_MS = 500;
+const HEALTH_ATTEMPT_MS = 10_000;
+const EVENT_STREAM_RECONNECT_MIN_MS = 1_000;
+const EVENT_STREAM_RECONNECT_MAX_MS = 30_000;
 
 const mergeHostPublicIps = (
   existing: readonly string[],
@@ -223,69 +184,10 @@ const mergeHostPublicIps = (
   return [...merged];
 };
 
-/** The runner's own default; how long the guest has to power off after SIGTERM. */
-export const DEFAULT_HOST_VM_SHUTDOWN_GRACE_SECONDS = 20;
-/** `docker stop -t`: past the grace by enough for the VMM's exit and the runner's own. */
-export const DEFAULT_HOST_VM_STOP_TIMEOUT_SECONDS = 35;
-/** What the VMM and the runner take beside the guest's memory (§4.2; calibrated in Milestone 1). */
-export const HOST_VM_CONTAINER_OVERHEAD_BYTES = 512 * MiB;
-/** A guest's memory when the install sets no workspace limit (`none`). */
-const DEFAULT_GUEST_BYTES = 4 * GiB;
-/** The guest `dockerd`'s share when the install sets no Docker service limit (`none`). */
-const DEFAULT_GUEST_DOCKER_BYTES = 2 * GiB;
-const DEFAULT_VCPUS = 2;
-const DEFAULT_CONTAINER_PREFIX = "sealant-vm";
-const DEFAULT_READINESS_TIMEOUT_MS = 180_000;
-const READINESS_POLL_MS = 500;
-const HEALTH_ATTEMPT_MS = 10_000;
-const EVENT_STREAM_RECONNECT_MIN_MS = 1_000;
-const EVENT_STREAM_RECONNECT_MAX_MS = 30_000;
-
-/** Labels on every runner container. Base-image GC reads the digest one. */
-export const HOST_VM_LABEL = "sealant.host-vm";
-export const HOST_VM_BASE_IMAGE_LABEL = "sealant.host-vm.base-image";
-const HOST_VM_MODE_LABEL = "sealant.host-vm.mode";
-
-/** The guest `dockerd`'s socket (sealantd `vm/env.rs` `GUEST_DOCKER_HOST`). */
-const GUEST_DOCKER_HOST = "unix:///var/run/docker.sock";
-
-/** The runner's staged launch file for each boot mode (`protocol.rs` `StagedFiles::new`). */
-const LAUNCH_FILE = { normal: "boot-env.json", recover: "recovery-env.json" } as const;
-const EXECUTOR_CA_FILE = "executor-ca.pem";
-
-export type HostVmBootMode = keyof typeof LAUNCH_FILE;
-
-/**
- * A staged launch file (`protocol.rs` `StagedLaunch`): camelCase, `mode` naming the boot it is for
- * (the runner refuses a file staged for the other mode).
- */
-export interface HostVmStagedLaunch {
-  readonly mode: HostVmBootMode;
-  readonly bootEnv: Readonly<Record<string, string>>;
-  readonly secretEnv: Readonly<Record<string, string>>;
-  readonly dockerd: boolean;
-  readonly dotfilesArchive?: { readonly files: Readonly<Record<string, string>> };
-  /** The daemon's trace and Sentry project, which the runner hands the guest (sealantd #250). */
-  readonly telemetry?: DaemonTelemetry;
-}
-
-const stagedLaunchSchema = Schema.Struct({
-  mode: Schema.Literals(["normal", "recover"]),
-  bootEnv: Schema.Record(Schema.String, Schema.String),
-  secretEnv: Schema.Record(Schema.String, Schema.String),
-  dockerd: Schema.Boolean,
-});
-
 /** A `host-vm` executor's disks as the run's row records them (`recordHostVmDisk`). */
 export interface HostVmDiskRecord {
   readonly dataDiskPath: string;
   readonly baseImageDigest: string;
-}
-
-/** What a runner's own firewall lets out, fixed at `docker run` (`hostVmEgressFlags`). */
-export interface HostVmRunnerEgress {
-  readonly mode: "standard" | "restricted";
-  readonly allowTcpPorts: readonly number[];
 }
 
 /** Where the adapter keeps each executor's disks, durably: the run's runtime row in Postgres. */
@@ -329,64 +231,6 @@ export interface HostVmEgressProxyOptions {
   readonly isolatedGatewayProbe?: () => Promise<IsolatedGatewaySupport>;
 }
 
-/** What the runner is told of its proxy. */
-interface HostVmEgressAttachment {
-  /** The workspace's `--internal`, gateway-isolated network the runner joins alone with its proxy. */
-  readonly network: string;
-  /** `<name>-proxy`'s address on it (`--proxy-ip`). */
-  readonly proxyIp: string;
-  readonly egress: "standard" | "restricted";
-  /** TCP ports `restricted` allows besides 80 and 443. */
-  readonly allowTcpPorts: readonly number[];
-}
-
-/** What of a network policy (a spec's, or one applied later) decides a runner's firewall. */
-export interface HostVmPolicyPorts {
-  readonly mode: "standard" | "restricted";
-  readonly allowHosts?:
-    | ReadonlyArray<{ readonly host: string; readonly ports?: ReadonlyArray<number> | undefined }>
-    | undefined;
-  readonly allowMirrors?:
-    | ReadonlyArray<{ readonly name: string; readonly port: number }>
-    | undefined;
-}
-
-/**
- * Whether `policy`, applied to a running host VM, lets out something its runner's firewall does
- * not: the runner takes its mode and ports once, at `docker run`, so its proxy can take a wider
- * policy at once while the VM's packets for the new ports are still dropped before they reach
- * it. Such a policy holds from the next start. A narrower one holds now: the proxy refuses what
- * the runner still forwards. Nothing recorded (`launched` absent) is unknown, and treated as
- * wider.
- */
-export const hostVmRunnerWidens = (
-  launched: HostVmRunnerEgress | null | undefined,
-  policy: HostVmPolicyPorts | undefined,
-): boolean => {
-  if (launched === null || launched === undefined) return true;
-  if (launched.mode === "standard") return false;
-  const next = hostVmEgressFlags(policy);
-  if (next.egress === "standard") return true;
-  const allowed = new Set(launched.allowTcpPorts);
-  return next.allowTcpPorts.some((port) => !allowed.has(port));
-};
-
-/**
- * The runner's egress flags from the workspace's policy: `restricted` lets through 80, 443 and
- * the TCP ports its allowed hosts and mirrors name; anything else is `standard`.
- */
-export const hostVmEgressFlags = (
-  policy: HostVmPolicyPorts | undefined,
-): Pick<HostVmEgressAttachment, "egress" | "allowTcpPorts"> => {
-  if (policy?.mode !== "restricted") return { egress: "standard", allowTcpPorts: [] };
-  const ports = new Set<number>();
-  for (const host of policy.allowHosts ?? []) for (const port of host.ports ?? []) ports.add(port);
-  for (const mirror of policy.allowMirrors ?? []) ports.add(mirror.port);
-  ports.delete(80);
-  ports.delete(443);
-  return { egress: "restricted", allowTcpPorts: [...ports].toSorted((a, b) => a - b) };
-};
-
 export interface HostVmRuntimeAdapterOptions {
   /**
    * Where each guest's sealantd reports (`SEALANTD_SENTRY_DSN`), staged as `boot-env.json`'s
@@ -418,39 +262,8 @@ export interface HostVmRuntimeAdapterOptions {
   readonly eventStreamOpener?: DockerEventStreamOpener;
 }
 
-/** The guest's memory and the container's limit, from the install's memory limits. */
-export const hostVmMemory = (
-  limits: DockerMemoryLimits,
-  dockerService: boolean,
-): { readonly guestMib: number; readonly containerBytes: number } => {
-  const guestBytes =
-    (limits.workspace ?? DEFAULT_GUEST_BYTES) +
-    (dockerService ? (limits.service ?? DEFAULT_GUEST_DOCKER_BYTES) : 0);
-  const guestMib = Math.floor(guestBytes / MiB);
-  return { guestMib, containerBytes: guestMib * MiB + HOST_VM_CONTAINER_OVERHEAD_BYTES };
-};
-
 const createAdapterError = (code: string, message: string): Error & { code: string } =>
   Object.assign(new Error(message), { code });
-
-/**
- * Write `content` to `path` by a rename, so the runner never reads half a file. The control
- * directory is shared with the runner's uid: the temporary name is random and created exclusively
- * (`O_CREAT|O_EXCL`, never through a link planted there), and `rename` replaces whatever is at
- * `path` itself rather than following it.
- */
-const writeAtomically = async (path: string, content: string, mode: number): Promise<void> => {
-  const temporary = `${path}.tmp-${randomBytes(12).toString("hex")}`;
-  try {
-    await writeFile(temporary, content, { mode, flag: "wx" });
-    await rename(temporary, path);
-  } finally {
-    await rm(temporary, { force: true });
-  }
-};
-
-const isMissingFile = (error: unknown): boolean =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
 
 const no = (
   reason: "unsupported-runtime" | "unsupported-runtime-requirement" | "adapter-unavailable",
@@ -569,45 +382,6 @@ const containerStateSchema = Schema.Struct({
   Error: Schema.optional(Schema.String),
 });
 
-/**
- * Runner container `-e` flags for `sealant-vm-runner`'s own telemetry (`sealantd.vm.launch` spans
- * and Sentry errors). Only passed in normal mode when an egress proxy is attached: the runner sits
- * on `<name>-isolated` (`--internal`), so its OTLP/Sentry exports go through the workspace proxy's
- * explicit HTTP proxy (`telemetryHosts` is granted on 443 in both standard and restricted modes).
- */
-const runnerTelemetryEnvArgs = (
-  telemetry: DaemonTelemetry | undefined,
-  egress: HostVmEgressAttachment | undefined,
-): string[] => {
-  if (egress === undefined || telemetry?.sentryDsn === undefined) return [];
-  const proxyUrl = `http://${egress.proxyIp}:${String(EGRESS_PROXY_PORTS.httpProxy)}`;
-  return [
-    "-e",
-    `SENTRY_DSN=${telemetry.sentryDsn}`,
-    ...(telemetry.environment === undefined
-      ? []
-      : ["-e", `SENTRY_ENVIRONMENT=${telemetry.environment}`]),
-    ...(telemetry.release === undefined ? [] : ["-e", `SENTRY_RELEASE=${telemetry.release}`]),
-    "-e",
-    `HTTP_PROXY=${proxyUrl}`,
-    "-e",
-    `HTTPS_PROXY=${proxyUrl}`,
-  ];
-};
-
-/** Inputs for launching a `sealant-vm-runner` container. */
-interface HostVmRunnerStartInput {
-  readonly name: string;
-  readonly controlScope: string;
-  readonly mode: HostVmBootMode;
-  readonly baseImageDigest: string;
-  readonly guestMib: number;
-  readonly containerBytes: number;
-  readonly runId?: string;
-  readonly egress?: HostVmEgressAttachment;
-  readonly telemetry?: DaemonTelemetry;
-}
-
 /** What a host VM launch has made so far, for its failure path. */
 interface HostVmLaunchState {
   executor: { readonly ended: boolean } | undefined;
@@ -629,15 +403,13 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   readonly #storage: HostVmStorage;
   readonly #records: HostVmDiskRecords;
   readonly #run: DockerCommandRunner;
-  readonly #runnerImage: string;
+  readonly #runnerConfig: HostVmRunnerConfig;
   readonly #egressProxy: HostVmEgressProxyOptions | undefined;
   readonly #daemonTelemetry: DaemonSentryConfig | undefined;
   #isolatedGatewayProved = false;
   readonly #memoryPolicy: DockerMemoryPolicy;
-  readonly #vcpus: number;
   readonly #shutdownGraceSeconds: number;
   readonly #stopTimeoutSeconds: number;
-  readonly #kvmGid: number | undefined;
   readonly #macVmd: HostVmMacVmdOptions | undefined;
   readonly #prefix: string;
   readonly #readinessTimeoutMs: number;
@@ -649,11 +421,9 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     this.#storage = options.storage;
     this.#records = options.diskRecords;
     this.#run = options.commandRunner;
-    this.#runnerImage = options.runnerImage ?? DEFAULT_HOST_VM_RUNNER_IMAGE;
     this.#egressProxy = options.egressProxy;
     this.#daemonTelemetry = options.daemonTelemetry;
     this.#memoryPolicy = options.memory ?? AUTO_DOCKER_MEMORY_POLICY;
-    this.#vcpus = options.vcpus ?? DEFAULT_VCPUS;
     this.#shutdownGraceSeconds =
       options.shutdownGraceSeconds ?? DEFAULT_HOST_VM_SHUTDOWN_GRACE_SECONDS;
     this.#stopTimeoutSeconds = options.stopTimeoutSeconds ?? DEFAULT_HOST_VM_STOP_TIMEOUT_SECONDS;
@@ -663,8 +433,18 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         `The host VM stop timeout (${String(this.#stopTimeoutSeconds)} s) must be longer than the runner's shutdown grace (${String(this.#shutdownGraceSeconds)} s).`,
       );
     }
-    this.#kvmGid = options.kvmGid;
     this.#macVmd = options.macVmd;
+    this.#runnerConfig = {
+      image: options.runnerImage ?? DEFAULT_HOST_VM_RUNNER_IMAGE,
+      imagesDir: this.#storage.imagesDir,
+      dataDir: this.#storage.dataDir,
+      controlDir: this.#storage.controlDir,
+      vcpus: options.vcpus ?? DEFAULT_HOST_VM_VCPUS,
+      shutdownGraceSeconds: this.#shutdownGraceSeconds,
+      stopTimeoutSeconds: this.#stopTimeoutSeconds,
+      kvmGid: options.kvmGid,
+      macVmd: options.macVmd,
+    };
     this.#prefix = options.containerNamePrefix ?? DEFAULT_CONTAINER_PREFIX;
     this.#readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
     this.#control = options.controlChannel;
@@ -772,226 +552,13 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
       readonly executorCaPem?: string;
     },
   ): Promise<void> {
-    const control = this.#storage.controlPath(scope);
-    // Only the base disk itself is mounted into the runner: its config is staged beside the
-    // launch file, the first place the runner looks for it.
-    const config = await readFile(base.configPath, "utf8");
-    await writeAtomically(joinPath(control, `${base.key}.config.json`), config, 0o644);
-    if (files.launch !== undefined) {
-      await writeAtomically(
-        joinPath(control, LAUNCH_FILE[files.launch.mode]),
-        `${JSON.stringify(files.launch)}\n`,
-        // The runner reads it as uid 65532 through the directory it owns; nobody else can reach
-        // the directory (2770).
-        0o644,
-      );
-    }
-    if (files.recoveryTemplate !== undefined) {
-      await writeAtomically(
-        joinPath(control, LAUNCH_FILE.recover),
-        `${JSON.stringify(files.recoveryTemplate)}\n`,
-        0o644,
-      );
-    }
-    if (files.executorCaPem !== undefined) {
-      await writeAtomically(joinPath(control, EXECUTOR_CA_FILE), files.executorCaPem, 0o644);
-    }
-  }
-
-  /** The `docker run` (Linux KVM) or `docker create` (macOS `mac-vmd`) argv of a runner container. */
-  #runArgs(input: HostVmRunnerStartInput): string[] {
-    const key = hostVmBaseImageKey(input.baseImageDigest);
-    const tmpfs = `rw,nosuid,nodev,noexec,uid=${String(HOST_VM_RUNNER_UID)},gid=${String(HOST_VM_RUNNER_UID)}`;
-    const telemetryEnv = runnerTelemetryEnvArgs(input.telemetry, input.egress);
-    const macVmd = this.#macVmd;
-    if (macVmd !== undefined) {
-      const vmdIface = input.mode === "normal" ? MAC_VMD_LINK_INTERFACE : "eth0";
-      return [
-        "create",
-        "--name",
-        input.name,
-        "--label",
-        `${HOST_VM_LABEL}=1`,
-        "--label",
-        `${HOST_VM_BASE_IMAGE_LABEL}=${input.baseImageDigest}`,
-        "--label",
-        `${HOST_VM_MODE_LABEL}=${input.mode}`,
-        ...(input.runId === undefined ? [] : ["--label", `sealant.run=${input.runId}`]),
-        "--stop-timeout",
-        String(this.#stopTimeoutSeconds),
-        "--cap-drop",
-        "ALL",
-        "--cap-add",
-        "NET_ADMIN",
-        "--cap-add",
-        "SETUID",
-        "--cap-add",
-        "SETGID",
-        "--cap-add",
-        "SETPCAP",
-        "--security-opt",
-        "no-new-privileges:true",
-        "--device",
-        "/dev/net/tun:/dev/net/tun",
-        "--read-only",
-        "--tmpfs",
-        `/tmp:${tmpfs}`,
-        "--tmpfs",
-        `/run/vm:${tmpfs}`,
-        "--pids-limit",
-        "256",
-        "--cpus",
-        String(this.#vcpus),
-        // The guest's RAM lives on macOS inside sealant-vz-worker, not inside the Docker VM;
-        // cap only the runner's own overhead here.
-        ...dockerMemoryArgs(HOST_VM_CONTAINER_OVERHEAD_BYTES),
-        // Normal mode adds the Mac link before start. Recovery has only the Mac link (eth0).
-        "--network",
-        input.egress?.network ?? macVmd.vmdLinkNetwork,
-        ...telemetryEnv,
-        "--mount",
-        `type=bind,source=${macVmd.tokenHostPath},target=${HOST_VM_MAC_VMD_TOKEN_TARGET},readonly`,
-        ...hostVmMountArgs(
-          this.#storage.controlDir,
-          input.controlScope,
-          HOST_VM_CONTROL_TARGET,
-          false,
-        ),
-        this.#runnerImage,
-        "--vmm-backend",
-        "mac-vmd",
-        "--vmd-host",
-        macVmd.host,
-        "--vmd-port",
-        String(macVmd.port),
-        "--vmd-token-file",
-        HOST_VM_MAC_VMD_TOKEN_TARGET,
-        "--vmd-interface",
-        vmdIface,
-        "--vm-name",
-        input.name,
-        ...(macVmd.mtu === undefined ? [] : ["--mtu", String(macVmd.mtu)]),
-        "--mode",
-        input.mode,
-        "--image-digest",
-        key,
-        "--vcpus",
-        String(this.#vcpus),
-        "--memory-mib",
-        String(input.guestMib),
-        "--shutdown-grace-secs",
-        String(this.#shutdownGraceSeconds),
-        ...(input.egress === undefined
-          ? []
-          : [
-              "--proxy-ip",
-              input.egress.proxyIp,
-              "--egress",
-              input.egress.egress,
-              ...input.egress.allowTcpPorts.flatMap((port) => ["--allow-tcp-port", String(port)]),
-            ]),
-      ];
-    }
-    return [
-      "run",
-      "-d",
-      "--name",
-      input.name,
-      "--label",
-      `${HOST_VM_LABEL}=1`,
-      "--label",
-      `${HOST_VM_BASE_IMAGE_LABEL}=${input.baseImageDigest}`,
-      "--label",
-      `${HOST_VM_MODE_LABEL}=${input.mode}`,
-      ...(input.runId === undefined ? [] : ["--label", `sealant.run=${input.runId}`]),
-      "--stop-timeout",
-      String(this.#stopTimeoutSeconds),
-      "--cap-drop",
-      "ALL",
-      "--cap-add",
-      "NET_ADMIN",
-      "--cap-add",
-      "SETUID",
-      "--cap-add",
-      "SETGID",
-      "--cap-add",
-      "SETPCAP",
-      "--security-opt",
-      "no-new-privileges:true",
-      "--device",
-      "/dev/kvm:/dev/kvm",
-      "--device",
-      "/dev/net/tun:/dev/net/tun",
-      "--read-only",
-      "--tmpfs",
-      `/tmp:${tmpfs}`,
-      "--tmpfs",
-      `/run/vm:${tmpfs}`,
-      "--pids-limit",
-      "256",
-      "--cpus",
-      String(this.#vcpus),
-      ...dockerMemoryArgs(input.containerBytes),
-      // A recovery has no egress at all: no network, no proxy.
-      "--network",
-      input.egress?.network ?? "none",
-      ...telemetryEnv,
-      ...hostVmMountArgs(
-        this.#storage.imagesDir,
-        `${key}.img`,
-        `${HOST_VM_IMAGES_TARGET}/${key}.img`,
-        true,
-      ),
-      ...hostVmMountArgs(this.#storage.dataDir, input.name, HOST_VM_DATA_TARGET, false),
-      ...hostVmMountArgs(
-        this.#storage.controlDir,
-        input.controlScope,
-        HOST_VM_CONTROL_TARGET,
-        false,
-      ),
-      this.#runnerImage,
-      "--mode",
-      input.mode,
-      "--image-digest",
-      key,
-      "--vcpus",
-      String(this.#vcpus),
-      "--memory-mib",
-      String(input.guestMib),
-      "--shutdown-grace-secs",
-      String(this.#shutdownGraceSeconds),
-      ...(this.#kvmGid === undefined ? [] : ["--kvm-gid", String(this.#kvmGid)]),
-      ...(input.egress === undefined
-        ? []
-        : [
-            "--proxy-ip",
-            input.egress.proxyIp,
-            "--egress",
-            input.egress.egress,
-            ...input.egress.allowTcpPorts.flatMap((port) => ["--allow-tcp-port", String(port)]),
-          ]),
-    ];
+    await stageHostVmLaunch(this.#storage.controlPath(scope), base, files);
   }
 
   async #startRunner(input: HostVmRunnerStartInput): Promise<void> {
-    const args = this.#runArgs(input);
-    const macVmd = this.#macVmd;
-    if (macVmd === undefined) {
-      await this.#run("docker", args);
-      return;
+    for (const args of hostVmRunnerStartCommands(this.#runnerConfig, input)) {
+      await this.#run("docker", [...args]);
     }
-    await this.#run("docker", args);
-    if (input.mode === "normal") {
-      await this.#run("docker", [
-        "network",
-        "connect",
-        "--driver-opt",
-        `com.docker.network.endpoint.ifname=${MAC_VMD_LINK_INTERFACE}`,
-        macVmd.vmdLinkNetwork,
-        input.name,
-      ]);
-    }
-    await this.#run("docker", ["start", input.name]);
   }
 
   async #probeMacVmdHealth(): Promise<HostVmMacVmdHealth | undefined> {
@@ -1082,7 +649,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
       // Where the runner binds control.sock and the caller serves capture.sock and session.sock.
       const scope = parsed.controlScope ?? name;
       const identity = this.#identity(name, scope);
-      const bootEnvPath = joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.normal);
+      const bootEnvPath = joinPath(this.#storage.controlPath(scope), HOST_VM_LAUNCH_FILE.normal);
       const state: HostVmLaunchState = {
         executor: undefined,
         owned: { container: false, proxy: false, disk: false },
@@ -1369,7 +936,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
     // for its own launch span and hands the guest the rest.
     const { telemetry, ...untraced } = parsed;
     const bootEnv = nativeBootEnv(untraced, { secretEnvFile: false, dotfiles: false, stopGraceMs });
-    if (dockerService) bootEnv.DOCKER_HOST = GUEST_DOCKER_HOST;
+    if (dockerService) bootEnv.DOCKER_HOST = HOST_VM_GUEST_DOCKER_HOST;
     const {
       workspaceCloneAuth: _cloneAuth,
       platformEnv: _platformEnv,
@@ -1514,7 +1081,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
         Effect.ensuring(
           adapterTry(() =>
             this.#stage(scope, base, { recoveryTemplate: template }).catch(async () => {
-              await rm(joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.recover), {
+              await rm(joinPath(this.#storage.controlPath(scope), HOST_VM_LAUNCH_FILE.recover), {
                 force: true,
               }).catch(() => undefined);
             }),
@@ -1543,21 +1110,7 @@ export class HostVmRuntimeAdapter implements RuntimeAdapter {
   }
 
   async #recoveryTemplate(name: string, scope: string): Promise<HostVmStagedLaunch> {
-    const path = joinPath(this.#storage.controlPath(scope), LAUNCH_FILE.recover);
-    let text: string;
-    try {
-      text = await readFile(path, "utf8");
-    } catch (error) {
-      if (isMissingFile(error)) {
-        throw createAdapterError(
-          "adapter-unavailable",
-          `Host VM '${name}' has no recovery environment at ${path}; its launch staged one, and it is gone.`,
-        );
-      }
-      throw error;
-    }
-    const parsed = Schema.decodeUnknownSync(stagedLaunchSchema)(JSON.parse(text));
-    return { ...parsed, mode: "recover", secretEnv: {}, dockerd: false };
+    return readHostVmRecoveryTemplate(this.#storage.controlPath(scope), name);
   }
 
   /**
