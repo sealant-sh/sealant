@@ -741,13 +741,18 @@ export class HostVmStorage {
       "none",
       "--cap-drop",
       "ALL",
-      // Making files for 65532 and a directory for the shared group: nothing else.
+      // Making files for 65532 and a directory for the shared group: nothing else. FSETID keeps
+      // the control scope's setgid bit when the shared group is not root's (a paired computer's
+      // user): without it `chmod 2770` silently drops the bit, and the runner's control.sock is
+      // then made in the runner's own group, which the caller cannot reach.
       "--cap-add",
       "CHOWN",
       "--cap-add",
       "DAC_OVERRIDE",
       "--cap-add",
       "FOWNER",
+      "--cap-add",
+      "FSETID",
       "--security-opt",
       "no-new-privileges:true",
       ...UNTRUSTED_CONTAINER_LIMITS,
