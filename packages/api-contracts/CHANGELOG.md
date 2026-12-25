@@ -1,5 +1,27 @@
 # @sealant/api-contracts
 
+## 0.41.0
+
+### Minor Changes
+
+- 36a684c: Add personal vs. organization scope (`scope: "personal" | "organization"`) to paired compute nodes
+  and pairings, optional `organizationId` access scoping on node APIs and workspace creation
+  (`nodeOrganizationId`), and optional live free-resource telemetry fields (`memoryAvailableBytes`,
+  `cpuLoad1m`, `activeWorkspaces`, `maxWorkspaces`, `draining`) on `ComputeNodeCapabilities`.
+- d877770: Connect pi and OpenCode separately using their own ChatGPT logins. Workspace launches and profile
+  bindings accept `pi` and `opencode`. When putting credentials into a home, use each tool's own
+  account name or ID. A Codex account no longer supplies either login.
+- b9aa413: Add `@sealant/sdk/host-vm`, the parts of sealant's `host-vm` runtime a host needs to run microVM
+  workspaces itself (Node only): `HostVmStorage` (base and data disks, headroom), the
+  `sealant-vm-runner` jail and staged boot files (`hostVmRunnerArgv`, `hostVmRunnerStartCommands`,
+  `stageHostVmLaunch`, `readHostVmRecoveryTemplate`, the pinned `DEFAULT_HOST_VM_RUNNER_IMAGE`), the
+  per-workspace egress proxy and its isolated network (`EgressProxyOrchestrator`, with a
+  `proxyGroupId` for a host that drives it as an unprivileged user, `probeIsolatedGatewaySupport`, the
+  proxy admin client), the proxy's policy document (`buildProxyPolicyDocument`) and the run's executor
+  CA (`generateExecutorCa`). Each module is also importable on its own
+  (`@sealant/sdk/host-vm/<module>`). sealant's worker and `mend node` on a paired computer now share
+  one copy.
+
 ## 0.40.3
 
 ## 0.40.2
