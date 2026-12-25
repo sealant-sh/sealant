@@ -110,6 +110,7 @@
       "id": "kubernetes-e2e",
       "paths": [
         "packages/workspaces/**",
+        "packages/sdk/src/host-vm/**",
         "packages/db/**",
         "packages/jobs/**",
         "packages/credentials/**",
