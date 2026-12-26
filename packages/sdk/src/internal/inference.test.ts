@@ -69,6 +69,14 @@ describe("buildInferenceRespondRequest", () => {
     );
     expect(payload.credentials).toEqual({ codex: "work-account" });
   });
+
+  it("lowers a default antigravity selection beside a profile", () => {
+    const payload = buildInferenceRespondRequest(
+      { prompt: "p", credentials: { profile: "prof_1", antigravity: true } },
+      "usr_local",
+    );
+    expect(payload.credentials).toEqual({ profileId: "prof_1", antigravity: "default" });
+  });
 });
 
 describe("mapInferenceResponse", () => {

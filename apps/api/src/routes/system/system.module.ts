@@ -45,6 +45,7 @@ export const getIndex = () => {
       connectedAccountApiKeys: true,
       connectedAccountEndpoints: true,
       inferenceAllowedLogin: true,
+      inferenceAntigravity: true,
       execSync: true,
     },
   } satisfies SystemIndexResponse);

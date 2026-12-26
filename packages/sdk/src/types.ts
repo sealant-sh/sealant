@@ -1849,6 +1849,11 @@ export interface SealantFeatures {
    * `receipt` on its answers and errors, and inference on a Claude API key.
    */
   readonly inferenceAllowedLogin: boolean;
+  /**
+   * `credentials.antigravity` on `inference.respond()`, and a profile's antigravity binding when it
+   * has no claude or codex one.
+   */
+  readonly inferenceAntigravity: boolean;
 }
 
 /** Tagged artifact facts reported by the control plane. */
@@ -2777,7 +2782,10 @@ export interface AccessTokensNamespace {
  * account references cross this surface — never token material.
  */
 export interface InferenceCredentialsOptions {
-  /** Profile id whose claude (else codex) binding applies when neither is set explicitly. */
+  /**
+   * Profile id whose binding applies when no account is set explicitly: its claude one, else codex,
+   * else antigravity.
+   */
   readonly profile?: string;
   /** `true` for the caller's default claude account, or a string naming a specific one. */
   readonly claude?: boolean | string;
@@ -2787,6 +2795,13 @@ export interface InferenceCredentialsOptions {
    * in a single turn.
    */
   readonly codex?: boolean | string;
+  /**
+   * `true` for the caller's default antigravity account, or a string naming a specific one. Like
+   * codex, antigravity exchanges are tool-less: caller-defined `tools` are rejected, and the
+   * exchange settles in a single turn. Set at most one of `claude`, `codex` and `antigravity`.
+   * Needs `features().inferenceAntigravity`; without it nothing is sent.
+   */
+  readonly antigravity?: boolean | string;
 }
 
 /** A caller-defined tool the model may call. `inputSchema` is a JSON Schema object, verbatim. */

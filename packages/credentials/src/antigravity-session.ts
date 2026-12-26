@@ -47,6 +47,19 @@ export const isNewerAntigravityToken = (input: {
   return input.observedExpiresAt > input.storedExpiresAt;
 };
 
+/**
+ * `agy` refreshes a token within this long of its expiry, or past it, and leaves any other alone.
+ * A copy without `refresh_token` stops working at the same point.
+ */
+export const ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS = 5 * 60 * 1_000;
+
+/** Whether a login's access token is too close to its expiry to hand out a copy of. */
+export const needsAntigravitySessionRefresh = (
+  storedExpiresAt: number | undefined,
+  now: number,
+): boolean =>
+  storedExpiresAt !== undefined && storedExpiresAt <= now + ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS;
+
 /** Read `metadata.expiresAt` defensively — metadata is a free-form Record<string, unknown>. */
 export const readStoredAntigravityExpiresAt = (
   metadata: Record<string, unknown> | null | undefined,

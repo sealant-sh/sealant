@@ -1,7 +1,8 @@
 /**
- * Routing tests for the inference module: provider resolution (explicit claude/codex, ambiguous
- * selections, profile-binding fallback), the codex arm's tool rejection and auth policy, and the
- * point-of-use auth.json persist hook — all against stub engines and repos. The API's settings
+ * Routing tests for the inference module: provider resolution (explicit claude/codex/antigravity,
+ * ambiguous selections, profile-binding fallback), the tool-less arms' tool rejection and auth
+ * policy, the copies the CLIs get, and the wait for a due Antigravity login's refresh — all against
+ * stub engines and repos. The API's settings
  * (SEALANT_CREDENTIALS_KEY set) come through a test `ConfigProvider` (`testApiEnv`).
  */
 import {
@@ -21,9 +22,11 @@ import {
   InferenceBadRequestError,
   InferenceConflictError,
   InferenceNotFoundError,
+  InferenceUnavailableError,
   type InferenceRespondRequest,
 } from "@sealant/api-contracts";
 import {
+  ANTIGRAVITY_TOKEN_REL_PATH,
   CODEX_COPY_REFRESH_TOKEN,
   CredentialCipher,
   CredentialCipherError,
@@ -44,8 +47,14 @@ import {
 import { connectedAccountRow } from "@sealant/db/testing/rows";
 import { parseAppEnv } from "@sealant/validators/env";
 import { Cause, Context, Effect, Exit, Fiber, Layer, Logger, Predicate, Scope } from "effect";
+import { TestClock } from "effect/testing";
 
 import { TEST_CREDENTIALS_KEY, testApiEnv } from "../../config/api-env.fixture.js";
+import { CredentialRefreshPublisherService } from "../../services/control-plane-capabilities/service.js";
+import {
+  AntigravityInferenceEngine,
+  type AntigravityInferenceStartInput,
+} from "./antigravity-engine/service.js";
 import type {
   InferenceEngineService,
   InferenceEngineTurn,
@@ -132,6 +141,30 @@ const claudeKeyAccount = account({
   encryptedPayload: `sealed:${JSON.stringify({ apiKey: claudeKey })}`,
 });
 
+const MINUTE = 60_000;
+/** An Antigravity login whose access token expires this long after the test clock's start (0). */
+const antigravityTokenJson = (expiresInMs: number, token: Record<string, string> = {}) =>
+  JSON.stringify({
+    token: {
+      access_token: "at-antigravity",
+      refresh_token: "rt-antigravity",
+      token_type: "Bearer",
+      expiry: new Date(expiresInMs).toISOString(),
+      ...token,
+    },
+    auth_method: "consumer",
+  });
+const antigravityAccountOn = (tokenJson: string, overrides: Partial<ConnectedAccount> = {}) =>
+  account({
+    provider: "antigravity",
+    id: "cacc_antigravity",
+    kind: "antigravity-token",
+    encryptedPayload: `sealed:${JSON.stringify({ tokenJson })}`,
+    metadata: {},
+    ...overrides,
+  });
+const antigravityAccount = antigravityAccountOn(antigravityTokenJson(50 * MINUTE));
+
 interface AccountsStubOptions {
   readonly byName?: Record<string, ConnectedAccount | undefined>;
   readonly defaults?: Record<string, ConnectedAccount | undefined>;
@@ -141,7 +174,7 @@ interface AccountsStubOptions {
 const accountsStub = (options: AccountsStubOptions = {}) => ({
   getById: vi.fn((id: string) =>
     Effect.succeed(
-      [codexAccount, claudeAccount, codexKeyAccount, claudeKeyAccount].find(
+      [codexAccount, claudeAccount, codexKeyAccount, claudeKeyAccount, antigravityAccount].find(
         (candidate) => candidate.id === id,
       ) ?? undefined,
     ),
@@ -186,6 +219,11 @@ const endingWith = (turn: InferenceEngineTurn) =>
 const makeLayers = (input: {
   readonly accounts: ReturnType<typeof accountsStub>;
   readonly codexStart?: (start: CodexInferenceStartInput) => Promise<InferenceEngineTurn>;
+  readonly antigravityStart?: (
+    start: AntigravityInferenceStartInput,
+  ) => Effect.Effect<InferenceEngineTurn, InferenceEngineError>;
+  /** What the worker does when it is asked to refresh a login. */
+  readonly refresh?: () => void;
 }) => {
   const recorded: Array<{
     readonly ownerUserId: string;
@@ -205,6 +243,13 @@ const makeLayers = (input: {
         })
     ).pipe(Effect.ensuring(Effect.promise(async () => startInput.onSessionEnd?.()))),
   );
+
+  const antigravityStart = vi.fn((startInput: AntigravityInferenceStartInput) =>
+    (input.antigravityStart?.(startInput) ?? Effect.succeed(doneTurn("antigravity answer"))).pipe(
+      Effect.ensuring(Effect.promise(async () => startInput.onSessionEnd?.())),
+    ),
+  );
+  const refreshRequests: string[] = [];
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- vi.fn spies whose answers each case swaps (partial rows, plain errors); typing them would rewrite every case.
   const accounts = input.accounts as unknown as ConnectedAccountRepoService &
@@ -230,6 +275,14 @@ const makeLayers = (input: {
       }),
     ),
     Layer.succeed(CodexInferenceEngine, { start: codexStart }),
+    Layer.succeed(AntigravityInferenceEngine, { start: antigravityStart }),
+    Layer.succeed(CredentialRefreshPublisherService, {
+      publishRefreshRequested: ({ connectedAccountId }) =>
+        Effect.sync(() => {
+          refreshRequests.push(connectedAccountId);
+          input.refresh?.();
+        }),
+    }),
     Layer.succeed(InferenceUsageRepo, {
       tokensOn: () => Effect.succeed(0),
       record: (usage) =>
@@ -239,8 +292,8 @@ const makeLayers = (input: {
     }),
   );
 
-  const engines = { claudeStart, codexStart };
-  return { layer: serviceLayer, engines, recorded };
+  const engines = { claudeStart, codexStart, antigravityStart };
+  return { layer: serviceLayer, engines, recorded, refreshRequests };
 };
 
 /** An engine stub that, like the live engine, holds each started exchange under its session. */
@@ -318,21 +371,20 @@ describe("inference.module provider routing", () => {
     }),
   );
 
-  it.effect("rejects selecting both providers in one exchange", () =>
+  it.effect.each([
+    { claude: "cacc_claude", codex: "cacc_codex" },
+    { claude: "cacc_claude", antigravity: "cacc_antigravity" },
+    { codex: "cacc_codex", antigravity: "cacc_antigravity" },
+  ])("rejects selecting more than one provider in one exchange: %o", (credentials) =>
     Effect.gen(function* () {
-      const accounts = accountsStub();
-      const { layer: serviceLayer } = makeLayers({ accounts });
+      const { layer: serviceLayer, engines } = makeLayers({ accounts: accountsStub() });
 
       const error = yield* Effect.flip(
-        respond(newExchange({ credentials: { claude: "a", codex: "b" } })).pipe(
-          Effect.provide(serviceLayer),
-        ),
+        respond(newExchange({ credentials })).pipe(Effect.provide(serviceLayer)),
       );
 
       expect(error).toBeInstanceOf(InferenceBadRequestError);
-      expect(error).toEqual(
-        expect.objectContaining({ message: expect.stringContaining("not both") }),
-      );
+      for (const start of Object.values(engines)) expect(start).not.toHaveBeenCalled();
     }),
   );
 
@@ -433,29 +485,29 @@ describe("inference.module provider routing", () => {
     }),
   );
 
-  it.effect("prefers the profile's claude binding and falls back to codex", () =>
+  it.effect("runs a profile on its claude binding, else codex, else antigravity", () =>
     Effect.gen(function* () {
-      const withBoth = accountsStub({
-        bindings: [
-          { binding: { provider: "codex" }, account: codexAccount },
-          { binding: { provider: "claude" }, account: claudeAccount },
-        ],
-      });
-      const both = makeLayers({ accounts: withBoth });
-      yield* respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
-        Effect.provide(both.layer),
-      );
-      expect(both.engines.claudeStart).toHaveBeenCalledOnce();
-      expect(both.engines.codexStart).not.toHaveBeenCalled();
+      const bound = [antigravityAccount, codexAccount, claudeAccount].map((row) => ({
+        binding: { provider: row.provider },
+        account: row,
+      }));
+      const answered = (bindings: typeof bound) =>
+        respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
+          Effect.provide(makeLayers({ accounts: accountsStub({ bindings }) }).layer),
+          Effect.map((response) => response.turn),
+        );
 
-      const codexOnly = accountsStub({
-        bindings: [{ binding: { provider: "codex" }, account: codexAccount }],
-      });
-      const fallback = makeLayers({ accounts: codexOnly });
-      yield* respond(newExchange({ credentials: { profileId: "prof_1" } })).pipe(
-        Effect.provide(fallback.layer),
-      );
-      expect(fallback.engines.codexStart).toHaveBeenCalledOnce();
+      expect(yield* answered(bound)).toMatchObject({ text: "claude answer" });
+      expect(yield* answered(bound.slice(0, 2))).toMatchObject({ text: "codex answer" });
+      expect(yield* answered(bound.slice(0, 1))).toMatchObject({ text: "antigravity answer" });
+      // An archived binding is passed over, not refused.
+      const archived = { ...claudeAccount, archivedAt: new Date(0) };
+      expect(
+        yield* answered([
+          ...bound.slice(0, 1),
+          { binding: { provider: "claude" }, account: archived },
+        ]),
+      ).toMatchObject({ text: "antigravity answer" });
     }),
   );
 
@@ -631,6 +683,189 @@ describe("inference.module provider routing", () => {
       expect(recorded).toEqual([
         expect.objectContaining({ ownerUserId: "usr_1", inputTokens: 1, outputTokens: 1 }),
       ]);
+    }),
+  );
+});
+
+/** Runs `effect` while the test clock moves on, as far as a whole refresh wait needs. */
+const whileTimePasses = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const fiber = yield* Effect.forkChild(effect);
+    yield* TestClock.adjust("60 seconds");
+    return yield* Fiber.join(fiber);
+  });
+
+describe("inference.module on an Antigravity login", () => {
+  const antigravityExchange = newExchange({ credentials: { antigravity: "cacc_antigravity" } });
+
+  /** A store whose Antigravity row is `current()`, whichever way it is looked up. */
+  const storing = (current: () => ConnectedAccount) => {
+    const accounts = accountsStub();
+    accounts.getById.mockImplementation(() => Effect.succeed(current()));
+    return accounts;
+  };
+
+  it.effect("hands the CLI a copy that cannot refresh, in a private home it removes", () =>
+    Effect.gen(function* () {
+      let seen: unknown;
+      let home = "";
+      const {
+        layer: serviceLayer,
+        refreshRequests,
+        engines,
+      } = makeLayers({
+        accounts: accountsStub(),
+        antigravityStart: (start) =>
+          Effect.sync(() => {
+            home = start.home;
+            seen = JSON.parse(readFileSync(join(home, ANTIGRAVITY_TOKEN_REL_PATH), "utf8"));
+            return doneTurn("named");
+          }),
+      });
+
+      const response = yield* respond({
+        ...antigravityExchange,
+        model: "gemini-4-carbon-low",
+      }).pipe(Effect.provide(serviceLayer));
+
+      expect(response).toMatchObject({
+        turn: { type: "text", text: "named" },
+        usage: { inputTokens: 1, outputTokens: 1 },
+        receipt: { accountId: "cacc_antigravity", revision: 1, login: "subscription" },
+      });
+      expect(seen).toMatchObject({ token: { access_token: "at-antigravity" } });
+      expect(JSON.stringify(seen)).not.toContain("rt-antigravity");
+      expect(existsSync(home)).toBe(false);
+      const start = engines.antigravityStart.mock.calls[0]?.[0];
+      expect(start?.model).toBe("gemini-4-carbon-low");
+      expect(start?.redact("at-antigravity rt-antigravity")).toBe("[redacted] [redacted]");
+      // Fifty minutes from its expiry, the login needs no refresh.
+      expect(refreshRequests).toEqual([]);
+    }),
+  );
+
+  it.effect(
+    "waits for the worker to refresh a login about to expire, and runs on the new one",
+    () =>
+      Effect.gen(function* () {
+        let current = antigravityAccountOn(antigravityTokenJson(4 * MINUTE));
+        let seen = "";
+        const { layer: serviceLayer, refreshRequests } = makeLayers({
+          accounts: storing(() => current),
+          refresh: () => {
+            current = antigravityAccountOn(
+              antigravityTokenJson(60 * MINUTE, { access_token: "at-refreshed" }),
+              { credentialRevision: 2 },
+            );
+          },
+          antigravityStart: (start) =>
+            Effect.sync(() => {
+              seen = readFileSync(join(start.home, ANTIGRAVITY_TOKEN_REL_PATH), "utf8");
+              return doneTurn("named");
+            }),
+        });
+
+        const response = yield* whileTimePasses(
+          respond(antigravityExchange).pipe(Effect.provide(serviceLayer)),
+        );
+
+        expect(refreshRequests).toEqual(["cacc_antigravity"]);
+        expect(seen).toContain("at-refreshed");
+        expect(response.receipt).toMatchObject({ revision: 2 });
+      }),
+  );
+
+  it.effect("asks to be tried again when the refresh does not come, and starts nothing", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer, engines } = makeLayers({
+        accounts: storing(() => antigravityAccountOn(antigravityTokenJson(MINUTE))),
+      });
+
+      const error = yield* whileTimePasses(
+        Effect.flip(respond(antigravityExchange).pipe(Effect.provide(serviceLayer))),
+      );
+
+      expect(error).toBeInstanceOf(InferenceUnavailableError);
+      expect(engines.antigravityStart).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("answers reconnect when Google refuses the refresh", () =>
+    Effect.gen(function* () {
+      let current = antigravityAccountOn(antigravityTokenJson(MINUTE));
+      const { layer: serviceLayer } = makeLayers({
+        accounts: storing(() => current),
+        refresh: () => {
+          current = { ...current, status: "invalid" };
+        },
+      });
+
+      const error = yield* whileTimePasses(
+        Effect.flip(respond(antigravityExchange).pipe(Effect.provide(serviceLayer))),
+      );
+
+      expect(error).toBeInstanceOf(InferenceConflictError);
+      expect(error).toMatchObject({
+        message: expect.stringContaining("Reconnect Antigravity"),
+        receipt: { accountId: "cacc_antigravity" },
+      });
+    }),
+  );
+
+  it.effect(
+    "answers reconnect at once for a login about to expire that holds no refresh token",
+    () =>
+      Effect.gen(function* () {
+        const ending = antigravityAccountOn(antigravityTokenJson(MINUTE, { refresh_token: "" }));
+        const { layer: serviceLayer, refreshRequests } = makeLayers({
+          accounts: storing(() => ending),
+        });
+
+        const error = yield* Effect.flip(
+          respond(antigravityExchange).pipe(Effect.provide(serviceLayer)),
+        );
+
+        expect(error).toBeInstanceOf(InferenceConflictError);
+        expect(refreshRequests).toEqual([]);
+      }),
+  );
+
+  it.effect("answers reconnect to a refused login without marking the account invalid", () =>
+    Effect.gen(function* () {
+      const accounts = accountsStub();
+      const { layer: serviceLayer } = makeLayers({
+        accounts,
+        antigravityStart: () =>
+          Effect.fail(
+            new InferenceEngineError({ reason: "auth-words", message: "please sign in" }),
+          ),
+      });
+
+      const error = yield* Effect.flip(
+        respond(antigravityExchange).pipe(Effect.provide(serviceLayer)),
+      );
+
+      expect(error).toBeInstanceOf(InferenceConflictError);
+      expect(error).toMatchObject({ message: expect.stringContaining("reconnect Antigravity") });
+      // The worker's refresh decides whether the login is over: marking it here would refuse
+      // launches on an access token that only expired.
+      expect(accounts.markInvalid).not.toHaveBeenCalled();
+    }),
+  );
+
+  it.effect("refuses caller-defined tools", () =>
+    Effect.gen(function* () {
+      const { layer: serviceLayer, engines } = makeLayers({ accounts: accountsStub() });
+
+      const error = yield* Effect.flip(
+        respond({
+          ...antigravityExchange,
+          tools: [{ name: "search", inputSchema: { type: "object" } }],
+        }).pipe(Effect.provide(serviceLayer)),
+      );
+
+      expect(error).toBeInstanceOf(InferenceBadRequestError);
+      expect(engines.antigravityStart).not.toHaveBeenCalled();
     }),
   );
 });

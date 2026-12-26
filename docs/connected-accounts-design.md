@@ -350,12 +350,13 @@ throwaway logins wherever something refreshed):
   logins a running workspace or a held home holds, and refreshes one within 5 minutes of expiry
   (`agy`'s own refresh window) from the stored token exactly as stored, never with its expiry moved.
   A launch refreshes a due login before it is injected, and a home put asks the worker to (the
-  `credential-refreshes` queue; the API holds no `agy`), so a login nobody used for hours is fresh
-  before anyone gets a copy, and a login nobody uses is never refreshed. Claude had
-  `refresh-claude-sessions.ts` until Dec 2026; it was retired once Claude subscriptions connected as
-  a year-long `claude setup-token`, which never rotates. One refresh per login at a time across
-  workers: `connected_accounts. refresh_claimed_until`. The stored file is persisted before anything
-  else is done with it.
+  `credential-refreshes` queue; the API never refreshes a login itself), so a login nobody used for
+  hours is fresh before anyone gets a copy, and a login nobody uses is never refreshed. An inference
+  exchange asks the same way and waits for the new login to be stored before it makes its copy.
+  Claude had `refresh-claude-sessions.ts` until Dec 2026; it was retired once Claude subscriptions
+  connected as a year-long `claude setup-token`, which never rotates. One refresh per login at a
+  time across workers: `connected_accounts. refresh_claimed_until`. The stored file is persisted
+  before anything else is done with it.
 - **Push.** `pushCredentialCopy` writes the new copy into every running runtime instance whose
   launch file-injected the account, and into every home that holds it (§6c), in parallel, over the
   control connection (the launch's exec-with-stdin write), never the run-exec queue. Claude's
@@ -858,7 +859,12 @@ anything; `--yes` skips prompts for scripting.
   features can reuse the same engine. _Extended (Aug 2026):_ codex accounts run the same endpoint
   through the **official Codex CLI** (`codex exec` against a private per-invocation `CODEX_HOME`;
   see §2 codex refresh) — tool-less v1: caller-defined tools stay claude-only until a parked-tool
-  transport for codex ships, and `model` passes through verbatim on both arms.
+  transport for codex ships, and `model` passes through verbatim on both arms. _Extended (Dec
+  2026):_ antigravity accounts run it through the **official Antigravity CLI** (`agy` in print mode,
+  the prompt on stdin, against a private per-invocation `HOME` holding a copy without
+  `refresh_token`), tool-less like codex. The CLI's own tools are refused by settings and a hook the
+  engine writes into that home: by default a one-shot `agy` runs shell commands and reads files as
+  the API's user when a prompt asks it to, and inference prompts carry text nobody vetted.
 
 ## 10. Build order
 

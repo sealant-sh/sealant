@@ -21,6 +21,7 @@ import { join } from "node:path";
 import {
   antigravityTokenCanRefresh,
   antigravityTokenCopy,
+  needsAntigravitySessionRefresh,
   parseAntigravityTokenJson,
   parseAntigravityTokenPayload,
   provisionAntigravityHome,
@@ -59,13 +60,6 @@ import { fromPromise, SweepPassError } from "./sweep.js";
  */
 export const ANTIGRAVITY_SESSION_REFRESH_INTERVAL_MS = 60 * 1_000;
 
-/**
- * Refresh a token within this long of its expiry, or past it: `agy`'s own refresh threshold. The
- * stored token goes to `agy` as it is, so `agy` refreshes it only inside this window; a wider one
- * would hand it a token it leaves alone.
- */
-export const ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS = 5 * 60 * 1_000;
-
 /** How long one account's refresh (CLI, persist, push) may hold its claim. */
 const REFRESH_CLAIM_MS = 5 * 60 * 1_000;
 
@@ -73,16 +67,6 @@ const REFRESH_CLAIM_MS = 5 * 60 * 1_000;
 const REFRESH_TIMEOUT_MS = 60 * 1_000;
 
 const AUTH_REFUSED_PATTERN = /please sign in|invalid_grant|authentication required/i;
-
-/** Selection rule, exported for tests. */
-export const needsAntigravitySessionRefresh = (
-  storedExpiresAt: number | undefined,
-  now: number = Date.now(),
-): boolean => {
-  return (
-    storedExpiresAt !== undefined && storedExpiresAt <= now + ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS
-  );
-};
 
 const buildEnv = (home: string): Record<string, string | undefined> =>
   childProcessEnv({

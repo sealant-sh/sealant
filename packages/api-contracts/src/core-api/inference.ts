@@ -1,12 +1,13 @@
 /**
  * Inference on connected accounts — run short, tool-calling inference loops on the caller's OWN
- * subscription (their connected Claude or Codex account), server-side, WITHOUT the caller ever
- * seeing secret material.
+ * subscription (their connected Claude, Codex or Antigravity account), server-side, WITHOUT the
+ * caller ever seeing secret material.
  *
  * COMPLIANCE (docs/connected-accounts-design.md, load-bearing): stored subscription credentials are
  * NEVER used for raw model-API calls. The server resolves the account reference, decrypts, and
  * invokes the OFFICIAL runtime for the account's provider — the Claude Agent SDK for claude
- * accounts, the Codex CLI (against a private per-invocation CODEX_HOME) for codex accounts — the
+ * accounts, the Codex CLI (against a private per-invocation CODEX_HOME) for codex accounts, the
+ * Antigravity CLI (`agy`, against a private per-invocation HOME) for antigravity accounts — the
  * exact consumption paths the vendors document for third-party apps. Requests carry account
  * REFERENCES only; responses carry assistant turns only; token material never crosses this surface
  * in either direction.
@@ -16,8 +17,8 @@
  * caller executes the tools on ITS side and posts the results back with that `sessionId`, repeating
  * until a `text` turn arrives. Sessions are held in memory by the serving process and expire after
  * a few idle minutes — callers must handle `InferenceNotFoundError` on a continuation by starting
- * the exchange over. Caller-defined tools are claude-only today: a codex exchange settles in one
- * turn, and sending `tools` with a codex account is a 400.
+ * the exchange over. Caller-defined tools are claude-only today: a codex or antigravity exchange
+ * settles in one turn, and sending `tools` with either account is a 400.
  */
 import { Duration, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema, OpenApi } from "effect/http-api";
@@ -31,13 +32,16 @@ const NonEmptyString = Schema.String.check(Schema.isNonEmpty(), Schema.isTrimmed
 /**
  * Connected-account selection — the same reference shape as workspace creation: values are account
  * ids (`cacc_…`) or per-provider account names; explicit entries win over the profile's bindings.
- * Selecting both `claude` and `codex` in one exchange is ambiguous (400). A profileId-only
- * selection prefers the profile's claude binding and falls back to its codex binding.
+ * Selecting more than one of `claude`, `codex` and `antigravity` in one exchange is ambiguous (400).
+ * A profileId-only selection takes the profile's claude binding, else its codex binding, else its
+ * antigravity binding.
  */
 export const inferenceCredentialsSchema = Schema.Struct({
   profileId: Schema.optional(NonEmptyString),
   claude: Schema.optional(NonEmptyString),
   codex: Schema.optional(NonEmptyString),
+  /** Read only by a control plane that reports `features.inferenceAntigravity`. */
+  antigravity: Schema.optional(NonEmptyString),
 });
 export type InferenceCredentials = typeof inferenceCredentialsSchema.Type;
 
@@ -72,7 +76,7 @@ export const inferenceRespondRequestSchema = Schema.Struct({
   system: Schema.optional(Schema.String),
   /** Model override passed to the official runtime verbatim (defaults to the runtime's default). */
   model: Schema.optional(NonEmptyString),
-  /** Upper bound on agentic turns within one exchange (default 16). Claude-only; ignored by codex. */
+  /** Upper bound on agentic turns within one exchange (default 16). Claude-only; ignored by the others. */
   maxTurns: Schema.optional(
     Schema.Number.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 64 })),
   ),

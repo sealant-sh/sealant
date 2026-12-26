@@ -3,6 +3,7 @@ import { existsSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import {
+  ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS,
   ANTIGRAVITY_TOKEN_PATH,
   antigravityTokenCanRefresh,
   antigravityTokenCopy,
@@ -13,6 +14,7 @@ import {
   isPlausibleAntigravityExpiry,
   loginClassOf,
   MAX_PLAUSIBLE_ANTIGRAVITY_EXPIRY_AHEAD_MS,
+  needsAntigravitySessionRefresh,
   parseAntigravityTokenJson,
   parseStoredCredential,
   placedLoginOf,
@@ -35,6 +37,15 @@ const SAMPLE_TOKEN = JSON.stringify({
 });
 
 describe("antigravity credentials", () => {
+  it("is due a refresh within the horizon of its expiry or past it, never without an expiry", () => {
+    const now = Date.parse("2026-11-22T03:00:00Z");
+    const due = (expiresAt: number | undefined) => needsAntigravitySessionRefresh(expiresAt, now);
+    expect(due(now + ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS)).toBe(true);
+    expect(due(now - 1)).toBe(true);
+    expect(due(now + ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS + 1)).toBe(false);
+    expect(due(undefined)).toBe(false);
+  });
+
   it("parses non-secret metadata including nanosecond RFC3339 expiry", () => {
     const parsed = parseAntigravityTokenJson(SAMPLE_TOKEN);
     expect(parsed.valid).toBe(true);

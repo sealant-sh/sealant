@@ -78,9 +78,10 @@ export class BoatResourceLinkPublisherService extends Context.Service<
 
 export interface CredentialRefreshPublisher {
   /**
-   * Tell the worker that a home now holds a copy of this login, so it refreshes the login now if it
-   * is about to expire (only the worker holds the provider's CLI). The worker's sweep refreshes it
-   * within a minute anyway: a message that is not delivered loses nothing.
+   * Ask the worker to refresh this login now if it is about to expire: only the worker refreshes.
+   * Its sweep refreshes a login a workspace or home holds within a minute anyway, so for those a
+   * message that is not delivered loses nothing; a login only inference uses is refreshed by this
+   * alone.
    */
   readonly publishRefreshRequested: (input: {
     readonly connectedAccountId: string;

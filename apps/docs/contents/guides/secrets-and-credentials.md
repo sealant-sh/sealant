@@ -154,6 +154,10 @@ login, and every other copy cannot refresh:
   refused, and inference answers with a request to reconnect. Connecting the account again clears
   it.
 
+An Antigravity login follows the same rules, on a shorter clock: its access token lasts an hour, and
+the worker refreshes it only while it is in use. An inference call on one that is about to expire
+waits a few seconds for the worker to refresh it, so it needs a running worker.
+
 Refreshing requires `SEALANT_CREDENTIALS_KEY` on the worker. Workspaces launched before copies were
 introduced still hold a refresh token; the worker reads their rotations back after runs and at stop
 until they end.
