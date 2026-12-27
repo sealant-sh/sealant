@@ -16,6 +16,7 @@
     ".": "./src/index.ts",
     "./workspace-environment": "./src/workspace-environment.ts",
     "./capture-owner-map": "./src/capture-owner-map.ts",
+    "./capture-plan": "./src/capture-plan.ts",
     "./connected-account-selector": "./src/connected-account-selector.ts",
     "./network-policy": "./src/network-policy.ts",
     "./control-scope": "./src/control-scope.ts"
@@ -34,6 +35,10 @@
       "./capture-owner-map": {
         "types": "./dist/capture-owner-map.d.ts",
         "import": "./dist/capture-owner-map.js"
+      },
+      "./capture-plan": {
+        "types": "./dist/capture-plan.d.ts",
+        "import": "./dist/capture-plan.js"
       },
       "./connected-account-selector": {
         "types": "./dist/connected-account-selector.d.ts",

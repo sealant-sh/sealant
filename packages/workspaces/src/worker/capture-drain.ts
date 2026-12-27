@@ -73,9 +73,12 @@ import {
   type ExecutorIdentity,
   type ExecutorRuntimeState,
   type ObservedCapture,
+  unsavedRepositoriesOf,
 } from "../runtime/executor-preservation.js";
 import { isRemovalPending, isRemovalRefusal } from "../runtime/runtime-adapter.js";
 import {
+  captureShipped,
+  repositoryRoots,
   SealantControlError,
   SealantRuntime,
   TransportError,
@@ -1224,6 +1227,7 @@ export const observedCaptureOfStatus = (
   ...(status.incompleteReason === undefined ? {} : { incompleteReason: status.incompleteReason }),
   ...(atMs === undefined ? {} : { atMs }),
   ...(status.origin === undefined ? {} : { origin: status.origin }),
+  unsavedRepositories: unsavedRepositoriesOf(status.roots),
 });
 
 /**
@@ -1769,42 +1773,62 @@ export const describeDeletionBasis = (basis: ExecutorDeletionBasis): string => {
 export const captureProgressed = (
   previous: CaptureFlushReport | undefined,
   next: CaptureFlushReport,
-): boolean =>
-  previous === undefined ||
-  next.pending < previous.pending ||
-  next.uploadedBytes > previous.uploadedBytes ||
-  next.uploadedObjects > previous.uploadedObjects ||
-  next.registered > previous.registered ||
-  (reportsComplete(next) && !reportsComplete(previous));
+): boolean => {
+  if (previous === undefined) {
+    return true;
+  }
+  const before = captureShipped(previous);
+  const after = captureShipped(next);
+  return (
+    next.pending < previous.pending ||
+    after.uploadedBytes > before.uploadedBytes ||
+    after.uploadedObjects > before.uploadedObjects ||
+    after.registered > before.registered ||
+    (reportsComplete(next) && !reportsComplete(previous))
+  );
+};
 
 /** A daemon-supplied string cut for a log line: a path can be longer than PATH_MAX. */
 const clip = (text: string, max = 160): string =>
   text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 
+/** Each root's snaps, with the words that name a repository's root (`api: `; empty for the main). */
+const snapsOfRoots = (status: CaptureFlushReport) => [
+  { of: "", snaps: status.snaps ?? [] },
+  ...repositoryRoots(status).map((root) => ({
+    of: `${clip(root.name)}: `,
+    snaps: root.status.snaps ?? [],
+  })),
+];
+
 /** The failing classes' errors as one comparable key; `undefined` when no class is failing. */
 const snapFailureKey = (status: CaptureFlushReport | undefined): string | undefined => {
-  const failing = (status?.snaps ?? []).flatMap((entry) =>
-    entry.lastSnapError === undefined ? [] : [`${entry.class}: ${entry.lastSnapError}`],
+  const failing = (status === undefined ? [] : snapsOfRoots(status)).flatMap(({ of, snaps }) =>
+    snaps.flatMap((entry) =>
+      entry.lastSnapError === undefined ? [] : [`${of}${entry.class}: ${entry.lastSnapError}`],
+    ),
   );
   return failing.length === 0 ? undefined : failing.join("\n");
 };
 
 /**
  * Snaps are failing (sealantd `snaps`, per class): the executor's newest work in that class is
- * not being captured, whatever `pending` says. One part per failing class; `undefined` when the
- * daemon reports no class failing.
+ * not being captured, whatever `pending` says. One part per failing class of each root;
+ * `undefined` when the daemon reports no class failing.
  */
 export const snapFailureDetail = (status: CaptureFlushReport): string | undefined => {
-  const parts = (status.snaps ?? []).flatMap((entry) =>
-    entry.lastSnapError === undefined
-      ? []
-      : [
-          `${entry.class} snaps failing${
-            entry.snapFailingSinceUnixMs === undefined
-              ? ""
-              : ` since ${new Date(entry.snapFailingSinceUnixMs).toISOString()}`
-          } (${String(entry.snapsFailed)} failed): ${clip(entry.lastSnapError, 400)}`,
-        ],
+  const parts = snapsOfRoots(status).flatMap(({ of, snaps }) =>
+    snaps.flatMap((entry) =>
+      entry.lastSnapError === undefined
+        ? []
+        : [
+            `${of}${entry.class} snaps failing${
+              entry.snapFailingSinceUnixMs === undefined
+                ? ""
+                : ` since ${new Date(entry.snapFailingSinceUnixMs).toISOString()}`
+            } (${String(entry.snapsFailed)} failed): ${clip(entry.lastSnapError, 400)}`,
+          ],
+    ),
   );
   return parts.length === 0 ? undefined : parts.join(" · ");
 };
@@ -1864,6 +1888,15 @@ export const describeCaptureStatus = (status: CaptureFlushReport): string => {
     ...(status.registerRefusals === undefined || status.registerRefusals === 0
       ? []
       : [`${String(status.registerRefusals)} register refusals`]),
+    // Which repositories are behind: the counts above are sums, or the main root's.
+    ...repositoryRoots(status)
+      .filter((root) => !reportsComplete(root.status))
+      .map(
+        ({ name, status: own }) =>
+          `${clip(name)}: pending ${String(own.pending)}${
+            own.incompleteReason === undefined ? "" : ` (${own.incompleteReason})`
+          }${own.fenced ? ", fenced" : ""}`,
+      ),
   ].join(" · ");
 };
 

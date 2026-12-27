@@ -30,7 +30,12 @@
  * state is unknown, and one whose drain ledger could not be read.
  */
 
-import { compareExecutorOrigins, storedStatusOrigin, type ExecutorOrigin } from "@sealant/db";
+import {
+  compareExecutorOrigins,
+  storedStatusComplete,
+  storedStatusOrigin,
+  type ExecutorOrigin,
+} from "@sealant/db";
 
 /** What the runtime positively reports of the executor; `unknown` when it cannot say. */
 export type ExecutorRuntimeState = "running" | "exited" | "missing" | "unknown";
@@ -179,8 +184,34 @@ export type ObservedCapture =
       readonly atMs?: number | undefined;
       /** Where in the executor's own history it was made, when the daemon stamped it. */
       readonly origin?: ExecutorOrigin | undefined;
+      /** The session's repositories it says are not saved (sealantd ADR-0016), by name. */
+      readonly unsavedRepositories?: readonly string[] | undefined;
     }
   | { readonly readable: false };
+
+/**
+ * The repositories a status's `roots` say are not saved, by name. A path that holds something other than a
+ * repository has no work of its own (the main root captures what is there), so it is not one.
+ */
+export const unsavedRepositoriesOf = (roots: unknown): readonly string[] => {
+  if (!Array.isArray(roots)) {
+    return [];
+  }
+  return roots.flatMap((root: unknown) => {
+    if (typeof root !== "object" || root === null || !("name" in root) || !("status" in root)) {
+      return [];
+    }
+    const { name, status } = root;
+    if (typeof name !== "string" || name === "") {
+      return [];
+    }
+    const reason =
+      typeof status === "object" && status !== null && "incompleteReason" in status
+        ? status.incompleteReason
+        : undefined;
+    return storedStatusComplete(status) || reason === "not_a_repository" ? [] : [name];
+  });
+};
 
 /**
  * sealant's observation from a stored drain status (`workspace_capture_drains.last_status`) and
@@ -200,6 +231,7 @@ export const observedCaptureFromStored = (
   }
   const headN = stored["headN"];
   const incompleteReason = stored["incompleteReason"];
+  const unsavedRepositories = unsavedRepositoriesOf(stored["roots"]);
   return {
     readable: true,
     epoch,
@@ -208,6 +240,7 @@ export const observedCaptureFromStored = (
     ...(typeof incompleteReason === "string" ? { incompleteReason } : {}),
     ...(atMs === undefined ? {} : { atMs }),
     ...(storedStatusOrigin(stored) === undefined ? {} : { origin: storedStatusOrigin(stored) }),
+    ...(unsavedRepositories.length === 0 ? {} : { unsavedRepositories }),
   };
 };
 
@@ -227,6 +260,10 @@ export const observedCaptureFromStored = (
  *    it whatever it says. Clocks order nothing (review 6 #6): an observation and a seal that no
  *    position orders are contradictory, and the seal does not stand. A stored observation sealant
  *    cannot read revokes it too (fail closed).
+ *  - Repositories: a seal names the main worktree's capture, and each repository of the session
+ *    seals a chain of its own (sealantd ADR-0016). While sealant's latest observation says a
+ *    repository is not saved, no seal of the main worktree covers the executor, whatever its epoch
+ *    or position: only a complete final flush does.
  *
  * A seal stands in for a LOST answer, never for a received one that said the work is not saved.
  */
@@ -252,6 +289,12 @@ export const attestationCoversExecutor = (
       covers: false,
       reason:
         "sealant's last observation of the executor's daemon cannot be read, so the attestation cannot be shown to follow it",
+    };
+  }
+  if (observed.unsavedRepositories !== undefined && observed.unsavedRepositories.length > 0) {
+    return {
+      covers: false,
+      reason: `the executor last reported work not saved in ${observed.unsavedRepositories.join(", ")}, and the attestation names only the main worktree's capture`,
     };
   }
   if (attestation.epoch < observed.epoch) {

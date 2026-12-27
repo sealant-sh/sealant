@@ -40,12 +40,12 @@ const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 
 /**
- * The `sealant-vm-runner` image a host VM runs in: sealantd's multi-arch `vm-runner`, pinned
+ * The `sealant-vm-runner` image a host VM runs in: sealantd's multi-arch `vm-runner-next`, pinned
  * by digest to the same build as the guest's sealantd (`buildkit-builder.ts`), since the runner and
  * `sealantd --vm` speak one boot protocol. `SEALANT_VM_RUNNER_IMAGE` replaces it.
  */
 export const DEFAULT_HOST_VM_RUNNER_IMAGE =
-  "ghcr.io/sealant-sh/vm-runner:0.21.0@sha256:a3c36cabe8e86ed8f6fd185e0bff02f33f30c34a773ad26afb034660b579f563";
+  "ghcr.io/sealant-sh/vm-runner-next:0.22.0-next.250@sha256:91c6c28d6b9a88ed36d22583c63e99bf8b353540d454984da78803b4dd7b7c32";
 
 /** Where the runner reads its disks and staged files (`sealant-vm-runner` defaults). */
 export const HOST_VM_IMAGES_TARGET = "/var/lib/sealant/images";

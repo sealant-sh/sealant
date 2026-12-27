@@ -111,3 +111,20 @@ export type {
   NetworkPolicyMode,
   NetworkPolicyResource,
 } from "@sealant/api-contracts/network-policy";
+// What a capture session's channel answers on `plan.get` for a session that holds repositories
+// (sealantd ADR-0016): the channel is the caller's own service, so its contract is public API.
+export {
+  CAPTURE_REPOSITORIES_FEATURE,
+  PLAN_REPOSITORY_NAME_PATTERN,
+  planHeadSchema,
+  planReadsRepositories,
+  planRemoteSchema,
+  planRepositoriesSchema,
+  planRepositorySchema,
+} from "@sealant/api-contracts/capture-plan";
+export type {
+  PlanHead,
+  PlanRemote,
+  PlanRepositories,
+  PlanRepository,
+} from "@sealant/api-contracts/capture-plan";

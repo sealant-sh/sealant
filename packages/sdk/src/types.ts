@@ -457,7 +457,9 @@ export interface WorkspaceCaptureStatus {
   /**
    * Why the last final flush is not complete, when the daemon says: `not-final`, `in-progress`,
    * `processes-remain`, `sweep-unavailable`, `snapshot-failed`, `unreadable`, `fenced`,
-   * `conflict`, `deadline`, `ship-failed`, `pending`, `internal`.
+   * `conflict`, `deadline`, `ship-failed`, `pending`, `internal`. A repository's root (`roots`) can
+   * also say `unavailable` (nothing captures it, and its disk may hold work) or `not_a_repository`
+   * (its path holds something else, which fails no flush).
    */
   readonly incompleteReason?: string;
   /**
@@ -523,6 +525,25 @@ export interface WorkspaceCaptureStatus {
    * that predates it.
    */
   readonly ownerMap?: boolean;
+  /**
+   * Every root the executor captures, the main one first, when the session holds repositories.
+   * `pending`, `pendingBulk`, `pendingBytes` and `stagedBytes` above are then sums over them,
+   * `refused`, `bulkBuilding` and `repairing` hold for any of them, and `complete` needs every one.
+   * Everything else above is the main root's: a repository whose lease is lost stops no other root,
+   * and only its own entry says `fenced`. Absent with a main root alone, and from a daemon or
+   * control plane that predates it.
+   */
+  readonly roots?: readonly WorkspaceCaptureRoot[];
+}
+
+/** One capture root of a session that holds repositories (`WorkspaceCaptureStatus.roots`). */
+export interface WorkspaceCaptureRoot {
+  /** The repository's name; empty for the main root. */
+  readonly name: string;
+  /** The root, absolute: `/workspace/repo`, `/workspace/repo/<name>` or `/workspace/repos/<name>`. */
+  readonly path: string;
+  /** The root's own status. */
+  readonly status: Omit<WorkspaceCaptureStatus, "roots">;
 }
 
 /** A capture step past its bound (`WorkspaceCaptureStatus.overdue`). */
@@ -670,7 +691,10 @@ export interface WorkspaceStopOptions {
    * never read `complete: true` from it itself (a lost FINAL reply, a daemon that exited before a
    * drain reached it). Accepted only when `executorId` names the current executor and `epoch` is
    * not older than any the executor reported; otherwise ignored (`completion.outcome` on the
-   * result says which) and the executor is kept as before.
+   * result says which) and the executor is kept as before. In a session that holds
+   * repositories, attest only once your store holds a sealed final capture of EVERY root: each
+   * repository seals its own chain, and this names the main worktree's alone. While the control
+   * plane's last observation says a repository is not saved, the attestation is ignored.
    */
   readonly completion?: WorkspaceCompletionAttestation;
 }
@@ -756,6 +780,51 @@ export interface WorkspaceCaptureReplanned {
    * has one: where a caller claiming a standby serves its `capture.sock` and `session.sock`.
    */
   readonly controlScope?: string;
+  /**
+   * What the re-plan did with each repository the plan names, and each it no longer does. The
+   * fields above are the main root's. One that failed fails neither the re-plan nor another root, so
+   * read each `outcome`. Absent when there is none, and from a daemon or control plane that predates
+   * it.
+   */
+  readonly repositories?: readonly WorkspaceCaptureRepositoryReplanned[];
+}
+
+/** One repository's part of `workspace.capture.replan()`. */
+export interface WorkspaceCaptureRepositoryReplanned {
+  readonly name: string;
+  /** The root, absolute. */
+  readonly path: string;
+  readonly worktreeId: string;
+  /** The lease epoch the plan names for it. */
+  readonly epoch: number;
+  /**
+   * - `unchanged`: captured already, as the plan says.
+   * - `materialised`: its head was restored.
+   * - `adopted`: the repository found at its path was kept, and a checkpoint of it staged.
+   * - `resumed`: its own staging on this disk continues its chain.
+   * - `stopped`: the plan no longer names it; its directory was left.
+   * - `failed`: see `errorCode`.
+   * - `unknown`: a newer daemon said something the control plane cannot name.
+   */
+  readonly outcome:
+    | "unchanged"
+    | "materialised"
+    | "adopted"
+    | "resumed"
+    | "stopped"
+    | "failed"
+    | "unknown";
+  /** The capture it stands on: the head restored, or the checkpoint an adopt staged. */
+  readonly headN?: number;
+  readonly headCaptureId?: string;
+  /**
+   * Why it `failed`: `not_a_repository` (the path holds something else), `invalid_repository` (the
+   * plan names a path the daemon does not capture), `store_unfit`, `restore_failed` or
+   * `snapshot_failed` (an adopted repository is captured, but its checkpoint could not be taken yet).
+   */
+  readonly errorCode?: string;
+  /** The error in words. */
+  readonly error?: string;
 }
 
 /** Options for `workspace.capture.flush()`: which flush the daemon runs, and its bounds. */
@@ -799,7 +868,8 @@ export interface WorkspaceCapture {
    * Re-plan: the daemon asks the session channel for its plan again with no worktree named,
    * delta-materialises the answer over what is on disk, and captures under the answered worktree
    * and epoch from then on (the fence lifts, foreign queue entries drop). The claim hook for a
-   * standby executor. Synchronous and idempotent (`unchanged: true`). Refused on workspaces that
+   * standby executor, and how a repository added to a running session is brought in: files newer
+   * than the last registered capture are kept. Synchronous and idempotent (`unchanged: true`). Refused on workspaces that
    * are not capture-sourced.
    */
   replan(options?: WorkspaceCaptureReplanOptions): Promise<WorkspaceCaptureReplanned>;

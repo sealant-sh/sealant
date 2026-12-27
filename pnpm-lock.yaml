@@ -576,11 +576,11 @@ importers:
         specifier: workspace:*
         version: link:../../packages/observability
       '@sealant/runtime-client':
-        specifier: 0.21.0
-        version: 0.21.0(effect@4.0.5)
+        specifier: npm:@sealant/runtime-client-next@0.22.0-next.250
+        version: '@sealant/runtime-client-next@0.22.0-next.250(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: 0.21.0
-        version: 0.21.0
+        specifier: npm:@sealant/runtime-protocol-next@0.22.0-next.250
+        version: '@sealant/runtime-protocol-next@0.22.0-next.250'
       '@sealant/validators':
         specifier: workspace:*
         version: link:../../packages/validators
@@ -985,11 +985,11 @@ importers:
         specifier: workspace:*
         version: link:../db
       '@sealant/runtime-client':
-        specifier: 0.21.0
-        version: 0.21.0(effect@4.0.5)
+        specifier: npm:@sealant/runtime-client-next@0.22.0-next.250
+        version: '@sealant/runtime-client-next@0.22.0-next.250(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: 0.21.0
-        version: 0.21.0
+        specifier: npm:@sealant/runtime-protocol-next@0.22.0-next.250
+        version: '@sealant/runtime-protocol-next@0.22.0-next.250'
       '@sealant/workspaces':
         specifier: workspace:*
         version: link:../workspaces
@@ -1138,11 +1138,11 @@ importers:
         specifier: workspace:*
         version: link:../observability
       '@sealant/runtime-client':
-        specifier: 0.21.0
-        version: 0.21.0(effect@4.0.5)
+        specifier: npm:@sealant/runtime-client-next@0.22.0-next.250
+        version: '@sealant/runtime-client-next@0.22.0-next.250(effect@4.0.5)'
       '@sealant/runtime-protocol':
-        specifier: 0.21.0
-        version: 0.21.0
+        specifier: npm:@sealant/runtime-protocol-next@0.22.0-next.250
+        version: '@sealant/runtime-protocol-next@0.22.0-next.250'
       '@sealant/source-integrations':
         specifier: workspace:*
         version: link:../source-integrations
@@ -3740,8 +3740,8 @@ packages:
     resolution: {integrity: sha512-fZkelRwcEeAhsn4c0wjYXWrzSzLaEyfxTn/eazXJ4XfCIsgJTQyK0FD8mnOBZJ2vEIbtT2E1mBKnCbDxrJIlxA==}
     engines: {node: '>=20'}
 
-  '@sealant/runtime-client@0.21.0':
-    resolution: {integrity: sha512-emHOc9ooNdglklCc0l5WF/FQNqJx73wSrf+IrLp7semriBRlfKP2CN6nthvHjfJOMML/c6k2me2nllYLGcB7HQ==}
+  '@sealant/runtime-client-next@0.22.0-next.250':
+    resolution: {integrity: sha512-n03JNYVnyDlwaElwIN1TDu4SSsub1WS+BlCrj6IKRfvk6ZSPidBSuv22Ebjf3g65T8W+gh0d7Y45pnQZiI7wmg==}
     engines: {node: '>=20'}
     peerDependencies:
       effect: ^4.0.5
@@ -3749,8 +3749,8 @@ packages:
       effect:
         optional: true
 
-  '@sealant/runtime-protocol@0.21.0':
-    resolution: {integrity: sha512-WMYs/uZlVVacF27cNaAxNn1e/dYMMoD148k6Nv8MwfHjlyZBKPQ2r8pyO8lnckns80emRmZv45cI94oWHDs6LA==}
+  '@sealant/runtime-protocol-next@0.22.0-next.250':
+    resolution: {integrity: sha512-zjSpK/i/tmvDXD9l3cqssYvzDaRZOBfQ6/DFXDbu5L2xCgMN+78ck9I23x8FoehGyOEKnKK+rz3R1vJhuXB+jw==}
     engines: {node: '>=20'}
 
   '@sec-ant/readable-stream@0.4.1':
@@ -10769,14 +10769,14 @@ snapshots:
       type-fest: 5.7.0
       zod: 4.6.7
 
-  '@sealant/runtime-client@0.21.0(effect@4.0.5)':
+  '@sealant/runtime-client-next@0.22.0-next.250(effect@4.0.5)':
     dependencies:
       '@bufbuild/protobuf': 2.12.0
-      '@sealant/runtime-protocol': 0.21.0
+      '@sealant/runtime-protocol': '@sealant/runtime-protocol-next@0.22.0-next.250'
     optionalDependencies:
       effect: 4.0.5
 
-  '@sealant/runtime-protocol@0.21.0':
+  '@sealant/runtime-protocol-next@0.22.0-next.250':
     dependencies:
       '@bufbuild/protobuf': 2.12.0
 

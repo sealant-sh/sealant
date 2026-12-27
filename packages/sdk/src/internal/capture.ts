@@ -6,6 +6,7 @@ import type {
   CaptureClassSnaps as WireCaptureClassSnaps,
   CaptureExecutorOrigin,
   WorkspaceCaptureDrain as WireWorkspaceCaptureDrain,
+  WorkspaceCaptureReplanned as WireWorkspaceCaptureReplanned,
   WorkspaceCaptureStatus as WireWorkspaceCaptureStatus,
 } from "@sealant/api-contracts";
 
@@ -13,6 +14,7 @@ import type {
   WorkspaceCaptureClassSnaps,
   WorkspaceCaptureDrain,
   WorkspaceCaptureOrigin,
+  WorkspaceCaptureReplanned,
   WorkspaceCaptureStatus,
 } from "../types.js";
 
@@ -31,6 +33,22 @@ export const toClassSnaps = (snaps: WireCaptureClassSnaps): WorkspaceCaptureClas
  * every other field the control plane does not send stays absent.
  */
 export const toCaptureStatus = (status: WireWorkspaceCaptureStatus): WorkspaceCaptureStatus => ({
+  ...toRootStatus(status),
+  ...(status.roots === undefined
+    ? {}
+    : {
+        roots: status.roots.map((root) => ({
+          name: root.name,
+          path: root.path,
+          status: toRootStatus(root.status),
+        })),
+      }),
+});
+
+/** One root's own status: every field but `roots`. */
+const toRootStatus = (
+  status: Omit<WireWorkspaceCaptureStatus, "roots">,
+): Omit<WorkspaceCaptureStatus, "roots"> => ({
   epoch: status.epoch,
   worktreeId: status.worktreeId,
   ...(status.headN === undefined ? {} : { headN: status.headN }),
@@ -74,6 +92,40 @@ export const toCaptureStatus = (status: WireWorkspaceCaptureStatus): WorkspaceCa
         },
       }),
   ...(status.ownerMap === undefined ? {} : { ownerMap: status.ownerMap }),
+});
+
+/** Wire → public answer of a re-plan. */
+export const toCaptureReplanned = (
+  replanned: WireWorkspaceCaptureReplanned,
+): WorkspaceCaptureReplanned => ({
+  worktreeId: replanned.worktreeId,
+  epoch: replanned.epoch,
+  ...(replanned.headN === undefined ? {} : { headN: replanned.headN }),
+  ...(replanned.headCaptureId === undefined ? {} : { headCaptureId: replanned.headCaptureId }),
+  filesWritten: replanned.filesWritten,
+  bytesWritten: replanned.bytesWritten,
+  filesSkipped: replanned.filesSkipped,
+  bytesSkipped: replanned.bytesSkipped,
+  removed: replanned.removed,
+  unchanged: replanned.unchanged,
+  ...(replanned.controlScope === undefined ? {} : { controlScope: replanned.controlScope }),
+  ...(replanned.repositories === undefined
+    ? {}
+    : {
+        repositories: replanned.repositories.map((repository) => ({
+          name: repository.name,
+          path: repository.path,
+          worktreeId: repository.worktreeId,
+          epoch: repository.epoch,
+          outcome: repository.outcome,
+          ...(repository.headN === undefined ? {} : { headN: repository.headN }),
+          ...(repository.headCaptureId === undefined
+            ? {}
+            : { headCaptureId: repository.headCaptureId }),
+          ...(repository.errorCode === undefined ? {} : { errorCode: repository.errorCode }),
+          ...(repository.error === undefined ? {} : { error: repository.error }),
+        })),
+      }),
 });
 
 /** Wire → public executor-origin position. */

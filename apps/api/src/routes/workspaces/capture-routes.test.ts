@@ -365,6 +365,28 @@ describe("workspace capture routes", () => {
     }),
   );
 
+  it.effect("status carries each repository's root to the caller and onto the record", () =>
+    Effect.gen(function* () {
+      const report: CaptureFlushReport = {
+        ...REPORT,
+        pending: 1,
+        roots: [
+          { name: "", path: "/workspace/repo", status: REPORT },
+          {
+            name: "api",
+            path: "/workspace/repo/api",
+            status: { ...REPORT, worktreeId: "wt_api", pending: 1, fenced: true },
+          },
+        ],
+      };
+      const h = flushHarness(report);
+      const answered = yield* h.flush({});
+      const encode = Schema.encodeSync(workspaceCaptureStatusSchema);
+      expect(encode(answered)).toEqual(report);
+      expect(h.recorded).toEqual([{ runId: "run_1", status: { ...report } }]);
+    }),
+  );
+
   it("reject a snaps entry of an unknown class or without its failed count", () => {
     const decode = Schema.decodeUnknownSync(workspaceCaptureStatusSchema);
     expect(() => decode({ ...REPORT, snaps: [{ class: "medium", snapsFailed: 1 }] })).toThrow();
@@ -386,6 +408,23 @@ describe("workspace capture routes", () => {
     expect(decode(minimal)).toEqual(minimal);
     const full: CaptureReplanReport = { ...minimal, headN: 7, headCaptureId: "cap_7" };
     expect(decode(full)).toEqual(full);
+    const withRepositories: CaptureReplanReport = {
+      ...full,
+      repositories: [
+        {
+          name: "notes",
+          path: "/workspace/repo/notes",
+          worktreeId: "wt_notes",
+          epoch: 1,
+          outcome: "failed",
+          errorCode: "not_a_repository",
+          error: "it holds a file",
+        },
+      ],
+    };
+    expect(Schema.encodeSync(workspaceCaptureReplannedSchema)(withRepositories)).toEqual(
+      withRepositories,
+    );
     expect(() => decode({ ...minimal, worktreeId: "" })).toThrow();
   });
 });
