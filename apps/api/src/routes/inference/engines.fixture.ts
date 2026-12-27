@@ -5,6 +5,11 @@
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import { type Config, ConfigProvider, Layer } from "effect";
 
+import * as AntigravityInferenceEngineLayer from "./antigravity-engine/layer.js";
+import {
+  AntigravityEngineCommand,
+  type AntigravityInferenceEngine,
+} from "./antigravity-engine/service.js";
 import * as InferenceEngineLayer from "./claude-engine/layer.js";
 import { type InferenceEngine } from "./claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./codex-engine/layer.js";
@@ -46,14 +51,14 @@ export const claudeEngineFor = (
     ]),
   );
 
-export interface CodexEngineTestOptions {
+export interface CliEngineTestOptions {
   readonly command?: readonly string[];
   readonly timeoutMs?: number;
 }
 
 /** The Codex engine over `options`; what is left out keeps its production value. */
 export const codexEngineFor = (
-  options: CodexEngineTestOptions = {},
+  options: CliEngineTestOptions = {},
 ): Layer.Layer<CodexInferenceEngine, Config.ConfigError> =>
   CodexInferenceEngineLayer.layer.pipe(
     Layer.provide([
@@ -63,6 +68,23 @@ export const codexEngineFor = (
           options.timeoutMs === undefined
             ? {}
             : { SEALANT_CODEX_ENGINE_TIMEOUT_MS: options.timeoutMs },
+        ),
+      ),
+    ]),
+  );
+
+/** The Antigravity engine over `options`; what is left out keeps its production value. */
+export const antigravityEngineFor = (
+  options: CliEngineTestOptions = {},
+): Layer.Layer<AntigravityInferenceEngine, Config.ConfigError> =>
+  AntigravityInferenceEngineLayer.layer.pipe(
+    Layer.provide([
+      Layer.succeed(AntigravityEngineCommand, options.command),
+      ConfigProvider.layer(
+        ConfigProvider.fromUnknown(
+          options.timeoutMs === undefined
+            ? {}
+            : { SEALANT_ANTIGRAVITY_ENGINE_TIMEOUT_MS: options.timeoutMs },
         ),
       ),
     ]),

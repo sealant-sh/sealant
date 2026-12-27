@@ -97,6 +97,28 @@ describe("inference.respond", () => {
     await sealant.close();
   });
 
+  it("runs on an Antigravity account where the control plane can, and sends nothing where not", async () => {
+    const body = { sessionId: "inf_1", turn: { type: "text", text: "named" } };
+    // With a profile beside it, a control plane that dropped the selection would run on another
+    // provider's account.
+    const options = { prompt: "name it", credentials: { profile: "prof_1", antigravity: true } };
+
+    answering(200, body, { processUser: false, inferenceAntigravity: true });
+    const supported = client();
+    await supported.inference.respond(options);
+    expect(seen[0]?.body).toMatchObject({
+      credentials: { profileId: "prof_1", antigravity: "default" },
+    });
+    await supported.close();
+
+    answering(200, body, { processUser: false, inferenceAllowedLogin: true });
+    const older = client();
+    const error = await older.inference.respond(options).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ code: "inference-antigravity-unsupported" });
+    expect(seen).toEqual([]);
+    await older.close();
+  });
+
   it("reads the refusal's reason and receipt", async () => {
     answering(
       409,

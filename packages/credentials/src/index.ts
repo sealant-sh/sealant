@@ -31,10 +31,12 @@ export {
 } from "./claude-session.js";
 
 export {
+  ANTIGRAVITY_SESSION_REFRESH_HORIZON_MS,
   ANTIGRAVITY_TOKEN_REL_PATH,
   isNewerAntigravityToken,
   isPlausibleAntigravityExpiry,
   MAX_PLAUSIBLE_ANTIGRAVITY_EXPIRY_AHEAD_MS,
+  needsAntigravitySessionRefresh,
   provisionAntigravityHome,
   readAntigravityHomeToken,
   readStoredAntigravityExpiresAt,

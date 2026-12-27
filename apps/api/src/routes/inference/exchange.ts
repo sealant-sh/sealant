@@ -1,5 +1,5 @@
 import type { EndpointUrl, InferenceReceipt } from "@sealant/api-contracts";
-import { extractCodexSecrets } from "@sealant/credentials";
+import { extractAntigravitySecrets, extractCodexSecrets } from "@sealant/credentials";
 
 import { exchangeRedaction } from "./support.js";
 
@@ -17,7 +17,8 @@ export type ExchangeLogin =
       readonly refreshToken: string | undefined;
     }
   | { readonly shape: "codex-key"; readonly apiKey: string; readonly baseUrl?: EndpointUrl }
-  | { readonly shape: "codex-auth-json"; readonly authJson: string };
+  | { readonly shape: "codex-auth-json"; readonly authJson: string }
+  | { readonly shape: "antigravity-token"; readonly tokenJson: string };
 
 /**
  * One inference exchange from its start to its last turn. A Claude engine's live session holds it,
@@ -50,6 +51,9 @@ const secretsOf = (login: ExchangeLogin): readonly string[] => {
     }
     case "codex-auth-json": {
       return extractCodexSecrets(login.authJson);
+    }
+    case "antigravity-token": {
+      return extractAntigravitySecrets(login.tokenJson);
     }
   }
 };

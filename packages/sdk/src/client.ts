@@ -71,6 +71,7 @@ import {
   requireConnectedAccountEndpoints,
   requireConnectedAccountLoginClass,
   requireInferenceAllowedLogin,
+  requireInferenceAntigravity,
 } from "./internal/features.js";
 import { imageSpecKey } from "./internal/image-key.js";
 import { buildInferenceRespondRequest, mapInferenceResponse } from "./internal/inference.js";
@@ -403,6 +404,9 @@ export class Sealant {
         await withCallerTrace(trace, () => requireInferenceAllowedLogin(this.#ctx));
       }
       const payload = buildInferenceRespondRequest(options, this.#ctx.config.hostLocal.ownerUserId);
+      if (payload.credentials?.antigravity !== undefined) {
+        await withCallerTrace(trace, () => requireInferenceAntigravity(this.#ctx));
+      }
       const wire = await this.#runtime.run(inferenceRespondOp(payload), trace);
       return mapInferenceResponse(wire);
     },

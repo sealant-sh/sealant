@@ -422,6 +422,7 @@ describe("features()", () => {
             connectedAccountApiKeys: true,
             connectedAccountEndpoints: false,
             inferenceAllowedLogin: true,
+            inferenceAntigravity: true,
           }),
         ),
       ),
@@ -441,6 +442,7 @@ describe("features()", () => {
       connectedAccountApiKeys: true,
       connectedAccountEndpoints: false,
       inferenceAllowedLogin: true,
+      inferenceAntigravity: true,
     });
     // A control plane from before the as-user routes names only `processUser`, and its `true`
     // is not read as the routes.
@@ -460,9 +462,11 @@ describe("features()", () => {
       connectedAccountApiKeys: false,
       connectedAccountEndpoints: false,
       inferenceAllowedLogin: false,
+      inferenceAntigravity: false,
     });
     // One from before `features`: nothing.
     expect(Object.values(await readFeatures(makeCtx(withIndex(undefined))))).toEqual([
+      false,
       false,
       false,
       false,

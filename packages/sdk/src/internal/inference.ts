@@ -34,6 +34,7 @@ export const buildInferenceRespondRequest = (
 
   const claude = mapAccountRef(options.credentials.claude);
   const codex = mapAccountRef(options.credentials.codex);
+  const antigravity = mapAccountRef(options.credentials.antigravity);
   return {
     ownerUserId,
     credentials: {
@@ -42,6 +43,7 @@ export const buildInferenceRespondRequest = (
         : { profileId: options.credentials.profile }),
       ...(claude === undefined ? {} : { claude }),
       ...(codex === undefined ? {} : { codex }),
+      ...(antigravity === undefined ? {} : { antigravity }),
     },
     prompt: options.prompt,
     ...(options.allowedLogin === undefined ? {} : { allowedLogin: options.allowedLogin }),

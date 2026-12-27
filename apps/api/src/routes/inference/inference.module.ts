@@ -4,7 +4,8 @@
  * Flow (design doc §9): resolve the caller's account REFERENCE (same shape and ownership semantics
  * as workspace creation), decrypt the stored credential, hand it to the provider's engine —
  * {@link InferenceEngine} (the official Claude Agent SDK) for claude accounts,
- * {@link CodexInferenceEngine} (the official Codex CLI) for codex accounts — and stamp
+ * {@link CodexInferenceEngine} (the official Codex CLI) for codex accounts,
+ * {@link AntigravityInferenceEngine} (the official `agy` CLI) for antigravity accounts — and stamp
  * `last_used_at`, the same per-account attribution workspace injection does.
  */
 import {
@@ -22,6 +23,7 @@ import {
   type InferenceTurn,
 } from "@sealant/api-contracts";
 import {
+  antigravityTokenCopy,
   claudeCredentialsCopy,
   codexLoginFile,
   CredentialCipher,
@@ -31,10 +33,12 @@ import {
   parseConnectedAccountKind,
   parseStoredCredential,
   type ProviderCredentialPayload,
+  provisionAntigravityHome,
   provisionClaudeConfigDir,
   provisionClaudeKeyDir,
   provisionClaudeTokenDir,
   provisionCodexHome,
+  removeAntigravityHome,
   removeClaudeConfigDir,
   removeCodexHome,
 } from "@sealant/credentials";
@@ -58,6 +62,8 @@ import {
 } from "../../services/connected-account-lookup.js";
 import { spendOwnerLaunch } from "../../services/owner-budgets.js";
 import { internalErrors } from "../internal-error.js";
+import { AntigravityInferenceEngine } from "./antigravity-engine/service.js";
+import { freshAntigravityLogin, type OpenedAccount } from "./antigravity-login.js";
 import {
   InferenceEngine,
   InferenceEngineError,
@@ -86,11 +92,18 @@ const requireCredentialsKey = Effect.gen(function* () {
 });
 
 /**
+ * The providers that run inference, in the order a profile's bindings are tried: claude first (the
+ * one that takes caller tools).
+ */
+const inferenceProviders = ["claude", "codex", "antigravity"] as const;
+type InferenceProvider = (typeof inferenceProviders)[number];
+
+/**
  * Resolve the request's credential selection to a connected account, mirroring the
  * workspace-create semantics: explicit id/name wins over the profile binding; unknown, foreign,
- * wrong-provider, and archived accounts are a uniform 404. Selecting both providers in one exchange
- * is ambiguous (400). A profileId-only selection prefers the profile's claude binding and falls
- * back to its codex binding.
+ * wrong-provider, and archived accounts are a uniform 404. Selecting several providers in one
+ * exchange is ambiguous (400). A profileId-only selection takes the profile's first usable binding
+ * in {@link inferenceProviders} order.
  */
 const resolveAccount = (input: {
   readonly ownerUserId: string;
@@ -98,14 +111,18 @@ const resolveAccount = (input: {
 }) =>
   Effect.gen(function* () {
     const credentials = input.credentials;
-    if (credentials.claude !== undefined && credentials.codex !== undefined) {
+    const selected = inferenceProviders.flatMap((provider) => {
+      const selection = credentials[provider];
+      return selection === undefined ? [] : [{ provider, selection }];
+    });
+    if (selected.length > 1) {
       return yield* new InferenceBadRequestError({
         message:
-          "Select one provider per exchange: set credentials.claude or credentials.codex, not both.",
+          "Select one provider per exchange: set only one of credentials.claude, credentials.codex and credentials.antigravity.",
       });
     }
 
-    const resolveExplicit = (provider: "claude" | "codex", selection: string) =>
+    const resolveExplicit = (provider: InferenceProvider, selection: string) =>
       Effect.gen(function* () {
         const lookup = yield* withInternalError(
           lookupConnectedAccount({ ownerUserId: input.ownerUserId, provider, selection }),
@@ -119,43 +136,37 @@ const resolveAccount = (input: {
         return lookup.account;
       });
 
-    let account: ConnectedAccount | undefined;
-
-    if (credentials.claude !== undefined) {
-      account = yield* resolveExplicit("claude", credentials.claude);
-    } else if (credentials.codex !== undefined) {
-      account = yield* resolveExplicit("codex", credentials.codex);
-    } else if (credentials.profileId !== undefined) {
-      const accounts = yield* ConnectedAccountBindingRepo;
-      const profiles = yield* ProfileRepo;
-      const profile = yield* withInternalError(
-        profiles.getProfileById(credentials.profileId),
-        "Failed to load profile.",
-      );
-      if (profile === undefined || profile.ownerUserId !== input.ownerUserId) {
-        return yield* new InferenceNotFoundError({
-          message: `Profile not found: ${credentials.profileId}`,
-        });
-      }
-      const bindings = yield* withInternalError(
-        accounts.getBindingsForProfileWithAccounts(profile.id),
-        "Failed to load profile credential bindings.",
-      );
-      // Claude first (the richer inference surface — caller tools), codex as the fallback.
-      const usable = (provider: "claude" | "codex") => {
-        const bound = bindings.find(({ binding }) => binding.provider === provider)?.account;
-        return bound !== undefined && bound.archivedAt === null ? bound : undefined;
-      };
-      account = usable("claude") ?? usable("codex");
-      if (account === undefined) {
-        return yield* new InferenceBadRequestError({
-          message: `Profile ${credentials.profileId} has no usable claude or codex account binding.`,
-        });
-      }
-    } else {
+    const [explicit] = selected;
+    if (explicit !== undefined) {
+      return yield* resolveExplicit(explicit.provider, explicit.selection);
+    }
+    if (credentials.profileId === undefined) {
       return yield* new InferenceBadRequestError({
         message:
-          "Inference requires a connected account: set credentials.claude or credentials.codex (id or name), or credentials.profileId with a claude or codex binding.",
+          "Inference requires a connected account: set credentials.claude, credentials.codex or credentials.antigravity (id or name), or credentials.profileId with a binding for one of them.",
+      });
+    }
+    const accounts = yield* ConnectedAccountBindingRepo;
+    const profiles = yield* ProfileRepo;
+    const profile = yield* withInternalError(
+      profiles.getProfileById(credentials.profileId),
+      "Failed to load profile.",
+    );
+    if (profile === undefined || profile.ownerUserId !== input.ownerUserId) {
+      return yield* new InferenceNotFoundError({
+        message: `Profile not found: ${credentials.profileId}`,
+      });
+    }
+    const bindings = yield* withInternalError(
+      accounts.getBindingsForProfileWithAccounts(profile.id),
+      "Failed to load profile credential bindings.",
+    );
+    const account = inferenceProviders
+      .map((provider) => bindings.find(({ binding }) => binding.provider === provider)?.account)
+      .find((bound) => bound !== undefined && bound.archivedAt === null);
+    if (account === undefined) {
+      return yield* new InferenceBadRequestError({
+        message: `Profile ${credentials.profileId} has no usable claude, codex or antigravity account binding.`,
       });
     }
     return account;
@@ -197,7 +208,7 @@ const exchangeLoginOf = (...credential: ProviderCredentialPayload): ExchangeLogi
     case "opencode":
       throw new Error(`A ${provider} login runs no inference`);
     case "antigravity": {
-      throw new Error("an Antigravity login runs no inference");
+      return { shape: "antigravity-token", tokenJson: payload.tokenJson };
     }
   }
 };
@@ -290,6 +301,17 @@ const startEngine = (exchange: Exchange, payload: InferenceRespondRequest) =>
       );
     }
 
+    if (login.shape === "antigravity-token") {
+      const engine = yield* AntigravityInferenceEngine;
+      return yield* onPrivateDir(
+        "antigravity home dir",
+        () => provisionAntigravityHome({ tokenJson: antigravityTokenCopy(login.tokenJson) }).home,
+        removeAntigravityHome,
+        (home, onSessionEnd) =>
+          engine.start({ ...common, home, redact: exchange.redact, onSessionEnd }),
+      );
+    }
+
     const engine = yield* InferenceEngine;
     const claudeCommon = {
       ...common,
@@ -357,6 +379,7 @@ const marksInvalidOn: Record<LoginShape, readonly AuthReason[]> = {
   "claude-setup-token": ["auth-401", "auth-words"],
   "claude-session": [],
   "codex-auth-json": [],
+  "antigravity-token": [],
 };
 
 type Invalidation = "marked" | "superseded" | "unmarked";
@@ -427,6 +450,13 @@ const authFailure = (exchange: Exchange, reason: AuthReason, detail: string) =>
         return new InferenceConflictError({
           message:
             "The Codex login did not authenticate. The platform refreshes it on a schedule, so this usually means the login itself was ended (signed out elsewhere, or revoked) — reconnect Codex.",
+          receipt,
+        });
+      }
+      case "antigravity-token": {
+        return new InferenceConflictError({
+          message:
+            "The Antigravity login did not authenticate. The platform refreshes it before it expires, so this usually means the login itself was ended (signed out elsewhere, or revoked) — reconnect Antigravity.",
           receipt,
         });
       }
@@ -586,35 +616,44 @@ const startExchange = (payload: InferenceRespondRequest) =>
     yield* requireCredentialsKey;
     if (payload.credentials === undefined) {
       return yield* new InferenceBadRequestError({
-        message: "A new exchange requires credentials (a claude connected-account reference).",
+        message: "A new exchange requires credentials (a connected-account reference).",
       });
     }
 
-    const account = yield* resolveAccount({
+    const resolvedAccount = yield* resolveAccount({
       ownerUserId: payload.ownerUserId,
       credentials: payload.credentials,
     });
 
-    const resolved = kindReceipt(account);
+    const resolved = kindReceipt(resolvedAccount);
 
     // Inference IS the credential use — a non-active account is a hard error either way.
-    if (account.status !== "active") {
+    if (resolvedAccount.status !== "active") {
       return yield* new InferenceConflictError({
-        message: `Connected ${account.provider} account "${account.name}" is invalid — reconnect it.`,
+        message: `Connected ${resolvedAccount.provider} account "${resolvedAccount.name}" is invalid — reconnect it.`,
         ...receiptField(resolved),
       });
     }
 
     const cipher = yield* CredentialCipher;
-    const payloadJson = yield* cipher.decrypt(account.encryptedPayload).pipe(
-      Effect.mapError(
-        (error) =>
-          new InferenceInternalServerError({
-            message: toErrorMessage(error, "Failed to decrypt the connected account credential."),
-            ...receiptField(resolved),
-          }),
-      ),
-    );
+    const open = (account: ConnectedAccount) =>
+      cipher.decrypt(account.encryptedPayload).pipe(
+        Effect.map((payloadJson): OpenedAccount => ({ account, payloadJson })),
+        Effect.mapError(
+          (error) =>
+            new InferenceInternalServerError({
+              message: toErrorMessage(error, "Failed to decrypt the connected account credential."),
+              ...receiptField(resolved),
+            }),
+        ),
+      );
+    const opened = yield* open(resolvedAccount);
+    const { account, payloadJson } =
+      resolvedAccount.provider === "antigravity"
+        ? yield* freshAntigravityLogin(opened, open).pipe(
+            Effect.mapError(redactFailure((text) => text, resolved)),
+          )
+        : opened;
     const { login, loginClass } = yield* readLogin(account, payloadJson, resolved);
     const exchange = openExchange({
       ownerUserId: payload.ownerUserId,
@@ -638,10 +677,9 @@ const runExchange = (
       });
     }
 
-    if (account.provider === "codex" && (payload.tools ?? []).length > 0) {
+    if (account.provider !== "claude" && (payload.tools ?? []).length > 0) {
       return yield* new InferenceBadRequestError({
-        message:
-          "Codex inference does not support caller-defined tools yet — run tool exchanges on a claude connected account.",
+        message: `${account.provider === "codex" ? "Codex" : "Antigravity"} inference does not support caller-defined tools yet — run tool exchanges on a claude connected account.`,
         receipt: exchange.receipt,
       });
     }

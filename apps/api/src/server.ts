@@ -90,6 +90,8 @@ import { revealed } from "./config/secrets.js";
 import { ApiConfigError, ApiEnv } from "./config/service.js";
 import { ControlPlaneHttpApiLayer } from "./routes/control-plane.http-api.js";
 import { ControlPlaneEventsRoute } from "./routes/events/events.sse.js";
+import * as AntigravityInferenceEngineLayer from "./routes/inference/antigravity-engine/layer.js";
+import type { AntigravityInferenceEngine } from "./routes/inference/antigravity-engine/service.js";
 import * as InferenceEngineLayer from "./routes/inference/claude-engine/layer.js";
 import type { InferenceEngine } from "./routes/inference/claude-engine/service.js";
 import * as CodexInferenceEngineLayer from "./routes/inference/codex-engine/layer.js";
@@ -393,6 +395,7 @@ export type RequestServices =
   | DaemonConnections
   | InferenceEngine
   | CodexInferenceEngine
+  | AntigravityInferenceEngine
   | ResourceRuntimeHost
   | ServiceAuth
   | BoatKeyClients
@@ -432,8 +435,10 @@ export const RequestServicesLayer: Layer.Layer<RequestServices, RequestServicesE
     // Built once per process with these services: its open exchanges and idle sweeper live in
     // this layer's scope and end when it closes.
     InferenceEngineLayer.layer,
-    // The codex engine is stateless (tool-less v1: every exchange settles in one spawn).
+    // The codex and antigravity engines are stateless (tool-less: every exchange settles in one
+    // spawn).
     CodexInferenceEngineLayer.layer,
+    AntigravityInferenceEngineLayer.layer,
     // Resource instances run on this process's Docker host (or refuse by the runtime's name).
     ResourceRuntimeHostLayer.layer.pipe(Layer.provide([databaseLayer, credentialCipher])),
     // Session creation waits on the recorder's `run.recording` event.

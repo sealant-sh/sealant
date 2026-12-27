@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -8,6 +7,7 @@ import { join } from "node:path";
 import { Config, Effect, Layer, Predicate } from "effect";
 
 import { InferenceEngineError, type InferenceEngineTurn } from "../claude-engine/service.js";
+import { runProviderCli, sessionEnd, toEngineError } from "../provider-cli.js";
 import { extractJson, providerCliEnv, soundsLikeAuthFailure } from "../support.js";
 import {
   codexEndpointConfig,
@@ -18,9 +18,6 @@ import {
 
 /** How long one exchange waits for the CLI to settle before the subprocess is killed. */
 const EXCHANGE_TIMEOUT_MS = 5 * 60 * 1_000;
-
-/** Bounded stderr capture — enough to diagnose, never a transcript. */
-const STDERR_TAIL_LIMIT = 4_000;
 
 // ---------------------------------------------------------------------------------------------
 // Live implementation
@@ -160,122 +157,45 @@ const runExchange = async (
       mode: 0o600,
     });
   }
-  signal.throwIfAborted();
-  return await new Promise<InferenceEngineTurn>((resolve, reject) => {
-    const state: ParsedExchange = { text: undefined, usage: undefined, errorDetail: undefined };
-    let stderrTail = "";
-    let stdoutBuffer = "";
-    let settled = false;
+  const state: ParsedExchange = { text: undefined, usage: undefined, errorDetail: undefined };
+  // No stdin: the CLI treats piped stdin as extra prompt input.
+  const { code, stderrTail } = await runProviderCli({
+    provider: "Codex",
+    executable,
+    args,
+    env: buildEnv(input.codexHome),
+    cwd: scratchDir,
+    timeoutMs,
+    signal,
+    onLine: (line) => foldEventLine(state, line),
+  });
 
-    const child = spawn(executable, args, {
-      env: buildEnv(input.codexHome),
-      cwd: scratchDir,
-      // Closed stdin: the CLI treats piped stdin as extra prompt input.
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-    const fail = (error: unknown): void => {
-      if (!settled) {
-        settled = true;
-        clearTimeout(timeout);
-        signal.removeEventListener("abort", abort);
-        reject(error);
-      }
+  if (code === 0 && state.text !== undefined) {
+    const json = useNativeStructuredOutput
+      ? safeParseJson(state.text)
+      : jsonByInstruction
+        ? extractJson(state.text)
+        : undefined;
+    return {
+      sessionId,
+      turn: {
+        type: "done",
+        text: state.text,
+        ...(json === undefined ? {} : { json }),
+        ...(state.usage === undefined ? {} : { usage: state.usage }),
+      },
     };
+  }
 
-    // The caller was interrupted (its request went away): the CLI stops now rather than running
-    // on, unobserved, until the deadline.
-    const abort = (): void => {
-      child.kill("SIGKILL");
-      fail(signal.reason);
-    };
-    signal.addEventListener("abort", abort, { once: true });
-
-    const timeout = setTimeout(() => {
-      child.kill("SIGKILL");
-      fail(
-        new InferenceEngineError({
-          reason: "timeout",
-          message: `Codex inference timed out after ${timeoutMs / 1_000}s.`,
-        }),
-      );
-    }, timeoutMs);
-    timeout.unref?.();
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      stdoutBuffer += chunk;
-      for (;;) {
-        const newline = stdoutBuffer.indexOf("\n");
-        if (newline === -1) {
-          break;
-        }
-        const line = stdoutBuffer.slice(0, newline).trim();
-        stdoutBuffer = stdoutBuffer.slice(newline + 1);
-        if (line.length > 0) {
-          foldEventLine(state, line);
-        }
-      }
-    });
-
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk: string) => {
-      stderrTail = (stderrTail + chunk).slice(-STDERR_TAIL_LIMIT);
-    });
-
-    child.on("error", (error) => {
-      fail(
-        new InferenceEngineError({
-          reason: "engine",
-          message: `Failed to spawn the Codex CLI: ${error.message}`,
-          cause: error,
-        }),
-      );
-    });
-
-    child.on("close", (code) => {
-      if (settled) {
-        return;
-      }
-      settled = true;
-      clearTimeout(timeout);
-      signal.removeEventListener("abort", abort);
-
-      if (stdoutBuffer.trim().length > 0) {
-        foldEventLine(state, stdoutBuffer.trim());
-      }
-
-      if (code === 0 && state.text !== undefined) {
-        const json = useNativeStructuredOutput
-          ? safeParseJson(state.text)
-          : jsonByInstruction
-            ? extractJson(state.text)
-            : undefined;
-        resolve({
-          sessionId,
-          turn: {
-            type: "done",
-            text: state.text,
-            ...(json === undefined ? {} : { json }),
-            ...(state.usage === undefined ? {} : { usage: state.usage }),
-          },
-        });
-        return;
-      }
-
-      const detail =
-        state.errorDetail ??
-        (stderrTail.trim().length > 0
-          ? stderrTail.trim()
-          : `Codex CLI exited with code ${code ?? "unknown"} without producing a result.`);
-      const message = input.redact(`Codex inference failed: ${detail}`);
-      reject(
-        new InferenceEngineError({
-          reason: soundsLikeAuthFailure(message) ? "auth-words" : "engine",
-          message,
-        }),
-      );
-    });
+  const detail =
+    state.errorDetail ??
+    (stderrTail.length > 0
+      ? stderrTail
+      : `Codex CLI exited with code ${code ?? "unknown"} without producing a result.`);
+  const message = input.redact(`Codex inference failed: ${detail}`);
+  throw new InferenceEngineError({
+    reason: soundsLikeAuthFailure(message) ? "auth-words" : "engine",
+    message,
   });
 };
 
@@ -288,26 +208,15 @@ const safeParseJson = (text: string): unknown => {
   }
 };
 
-const toEngineError = (error: unknown, redact: (text: string) => string): InferenceEngineError => {
-  if (error instanceof InferenceEngineError) {
-    return error;
-  }
-  const raw = error instanceof Error ? error.message : String(error);
-  const message = redact(raw);
-  return soundsLikeAuthFailure(message)
-    ? new InferenceEngineError({ reason: "auth-words", message, cause: error })
-    : new InferenceEngineError({ reason: "engine", message, cause: error });
-};
-
-/** The exchange's session-end hook, run once its exchange ends, however it ends; a failure is only logged. */
-const sessionEnd = (input: CodexInferenceStartInput): Effect.Effect<void> =>
-  input.onSessionEnd === undefined
-    ? Effect.void
-    : Effect.tryPromise(input.onSessionEnd).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("Codex inference onSessionEnd hook failed", error),
-        ),
-      );
+const scratchDir = (redact: (text: string) => string) =>
+  Effect.acquireRelease(
+    Effect.tryPromise({
+      try: () => mkdtemp(join(tmpdir(), "sealant-codex-cwd-")),
+      catch: (error) => toEngineError(error, redact),
+    }),
+    // Best-effort: a leaked scratch dir never fails the exchange that owned it.
+    (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true }).catch(() => {})),
+  );
 
 /** An exchange's deadline; tests shorten it through a `ConfigProvider`. */
 export const CodexEngineTimeoutMs: Config.Config<number> = Config.Int(
@@ -318,19 +227,10 @@ const make: Effect.Effect<CodexInferenceEngine["Service"], Config.ConfigError> =
   function* () {
     const command = yield* CodexEngineCommand;
     const timeoutMs = yield* CodexEngineTimeoutMs;
-    const scratchDir = (redact: (text: string) => string) =>
-      Effect.acquireRelease(
-        Effect.tryPromise({
-          try: () => mkdtemp(join(tmpdir(), "sealant-codex-cwd-")),
-          catch: (error) => toEngineError(error, redact),
-        }),
-        // Best-effort: a leaked scratch dir never fails the exchange that owned it.
-        (dir) => Effect.promise(() => rm(dir, { recursive: true, force: true }).catch(() => {})),
-      );
     return CodexInferenceEngine.of({
       start: (input) =>
         Effect.gen(function* () {
-          yield* Effect.addFinalizer(() => sessionEnd(input));
+          yield* Effect.addFinalizer(() => sessionEnd("Codex", input.onSessionEnd));
           const [executable, ...leadingArgs] = command ?? defaultCommand();
           if (executable === undefined) {
             return yield* new InferenceEngineError({

@@ -89,6 +89,12 @@ export const systemIndexResponseSchema = Schema.Struct({
        */
       inferenceAllowedLogin: Schema.optional(Schema.Boolean),
       /**
+       * Inference runs on a connected Antigravity account: `credentials.antigravity`, and a
+       * profile's antigravity binding when it has no claude or codex one. Without it,
+       * `credentials.antigravity` is dropped unread.
+       */
+      inferenceAntigravity: Schema.optional(Schema.Boolean),
+      /**
        * `POST /v1/workspaces/:id/exec-sync` and `/exec-sync-as-user`: an exec answered in its
        * request once its run settles, with each command's exit and output. Without it, exec and
        * poll the run.

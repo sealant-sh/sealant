@@ -718,6 +718,7 @@ describe("the control plane's features", () => {
         connectedAccountApiKeys: true,
         connectedAccountEndpoints: true,
         inferenceAllowedLogin: true,
+        inferenceAntigravity: true,
         execSync: true,
       });
     }),

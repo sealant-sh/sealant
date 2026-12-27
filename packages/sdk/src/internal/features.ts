@@ -42,6 +42,7 @@ export const toFeatures = (index: SystemIndexResponse): SealantFeatures => {
     connectedAccountApiKeys: features?.connectedAccountApiKeys === true,
     connectedAccountEndpoints: features?.connectedAccountEndpoints === true,
     inferenceAllowedLogin: features?.inferenceAllowedLogin === true,
+    inferenceAntigravity: features?.inferenceAntigravity === true,
   };
 };
 
@@ -125,6 +126,19 @@ export const requireInferenceAllowedLogin = async (ctx: SdkContext): Promise<voi
     throw new SealantError(
       "This control plane cannot limit inference to a subscription (it does not report the feature, or could not be asked), and would run on a key; nothing was sent.",
       { code: "inference-allowed-login-unsupported" },
+    );
+  }
+};
+
+export const requireInferenceAntigravity = async (ctx: SdkContext): Promise<void> => {
+  const supported = await readFeatures(ctx).then(
+    (features) => features.inferenceAntigravity,
+    () => false,
+  );
+  if (!supported) {
+    throw new SealantError(
+      "This control plane cannot run inference on an Antigravity account (it does not report the feature, or could not be asked), and would ignore the selection; nothing was sent.",
+      { code: "inference-antigravity-unsupported" },
     );
   }
 };

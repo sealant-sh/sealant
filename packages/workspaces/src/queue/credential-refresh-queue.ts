@@ -1,11 +1,11 @@
 import { defineJobQueue, JobQueue, type JobQueueConsumerMessage } from "@sealant/jobs";
 /**
- * The credential refresh queue. Only the worker refreshes a stored login, because only it holds
- * the provider's CLI (`agy`). When the API puts an Antigravity login into a person's home, it
- * enqueues one message naming the account, and the worker refreshes that login now if it is about
- * to expire, pushing the new copy into the home. The worker's sweep refreshes every login in use
- * within a minute anyway, so a message that is lost, dropped or failed costs that minute and
- * nothing else.
+ * The credential refresh queue. Only the worker refreshes a stored login, so the API asks it to:
+ * one message naming the account, and the worker refreshes that login now if it is about to expire.
+ * The API sends one when it puts an Antigravity login into a person's home, where the worker's
+ * sweep would refresh it within a minute anyway, and when an inference exchange needs a login that
+ * is about to expire. The sweep covers only logins in use, so an exchange whose message is lost
+ * fails and is tried again.
  */
 import type { TraceCarrier } from "@sealant/observability";
 import { Effect } from "effect";
@@ -16,7 +16,7 @@ export const credentialRefreshRequestedMessageKind = "credential.refresh.request
 
 export interface CredentialRefreshRequestedMessage {
   readonly kind: typeof credentialRefreshRequestedMessageKind;
-  /** The connected account whose stored login a home now holds a copy of. */
+  /** The connected account whose stored login is about to be used. */
   readonly connectedAccountId: string;
 }
 
@@ -47,7 +47,7 @@ export const parseCredentialRefreshRequestedMessage = (
   return { kind: credentialRefreshRequestedMessageKind, connectedAccountId };
 };
 
-/** Publishes "a home now holds this login" (called by the API's credential put). */
+/** Asks the worker to refresh this login if it is about to expire. */
 export const publishCredentialRefreshRequested = (
   input: { readonly connectedAccountId: string },
   /** The sender's trace, which the refresh continues. */
