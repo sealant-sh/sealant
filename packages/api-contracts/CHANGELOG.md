@@ -1,5 +1,50 @@
 # @sealant/api-contracts
 
+## 0.41.0
+
+### Minor Changes
+
+- c7608a4: Run inference on a connected Antigravity account: `inference.respond()` takes
+  `credentials: { antigravity: true }` or an account's name or id. JSON responses work with and
+  without a schema, and answers carry `usage` and `receipt`. Caller-defined `tools` are refused, as on
+  Codex. A `profile` with no Claude or Codex account now falls back to its Antigravity one.
+  `features().inferenceAntigravity` says whether the control plane supports it; without it the SDK
+  sends nothing and throws `inference-antigravity-unsupported`.
+- 36a684c: Add personal vs. organization scope (`scope: "personal" | "organization"`) to paired compute nodes
+  and pairings, optional `organizationId` access scoping on node APIs and workspace creation
+  (`nodeOrganizationId`), and optional live free-resource telemetry fields (`memoryAvailableBytes`,
+  `cpuLoad1m`, `activeWorkspaces`, `maxWorkspaces`, `draining`) on `ComputeNodeCapabilities`.
+- d877770: Connect pi and OpenCode separately using their own ChatGPT logins. Workspace launches and profile
+  bindings accept `pi` and `opencode`. When putting credentials into a home, use each tool's own
+  account name or ID. A Codex account no longer supplies either login.
+- 2222206: A capture-sourced workspace can hold several repositories, each saved, restored and leased on its
+  own (sealantd ADR-0016). Workspaces now run sealantd 0.22.0-next.250.
+
+  - `capture.status()` and `capture.flush()` list each repository's own status in `roots`. `pending`,
+    `pendingBulk`, `pendingBytes` and `stagedBytes` are then sums over every root, and `complete` is
+    true only when every root is saved.
+  - `capture.replan()` says what happened to each repository in `repositories`: `unchanged`,
+    `materialised`, `adopted`, `resumed`, `stopped` or `failed`, with an `errorCode` such as
+    `not_a_repository`. One that failed fails neither the call nor another root.
+  - `PlanRepository`, `planRepositorySchema`, `planRepositoriesSchema` and `planReadsRepositories` are
+    the contract of the `repositories` a session channel answers on `plan.get`. Answer them only when
+    `planReadsRepositories(request)` is true.
+  - `stop({ completion })` is ignored while the executor's last report says a repository is not saved:
+    the attestation names only the main worktree's capture.
+
+  Without repositories, every answer is as before.
+
+- b9aa413: Add `@sealant/sdk/host-vm`, the parts of sealant's `host-vm` runtime a host needs to run microVM
+  workspaces itself (Node only): `HostVmStorage` (base and data disks, headroom), the
+  `sealant-vm-runner` jail and staged boot files (`hostVmRunnerArgv`, `hostVmRunnerStartCommands`,
+  `stageHostVmLaunch`, `readHostVmRecoveryTemplate`, the pinned `DEFAULT_HOST_VM_RUNNER_IMAGE`), the
+  per-workspace egress proxy and its isolated network (`EgressProxyOrchestrator`, with a
+  `proxyGroupId` for a host that drives it as an unprivileged user, `probeIsolatedGatewaySupport`, the
+  proxy admin client), the proxy's policy document (`buildProxyPolicyDocument`) and the run's executor
+  CA (`generateExecutorCa`). Each module is also importable on its own
+  (`@sealant/sdk/host-vm/<module>`). sealant's worker and `mend node` on a paired computer now share
+  one copy.
+
 ## 0.40.3
 
 ## 0.40.2
