@@ -137,4 +137,47 @@ describe("attestationCoversExecutor · freshness", () => {
     ).toBe(false);
     expect(attestationCoversExecutor(seal, executor, undefined).covers).toBe(true);
   });
+
+  // sealantd ADR-0016: each repository of the session seals a chain of its own.
+  it("never covers an executor whose last report says a repository is not saved", () => {
+    const observed = (api: Readonly<Record<string, unknown>>, overrides = {}) =>
+      observedCaptureFromStored(
+        {
+          epoch: 3,
+          headN: 40,
+          complete: false,
+          incompleteReason: "deadline",
+          origin: at(99, 40),
+          roots: [
+            { name: "", path: "/workspace/repo", status: { complete: true } },
+            { name: "api", path: "/workspace/repo/api", status: api },
+          ],
+          ...overrides,
+        },
+        SEALED_AT,
+      );
+    // The main worktree's seal came after this report, and would cover it alone.
+    expect(attestationCoversExecutor(seal, executor, observed({ complete: true }))).toEqual({
+      covers: true,
+    });
+    const unsaved = attestationCoversExecutor(
+      seal,
+      executor,
+      observed({ complete: false, incompleteReason: "ship-failed" }),
+    );
+    expect(unsaved).toMatchObject({ covers: false, reason: expect.stringContaining("api") });
+    // A later lease on the main worktree says nothing about the repository either.
+    expect(
+      attestationCoversExecutor({ ...seal, epoch: 4 }, executor, observed({ complete: false }))
+        .covers,
+    ).toBe(false);
+    // A path that holds no repository has no work of its own: the main root captures it.
+    expect(
+      attestationCoversExecutor(
+        seal,
+        executor,
+        observed({ complete: false, incompleteReason: "not_a_repository" }),
+      ).covers,
+    ).toBe(true);
+  });
 });

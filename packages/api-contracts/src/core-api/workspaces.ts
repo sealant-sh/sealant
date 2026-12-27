@@ -742,7 +742,8 @@ export const captureOverdueSchema = Schema.Struct({
 });
 export type CaptureOverdue = typeof captureOverdueSchema.Type;
 
-export const workspaceCaptureStatusSchema = Schema.Struct({
+/** One capture root's status: every field of `workspaceCaptureStatusSchema` but `roots`. */
+const captureRootStatusSchema = Schema.Struct({
   epoch: Schema.Number,
   worktreeId: NonEmptyString,
   /** The newest capture the session channel has registered for this worktree. */
@@ -779,7 +780,9 @@ export const workspaceCaptureStatusSchema = Schema.Struct({
   /**
    * Why the last final flush is not complete (`not-final`, `in-progress`, `processes-remain`,
    * `sweep-unavailable`, `snapshot-failed`, `unreadable`, `fenced`, `conflict`, `deadline`,
-   * `ship-failed`, `pending`, `internal`). A class whose last snap failed is `snapshot-failed`.
+   * `ship-failed`, `pending`, `internal`). A class whose last snap failed is `snapshot-failed`. A
+   * repository's root (`roots`) can also say `unavailable` (no engine runs on it, and its disk may
+   * hold work) or `not_a_repository` (the path holds something else, which fails no flush).
    */
   incompleteReason: Schema.optional(Schema.String),
   /**
@@ -848,6 +851,30 @@ export const workspaceCaptureStatusSchema = Schema.Struct({
    */
   ownerMap: Schema.optional(Schema.Boolean),
 });
+
+/** One capture root of a session that holds repositories (sealantd ADR-0016). */
+export const captureRootSchema = Schema.Struct({
+  /** The repository's name; empty for the main root. */
+  name: Schema.String,
+  /** The root, absolute. */
+  path: NonEmptyString,
+  /** The root's own status, `fenced` and `paused` included. */
+  status: captureRootStatusSchema,
+});
+export type CaptureRoot = typeof captureRootSchema.Type;
+
+export const workspaceCaptureStatusSchema = Schema.Struct({
+  ...captureRootStatusSchema.fields,
+  /**
+   * Every root the executor captures, the main one first, when the session holds repositories.
+   * `pending`, `pendingBulk`, `pendingBytes` and `stagedBytes` above are then sums over them,
+   * `refused`, `bulkBuilding` and `repairing` hold for any of them, and `complete` needs every one.
+   * Everything else above is the main root's: a repository whose lease is lost stops no other root
+   * and pauses no harness, and only its own entry says `fenced`. Absent with a main root alone, and
+   * from a daemon or control plane that predates it.
+   */
+  roots: Schema.optional(Schema.Array(captureRootSchema)),
+});
 export type WorkspaceCaptureStatus = typeof workspaceCaptureStatusSchema.Type;
 
 /**
@@ -878,6 +905,50 @@ export const replanWorkspaceCaptureRequestSchema = Schema.Struct({
 });
 export type ReplanWorkspaceCaptureRequest = typeof replanWorkspaceCaptureRequestSchema.Type;
 
+/**
+ * What a re-plan did with one of the session's repositories (sealantd ADR-0016). `unknown`: a newer
+ * daemon said something this control plane cannot name.
+ */
+export const captureRepositoryOutcomeSchema = Schema.Literals([
+  "unchanged",
+  "materialised",
+  "adopted",
+  "resumed",
+  "stopped",
+  "failed",
+  "unknown",
+]);
+export type CaptureRepositoryOutcome = typeof captureRepositoryOutcomeSchema.Type;
+
+/** One repository's part of a re-plan. */
+export const captureRepositoryReplannedSchema = Schema.Struct({
+  name: Schema.String,
+  /** The root, absolute. */
+  path: Schema.String,
+  worktreeId: Schema.String,
+  /** The lease epoch the plan names for it. */
+  epoch: Schema.Number,
+  /**
+   * `unchanged`: captured already, as the plan says. `materialised`: its head was restored.
+   * `adopted`: the repository found at its path was kept and a checkpoint of it staged. `resumed`:
+   * its own staging on this disk continues its chain. `stopped`: the plan no longer names it, and
+   * its directory was left. `failed`: see `errorCode`.
+   */
+  outcome: captureRepositoryOutcomeSchema,
+  /** The capture it stands on: the head restored, or the checkpoint an adopt staged. */
+  headN: Schema.optional(Schema.Number),
+  headCaptureId: Schema.optional(NonEmptyString),
+  /**
+   * Why it `failed`: `not_a_repository` (the path holds something else), `invalid_repository` (the
+   * plan names a path the daemon does not capture), `store_unfit`, `restore_failed` or
+   * `snapshot_failed` (an adopted repository is captured, but its checkpoint could not be taken yet).
+   */
+  errorCode: Schema.optional(Schema.String),
+  /** The error in words. */
+  error: Schema.optional(Schema.String),
+});
+export type CaptureRepositoryReplanned = typeof captureRepositoryReplannedSchema.Type;
+
 export const workspaceCaptureReplannedSchema = Schema.Struct({
   worktreeId: NonEmptyString,
   epoch: Schema.Number,
@@ -894,6 +965,13 @@ export const workspaceCaptureReplannedSchema = Schema.Struct({
    * subdirectory a caller claiming a standby serves its `capture.sock` and `session.sock` in.
    */
   controlScope: Schema.optional(NonEmptyString),
+  /**
+   * What the re-plan did with each repository the plan names, and each it no longer does. The
+   * fields above are the main root's. One that failed fails neither the re-plan nor another root, so
+   * read each `outcome`. Absent when there is none, and from a daemon or control plane that predates
+   * it.
+   */
+  repositories: Schema.optional(Schema.Array(captureRepositoryReplannedSchema)),
 });
 export type WorkspaceCaptureReplanned = typeof workspaceCaptureReplannedSchema.Type;
 
@@ -944,6 +1022,10 @@ export const stopWorkspaceRequestSchema = Schema.Struct({
    * when it is used: a later report that the work is not saved revokes it. A seal stands in for
    * a lost FINAL answer, never for a received one that said the work is not saved. Never a
    * reason to skip the drain of a running executor.
+   * In a session that holds
+   * repositories, attest only once your store holds a sealed final capture of EVERY root: each
+   * repository seals its own chain, and this names the main worktree's alone. While the control
+   * plane's last observation says a repository is not saved, the attestation is ignored.
    */
   completion: Schema.optional(
     Schema.Struct({

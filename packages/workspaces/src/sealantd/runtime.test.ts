@@ -28,6 +28,8 @@ import {
   CaptureClassSnapsSchema,
   CaptureOverdueSchema,
   CaptureReplannedSchema,
+  CaptureRepositoryOutcome,
+  CaptureRootStatusSchema,
   CaptureStatusReportSchema,
   create,
   type EventEnvelope,
@@ -1189,6 +1191,53 @@ describe("captureFlushReportFromWire past the pinned wire", () => {
     expect(captureFlushReportFromWire(base).ownerMap).toBe(false);
   });
 
+  // sealantd 33 (ADR-0016): each root of a session that holds repositories.
+  it("reads each root's own status, and none with a main root alone", () => {
+    const report = captureFlushReportFromWire({
+      ...base,
+      pending: 3n,
+      roots: [
+        create(CaptureRootStatusSchema, {
+          name: "",
+          path: "/workspace/repo",
+          status: { ...base, pending: 1n },
+        }),
+        create(CaptureRootStatusSchema, {
+          name: "api",
+          path: "/workspace/repo/api",
+          status: create(CaptureStatusReportSchema, {
+            epoch: 4n,
+            worktreeId: "wt_api",
+            pending: 2n,
+            fenced: true,
+            incompleteReason: "fenced",
+          }),
+        }),
+      ],
+    });
+    expect(report.pending).toBe(3);
+    expect(report.roots).toEqual([
+      {
+        name: "",
+        path: "/workspace/repo",
+        status: captureFlushReportFromWire({ ...base, pending: 1n }),
+      },
+      {
+        name: "api",
+        path: "/workspace/repo/api",
+        status: expect.objectContaining({
+          epoch: 4,
+          worktreeId: "wt_api",
+          pending: 2,
+          fenced: true,
+          complete: false,
+          incompleteReason: "fenced",
+        }),
+      },
+    ]);
+    expect("roots" in captureFlushReportFromWire(base)).toBe(false);
+  });
+
   it("leaves every field the message does not carry absent, and empty text and lists absent", () => {
     const report = captureFlushReportFromWire(base);
     // `complete`, `pendingBulk`, `pendingBytes`, `repairing`, `bulkBuilding` and `ownerMap` are plain proto3
@@ -1320,5 +1369,55 @@ describe("captureReplanReportFromWire", () => {
         }),
       ),
     ).toMatchObject({ headN: 7, headCaptureId: "cap_7", unchanged: true });
+  });
+
+  it("names what happened to each repository, and an outcome it does not know as unknown", () => {
+    const base = { name: "api", path: "/workspace/repo/api", worktreeId: "wt_api", epoch: 2n };
+    const outcomes = (values: readonly CaptureRepositoryOutcome[]) =>
+      captureReplanReportFromWire(
+        create(CaptureReplannedSchema, {
+          worktreeId: "wt_1",
+          epoch: 2n,
+          repositories: values.map((outcome) => ({ ...base, outcome })),
+        }),
+      ).repositories?.map((repository) => repository.outcome);
+    expect(
+      outcomes([
+        CaptureRepositoryOutcome.UNCHANGED,
+        CaptureRepositoryOutcome.MATERIALISED,
+        CaptureRepositoryOutcome.ADOPTED,
+        CaptureRepositoryOutcome.RESUMED,
+        CaptureRepositoryOutcome.STOPPED,
+        CaptureRepositoryOutcome.FAILED,
+        CaptureRepositoryOutcome.UNSPECIFIED,
+      ]),
+    ).toEqual(["unchanged", "materialised", "adopted", "resumed", "stopped", "failed", "unknown"]);
+    expect(outcomes([])).toBeUndefined();
+    expect(
+      captureReplanReportFromWire(
+        create(CaptureReplannedSchema, {
+          worktreeId: "wt_1",
+          epoch: 2n,
+          repositories: [
+            { ...base, outcome: CaptureRepositoryOutcome.ADOPTED, headN: 1n, headCaptureId: "cap" },
+            {
+              ...base,
+              outcome: CaptureRepositoryOutcome.FAILED,
+              errorCode: "not_a_repository",
+              error: "it holds a file",
+            },
+          ],
+        }),
+      ).repositories,
+    ).toEqual([
+      { ...base, epoch: 2, outcome: "adopted", headN: 1, headCaptureId: "cap" },
+      {
+        ...base,
+        epoch: 2,
+        outcome: "failed",
+        errorCode: "not_a_repository",
+        error: "it holds a file",
+      },
+    ]);
   });
 });

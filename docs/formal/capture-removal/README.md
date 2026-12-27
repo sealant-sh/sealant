@@ -96,7 +96,13 @@ ledger transaction, runtime call, guard or order changed; no model change. `sync
 `346032c0`. Read again at `eb6453b6` (2026-12-23): `process-workspace-stop.ts` no longer reads a
 login back out of a running runtime before its drain (the credential sync-back is gone, with its
 option and the `drainedBefore` it read), one daemon exec fewer before the drain claim and never a
-ledger transaction, observation or removal; no model change. `sync` moves to `eb6453b6`.
+ledger transaction, observation or removal; no model change. `sync` moves to `eb6453b6`. Read again
+at `78f84937` (SLNT-1769, 2026-12-27): a status carries each repository's root (sealantd ADR-0016),
+stored and read back whole, described in the drain's log line, and counted as progress when it
+uploads. While the latest status says a repository is not saved, an attestation covers nothing
+(`attestationCoversExecutor`): a stricter reading of the evidence `Authorize` already takes as
+given, so it only authorizes less. No ledger transaction, runtime call or order changed; no model
+change. `sync` moves to `78f84937`.
 
 ## The promise
 

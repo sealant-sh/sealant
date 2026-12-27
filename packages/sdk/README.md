@@ -451,6 +451,50 @@ const workspace = await sealant.workspaces.create({
 - **No restart in place**: the credential is discarded once the launch settles, so `restart()` is
   refused; create a replacement workspace with a fresh token.
 
+### Several repositories in one workspace
+
+Your session channel can name repositories beside the main worktree in its `plan.get` answer
+(sealantd ADR-0016). The daemon captures each one as a root of its own: its own chain, its own
+lease, its own final flush. The SDK publishes the contract your channel writes to:
+
+```ts
+import { planReadsRepositories, planRepositoriesSchema, type PlanRepository } from "@sealant/sdk";
+
+const repositories: PlanRepository[] = [
+  {
+    name: "api",
+    path: "/workspace/repo/api",
+    worktree_id: "wt_api",
+    epoch: 2,
+    head: null, // or { n, capture_id, manifest_key, manifest }
+    get_urls: {},
+    existing: "materialise", // or "adopt", to keep the repository already at the path
+    remotes: [{ name: "origin", url: "git@github.com:acme/api.git" }],
+  },
+];
+const answer = { ...plan, ...(planReadsRepositories(request) ? { repositories } : {}) };
+```
+
+- **Answer `repositories` only to a daemon that lists `repositories` in `manifest_features`**
+  (`planReadsRepositories`). A plan without them behaves as before.
+- **Accept every root's worktree id on every channel call.** Each repository uploads, registers and
+  heartbeats under its own `worktree_id` and `epoch`, with the session's one token.
+- **A path is `/workspace/repo/<name>`** (a repository of a multi-repository project) **or
+  `/workspace/repos/<name>`** (one added to the session). A boot refuses any other, and a path or
+  worktree id named twice.
+- **With a repository under `/workspace/repo`, that directory is no Git repository.** Its own files
+  are captured, and the repositories' are not. Its captures have a git section that names nothing:
+  hand such a head only to a daemon that reads repositories. A standby that booted without
+  repositories can't be re-planned into such a session, so plan them from its first boot.
+- **`capture.status()` and `capture.flush()` list each root in `roots`**, the main one first. The
+  counts of what is left are sums, and `complete` needs every root. `fenced` and `paused` at the top
+  are the main root's: a repository that lost its lease says so in its own entry.
+- **`capture.replan()` brings in a repository added while the session runs**, and lists what
+  happened to each in `repositories`. One that `failed` (`errorCode: "not_a_repository"`, for
+  example) fails neither the call nor another root, so read every `outcome`.
+- **Attest a stop's `completion` only once your store holds a sealed final capture of every root.**
+  It names the main worktree's capture alone.
+
 ### Restoring a capture per person
 
 ```ts

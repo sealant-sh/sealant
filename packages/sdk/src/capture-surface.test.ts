@@ -29,6 +29,9 @@ const STATUS: WorkspaceCaptureStatus = {
   paused: false,
 };
 
+/** What a root says of itself; `refused` is always present in the SDK's reading. */
+const STATUS_OF_ROOT = { ...STATUS, refused: [] };
+
 const REPLANNED: WorkspaceCaptureReplanned = {
   worktreeId: "wt_2",
   epoch: 4,
@@ -225,6 +228,14 @@ describe("workspace.capture", () => {
         boundMs: 60_000,
       },
       ownerMap: true,
+      roots: [
+        { name: "", path: "/workspace/repo", status: STATUS_OF_ROOT },
+        {
+          name: "api",
+          path: "/workspace/repo/api",
+          status: { ...STATUS_OF_ROOT, worktreeId: "wt_api", fenced: true, refused: ["small"] },
+        },
+      ],
     };
     expect(Object.keys(full).toSorted()).toEqual(
       Object.keys(workspaceCaptureStatusSchema.fields).toSorted(),
@@ -253,6 +264,7 @@ describe("workspace.capture", () => {
       "origin",
       "overdue",
       "ownerMap",
+      "roots",
     ]) {
       expect(key in status).toBe(false);
     }
@@ -287,6 +299,34 @@ describe("workspace.capture", () => {
       },
       { params: { workspaceId: "ws_1" }, payload: { ownerUserId: "usr_local" } },
     ]);
+  });
+
+  it("replan() says what happened to each repository, and nothing when the plan names none", async () => {
+    const repositories: WorkspaceCaptureReplanned["repositories"] = [
+      {
+        name: "api",
+        path: "/workspace/repo/api",
+        worktreeId: "wt_api",
+        epoch: 2,
+        outcome: "adopted",
+        headN: 1,
+        headCaptureId: "cap_1",
+      },
+      {
+        name: "notes",
+        path: "/workspace/repo/notes",
+        worktreeId: "wt_notes",
+        epoch: 1,
+        outcome: "failed",
+        errorCode: "not_a_repository",
+        error: "/workspace/repo/notes is not a git repository",
+      },
+    ];
+    const { client } = makeStub({ replan: () => ({ ...REPLANNED, repositories }) });
+    expect((await workspaceFor(client).capture.replan()).repositories).toEqual(repositories);
+    expect("repositories" in (await workspaceFor(makeStub({}).client).capture.replan())).toBe(
+      false,
+    );
   });
 
   it("replan() keeps the head fields and the idempotent flag when the daemon reports them", async () => {

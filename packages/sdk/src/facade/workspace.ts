@@ -52,7 +52,7 @@ import {
   SealantNotImplementedError,
 } from "../errors.js";
 import { specHarnessId } from "../internal/blueprint.js";
-import { toCaptureDrain, toCaptureStatus } from "../internal/capture.js";
+import { toCaptureDrain, toCaptureReplanned, toCaptureStatus } from "../internal/capture.js";
 import { parseTtlSeconds } from "../internal/duration.js";
 import { requireValidNetworkPolicy } from "../internal/network-policy.js";
 import { requireProcessUser } from "../internal/process-user.js";
@@ -588,19 +588,7 @@ export const makeWorkspace = (ctx: SdkContext, init: WorkspaceInit): Workspace =
                 }),
           }),
         );
-        return {
-          worktreeId: result.worktreeId,
-          epoch: result.epoch,
-          ...(result.headN === undefined ? {} : { headN: result.headN }),
-          ...(result.headCaptureId === undefined ? {} : { headCaptureId: result.headCaptureId }),
-          filesWritten: result.filesWritten,
-          bytesWritten: result.bytesWritten,
-          filesSkipped: result.filesSkipped,
-          bytesSkipped: result.bytesSkipped,
-          removed: result.removed,
-          unchanged: result.unchanged,
-          ...(result.controlScope === undefined ? {} : { controlScope: result.controlScope }),
-        };
+        return toCaptureReplanned(result);
       },
     },
 

@@ -71,7 +71,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Option, type Scope, Semaphore } f
 
 import type { LaunchMaterialStager } from "../runtime/launch-material.js";
 import type { RuntimeAdapterLifecycle } from "../runtime/runtime-adapter.js";
-import { type CaptureFlushReport } from "../sealantd/runtime/service.js";
+import { captureShipped, type CaptureFlushReport } from "../sealantd/runtime/service.js";
 import {
   sealantTargetForRuntimeInstance,
   type SealantTargetDerivationOptions,
@@ -785,7 +785,7 @@ const planOne = (
             previousRate: row?.uploadBytesPerSecond ?? undefined,
             previousSample,
             sample: {
-              bytes: status.uploadedBytes,
+              bytes: captureShipped(status).uploadedBytes,
               atMs: sampledAtMs,
               pendingBytes: status.pendingBytes,
             },
@@ -826,7 +826,7 @@ const planOne = (
         ...(status === undefined
           ? {}
           : {
-              uploadSampleBytes: status.uploadedBytes,
+              uploadSampleBytes: captureShipped(status).uploadedBytes,
               uploadSampledAt: new Date(sampledAtMs),
               uploadSamplePendingBytes: status.pendingBytes ?? null,
             }),

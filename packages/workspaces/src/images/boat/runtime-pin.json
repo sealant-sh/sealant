@@ -1,7 +1,7 @@
 {
-  "source": "ghcr.io/sealant-sh/sealantd-next:0.21.0-next.248@sha256:d08f00fc1f14c822cd40bfbe478fd74bf5bfd1686310bd98fd4f935c5cd0b3b9",
-  "index": "d08f00fc1f14c822cd40bfbe478fd74bf5bfd1686310bd98fd4f935c5cd0b3b9",
-  "manifest": "1243d2f82c6fe4a52cfc9b42d45aaf8d3ea023a1af8241ecdaa5a2be4ff348ff",
-  "sealantd": "b5d6792f17485da25e8c7ed6ef45754178b28f51229d7086329cd727ae840669",
-  "sealantctl": "f4002ef440e7831988326c54b5e41d6d327aac8c1574dd6945c9599a380c77c7"
+  "source": "ghcr.io/sealant-sh/sealantd-next:0.22.0-next.250@sha256:d2574ac3a5fcea15346aeba3fd15341274682b9e77ad72a946767372d90d6538",
+  "index": "d2574ac3a5fcea15346aeba3fd15341274682b9e77ad72a946767372d90d6538",
+  "manifest": "b86f083b61511716f1a459559adcedf5c15dd5bdae02a69b343767f0eee7da5d",
+  "sealantd": "a738768e027c78e666c9e5c6aec19ba9c4bfd896d29de16699b1c97b94cceb45",
+  "sealantctl": "e200682da9751a39ebd5473f5ff435df523f95563ec9f9aa1c9ce17788810f15"
 }

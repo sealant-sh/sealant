@@ -1,10 +1,16 @@
 /**
  * A capture session channel for the Docker e2e specs (sealantd ADR-0015's wire): `plan.get`,
  * `upload.urls`, `capture.register`, `lease.heartbeat`, `change.summary`, and object PUT/GET, all
- * in memory, so a real daemon can capture from one executor and restore into the next.
+ * in memory, so a real daemon can capture from one executor and restore into the next. A session can
+ * hold repositories (sealantd ADR-0016): each is a chain of its own under its own worktree id.
  */
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 
+import {
+  planReadsRepositories,
+  planRepositoriesSchema,
+  type PlanRepository,
+} from "@sealant/api-contracts/capture-plan";
 import { Schema } from "effect";
 
 const planGetRequestSchema = Schema.StructWithRest(
@@ -47,12 +53,27 @@ interface CaptureHead {
   readonly manifest: unknown;
 }
 
-export interface CaptureChannelState {
+/** One worktree's chain and lease. */
+interface CaptureChain {
+  head: CaptureHead | undefined;
+  epoch: number;
+}
+
+/** A repository of the session, and its chain. */
+export interface CaptureChannelRepository extends CaptureChain {
+  readonly worktreeId: string;
+  readonly name: string;
+  readonly path: string;
+  readonly existing: PlanRepository["existing"];
+  readonly remotes?: PlanRepository["remotes"];
+}
+
+export interface CaptureChannelState extends CaptureChain {
   readonly objects: Map<string, Buffer>;
   readonly errors: Array<unknown>;
-  head: CaptureHead | undefined;
+  /** The session's repositories, answered on every plan from now on to a daemon that reads them. */
+  repositories: ReadonlyArray<CaptureChannelRepository>;
   planRequests: number;
-  epoch: number;
   executor: string | undefined;
 }
 
@@ -103,12 +124,19 @@ export const startCaptureChannel = async (options: {
   const state: CaptureChannelState = {
     objects: new Map(),
     errors: [],
+    repositories: [],
     head: undefined,
     planRequests: 0,
     epoch: 1,
     executor: options.executor,
   };
   let endpoint: string | undefined;
+
+  /** The chain a call names; `undefined` for a worktree that is not the session's. */
+  const chainOf = (worktreeId: string): CaptureChain | undefined =>
+    worktreeId === options.worktreeId
+      ? state
+      : state.repositories.find((repository) => repository.worktreeId === worktreeId);
 
   const objectUrl = (key: string): string => {
     if (endpoint === undefined) {
@@ -181,6 +209,20 @@ export const startCaptureChannel = async (options: {
           ...(asked.manifest_features === undefined
             ? {}
             : { manifest_features: asked.manifest_features }),
+          ...(state.repositories.length === 0 || !planReadsRepositories(asked)
+            ? {}
+            : Schema.decodeUnknownSync(planRepositoriesSchema)({
+                repositories: state.repositories.map((repository) => ({
+                  name: repository.name,
+                  path: repository.path,
+                  worktree_id: repository.worktreeId,
+                  epoch: repository.epoch,
+                  head: repository.head ?? null,
+                  get_urls: getUrls,
+                  existing: repository.existing,
+                  ...(repository.remotes === undefined ? {} : { remotes: repository.remotes }),
+                })),
+              })),
         });
         return;
       }
@@ -188,6 +230,10 @@ export const startCaptureChannel = async (options: {
         const parsed = Schema.decodeUnknownSync(uploadUrlsRequestSchema)(
           await readJsonBody(request),
         );
+        if (chainOf(parsed.worktree_id) === undefined) {
+          writeJson(response, 409, { reason: "wrong-worktree" });
+          return;
+        }
         writeJson(response, 200, {
           urls: Object.fromEntries(parsed.keys.map((key) => [key, objectUrl(key)])),
           multipart: {},
@@ -196,7 +242,12 @@ export const startCaptureChannel = async (options: {
       }
       case "/capture.register": {
         const parsed = Schema.decodeUnknownSync(registerRequestSchema)(await readJsonBody(request));
-        state.head = {
+        const chain = chainOf(parsed.worktree_id);
+        if (chain === undefined) {
+          writeJson(response, 409, { reason: "wrong-worktree" });
+          return;
+        }
+        chain.head = {
           n: parsed.n,
           capture_id: parsed.capture_id,
           manifest_key: parsed.manifest_key,
@@ -214,7 +265,7 @@ export const startCaptureChannel = async (options: {
           }),
         )(parsed.manifest).final_seal;
         const recorded =
-          seal?.complete === true && seal.epoch === state.epoch && seal.executor === state.executor;
+          seal?.complete === true && seal.epoch === chain.epoch && seal.executor === state.executor;
         writeJson(response, 200, {
           ...(seal === undefined
             ? {}

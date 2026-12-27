@@ -1141,6 +1141,16 @@ describe("runIsCaptureSourced", () => {
   );
 });
 
+/** A status whose main root is idle and whose `api` repository reports `api`. */
+const withApi = (api: Partial<CaptureFlushReport>) =>
+  captureStatus({
+    pending: 1,
+    roots: [
+      { name: "", path: "/workspace/repo", status: captureStatus() },
+      { name: "api", path: "/workspace/repo/api", status: captureStatus(api) },
+    ],
+  });
+
 describe("helpers", () => {
   it("recognises a capture source in a stored blueprint of any vintage", () => {
     expect(
@@ -1166,6 +1176,15 @@ describe("helpers", () => {
     expect(captureProgressed(base, { ...base, complete: true })).toBe(true);
     expect(captureProgressed(base, { ...base, pending: 4 })).toBe(false);
     expect(captureProgressed(base, base)).toBe(false);
+  });
+
+  // The report's own upload counters are the main root's: a large repository still uploading has
+  // neither fewer pending nor a main root that moves, and must not read as stalled.
+  it("counts what a repository's root uploaded or registered as progress", () => {
+    const before = withApi({ uploadedBytes: 10 });
+    expect(captureProgressed(before, withApi({ uploadedBytes: 11 }))).toBe(true);
+    expect(captureProgressed(before, withApi({ uploadedBytes: 10, registered: 1 }))).toBe(true);
+    expect(captureProgressed(before, before)).toBe(false);
   });
 });
 
@@ -1265,6 +1284,35 @@ describe("capture status past the pinned wire", () => {
     }
     // A path past PATH_MAX is clipped: one log line never carries it whole.
     expect(line.length).toBeLessThan(1_000);
+  });
+
+  it("names each repository that is behind, and its failing snaps", () => {
+    const status = captureStatus({
+      pending: 2,
+      complete: false,
+      incompleteReason: "fenced",
+      roots: [
+        { name: "", path: "/workspace/repo", status: captureStatus({ complete: true }) },
+        {
+          name: "api",
+          path: "/workspace/repo/api",
+          status: captureStatus({
+            pending: 2,
+            fenced: true,
+            complete: false,
+            incompleteReason: "fenced",
+            snaps: [{ class: "small", snapsFailed: 1, lastSnapError: "EIO" }],
+          }),
+        },
+        { name: "web", path: "/workspace/repo/web", status: captureStatus({ complete: true }) },
+      ],
+    });
+    const line = describeCaptureStatus(status);
+    expect(line).toContain("api: pending 2 (fenced), fenced");
+    expect(line).toContain("api: small snaps failing (1 failed): EIO");
+    expect(line).not.toContain("web");
+    // The ledger's record keeps every root: what the record says decides whether a seal stands.
+    expect(captureStatusFromStored(JSON.parse(JSON.stringify(status)))).toEqual(status);
   });
 
   it("describes a pinned-wire status without any of them", () => {

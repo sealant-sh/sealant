@@ -29,6 +29,7 @@ export * from "./core-api/boat-accounts.js";
 export * from "./core-api/boat-failures.js";
 export * from "./workspace-environment.js";
 export * from "./capture-owner-map.js";
+export * from "./capture-plan.js";
 export * from "./connected-account-selector.js";
 export * from "./network-policy.js";
 export * from "./control-scope.js";

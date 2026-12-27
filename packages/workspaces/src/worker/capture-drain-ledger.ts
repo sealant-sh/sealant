@@ -30,7 +30,7 @@ import {
   type IssuedDeletionSettlement,
 } from "./capture-drain.js";
 
-const storedStatusSchema = Schema.Struct({
+const storedRootStatusSchema = Schema.Struct({
   epoch: Schema.Finite,
   worktreeId: Schema.String,
   headN: Schema.optional(Schema.Finite),
@@ -88,6 +88,15 @@ const storedStatusSchema = Schema.Struct({
       runningMs: Schema.Finite,
       boundMs: Schema.Finite,
     }),
+  ),
+});
+
+const storedStatusSchema = Schema.Struct({
+  ...storedRootStatusSchema.fields,
+  roots: Schema.optional(
+    Schema.Array(
+      Schema.Struct({ name: Schema.String, path: Schema.String, status: storedRootStatusSchema }),
+    ),
   ),
 });
 

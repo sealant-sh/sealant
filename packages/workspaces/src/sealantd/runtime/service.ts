@@ -6,6 +6,8 @@ import {
   CaptureClass as WireCaptureClass,
   type Capabilities,
   type CaptureReplanned,
+  CaptureRepositoryOutcome as WireRepositoryOutcome,
+  type CaptureRepositoryReplanned,
   type CaptureStatusReport,
   type EventEnvelope,
   type ExecAccepted,
@@ -268,7 +270,9 @@ export interface CaptureFlushReport {
    * the final flush's snap: not saved, ask for FINAL again), `store-fidelity` (the store cannot
    * hold every manifest feature the daemon writes: a FINAL never completes there), `internal`.
    * A class whose last
-   * snap failed (`snaps`) is `snapshot-failed` too. Absent when complete, or from a daemon that
+   * snap failed (`snaps`) is `snapshot-failed` too. A repository's root (`roots`) can also say
+   * `unavailable` (no engine runs on it, and its disk may hold work) or `not_a_repository` (the
+   * path holds something else, which fails no flush). Absent when complete, or from a daemon that
    * predates it. Every reason is not saved; only `complete: true` is.
    */
   readonly incompleteReason?: string | undefined;
@@ -341,7 +345,51 @@ export interface CaptureFlushReport {
    * predates it.
    */
   readonly ownerMap?: boolean | undefined;
+  /**
+   * Every root the executor captures, the main one first, when the session holds repositories
+   * (sealantd ADR-0016, `roots` 33). The report's own `pending`, `pendingBulk`, `pendingBytes` and
+   * `stagedBytes` are then sums over them, `refused`, `bulkBuilding` and `repairing` hold for any of
+   * them, and `complete` needs every one. Everything else is the main root's: read what a repository
+   * uploaded, or why its snaps fail, from its own entry. Absent with a main root alone, and from a
+   * daemon that predates it.
+   */
+  readonly roots?: readonly CaptureRootReport[] | undefined;
 }
+
+/** One capture root of a session that holds repositories (wire `CaptureRootStatus`). */
+export interface CaptureRootReport {
+  /** The repository's name; empty for the main root. */
+  readonly name: string;
+  /** The root, absolute. */
+  readonly path: string;
+  /** The root's own status, at its position in its own order. */
+  readonly status: Omit<CaptureFlushReport, "roots">;
+}
+
+/** The roots of `report` that are repositories; none when the session holds a main root alone. */
+export const repositoryRoots = (
+  report: Pick<CaptureFlushReport, "roots">,
+): readonly CaptureRootReport[] => (report.roots ?? []).filter((root) => root.name !== "");
+
+/**
+ * What every root of the executor has shipped since its daemon started. The report's own counters
+ * are the main root's alone, so a large repository uploading would read as no progress.
+ */
+export const captureShipped = (
+  report: CaptureFlushReport,
+): Pick<CaptureFlushReport, "uploadedObjects" | "uploadedBytes" | "registered"> =>
+  repositoryRoots(report).reduce(
+    (sum, { status }) => ({
+      uploadedObjects: sum.uploadedObjects + status.uploadedObjects,
+      uploadedBytes: sum.uploadedBytes + status.uploadedBytes,
+      registered: sum.registered + status.registered,
+    }),
+    {
+      uploadedObjects: report.uploadedObjects,
+      uploadedBytes: report.uploadedBytes,
+      registered: report.registered,
+    },
+  );
 
 /** A capture step past its bound (wire `CaptureOverdue`). */
 export interface CaptureOverdue {
@@ -438,6 +486,20 @@ const captureClassName = (value: WireCaptureClass): CaptureClassName | undefined
 
 /** Wire → report: uint64 fields arrive as bigint and become JSON-safe numbers. Exported for tests. */
 export const captureFlushReportFromWire = (report: CaptureStatusReport): CaptureFlushReport => ({
+  ...rootReportFromWire(report),
+  ...(report.roots.length === 0
+    ? {}
+    : {
+        roots: report.roots.flatMap((root) =>
+          root.status === undefined
+            ? []
+            : [{ name: root.name, path: root.path, status: rootReportFromWire(root.status) }],
+        ),
+      }),
+});
+
+/** One root's own status: every field but `roots`, which only the whole answer carries. */
+const rootReportFromWire = (report: CaptureStatusReport): Omit<CaptureFlushReport, "roots"> => ({
   epoch: Number(report.epoch),
   worktreeId: report.worktreeId,
   ...(report.headN === undefined ? {} : { headN: Number(report.headN) }),
@@ -653,7 +715,82 @@ export interface CaptureReplanReport {
   readonly bytesSkipped: number;
   readonly removed: number;
   readonly unchanged: boolean;
+  /**
+   * What the re-plan did with each repository the plan names, and each it no longer does (sealantd
+   * ADR-0016). The fields above are the main root's. One that failed fails neither the re-plan nor
+   * another root. Absent when there is none, and from a daemon that predates it.
+   */
+  readonly repositories?: readonly CaptureRepositoryReplan[] | undefined;
 }
+
+/**
+ * What a re-plan did with a repository (wire `CaptureRepositoryOutcome`). `unknown`: a newer daemon
+ * said something this control plane cannot name.
+ */
+export type CaptureRepositoryOutcomeName =
+  | "unchanged"
+  | "materialised"
+  | "adopted"
+  | "resumed"
+  | "stopped"
+  | "failed"
+  | "unknown";
+
+/** One repository's part of a re-plan (wire `CaptureRepositoryReplanned`). */
+export interface CaptureRepositoryReplan {
+  readonly name: string;
+  /** The root, absolute. */
+  readonly path: string;
+  readonly worktreeId: string;
+  /** The lease epoch the plan names for it. */
+  readonly epoch: number;
+  readonly outcome: CaptureRepositoryOutcomeName;
+  /** The capture it stands on: the head materialised, or the checkpoint an adopt staged. */
+  readonly headN?: number | undefined;
+  readonly headCaptureId?: string | undefined;
+  /**
+   * Why it `failed`: `not_a_repository`, `invalid_repository`, `store_unfit`, `restore_failed` or
+   * `snapshot_failed`.
+   */
+  readonly errorCode?: string | undefined;
+  /** The error in words. */
+  readonly error?: string | undefined;
+}
+
+const repositoryOutcomeName = (value: WireRepositoryOutcome): CaptureRepositoryOutcomeName => {
+  switch (value) {
+    case WireRepositoryOutcome.UNCHANGED:
+      return "unchanged";
+    case WireRepositoryOutcome.MATERIALISED:
+      return "materialised";
+    case WireRepositoryOutcome.ADOPTED:
+      return "adopted";
+    case WireRepositoryOutcome.RESUMED:
+      return "resumed";
+    case WireRepositoryOutcome.STOPPED:
+      return "stopped";
+    case WireRepositoryOutcome.FAILED:
+      return "failed";
+    // proto3 enums are open: a newer daemon's value arrives as its number.
+    case WireRepositoryOutcome.UNSPECIFIED:
+    default:
+      return "unknown";
+  }
+};
+
+const repositoryReplanFromWire = (
+  repository: CaptureRepositoryReplanned,
+): CaptureRepositoryReplan => ({
+  name: repository.name,
+  path: repository.path,
+  worktreeId: repository.worktreeId,
+  epoch: Number(repository.epoch),
+  outcome: repositoryOutcomeName(repository.outcome),
+  ...(repository.headN === undefined ? {} : { headN: Number(repository.headN) }),
+  ...(repository.headCaptureId === undefined ? {} : { headCaptureId: repository.headCaptureId }),
+  ...(repository.errorCode === undefined ? {} : { errorCode: repository.errorCode }),
+  ...(repository.error === undefined ? {} : { error: repository.error }),
+});
 
 /** Wire → report: uint64 fields arrive as bigint and become JSON-safe numbers. Exported for tests. */
 export const captureReplanReportFromWire = (report: CaptureReplanned): CaptureReplanReport => ({
@@ -667,6 +804,9 @@ export const captureReplanReportFromWire = (report: CaptureReplanned): CaptureRe
   bytesSkipped: Number(report.bytesSkipped),
   removed: Number(report.removed),
   unchanged: report.unchanged,
+  ...(report.repositories.length === 0
+    ? {}
+    : { repositories: report.repositories.map(repositoryReplanFromWire) }),
 });
 
 /** Union of everything that can fail on a `SealantRuntime`/`SealantSession` Effect. */
